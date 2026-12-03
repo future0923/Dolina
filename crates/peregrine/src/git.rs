@@ -1,0 +1,325 @@
+//! Working-tree review through the system `git`.
+
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// Untracked files larger than this are listed without content.
+const MAX_UNTRACKED_BYTES: u64 = 256 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineKind {
+    Context,
+    Added,
+    Removed,
+}
+
+#[derive(Debug, Clone)]
+pub struct DiffLine {
+    pub kind: LineKind,
+    pub text: String,
+    pub old_number: Option<u32>,
+    pub new_number: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Hunk {
+    pub header: String,
+    pub lines: Vec<DiffLine>,
+    /// The hunk exactly as git printed it, used to build single-hunk patches.
+    raw: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileStatus {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Untracked,
+}
+
+#[derive(Debug, Clone)]
+pub struct FileDiff {
+    pub path: String,
+    pub status: FileStatus,
+    pub hunks: Vec<Hunk>,
+    pub additions: usize,
+    pub deletions: usize,
+    pub binary: bool,
+    /// `diff --git` through `+++` lines.
+    header: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Changes {
+    pub files: Vec<FileDiff>,
+    pub staged_files: usize,
+}
+
+impl Changes {
+    pub fn additions(&self) -> usize {
+        self.files.iter().map(|file| file.additions).sum()
+    }
+
+    pub fn deletions(&self) -> usize {
+        self.files.iter().map(|file| file.deletions).sum()
+    }
+}
+
+fn git(cwd: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .current_dir(cwd)
+        .args(["-c", "core.quotepath=false", "-c", "color.ui=false"])
+        .stdin(Stdio::null());
+    command
+}
+
+fn run(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let output = git(cwd).args(args).output().map_err(|error| error.to_string())?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
+}
+
+fn apply(cwd: &Path, args: &[&str], patch: &str) -> Result<(), String> {
+    let mut child = git(cwd)
+        .arg("apply")
+        .args(args)
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    child
+        .stdin
+        .take()
+        .ok_or("git apply has no stdin")?
+        .write_all(patch.as_bytes())
+        .map_err(|error| error.to_string())?;
+    let output = child.wait_with_output().map_err(|error| error.to_string())?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
+}
+
+pub fn is_repository(cwd: &Path) -> bool {
+    run(cwd, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|out| out.trim() == "true")
+}
+
+pub fn branch(cwd: &Path) -> Option<String> {
+    run(cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
+        .map(|out| out.trim().to_string())
+        .filter(|name| !name.is_empty())
+}
+
+/// Unstaged changes plus untracked files.
+pub fn changes(cwd: &Path) -> Result<Changes, String> {
+    let diff = run(cwd, &["diff", "--no-ext-diff", "--no-color", "-U3"])?;
+    let mut files = parse_diff(&diff);
+
+    let untracked = run(cwd, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    for path in untracked.split('\0').filter(|path| !path.is_empty()) {
+        files.push(untracked_file(cwd, path));
+    }
+
+    let staged = run(cwd, &["diff", "--cached", "--name-only", "-z"])?;
+    let staged_files = staged.split('\0').filter(|path| !path.is_empty()).count();
+    Ok(Changes { files, staged_files })
+}
+
+fn untracked_file(cwd: &Path, path: &str) -> FileDiff {
+    let full_path = cwd.join(path);
+    let small = std::fs::metadata(&full_path).is_ok_and(|meta| meta.len() <= MAX_UNTRACKED_BYTES);
+    let content = small.then(|| std::fs::read(&full_path).ok()).flatten();
+    let text = content.and_then(|bytes| String::from_utf8(bytes).ok());
+    let lines: Vec<DiffLine> = text
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .enumerate()
+        .map(|(index, line)| DiffLine {
+            kind: LineKind::Added,
+            text: line.to_string(),
+            old_number: None,
+            new_number: Some(index as u32 + 1),
+        })
+        .collect();
+    let additions = lines.len();
+    let hunks = if lines.is_empty() {
+        Vec::new()
+    } else {
+        vec![Hunk { header: format!("@@ -0,0 +1,{additions} @@"), lines, raw: String::new() }]
+    };
+    FileDiff {
+        path: path.to_string(),
+        status: FileStatus::Untracked,
+        hunks,
+        additions,
+        deletions: 0,
+        binary: text.is_none() && small,
+        header: String::new(),
+    }
+}
+
+pub fn parse_diff(diff: &str) -> Vec<FileDiff> {
+    let mut files: Vec<FileDiff> = Vec::new();
+    let mut old_line = 0;
+    let mut new_line = 0;
+    for line in diff.split_inclusive('\n') {
+        let content = line.trim_end_matches('\n');
+        if let Some(rest) = content.strip_prefix("diff --git ") {
+            let path = rest.rsplit_once(" b/").map(|(_, b)| b).unwrap_or(rest).to_string();
+            files.push(FileDiff {
+                path,
+                status: FileStatus::Modified,
+                hunks: Vec::new(),
+                additions: 0,
+                deletions: 0,
+                binary: false,
+                header: String::new(),
+            });
+        }
+        let Some(file) = files.last_mut() else {
+            continue;
+        };
+        if content.starts_with("@@") {
+            (old_line, new_line) = parse_hunk_start(content);
+            file.hunks.push(Hunk { header: content.to_string(), lines: Vec::new(), raw: line.to_string() });
+            continue;
+        }
+        let Some(hunk) = file.hunks.last_mut() else {
+            // Still in the file header.
+            file.header.push_str(line);
+            if content.starts_with("new file mode") {
+                file.status = FileStatus::Added;
+            } else if content.starts_with("deleted file mode") {
+                file.status = FileStatus::Deleted;
+            } else if content.starts_with("rename to") {
+                file.status = FileStatus::Renamed;
+            } else if content.starts_with("Binary files") {
+                file.binary = true;
+            }
+            continue;
+        };
+        hunk.raw.push_str(line);
+        let (kind, text) = match content.chars().next() {
+            Some('+') => (LineKind::Added, &content[1..]),
+            Some('-') => (LineKind::Removed, &content[1..]),
+            Some(' ') => (LineKind::Context, &content[1..]),
+            // "\ No newline at end of file" and anything unexpected.
+            _ => continue,
+        };
+        let (old_number, new_number) = match kind {
+            LineKind::Added => {
+                new_line += 1;
+                file.additions += 1;
+                (None, Some(new_line - 1))
+            }
+            LineKind::Removed => {
+                old_line += 1;
+                file.deletions += 1;
+                (Some(old_line - 1), None)
+            }
+            LineKind::Context => {
+                old_line += 1;
+                new_line += 1;
+                (Some(old_line - 1), Some(new_line - 1))
+            }
+        };
+        hunk.lines.push(DiffLine { kind, text: text.to_string(), old_number, new_number });
+    }
+    files
+}
+
+/// `@@ -12,7 +12,8 @@ ...` -> (12, 12)
+fn parse_hunk_start(header: &str) -> (u32, u32) {
+    let mut parts = header.split_whitespace().skip(1);
+    let parse = |part: Option<&str>| -> u32 {
+        part.and_then(|part| part[1..].split(',').next())
+            .and_then(|number| number.parse().ok())
+            .unwrap_or(0)
+    };
+    let old = parse(parts.next());
+    let new = parse(parts.next());
+    (old, new)
+}
+
+fn hunk_patch(file: &FileDiff, hunk: &Hunk) -> String {
+    format!("{}{}", file.header, hunk.raw)
+}
+
+pub fn stage_hunk(cwd: &Path, file: &FileDiff, hunk: &Hunk) -> Result<(), String> {
+    if file.status == FileStatus::Untracked {
+        return stage_file(cwd, file);
+    }
+    apply(cwd, &["--cached"], &hunk_patch(file, hunk))
+}
+
+pub fn revert_hunk(cwd: &Path, file: &FileDiff, hunk: &Hunk) -> Result<(), String> {
+    if file.status == FileStatus::Untracked {
+        return revert_file(cwd, file);
+    }
+    apply(cwd, &["-R"], &hunk_patch(file, hunk))
+}
+
+pub fn stage_file(cwd: &Path, file: &FileDiff) -> Result<(), String> {
+    run(cwd, &["add", "--", &file.path]).map(drop)
+}
+
+/// Discard the working-tree change. Untracked files are deleted.
+pub fn revert_file(cwd: &Path, file: &FileDiff) -> Result<(), String> {
+    if file.status == FileStatus::Untracked {
+        return std::fs::remove_file(cwd.join(&file.path)).map_err(|error| error.to_string());
+    }
+    run(cwd, &["checkout", "--", &file.path]).map(drop)
+}
+
+pub fn stage_all(cwd: &Path) -> Result<(), String> {
+    run(cwd, &["add", "-A"]).map(drop)
+}
+
+pub fn revert_all(cwd: &Path, changes: &Changes) -> Result<(), String> {
+    for file in &changes.files {
+        revert_file(cwd, file)?;
+    }
+    Ok(())
+}
+
+/// Commit staged changes. With nothing staged, stage everything first.
+pub fn commit(cwd: &Path, message: &str) -> Result<String, String> {
+    let staged = run(cwd, &["diff", "--cached", "--name-only"])?;
+    if staged.trim().is_empty() {
+        stage_all(cwd)?;
+    }
+    run(cwd, &["commit", "-m", message])?;
+    run(cwd, &["log", "-1", "--format=%h"]).map(|hash| hash.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hunks_and_numbers() {
+        let diff = "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -3,3 +3,4 @@ fn x\n one\n-two\n+deux\n+zwei\n three\n";
+        let files = parse_diff(diff);
+        assert_eq!(files.len(), 1);
+        let file = &files[0];
+        assert_eq!(file.path, "src/a.rs");
+        assert_eq!((file.additions, file.deletions), (2, 1));
+        let lines = &file.hunks[0].lines;
+        assert_eq!(lines[0].old_number, Some(3));
+        assert_eq!(lines[1].old_number, Some(4));
+        assert_eq!(lines[2].new_number, Some(4));
+        assert_eq!(lines[4].new_number, Some(6));
+        assert!(hunk_patch(file, &file.hunks[0]).starts_with("diff --git a/src/a.rs b/src/a.rs\nindex"));
+    }
+}
