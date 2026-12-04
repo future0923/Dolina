@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::message_scroller::MessageScroller;
@@ -16,10 +16,10 @@ use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, BoxShadow, Bounds, ClipboardItem, Context, DragMoveEvent, Entity, EntityId, FocusHandle,
-    Focusable as _, FontWeight, Hsla, PathBuilder, StyleRefinement, canvas, fill, linear_color_stop, linear_gradient, point, size, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Render, SharedString,
+    Focusable as _, FontWeight, Hsla, PathBuilder, ScrollHandle, StyleRefinement, canvas, fill, linear_color_stop, linear_gradient, point, size, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div, px, relative,
 };
-use pi_rpc::{ThinkingLevel, UiAnswer};
+use pi_rpc::{Model, ThinkingLevel, UiAnswer};
 
 use crate::assets::MARK;
 use crate::host::{ApprovalMode, PiHost};
@@ -127,6 +127,13 @@ pub struct Pane {
     dock_field: Entity<TextareaState>,
     compact_input: Entity<InputState>,
     compact_open: bool,
+    model_search: Entity<InputState>,
+    model_picker_open: bool,
+    /// The group shown in the model picker, or every group when `None`.
+    model_group_filter: Option<String>,
+    /// The picker row that ↑↓ move and Enter picks, as (provider, id). `None` means the first row.
+    model_highlight: Option<(String, String)>,
+    model_rows_scroll: ScrollHandle,
     drop_zone: Option<DropZone>,
     _session_observer: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -148,6 +155,7 @@ impl Pane {
             cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 5).submit_on_enter(true).placeholder("告诉 Peregrine 换个做法，可以留空"));
         let dock_field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true));
         let compact_input = cx.new(|cx| InputState::new(window, cx).placeholder("重点保留什么？可以留空"));
+        let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型名称或 ID…"));
 
         let subscriptions = vec![
             cx.subscribe_in(&composer, window, |this, _, event, window, cx| match event {
@@ -176,6 +184,14 @@ impl Pane {
                     this.compact(window, cx);
                 }
             }),
+            cx.subscribe_in(&model_search, window, |this, _, event, _, cx| match event {
+                InputEvent::PressEnter { .. } => this.choose_highlighted_model(cx),
+                InputEvent::Change => {
+                    this.reset_model_highlight();
+                    cx.notify();
+                }
+                _ => {}
+            }),
             cx.observe(&review, |_, _, cx| cx.notify()),
         ];
 
@@ -200,6 +216,11 @@ impl Pane {
             dock_field,
             compact_input,
             compact_open: false,
+            model_search,
+            model_picker_open: false,
+            model_group_filter: None,
+            model_highlight: None,
+            model_rows_scroll: ScrollHandle::new(),
             drop_zone: None,
             _session_observer: None,
             _subscriptions: subscriptions,
@@ -325,6 +346,7 @@ impl Pane {
         }));
         self.dock = Dock::default();
         self.compact_open = false;
+        self.model_picker_open = false;
         self.sync_dock(window, cx);
         if self.focused {
             self.focus_input(window, cx);
@@ -382,6 +404,59 @@ impl Pane {
         self.compact_open = false;
         self.compact_input.update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
+    }
+
+    fn set_model_picker_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.model_picker_open = open;
+        if open {
+            let current = self.active_session().and_then(|session| session.read(cx).model.clone());
+            self.model_group_filter = current.as_ref().map(model_group);
+            self.model_highlight = current.as_ref().map(model_key);
+            self.model_search.update(cx, |search, cx| search.set_value("", window, cx));
+            let visible = self.picker_visible(cx);
+            let position = highlighted_position(&visible, self.model_highlight.as_ref());
+            self.model_rows_scroll.scroll_to_item(picker_row_index(&visible, position, self.model_group_filter.is_none()));
+        }
+        cx.notify();
+    }
+
+    fn choose_model(&mut self, model: Model, cx: &mut Context<Self>) {
+        if let Some(session) = self.active_session() {
+            session.update(cx, |session, cx| session.set_model(model, cx));
+        }
+        self.model_picker_open = false;
+        cx.notify();
+    }
+
+    fn picker_visible(&self, cx: &App) -> Vec<Model> {
+        let query = self.model_search.read(cx).value();
+        picker_models(&cx.global::<PiHost>().models, self.model_group_filter.as_deref(), &query)
+    }
+
+    /// After the search or group changes, the first row is highlighted and the list starts at the top.
+    fn reset_model_highlight(&mut self) {
+        self.model_highlight = None;
+        self.model_rows_scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    fn move_model_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let visible = self.picker_visible(cx);
+        if visible.is_empty() {
+            return;
+        }
+        let position = highlighted_position(&visible, self.model_highlight.as_ref());
+        let next = (position as isize + delta).rem_euclid(visible.len() as isize) as usize;
+        self.model_highlight = Some(model_key(&visible[next]));
+        self.model_rows_scroll.scroll_to_item(picker_row_index(&visible, next, self.model_group_filter.is_none()));
+        cx.notify();
+    }
+
+    fn choose_highlighted_model(&mut self, cx: &mut Context<Self>) {
+        let visible = self.picker_visible(cx);
+        let position = highlighted_position(&visible, self.model_highlight.as_ref());
+        if let Some(model) = visible.get(position) {
+            self.choose_model(model.clone(), cx);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -879,18 +954,17 @@ impl Pane {
 
     fn render_composer(&self, session: &Entity<Session>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let host = cx.global::<PiHost>();
-        let models = host.models.clone();
         let probed = host.probed;
         let state = session.read(cx);
         let busy = state.status() != Status::Idle;
         let empty_thread = state.items.is_empty();
         let model_name: SharedString = match &state.model {
-            Some(model) if !model.name.is_empty() => model.name.clone().into(),
-            Some(model) => model.id.clone().into(),
+            Some(model) if is_free_model(model) => format!("{}（免费）", model_display_name(model)).into(),
+            Some(model) => model_display_name(model).into(),
             None if probed => "未配置模型".into(),
             None => "读取模型…".into(),
         };
-        let current_model = state.model.as_ref().map(|model| (model.provider.clone(), model.id.clone()));
+        let model_source = state.model.as_ref().map(model_source);
         let thinking = state.thinking;
         let approval = state.approval;
         let context_percent = state.context_percent;
@@ -939,48 +1013,42 @@ impl Pane {
                 menu.min_w(px(300.))
             });
 
-        let model_session = session.clone();
-        let model_picker = Button::new("model-picker")
-            .custom(picker_variant(color(theme::TEXT_2), cx))
-            .h(px(28.))
-            .px(px(8.))
-            .rounded(px(8.))
-            .text_size(px(13.))
-            .child(
+        let picker_session = session.clone();
+        let picker_pane = cx.entity();
+        let open_pane = cx.entity().downgrade();
+        let picker_width = (self.width - 32.).clamp(370., 660.);
+        let model_picker = Popover::new("model-picker")
+            .anchor(Anchor::BottomRight)
+            .appearance(false)
+            .open(self.model_picker_open)
+            .track_focus(&self.model_search.read(cx).focus_handle(cx))
+            .on_open_change(move |open, window, cx| {
+                open_pane.update(cx, |pane, cx| pane.set_model_picker_open(*open, window, cx)).ok();
+            })
+            .trigger(Trigger::new(move |open| {
                 h_flex()
+                    .id("model-picker-trigger")
+                    .h(px(28.))
+                    .min_w_0()
                     .gap(px(4.))
-                    .child(model_name)
-                    .when(!narrow, |this| this.child(div().text_color(color(theme::MUTED)).child(format!("· {}", effort_label(thinking)))))
-                    .child(Icon::new(Lucide::ChevronDown).size(px(14.)).ml(px(2.)).text_color(color(theme::FAINT))),
-            )
-            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
-                let mut providers: Vec<String> = Vec::new();
-                for model in &models {
-                    if !providers.contains(&model.provider) {
-                        providers.push(model.provider.clone());
-                    }
-                }
-                for provider in providers {
-                    menu = menu.label(provider.clone());
-                    for model in models.iter().filter(|model| model.provider == provider) {
-                        let checked = current_model.as_ref() == Some(&(model.provider.clone(), model.id.clone()));
-                        let label = if model.name.is_empty() { model.id.clone() } else { model.name.clone() };
-                        let session = model_session.clone();
-                        let model = model.clone();
-                        menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(move |_, _, cx| {
-                            session.update(cx, |session, cx| session.set_model(model.clone(), cx));
-                        }));
-                    }
-                }
-                menu = menu.separator().label("思考强度");
-                for level in [ThinkingLevel::Off, ThinkingLevel::Low, ThinkingLevel::Medium, ThinkingLevel::High, ThinkingLevel::Xhigh] {
-                    let session = model_session.clone();
-                    menu = menu.item(PopupMenuItem::new(effort_label(level)).checked(level == thinking).on_click(move |_, _, cx| {
-                        session.update(cx, |session, cx| session.set_thinking(level, cx));
-                    }));
-                }
-                menu.min_w(px(240.)).max_h(px(440.)).scrollable(true)
-            });
+                    .px(px(8.))
+                    .rounded(px(8.))
+                    .text_size(px(13.))
+                    .text_color(color(if open { theme::ACCENT_TEXT } else { theme::TEXT_2 }))
+                    .cursor_pointer()
+                    .when(open, |this| this.bg(alpha(theme::ACCENT, 0.12)))
+                    .hover(|style| style.bg(color(theme::HOVER)))
+                    .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(model_name))
+                    .when(!narrow, |this| {
+                        this.child(div().flex_none().text_color(color(theme::MUTED)).child(format!("· {}", effort_label(thinking))))
+                            .when_some(model_source, |this, source| {
+                                this.child(div().flex_none().text_size(px(12.)).text_color(color(theme::FAINT)).child(format!("· {source}")))
+                            })
+                    })
+                    .child(Icon::new(if open { Lucide::ChevronUp } else { Lucide::ChevronDown }).size(px(14.)).ml(px(2.)).text_color(color(theme::FAINT)))
+                    .into_any_element()
+            }))
+            .content(move |_, _, cx| model_picker_panel(&picker_session, &picker_pane, picker_width, cx));
 
         let attach = Button::new("attach")
             .custom(picker_variant(color(theme::MUTED), cx))
@@ -2142,6 +2210,404 @@ fn picker_variant(foreground: Hsla, cx: &App) -> ButtonCustomVariant {
         .hover(color(theme::HOVER))
         .active(color(theme::HOVER))
         .hover_foreground(foreground)
+}
+
+/// Gateway ids like `qoder/dfmodel` are grouped by their prefix, other models by provider.
+fn model_group(model: &Model) -> String {
+    match model.id.split_once('/') {
+        Some((prefix, _)) => prefix.to_string(),
+        None => model.provider.clone(),
+    }
+}
+
+/// Gateway names read `Hy4 flash (FREE) · WorkBuddy`: the model, then where it comes from.
+fn model_display_name(model: &Model) -> String {
+    if model.name.is_empty() {
+        return model.id.clone();
+    }
+    let name = model.name.split(" · ").next().unwrap_or(&model.name);
+    name.replace(" (FREE)", "").replace("(FREE)", "").trim().to_string()
+}
+
+fn model_source(model: &Model) -> String {
+    if model_group(model) == "auto" {
+        return "自动路由".into();
+    }
+    match model.name.rsplit_once(" · ") {
+        Some((_, source)) => source.to_string(),
+        None => model_group(model),
+    }
+}
+
+fn is_free_model(model: &Model) -> bool {
+    model.name.to_uppercase().contains("(FREE)") || model.id.ends_with("-free")
+}
+
+fn format_context_window(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        let millions = format!("{:.1}", tokens as f64 / 1_000_000.);
+        format!("{}M", millions.trim_end_matches(".0"))
+    } else {
+        format!("{}K", tokens / 1000)
+    }
+}
+
+/// Groups in the order pi lists them.
+fn model_groups(models: &[Model]) -> Vec<String> {
+    let mut groups: Vec<String> = Vec::new();
+    for model in models {
+        let group = model_group(model);
+        if !groups.contains(&group) {
+            groups.push(group);
+        }
+    }
+    groups
+}
+
+/// Letter badge shown before a group in the picker: letter, background and text color.
+fn group_badge(group: &str, label: &str) -> (String, u32, u32) {
+    match group {
+        "workbuddy" => ("W".into(), 0x21463e, 0x8fe4c5),
+        "trae-cn" => ("T".into(), 0x3e3d53, 0xd2d0f5),
+        "qoder" => ("Q".into(), 0x373b40, 0xd6dce3),
+        "codex" => ("C".into(), 0x31433b, 0xbbd8c8),
+        "yyh" => ("Y".into(), 0x4b3431, 0xedb6a7),
+        "auto" => ("A".into(), 0x373b50, 0xbdcafa),
+        _ => {
+            let letter = label.chars().next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
+            (letter, theme::RAISED_2, theme::TEXT_2)
+        }
+    }
+}
+
+/// Models the picker lists, kept together by group.
+fn picker_models(models: &[Model], group: Option<&str>, query: &str) -> Vec<Model> {
+    let query = query.trim().to_lowercase();
+    model_groups(models)
+        .into_iter()
+        .filter(|candidate| group.is_none_or(|group| group == candidate))
+        .flat_map(|group| models.iter().filter(move |model| model_group(model) == group))
+        .filter(|model| {
+            let free = if is_free_model(model) { " 免费" } else { "" };
+            format!("{} {}{free}", model.id, model.name).to_lowercase().contains(&query)
+        })
+        .cloned()
+        .collect()
+}
+
+fn model_key(model: &Model) -> (String, String) {
+    (model.provider.clone(), model.id.clone())
+}
+
+fn highlighted_position(visible: &[Model], highlight: Option<&(String, String)>) -> usize {
+    highlight.and_then(|key| visible.iter().position(|model| &model_key(model) == key)).unwrap_or(0)
+}
+
+/// Child index of a model in the picker list. With every group shown, each group has a caption row above it.
+fn picker_row_index(visible: &[Model], position: usize, with_captions: bool) -> usize {
+    if !with_captions || visible.is_empty() {
+        return position;
+    }
+    let captions = (0..=position).filter(|&index| index == 0 || model_group(&visible[index]) != model_group(&visible[index - 1])).count();
+    position + captions
+}
+
+fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32, cx: &mut App) -> AnyElement {
+    let models = cx.global::<PiHost>().models.clone();
+    let state = session.read(cx);
+    let current = state.model.as_ref().map(|model| (model.provider.clone(), model.id.clone()));
+    let thinking = state.thinking;
+    let pane_state = pane.read(cx);
+    let search = pane_state.model_search.clone();
+    let group_filter = pane_state.model_group_filter.clone();
+    let rows_scroll = pane_state.model_rows_scroll.clone();
+    let query = search.read(cx).value();
+    let mono = cx.theme().mono_font_family.clone();
+    let visible = picker_models(&models, group_filter.as_deref(), &query);
+    let highlighted = highlighted_position(&visible, pane_state.model_highlight.as_ref());
+
+    let group_button = |index: usize, group: Option<String>, label: String, count: usize, leading: AnyElement| {
+        let active = group == group_filter;
+        let pane = pane.clone();
+        h_flex()
+            .id(("model-group", index))
+            .h(px(34.))
+            .gap(px(9.))
+            .px(px(9.))
+            .rounded(px(7.))
+            .text_size(px(13.))
+            .text_color(color(if active { theme::ACCENT_TEXT } else { theme::TEXT_2 }))
+            .when(active, |this| this.bg(alpha(theme::ACCENT, 0.13)))
+            .cursor_pointer()
+            .hover(|style| style.bg(color(theme::HOVER)))
+            .child(leading)
+            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
+            .child(div().font_family(mono.clone()).text_size(px(11.)).text_color(color(if active { theme::ACCENT_TEXT } else { theme::FAINT })).child(count.to_string()))
+            .on_click(move |_, window, cx| {
+                pane.update(cx, |pane, cx| {
+                    pane.model_group_filter = group.clone();
+                    pane.reset_model_highlight();
+                    pane.model_search.update(cx, |search, cx| {
+                        search.set_value("", window, cx);
+                        search.focus(window, cx);
+                    });
+                    cx.notify();
+                });
+            })
+    };
+    let groups = model_groups(&models);
+    let nav = v_flex()
+        .id("model-groups")
+        .w(px(158.))
+        .flex_none()
+        .p(px(8.))
+        .gap(px(2.))
+        .overflow_y_scroll()
+        .border_r_1()
+        .border_color(color(theme::LINE))
+        .bg(color(theme::PANEL))
+        .child(div().px(px(9.)).pt(px(2.)).pb(px(6.)).text_size(px(11.)).text_color(color(theme::FAINT)).child("模型分组"))
+        .child(group_button(
+            0,
+            None,
+            "全部模型".into(),
+            models.len(),
+            Icon::new(Lucide::LayoutPanelLeft).size(px(15.)).text_color(color(theme::TEXT_2)).into_any_element(),
+        ))
+        .child(div().h(px(1.)).mx(px(6.)).my(px(6.)).bg(color(theme::LINE)))
+        .children(groups.iter().enumerate().map(|(index, group)| {
+            let group_models: Vec<&Model> = models.iter().filter(|model| &model_group(model) == group).collect();
+            let label = group_models.first().map(|model| model_source(model)).unwrap_or_else(|| group.clone());
+            let (letter, background, foreground) = group_badge(group, &label);
+            let badge = div()
+                .flex_none()
+                .size(px(21.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(color(background))
+                .text_color(color(foreground))
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(letter)
+                .into_any_element();
+            group_button(index + 1, Some(group.clone()), label, group_models.len(), badge)
+        }));
+
+    let mut rows: Vec<AnyElement> = Vec::new();
+    let mut last_group: Option<String> = None;
+    for (index, model) in visible.iter().enumerate() {
+        let group = model_group(model);
+        if group_filter.is_none() && last_group.as_ref() != Some(&group) {
+            rows.push(
+                div()
+                    .px(px(10.))
+                    .pt(px(if rows.is_empty() { 4. } else { 12. }))
+                    .pb(px(4.))
+                    .text_size(px(11.))
+                    .text_color(color(theme::FAINT))
+                    .child(model_source(model))
+                    .into_any_element(),
+            );
+        }
+        last_group = Some(group.clone());
+        let name = model_display_name(model);
+        let same_name = models.iter().any(|other| {
+            other.id != model.id && model_group(other) == group && model_display_name(other) == name && is_free_model(other) == is_free_model(model)
+        });
+        let checked = current.as_ref() == Some(&model_key(model));
+        let border = if index == highlighted {
+            alpha(theme::ACCENT, 0.6)
+        } else if checked {
+            alpha(theme::ACCENT, 0.32)
+        } else {
+            gpui_kit::transparent_black()
+        };
+        let pane = pane.clone();
+        let chosen = model.clone();
+        rows.push(
+            h_flex()
+                .id(("model-row", index))
+                .h(px(36.))
+                .flex_none()
+                .gap(px(10.))
+                .px(px(10.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(border)
+                .when(index == highlighted && !checked, |this| this.bg(color(theme::HOVER)))
+                .when(checked, |this| this.bg(alpha(theme::ACCENT, 0.12)))
+                .cursor_pointer()
+                .hover(|style| style.bg(color(theme::HOVER)))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(7.))
+                        .text_size(px(13.5))
+                        .text_color(color(if checked { theme::ACCENT_TEXT } else { theme::TEXT }))
+                        .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
+                        .when(is_free_model(model), |this| {
+                            this.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(5.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(alpha(theme::GREEN, 0.35))
+                                    .bg(alpha(theme::GREEN, 0.12))
+                                    .text_size(px(10.5))
+                                    .text_color(color(theme::GREEN))
+                                    .child("免费"),
+                            )
+                        })
+                        .when(same_name, |this| {
+                            let id = model.id.rsplit('/').next().unwrap_or(&model.id).to_string();
+                            this.child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_family(mono.clone()).text_size(px(11.)).text_color(color(theme::FAINT)).child(id))
+                        }),
+                )
+                .when(model.context_window > 0, |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .px(px(6.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(color(theme::LINE))
+                            .bg(color(theme::RAISED_2))
+                            .font_family(mono.clone())
+                            .text_size(px(11.))
+                            .text_color(color(theme::TEXT_2))
+                            .child(format_context_window(model.context_window)),
+                    )
+                })
+                .child(div().w(px(14.)).flex_none().when(checked, |this| this.child(Icon::new(Lucide::Check).size(px(14.)).text_color(color(theme::ACCENT_TEXT)))))
+                .on_click(move |_, _, cx| pane.update(cx, |pane, cx| pane.choose_model(chosen.clone(), cx)))
+                .into_any_element(),
+        );
+    }
+    if rows.is_empty() {
+        rows.push(div().p(px(16.)).text_size(px(13.)).text_color(color(theme::MUTED)).child("没有匹配的模型").into_any_element());
+    }
+
+    let efforts = [ThinkingLevel::Off, ThinkingLevel::Low, ThinkingLevel::Medium, ThinkingLevel::High, ThinkingLevel::Xhigh];
+    let effort_buttons = efforts.into_iter().map(|level| {
+        let selected = level == thinking;
+        let session = session.clone();
+        div()
+            .id(SharedString::from(format!("model-effort-{}", effort_label(level))))
+            .h(px(24.))
+            .px(px(9.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .text_size(px(12.))
+            .text_color(color(if selected { theme::ACCENT_INK } else { theme::TEXT_2 }))
+            .when(selected, |this| this.bg(color(theme::ACCENT)))
+            .when(!selected, |this| this.hover(|style| style.bg(color(theme::HOVER))))
+            .cursor_pointer()
+            .child(effort_label(level))
+            .on_click(move |_, _, cx| session.update(cx, |session, cx| session.set_thinking(level, cx)))
+    });
+
+    let up_pane = pane.clone();
+    let down_pane = pane.clone();
+    v_flex()
+        .w(px(width))
+        .on_action(move |_: &MoveUp, _, cx| up_pane.update(cx, |pane, cx| pane.move_model_highlight(-1, cx)))
+        .on_action(move |_: &MoveDown, _, cx| down_pane.update(cx, |pane, cx| pane.move_model_highlight(1, cx)))
+        .rounded(px(14.))
+        .overflow_hidden()
+        .bg(color(theme::MENU))
+        .border_1()
+        .border_color(color(0x3a3a40))
+        .shadow(vec![BoxShadow {
+            color: theme::alpha(0x000000, 0.45),
+            offset: point(px(0.), px(18.)),
+            blur_radius: px(40.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .child(
+            h_flex()
+                .gap(px(9.))
+                .px(px(16.))
+                .pt(px(14.))
+                .pb(px(10.))
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(Icon::new(Lucide::Sparkle).size(px(16.)).text_color(color(theme::ACCENT_TEXT)))
+                .child("选择模型")
+                .child(div().flex_1())
+                .child(div().px(px(5.)).rounded(px(4.)).border_1().border_color(color(theme::LINE)).font_family(mono.clone()).text_size(px(10.5)).text_color(color(theme::FAINT)).child("esc")),
+        )
+        .child(
+            h_flex()
+                .mx(px(14.))
+                .mb(px(12.))
+                .h(px(34.))
+                .gap(px(8.))
+                .px(px(10.))
+                .rounded(px(8.))
+                .bg(color(theme::FIELD))
+                .border_1()
+                .border_color(color(theme::LINE))
+                .text_size(px(13.))
+                .child(Icon::new(Lucide::Search).size(px(14.)).text_color(color(theme::FAINT)))
+                .child(div().flex_1().child(Input::new(&search).appearance(false))),
+        )
+        .child(
+            h_flex()
+                .h(px(288.))
+                .items_start()
+                .border_t_1()
+                .border_color(color(theme::LINE))
+                .child(nav.h_full())
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .px(px(18.))
+                                .pt(px(10.))
+                                .pb(px(6.))
+                                .text_size(px(11.))
+                                .text_color(color(theme::FAINT))
+                                .child(div().flex_1().child("模型名称"))
+                                .child(div().mr(px(24.)).child("上下文")),
+                        )
+                        .child(
+                            v_flex()
+                                .id("model-rows")
+                                .flex_1()
+                                .min_h_0()
+                                .px(px(8.))
+                                .pb(px(8.))
+                                .overflow_y_scroll()
+                                .track_scroll(&rows_scroll)
+                                .children(rows),
+                        ),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap(px(8.))
+                .px(px(14.))
+                .py(px(9.))
+                .border_t_1()
+                .border_color(color(theme::LINE))
+                .bg(color(theme::RAISED))
+                .text_size(px(12.))
+                .text_color(color(theme::MUTED))
+                .child(Icon::new(Lucide::Brain).size(px(14.)).text_color(color(theme::ACCENT_TEXT)))
+                .child("思考强度")
+                .child(h_flex().gap(px(2.)).children(effort_buttons)),
+        )
+        .into_any_element()
 }
 
 fn mode_icon(mode: ApprovalMode) -> Lucide {

@@ -9,8 +9,8 @@ gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
         AtSign, Brain, CircleQuestionMark, Cog, Clock, Columns2, Download, FilePlus, FolderPlus, Gauge, GitBranch, GitCommitHorizontal,
-        GitFork, House, ListFilter, Lock, Pencil, ShieldCheck, ShieldX, Sparkle, SquarePen, SquareSlash, SquareTerminal, Terminal, TextAlignStart, Wrench, X, Zap,
-        ChevronsDownUp
+        GitFork, House, LayoutPanelLeft, ListFilter, Lock, Pencil, ShieldCheck, ShieldX, Sparkle, SquarePen, SquareSlash, SquareTerminal, Terminal, TextAlignStart, Wrench,
+        X, Zap, ChevronsDownUp
     ]
 );
 
