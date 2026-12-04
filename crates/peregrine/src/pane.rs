@@ -9,15 +9,15 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState};
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::message_scroller::MessageScroller;
-use gpui_kit::component::popover::Popover;
+use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, BoxShadow, Bounds, ClipboardItem, Context, DragMoveEvent, Entity, EntityId, FocusHandle,
     Focusable as _, FontWeight, Hsla, PathBuilder, ScrollHandle, StyleRefinement, canvas, fill, linear_color_stop, linear_gradient, point, size, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div, px, relative,
+    Role, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div, px, relative,
 };
 use pi_rpc::{Model, ThinkingLevel, UiAnswer};
 
@@ -29,18 +29,19 @@ use crate::store;
 use crate::theme::{self, alpha, color};
 use crate::timeline::{self, format_duration};
 use crate::widgets::{Trigger, entrance, ghost_button, icon_button, plain_button, primary_button, spinner, switch, window_drag_area};
-use crate::workspace::Workspace;
+use crate::workspace::{CloseTab, Workspace};
 
 const PANE_CONTEXT: &str = "Pane";
 const DOCK_CONTEXT: &str = "PeregrineDock";
+const TAB_MENU_CONTEXT: &str = "PeregrineTabMenu";
 pub const TAB_BAR_HEIGHT: f32 = 52.;
-pub const MIN_PANE_WIDTH: f32 = 380.;
+const COMPACT_WIDTH: f32 = 360.;
 const COMPOSER_WIDTH: f32 = 760.;
 const EMPTY_PLACEHOLDER: &str = "描述任务，@ 引用文件，/ 调用命令";
 /// pi keeps this many tokens free and compacts when the context reaches it.
 const RESERVE_TOKENS: u64 = 16_384;
 
-actions!(peregrine_pane, [StopRun, DockUp, DockDown, DockConfirm, DockPick1, DockPick2, DockPick3]);
+actions!(peregrine_pane, [StopRun, DockUp, DockDown, DockConfirm, DockPick1, DockPick2, DockPick3, TabMenuUp, TabMenuDown, TabMenuConfirm]);
 
 pub fn key_bindings() -> Vec<KeyBinding> {
     vec![
@@ -51,6 +52,10 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("1", DockPick1, Some(DOCK_CONTEXT)),
         KeyBinding::new("2", DockPick2, Some(DOCK_CONTEXT)),
         KeyBinding::new("3", DockPick3, Some(DOCK_CONTEXT)),
+        KeyBinding::new("up", TabMenuUp, Some(TAB_MENU_CONTEXT)),
+        KeyBinding::new("down", TabMenuDown, Some(TAB_MENU_CONTEXT)),
+        KeyBinding::new("enter", TabMenuConfirm, Some(TAB_MENU_CONTEXT)),
+        KeyBinding::new("space", TabMenuConfirm, Some(TAB_MENU_CONTEXT)),
     ]
 }
 
@@ -127,6 +132,8 @@ pub struct Pane {
     dock_field: Entity<TextareaState>,
     compact_input: Entity<InputState>,
     compact_open: bool,
+    tab_menu_focus: FocusHandle,
+    tab_menu_selection: Option<usize>,
     model_search: Entity<InputState>,
     model_picker_open: bool,
     /// The group shown in the model picker, or every group when `None`.
@@ -216,6 +223,8 @@ impl Pane {
             dock_field,
             compact_input,
             compact_open: false,
+            tab_menu_focus: cx.focus_handle(),
+            tab_menu_selection: None,
             model_search,
             model_picker_open: false,
             model_group_filter: None,
@@ -640,11 +649,12 @@ impl Pane {
             }));
 
         let review_open = self.review_open;
+        let compact = self.width <= COMPACT_WIDTH;
         let window_buttons = self.is_last.then(|| {
             h_flex()
                 .flex_none()
-                .gap(px(2.))
-                .pl(px(8.))
+                .gap(px(if compact { 0. } else { 2. }))
+                .pl(px(if compact { 0. } else { 8. }))
                 .child(
                     icon_button("split", Lucide::Columns2, 30.).tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("向右拆分 ⌘D").build(window, cx)).on_click(
                         cx.listener(|this, _, window, cx| {
@@ -709,7 +719,7 @@ impl Pane {
         let close_target = session.clone();
         let middle_target = session.clone();
         let menu_target = session.clone();
-        let pane_count_hint = self.is_last && self.is_first;
+        let has_other_pane = !(self.is_last && self.is_first);
 
         let close = h_flex()
             .id(("tab-close", session.entity_id().as_u64()))
@@ -729,7 +739,7 @@ impl Pane {
                 this.with_workspace(window, cx, move |workspace, window, cx| workspace.close_tab(id, &session, window, cx));
             }));
 
-        h_flex()
+        let tab = h_flex()
             .id(("ptab", session.entity_id().as_u64()))
             .group("ptab")
             .relative()
@@ -771,24 +781,25 @@ impl Pane {
                 let (session, from) = (tab.session.clone(), tab.from);
                 let _ = this;
                 this.with_workspace(window, cx, move |workspace, window, cx| workspace.move_tab(from, pane_id, session, index, window, cx));
-            }))
-            .context_menu(move |menu, _, _| {
-                let session = menu_target.clone();
-                let workspace_item = |label: &'static str, action: fn(&mut Workspace, EntityId, Entity<Session>, &mut Window, &mut Context<Workspace>)| {
-                    let session = session.clone();
-                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        let session = session.clone();
-                        Workspace::with_global(window, cx, move |workspace, window, cx| action(workspace, pane_id, session, window, cx));
-                    })
-                };
-                menu.item(workspace_item("向右拆分", |ws, pane, session, window, cx| ws.split(pane, session, Side::Right, window, cx)))
-                    .item(workspace_item("向左拆分", |ws, pane, session, window, cx| ws.split(pane, session, Side::Left, window, cx)))
-                    .when(!pane_count_hint, |menu| {
-                        menu.item(workspace_item("移到另一个窗格", |ws, pane, session, window, cx| ws.move_to_other_pane(pane, session, window, cx)))
-                    })
-                    .separator()
-                    .item(workspace_item("关闭  ⌘W", |ws, pane, session, window, cx| ws.close_tab(pane, &session, window, cx)))
-                    .item(workspace_item("关闭其他标签", |ws, pane, session, window, cx| ws.close_other_tabs(pane, &session, window, cx)))
+            }));
+
+        let menu_pane = cx.entity().downgrade();
+        let reset_pane = menu_pane.clone();
+        Popover::new(("tab-menu", session.entity_id().as_u64()))
+            .anchor(Anchor::TopLeft)
+            .offset(px(6.))
+            .mouse_button(MouseButton::Right)
+            .appearance(false)
+            .track_focus(&self.tab_menu_focus)
+            .trigger(Trigger::new(move |_| tab.into_any_element()))
+            .on_open_change(move |_, _, cx| {
+                let _ = reset_pane.update(cx, |pane, cx| {
+                    pane.tab_menu_selection = None;
+                    cx.notify();
+                });
+            })
+            .content(move |_, _, cx| {
+                render_tab_menu(&menu_pane, &menu_target, has_other_pane, cx)
             })
             .into_any_element()
     }
@@ -851,6 +862,7 @@ impl Pane {
     }
 
     fn render_hero(&self, session: &Entity<Session>, cx: &mut Context<Self>) -> AnyElement {
+        let compact = self.width <= COMPACT_WIDTH;
         let (project, branch) = {
             let session = session.read(cx);
             (store::project_name(&session.cwd), session.branch.clone())
@@ -889,12 +901,13 @@ impl Pane {
         v_flex()
             .w_full()
             .items_center()
-            .gap(px(14.))
+            .gap(px(if compact { 10. } else { 14. }))
             .child(gpui_kit::svg().path(MARK).size(px(40.)).text_color(color(theme::ACCENT)))
             .child(div().text_size(px(28.)).font_weight(FontWeight::SEMIBOLD).text_color(color(theme::TEXT)).child("要做什么？"))
             .child(
                 h_flex()
-                    .gap(px(8.))
+                    .gap(px(if compact { 5. } else { 8. }))
+                    .when(compact, |row| row.w_full().flex_wrap().justify_center())
                     .text_size(px(13.5))
                     .text_color(color(theme::MUTED))
                     .child("在")
@@ -913,20 +926,23 @@ impl Pane {
             (Lucide::CircleCheck, "给最近改动的模块补单元测试并跑通"),
             (Lucide::Pencil, "把 README 的安装步骤更新到最新版本"),
         ];
+        let compact = self.width <= COMPACT_WIDTH;
         h_flex()
+            .when(compact, |list| list.flex_col())
             .w_full()
             .max_w(px(COMPOSER_WIDTH))
             .mx_auto()
-            .gap(px(10.))
+            .gap(px(if compact { 6. } else { 10. }))
             .items_stretch()
             .children(SUGGESTIONS.into_iter().enumerate().map(|(index, (glyph, text))| {
                 v_flex()
                     .id(("suggest", index))
-                    .flex_1()
+                    .when(!compact, |card| card.flex_1())
+                    .when(compact, |card| card.flex_row().items_center().w_full())
                     .min_w_0()
                     .gap(px(8.))
-                    .px(px(14.))
-                    .py(px(12.))
+                    .px(px(if compact { 9. } else { 14. }))
+                    .py(px(if compact { 6. } else { 12. }))
                     .rounded(px(14.))
                     .border_1()
                     .border_color(color(theme::LINE_SOFT))
@@ -936,8 +952,8 @@ impl Pane {
                     .text_color(color(theme::TEXT_2))
                     .cursor_pointer()
                     .hover(|style| style.bg(color(theme::RAISED)).border_color(color(theme::LINE)))
-                    .child(Icon::new(glyph).size(px(16.)).text_color(color(theme::ACCENT)))
-                    .child(text)
+                    .child(div().flex_none().child(Icon::new(glyph).size(px(16.)).text_color(color(theme::ACCENT))))
+                    .child(div().min_w_0().child(text))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.composer.update(cx, |composer, cx| {
                             composer.set_value(text, window, cx);
@@ -1020,6 +1036,7 @@ impl Pane {
         let model_picker = Popover::new("model-picker")
             .anchor(Anchor::BottomRight)
             .appearance(false)
+            .trigger_style(StyleRefinement::default().min_w_0())
             .open(self.model_picker_open)
             .track_focus(&self.model_search.read(cx).focus_handle(cx))
             .on_open_change(move |open, window, cx| {
@@ -1140,7 +1157,7 @@ impl Pane {
             .pt(px(14.))
             .pr(px(12.))
             .pb(px(10.))
-            .pl(px(14.))
+            .pl(px(if self.width <= COMPACT_WIDTH { 12. } else { 14. }))
             .rounded(px(22.))
             .bg(color(theme::RAISED))
             .border_1()
@@ -1777,9 +1794,13 @@ impl Render for Pane {
             let session = session.read(cx);
             session.items.is_empty() && !session.loading
         };
+        let compact = self.width <= COMPACT_WIDTH;
         let placeholder = match session.read(cx).status() {
+            _ if empty && compact => "描述任务，@ 引用文件，\n/ 调用命令",
             _ if empty => EMPTY_PLACEHOLDER,
+            Status::Running if compact => "运行中，回车把消息\n加入队列",
             Status::Running => "运行中，回车把消息加入队列",
+            _ if compact => "补充要求，@ 引用文件，\n/ 调用命令",
             _ => "补充要求，@ 引用文件，/ 调用命令",
         };
         if self.placeholder != placeholder {
@@ -1788,6 +1809,7 @@ impl Render for Pane {
         }
         let dock = self.render_dock(&session, window, cx);
         let asking = dock.is_some();
+        let gutter = px(if compact { 14. } else { 32. });
 
         let composer_area = v_flex()
             .relative()
@@ -1805,8 +1827,8 @@ impl Render for Pane {
                 )
             })
             .pt(px(4.))
-            .px(px(32.))
-            .pb(px(16.))
+            .px(gutter)
+            .pb(px(if empty && compact { 10. } else { 16. }))
             .children(self.render_queue(&session, cx))
             .children(dock.map(|dock| {
                 // The panel rises 10px into the composer's place.
@@ -1817,13 +1839,18 @@ impl Render for Pane {
             .when(!empty, |this| this.child(self.render_status(&session, cx)));
 
         let body = if empty {
+            let space = if compact {
+                div().h(px((f32::from(window.viewport_size().height) * 0.07).clamp(16., 48.) + 8.))
+            } else {
+                div().h(relative(0.2)).min_h(px(80.))
+            };
             v_flex()
                 .flex_1()
                 .min_h_0()
-                .child(div().h(relative(0.2)).min_h(px(80.)).flex_none())
-                .child(div().px(px(32.)).pb(px(28.)).child(self.render_hero(&session, cx)))
+                .child(space.flex_none())
+                .child(div().px(gutter).pb(px(if compact { 14. } else { 28. })).child(self.render_hero(&session, cx)))
                 .child(composer_area)
-                .child(div().px(px(32.)).pt(px(10.)).child(self.render_suggestions(cx)))
+                .child(div().px(gutter).pt(px(if compact { 0. } else { 10. })).child(self.render_suggestions(cx)))
                 .child(div().flex_1())
                 .into_any_element()
         } else {
@@ -1840,7 +1867,7 @@ impl Render for Pane {
             .key_context(PANE_CONTEXT)
             .relative()
             .size_full()
-            .min_w(px(MIN_PANE_WIDTH))
+            .min_w_0()
             .on_action(cx.listener(|this, _: &StopRun, window, cx| this.on_escape(window, cx)))
             .on_any_mouse_down(cx.listener(|this, _, window, cx| this.request_focus(window, cx)))
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedTab>, _, cx| this.on_body_drag_move(event, cx)))
@@ -2310,6 +2337,143 @@ fn picker_row_index(visible: &[Model], position: usize, with_captions: bool) -> 
     }
     let captions = (0..=position).filter(|&index| index == 0 || model_group(&visible[index]) != model_group(&visible[index - 1])).count();
     position + captions
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabMenuItem {
+    SplitRight,
+    SplitLeft,
+    Move,
+    Close,
+    CloseOthers,
+}
+
+impl TabMenuItem {
+    fn presentation(self) -> (&'static str, Option<Lucide>) {
+        match self {
+            Self::SplitRight => ("向右拆分", Some(Lucide::Columns2)),
+            Self::SplitLeft => ("向左拆分", Some(Lucide::Columns2)),
+            Self::Move => ("移到另一个窗格", Some(Lucide::ChevronRight)),
+            Self::Close => ("关闭", Some(Lucide::X)),
+            Self::CloseOthers => ("关闭其他标签", None),
+        }
+    }
+
+    fn run(self, pane: EntityId, session: Entity<Session>, window: &mut Window, cx: &mut App) {
+        Workspace::with_global(window, cx, move |workspace, window, cx| match self {
+            Self::SplitRight => workspace.split(pane, session, Side::Right, window, cx),
+            Self::SplitLeft => workspace.split(pane, session, Side::Left, window, cx),
+            Self::Move => workspace.move_to_other_pane(pane, session, window, cx),
+            Self::Close => workspace.close_tab(pane, &session, window, cx),
+            Self::CloseOthers => workspace.close_other_tabs(pane, &session, window, cx),
+        });
+    }
+}
+
+fn render_tab_menu(pane: &WeakEntity<Pane>, session: &Entity<Session>, has_other_pane: bool, cx: &mut Context<PopoverState>) -> AnyElement {
+    use TabMenuItem::{Close, CloseOthers, Move, SplitLeft, SplitRight};
+
+    let items: Vec<_> = [SplitRight, SplitLeft, Move, Close, CloseOthers].into_iter()
+        .filter(|item| *item != Move || has_other_pane)
+        .collect();
+    let Some(pane_entity) = pane.upgrade() else {
+        return div().into_any_element();
+    };
+    let pane_state = pane_entity.read(cx);
+    let focus = pane_state.tab_menu_focus.clone();
+    let selected = pane_state.tab_menu_selection;
+    let selected_item = selected.and_then(|index| items.get(index).copied());
+    let pane_id = pane.entity_id();
+    let count = items.len();
+    let move_selection = |delta: isize| {
+        let pane = pane.clone();
+        move |cx: &mut App| {
+            let _ = pane.update(cx, |pane, cx| {
+                let next = pane.tab_menu_selection.map_or_else(
+                    || if delta > 0 { 0 } else { count - 1 },
+                    |index| (index as isize + delta).rem_euclid(count as isize) as usize,
+                );
+                pane.tab_menu_selection = Some(next);
+                cx.notify();
+            });
+        }
+    };
+    let up = move_selection(-1);
+    let down = move_selection(1);
+    let popover = cx.entity().downgrade();
+    let run = |item: TabMenuItem| {
+        let session = session.clone();
+        let popover = popover.clone();
+        move |window: &mut Window, cx: &mut App| {
+            let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
+            item.run(pane_id, session.clone(), window, cx);
+        }
+    };
+    let mut menu = v_flex()
+        .id("tab-context-menu")
+        .role(Role::Menu)
+        .aria_label("标签操作")
+        .key_context(TAB_MENU_CONTEXT)
+        .track_focus(&focus)
+        .w(px(220.))
+        .p(px(6.))
+        .rounded(px(12.))
+        .bg(color(0x222225))
+        .border_1()
+        .border_color(color(0x34343a))
+        .shadow(vec![BoxShadow {
+            color: alpha(0x000000, 0.45),
+            offset: point(px(0.), px(18.)),
+            blur_radius: px(40.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .on_action(move |_: &TabMenuUp, _, cx| up(cx))
+        .on_action(move |_: &TabMenuDown, _, cx| down(cx))
+        .on_action({
+            let close = run(Close);
+            move |_: &CloseTab, window, cx| close(window, cx)
+        })
+        .on_action({
+            let confirm = selected_item.map(run);
+            move |_: &TabMenuConfirm, window, cx| {
+                if let Some(action) = &confirm {
+                    action(window, cx);
+                }
+            }
+        });
+
+    for (index, item) in items.into_iter().enumerate() {
+        let (label, icon) = item.presentation();
+        let click = run(item);
+        if item == Close {
+            menu = menu.child(div().mx(px(4.)).my(px(6.)).h(px(1.)).bg(color(0x303035)));
+        }
+        menu = menu.child(
+            h_flex()
+                .id(("tab-menu-item", index))
+                .role(Role::MenuItem)
+                .aria_label(label)
+                .h(px(33.))
+                .px(px(10.))
+                .gap(px(10.))
+                .rounded(px(8.))
+                .text_size(px(13.5))
+                .text_color(color(theme::TEXT_2))
+                .when(Some(index) == selected, |row| row.bg(color(0x2d2d31)).text_color(color(theme::TEXT)))
+                .hover(|row| row.bg(color(0x2d2d31)).text_color(color(theme::TEXT)))
+                .cursor_pointer()
+                .when_some(icon, |row, icon| row.child(Icon::new(icon).size(px(14.)).text_color(color(theme::MUTED))))
+                .child(div().flex_1().child(label))
+                .when(item == Close, |row| {
+                    let shortcut = if cfg!(target_os = "macos") { "⌘W" } else { "Ctrl+W" };
+                    row.child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child(shortcut))
+                })
+                .on_click(move |_, window, cx| click(window, cx)),
+        );
+    }
+
+    menu.into_any_element()
 }
 
 fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32, cx: &mut App) -> AnyElement {

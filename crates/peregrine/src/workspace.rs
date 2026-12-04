@@ -9,14 +9,14 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, DragMoveEvent, EmptyView, Entity, EntityId, FocusHandle, Focusable, FontWeight,
-    Global, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div, px, relative,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight,
+    Global, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div, point, px, relative,
 };
 
 use crate::assets::MARK;
 use crate::host::{self, PiHost};
-use crate::pane::{MIN_PANE_WIDTH, Pane, Side};
+use crate::pane::{Pane, Side};
 use crate::review::{ReviewEvent, ReviewPanel};
 use crate::session::{ItemKind, Pending, Session, SessionEvent, Status};
 use crate::store::{self, Project, SessionSummary};
@@ -28,6 +28,8 @@ const CONTEXT: &str = "Workspace";
 const RAIL_WIDTH: f32 = 56.;
 const SIDEBAR_WIDTH: f32 = 288.;
 const MIN_REVIEW_WIDTH: f32 = 360.;
+const MIN_PANE_WIDTH: f32 = 380.;
+const COMPACT_PANE_WIDTH: f32 = 280.;
 const MAX_PANES: usize = 3;
 /// Lines of command output kept in the terminal tab, per command.
 const TERMINAL_TAIL: usize = 400;
@@ -94,9 +96,27 @@ enum ReviewTab {
     Terminal,
 }
 
-/// The divider between pane `index - 1` and pane `index`, while dragged.
-#[derive(Clone, Copy)]
-struct DraggedDivider(usize);
+fn pane_widths(available: f32, shares: &[f32]) -> Vec<f32> {
+    let minimum = MIN_PANE_WIDTH.min(available / shares.len() as f32);
+    let mut ordered: Vec<_> = shares.iter().copied().enumerate().collect();
+    ordered.sort_by(|(_, left), (_, right)| left.total_cmp(right));
+    let mut room = available;
+    let mut remaining_share: f32 = shares.iter().sum();
+    let mut widths = vec![0.; shares.len()];
+    for (position, (index, share)) in ordered.into_iter().enumerate() {
+        let remaining = shares.len() - position - 1;
+        let width = if remaining == 0 {
+            room
+        } else {
+            let maximum = room - minimum * remaining as f32;
+            (room * share / remaining_share).max(minimum).min(maximum)
+        };
+        widths[index] = width;
+        room -= width;
+        remaining_share -= share;
+    }
+    widths
+}
 
 /// Lets closures without a workspace handle (menus, popovers) reach it.
 struct CurrentWorkspace(WeakEntity<Workspace>);
@@ -116,8 +136,10 @@ pub struct Workspace {
     /// The first pane's session started without a project and may move into the first one found.
     initial_session: Option<Entity<Session>>,
     sidebar_open: bool,
+    sidebar_peek: bool,
     review_open: bool,
     sidebar_reveal: Reveal,
+    sidebar_overlay_reveal: Reveal,
     review_reveal: Reveal,
     /// When a conversation first showed up in the sidebar, for its row's entrance.
     row_added: HashMap<EntityId, Instant>,
@@ -150,8 +172,10 @@ impl Workspace {
             focused: 0,
             initial_session: None,
             sidebar_open: true,
+            sidebar_peek: false,
             review_open: false,
             sidebar_reveal: Reveal::new(true),
+            sidebar_overlay_reveal: Reveal::new(false),
             review_reveal: Reveal::new(false),
             row_added: HashMap::new(),
             review_tab: ReviewTab::Changes,
@@ -646,6 +670,7 @@ impl Workspace {
 
     pub fn open_review(&mut self, terminal: bool, cx: &mut Context<Self>) {
         self.review_open = true;
+        self.sidebar_peek = false;
         self.review_tab = if terminal { ReviewTab::Terminal } else { ReviewTab::Changes };
         cx.notify();
     }
@@ -658,28 +683,48 @@ impl Workspace {
 
     pub fn toggle_review(&mut self, cx: &mut Context<Self>) {
         self.review_open = !self.review_open;
+        self.sidebar_peek = false;
         cx.notify();
     }
 
-    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_open = !self.sidebar_open;
-        cx.notify();
+    fn pane_room(&self, viewport: f32) -> f32 {
+        viewport - RAIL_WIDTH - self.panes.len().saturating_sub(1) as f32
     }
 
-    fn on_divider_drag(&mut self, event: &DragMoveEvent<DraggedDivider>, cx: &mut Context<Self>) {
-        let DraggedDivider(index) = *event.drag(cx);
-        if index == 0 || index >= self.panes.len() {
-            return;
+    fn review_overlays(&self, room: f32) -> bool {
+        room < self.panes.len() as f32 * COMPACT_PANE_WIDTH + MIN_REVIEW_WIDTH
+    }
+
+    fn sidebar_fits(&self, room: f32) -> bool {
+        let review = if self.review_open && !self.review_overlays(room) { MIN_REVIEW_WIDTH } else { 0. };
+        room - SIDEBAR_WIDTH - review >= self.panes.len() as f32 * MIN_PANE_WIDTH
+    }
+
+    fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.sidebar_fits(self.pane_room(f32::from(window.viewport_size().width))) {
+            self.sidebar_open = !self.sidebar_open;
+        } else {
+            self.sidebar_peek = !self.sidebar_peek;
         }
-        let total = f32::from(event.bounds.size.width).max(1.);
-        let x = f32::from(event.event.position.x - event.bounds.left());
-        let start: f32 = self.pane_shares[..index - 1].iter().sum::<f32>() * total;
-        let pair = (self.pane_shares[index - 1] + self.pane_shares[index]) * total;
-        let left = (x - start).clamp(MIN_PANE_WIDTH.min(pair / 2.), (pair - MIN_PANE_WIDTH).max(pair / 2.));
-        self.pane_shares[index - 1] = left / total;
-        self.pane_shares[index] = (pair - left) / total;
-        self.dragging_divider = Some(index);
         cx.notify();
+    }
+
+    fn resize_divider(&mut self, x: f32, total: f32, cx: &mut Context<Self>) {
+        let Some(index) = self.dragging_divider.filter(|&index| index < self.panes.len()) else {
+            return;
+        };
+        let count = self.panes.len();
+        let mut widths = pane_widths(total, &self.pane_shares);
+        let start = widths[..index - 1].iter().sum::<f32>() + (index - 1) as f32;
+        let pair = widths[index - 1] + widths[index];
+        let minimum = MIN_PANE_WIDTH.min(total / count as f32).min(pair / 2.);
+        let left = (x - start - 0.5).clamp(minimum, pair - minimum);
+        if (left - widths[index - 1]).abs() >= 0.5 {
+            widths[index - 1] = left;
+            widths[index] = pair - left;
+            self.pane_shares = widths.into_iter().map(|width| width / total).collect();
+            cx.notify();
+        }
     }
 
     /// Let go of a session nobody looks at: stop its idle process and drop it from memory.
@@ -838,6 +883,7 @@ impl Workspace {
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sidebar_open = true;
+                        this.sidebar_peek = true;
                         cx.notify();
                     })),
             )
@@ -1085,30 +1131,27 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_panes(&self, available: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = self.panes.len();
+    fn render_panes(&self, widths: &[f32], origin: f32, available: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let mut children: Vec<AnyElement> = Vec::new();
         let mut offsets: Vec<f32> = Vec::new();
         let mut offset = 0.;
-        for (index, pane) in self.panes.iter().enumerate() {
-            let width = available * self.pane_shares[index];
-            let last = index + 1 == count;
+        for (index, (pane, &width)) in self.panes.iter().zip(widths).enumerate() {
             if index > 0 {
-                offsets.push(offset);
+                offsets.push(offset + 0.5);
+                offset += 1.;
+                children.push(div().flex_none().w(px(1.)).h_full().bg(color(theme::LINE_SOFT)).into_any_element());
             }
             offset += width;
             children.push(
                 div()
                     .h_full()
-                    .min_w(px(MIN_PANE_WIDTH))
-                    .when(index > 0, |this| this.border_l_1().border_color(color(theme::LINE_SOFT)))
-                    .when(last, |this| this.flex_1().min_w_0())
-                    .when(!last, |this| this.w(px(width)).flex_none())
+                    .w(px(width))
+                    .flex_none()
                     .child(pane.clone())
                     .into_any_element(),
             );
         }
-        let dragging = self.dragging_divider.filter(|_| cx.has_active_drag());
+        let dragging = self.dragging_divider;
         let dividers = offsets.into_iter().enumerate().map(|(position, x)| {
             let index = position + 1;
             let lit = dragging == Some(index);
@@ -1130,7 +1173,12 @@ impl Workspace {
                         .when(lit, |this| this.bg(alpha(theme::ACCENT, 0.6)))
                         .group_hover("divider", |style| style.bg(alpha(theme::ACCENT, 0.6))),
                 )
-                .on_drag(DraggedDivider(index), |_, _, _, cx| cx.new(|_| EmptyView))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                    this.dragging_divider = Some(index);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
         });
 
         h_flex()
@@ -1143,7 +1191,26 @@ impl Workspace {
             .bg(color(theme::MAIN))
             .children(children)
             .children(dividers)
-            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedDivider>, _, cx| this.on_divider_drag(event, cx)))
+            .on_mouse_move(cx.listener(move |this, event: &gpui_kit::MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    this.resize_divider(f32::from(event.position.x) - origin, available, cx);
+                } else if this.dragging_divider.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(move |this, event: &gpui_kit::MouseUpEvent, _, cx| {
+                if event.button == MouseButton::Left && this.dragging_divider.is_some() {
+                    this.resize_divider(f32::from(event.position.x) - origin, available, cx);
+                    this.dragging_divider = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                if this.dragging_divider.take().is_some() {
+                    cx.notify();
+                }
+            }))
     }
 
     fn render_review(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1260,11 +1327,10 @@ impl Workspace {
     }
 
     /// Push window-level layout facts down to the panes and point the review panel at the focused conversation.
-    fn sync_panes(&mut self, available: f32, show_sidebar: bool, cx: &mut Context<Self>) {
+    fn sync_panes(&mut self, widths: &[f32], show_sidebar: bool, cx: &mut Context<Self>) {
         let count = self.panes.len();
         self.focused = self.focused.min(count.saturating_sub(1));
-        for (index, pane) in self.panes.iter().enumerate() {
-            let width = available * self.pane_shares[index];
+        for (index, (pane, &width)) in self.panes.iter().zip(widths).enumerate() {
             let focused = index == self.focused;
             let (sidebar_hidden, review_open) = (!show_sidebar, self.review_open);
             pane.update(cx, |pane, _| {
@@ -1335,28 +1401,36 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = f32::from(window.viewport_size().width);
-        let needed = self.panes.len() as f32 * MIN_PANE_WIDTH;
-        // When the panes do not fit, the review panel narrows first, then the sidebar steps aside.
-        let mut review_width = (viewport * 0.44).min(600.);
-        let mut show_sidebar = self.sidebar_open;
-        let room = |review: f32, sidebar: bool| {
-            viewport - RAIL_WIDTH - if sidebar { SIDEBAR_WIDTH } else { 0. } - if self.review_open { review } else { 0. }
+        let room = self.pane_room(viewport);
+        let sidebar_fits = self.sidebar_fits(room);
+        let sidebar_inline = sidebar_fits && self.sidebar_open;
+        if sidebar_fits {
+            self.sidebar_peek = false;
+        }
+        let sidebar_overlay = !sidebar_fits && self.sidebar_peek;
+        let review_overlay = self.review_overlays(room);
+        let preferred_review = (viewport * 0.44).floor().min(600.);
+        let inline_room = room - if sidebar_inline { SIDEBAR_WIDTH } else { 0. };
+        let review_width = if review_overlay {
+            MIN_REVIEW_WIDTH.min(room)
+        } else {
+            preferred_review.min((inline_room - self.panes.len() as f32 * MIN_PANE_WIDTH).max(MIN_REVIEW_WIDTH))
         };
-        if room(review_width, show_sidebar) < needed {
-            review_width = (review_width - (needed - room(review_width, show_sidebar))).max(MIN_REVIEW_WIDTH);
-        }
-        if room(review_width, show_sidebar) < needed {
-            show_sidebar = false;
-        }
-        // Both side panels slide: the panes get whatever width they leave.
-        let sidebar_width = SIDEBAR_WIDTH * self.sidebar_reveal.amount(show_sidebar, window);
-        let review_shown = self.review_reveal.amount(self.review_open, window);
-        let panes_width =
-            viewport - RAIL_WIDTH - sidebar_width - review_width * review_shown - (self.panes.len().saturating_sub(1)) as f32;
-        self.sync_panes(panes_width, sidebar_width > 0., cx);
-        if !cx.has_active_drag() {
-            self.dragging_divider = None;
-        }
+
+        let sidebar_width = SIDEBAR_WIDTH * self.sidebar_reveal.amount(sidebar_inline, window);
+        let overlay_sidebar_width = SIDEBAR_WIDTH * self.sidebar_overlay_reveal.amount(sidebar_overlay, window);
+        let shown_review_width = review_width * self.review_reveal.amount(self.review_open, window);
+        let pane_room = room - sidebar_width - if review_overlay { 0. } else { shown_review_width };
+        let widths = pane_widths(pane_room, &self.pane_shares);
+        self.sync_panes(&widths, sidebar_inline, cx);
+
+        let overlay_shadow = |x| vec![BoxShadow {
+            color: alpha(0x000000, 0.33),
+            offset: point(px(x), px(0.)),
+            blur_radius: px(30.),
+            spread_radius: px(0.),
+            inset: false,
+        }];
 
         h_flex()
             .key_context(CONTEXT)
@@ -1369,7 +1443,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(1, window, cx)))
             .on_action(cx.listener(|this, _: &FocusPaneLeft, window, cx| this.focus_neighbour(-1, window, cx)))
             .on_action(cx.listener(|this, _: &FocusPaneRight, window, cx| this.focus_neighbour(1, window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleReview, _, cx| this.toggle_review(cx)))
             .on_action(cx.listener(|this, _: &ActivateTab1, window, cx| this.activate_tab_at(0, window, cx)))
             .on_action(cx.listener(|this, _: &ActivateTab2, window, cx| this.activate_tab_at(1, window, cx)))
@@ -1387,20 +1461,43 @@ impl Render for Workspace {
             .font_family(cx.theme().font_family.clone())
             .child(self.render_rail(cx))
             .when(sidebar_width > 0., |this| {
-                this.child(div().flex_none().h_full().w(px(sidebar_width)).overflow_hidden().child(self.render_sidebar(window, cx)))
+                this.child(div().id("sidebar-inline").flex_none().h_full().w(px(sidebar_width)).overflow_hidden().child(self.render_sidebar(window, cx)))
             })
-            .child(self.render_panes(panes_width, cx))
-            .when(review_shown > 0., |this| {
+            .child(self.render_panes(&widths, RAIL_WIDTH + sidebar_width, pane_room, cx))
+            .when(overlay_sidebar_width > 0., |this| {
                 this.child(
-                    div().flex_none().h_full().w(px(review_width * review_shown)).overflow_hidden().child(self.render_review(review_width, cx)),
+                    div().id("sidebar-overlay").absolute().top_0().left(px(RAIL_WIDTH)).h_full().w(px(overlay_sidebar_width))
+                        .occlude().shadow(overlay_shadow(12.)).overflow_hidden().child(self.render_sidebar(window, cx)),
+                )
+            })
+            .when(shown_review_width > 0., |this| {
+                this.child(
+                    div().flex_none().h_full().w(px(shown_review_width)).overflow_hidden()
+                        .when(review_overlay, |this| this.absolute().top_0().right_0().occlude().shadow(overlay_shadow(-12.)))
+                        .child(self.render_review(review_width, cx)),
                 )
             })
             .child(
                 div().absolute().top(px(11.)).left(px(86.)).child(
                     icon_button("toggle-sidebar", Lucide::PanelLeft, 28.)
                         .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("切换侧栏 ⌘B").build(window, cx))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
                 ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pane_widths;
+
+    #[test]
+    fn consecutive_splits_fit_without_cutting_off_the_last_pane() {
+        let shares = [0.5, 0.25, 0.25];
+        assert_eq!(pane_widths(1382., &shares), [622., 380., 380.]);
+
+        let compact = pane_widths(842., &shares);
+        assert!(compact.iter().all(|width| (*width - 842. / 3.).abs() < 0.01));
+        assert!((compact.iter().sum::<f32>() - 842.).abs() < 0.01);
     }
 }
