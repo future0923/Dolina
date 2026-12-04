@@ -1,0 +1,74 @@
+#!/usr/bin/env node
+
+import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+const state = () => readFileSync(process.env.PEREGRINE_MOCK_OPENCODE_STATE, "utf8").trim();
+if (process.argv.includes("--version")) {
+    console.log(state() === "outdated" ? "1.14.0" : "2.4.4");
+    process.exit(0);
+}
+if (!process.argv.includes("acp")) process.exit(2);
+
+const sessionId = "ses_peregrine_ui";
+let mode = "peregrine-auto";
+let prompt;
+let timers = [];
+const output = frame => console.log(JSON.stringify({ jsonrpc: "2.0", ...frame }));
+const result = (id, value = {}) => output({ id, result: value });
+const update = value => output({ method: "session/update", params: { sessionId, update: value } });
+const config = () => [
+    { id: "mode", category: "mode", currentValue: mode, options: [
+        { value: "peregrine-readonly", name: "Read-only" },
+        { value: "peregrine-auto", name: "Automatic" },
+        { value: "peregrine-bypass", name: "Bypass" },
+    ] },
+    { id: "model", category: "model", currentValue: "mock/mock", options: [{ value: "mock/mock", name: "ACP UI Fixture" }] },
+];
+const commands = () => update({ sessionUpdate: "available_commands_update", availableCommands: [
+    { name: "init", description: "为项目生成说明" },
+    { name: "review", description: "检查当前改动", input: { hint: "[path]" } },
+    { name: "test", description: "运行项目测试" },
+] });
+const plan = index => update({ sessionUpdate: "plan", entries: ["读代码", "修改 config.rs", "运行测试"].map((content, item) => ({
+    content, status: item < index ? "completed" : item === index ? "in_progress" : "pending", priority: "medium",
+})) });
+const reply = text => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+const finish = stopReason => {
+    for (const timer of timers) clearTimeout(timer);
+    timers = [];
+    if (prompt !== undefined) result(prompt, { stopReason });
+    prompt = undefined;
+};
+for await (const line of createInterface({ input: process.stdin })) {
+    const { id, method, params } = JSON.parse(line);
+    switch (method) {
+        case "initialize":
+            result(id, { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } },
+                authMethods: [{ id: "opencode-login", name: "OpenCode" }] });
+            break;
+        case "authenticate":
+            if (state() === "login") output({ id, error: { code: -32000, message: "Authentication required" } });
+            else result(id);
+            break;
+        case "session/new":
+        case "session/resume":
+            result(id, { sessionId, configOptions: config() });
+            commands();
+            break;
+        case "session/set_config_option":
+            if (params.configId === "mode") mode = params.value;
+            result(id, { configOptions: config() });
+            break;
+        case "session/prompt":
+            prompt = id;
+            plan(0);
+            timers.push(setTimeout(() => { plan(1); reply("已读完加载逻辑。"); }, 1500));
+            timers.push(setTimeout(() => { plan(2); reply("\n\n正在运行测试。"); }, 3500));
+            timers.push(setTimeout(() => { plan(3); reply("\n\n测试通过。"); finish("end_turn"); }, state() === "slow" ? 28000 : 8000));
+            break;
+        case "session/cancel":
+            finish("cancelled");
+            break;
+    }
+}

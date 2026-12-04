@@ -1,9 +1,13 @@
+mod agents;
 mod assets;
 mod git;
 mod host;
+mod mention;
 mod pane;
+mod project;
 mod review;
 mod session;
+mod settings;
 mod store;
 mod theme;
 mod timeline;
@@ -13,20 +17,23 @@ mod workspace;
 use gpui_kit::component::TitleBar;
 use gpui_kit::{AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
 
-use crate::host::PiHost;
+use crate::host::AgentHost;
 use crate::workspace::Workspace;
 
 fn main() {
     #[cfg(target_os = "macos")]
     disable_font_smoothing();
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("peregrine=info,pi_rpc=info")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("peregrine=info,agent_core=info,agent_pi=info,agent_codex=info,agent_acp=info")).init();
 
     gpui_kit::application().with_assets(assets::Assets).run(|cx| {
         gpui_kit::init(cx);
         theme::load_fonts(cx);
         theme::apply(cx);
-        cx.set_global(PiHost::new());
+        cx.set_global(AgentHost::new());
+        std::thread::spawn(host::prune_stage_logs);
         cx.bind_keys(workspace::key_bindings());
+        #[cfg(feature = "ui-test")]
+        workspace::bind_qa_resize(cx);
         cx.bind_keys(pane::key_bindings());
         cx.on_action(|_: &workspace::Quit, cx| cx.quit());
 

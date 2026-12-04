@@ -1,242 +1,67 @@
-//! One conversation: its timeline, and the pi process behind it while it runs.
+//! One conversation: the rows the window shows, and the agent stage behind them.
 //!
-//! A session without a process can still be read. pi is started on the first
-//! prompt (resuming the session file when there is one) and released again
-//! once the session is idle and out of view.
+//! The stage's driver turns the agent's frames into chat items. This entity
+//! only turns those items into rows and keeps what is purely visual: open
+//! steps, entrance animations, markdown views, dialog deadlines.
+//!
+//! The agent starts on the first prompt, or right away for a reopened session
+//! so it can report the saved model and usage, and is released again once the
+//! session is idle and out of view.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
-use gpui_kit::component::message_scroller::MessageScrollerState;
-use gpui_kit::component::text::TextViewState;
-use gpui_kit::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task};
-use pi_rpc::{
-    AgentMessage, AssistantMessageEvent, Command, ContentBlock, Event, ExtensionUiRequest, ExtensionUiResponse,
-    Incoming, Model, PiClient, QueueContents, SessionState, SessionStats, StreamingBehavior, ThinkingLevel, UiAnswer,
+use agent_core::{
+    Activity, AgentDescriptor, Answer, ApprovalChoice, ChatOption, ChatState, ConversationMeta, DriverOptions, Effort, ItemChange, ItemKind,
+    Launch, Level, ModelInfo, NativeResume, PermissionMode, Question, QuestionAnswer, SessionCommand, Signal, StageLog, StageRunner, Tool, ToolStatus,
+    Todo, TodoStatus, UserMessage,
 };
-use serde_json::Value;
+use gpui_kit::component::message_scroller::MessageScrollerState;
+use gpui_kit::component::input::InputContent;
+use gpui_kit::component::text::{TextViewMotion, TextViewState};
+use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
-use crate::host::{ApprovalMode, PiHost};
+use crate::agents::AgentKind;
+use crate::host::{AgentFix, AgentHost, stage_dir};
 use crate::store;
 
-const APPROVAL_PREFIX: &str = "peregrine-approval:";
-/// Tool output kept for display. Older output is dropped from the front.
-const MAX_TOOL_OUTPUT: usize = 64 * 1024;
-/// Events are applied at most once per frame.
+/// Agent output is applied at most once per frame.
 const FRAME: Duration = Duration::from_millis(16);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolState {
-    /// The model is still writing the call.
-    Pending,
-    Running,
-    AwaitingApproval,
-    Done,
-    Failed,
-    Denied,
-    Stopped,
-}
-
-pub struct ToolCard {
-    pub name: String,
-    pub args: Value,
-    pub output: String,
-    pub state: ToolState,
-    pub duration_ms: Option<u64>,
-    pub expanded: bool,
-    /// How the user answered the approval request, once they did.
-    pub approval: Option<ApprovalOutcome>,
-    approval_request: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ApprovalOutcome {
-    Allowed { always: bool, edited: Option<String> },
-    Denied { reason: String },
-    Cancelled,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DialogAnswer {
-    Answered(String),
-    Skipped,
-    Cancelled,
-    TimedOut,
-}
 
 /// The request the bottom panel shows in place of the composer.
 pub enum Pending<'a> {
-    Approval { item_id: u64, tool: &'a ToolCard },
-    Dialog { item_id: u64, request: &'a ExtensionUiRequest, deadline: Option<Instant> },
+    Approval { item_id: u64, tool: &'a Tool },
+    Dialog { item_id: u64, question: &'a Question, deadline: Option<Instant> },
 }
 
-/// Timing of the turn in progress, measured by the client.
-pub struct LiveTurn {
-    pub started: Instant,
-    pub first_token: Option<Duration>,
-    /// Time spent receiving tokens in finished messages.
-    streamed: Duration,
-    stream_started: Option<Instant>,
-    /// Output tokens of finished messages in this turn.
-    output: u64,
-    /// Output tokens of the message being streamed.
-    message_output: u64,
-    message_chars: usize,
-    input: u64,
-    cache_read: u64,
-}
-
-impl LiveTurn {
-    fn new() -> Self {
-        LiveTurn {
-            started: Instant::now(),
-            first_token: None,
-            streamed: Duration::ZERO,
-            stream_started: None,
-            output: 0,
-            message_output: 0,
-            message_chars: 0,
-            input: 0,
-            cache_read: 0,
-        }
-    }
-
-    pub fn output_tokens(&self) -> u64 {
-        // Providers that report usage only at the end get a rough estimate while streaming.
-        let streaming = if self.message_output > 0 { self.message_output } else { (self.message_chars / 3) as u64 };
-        self.output + streaming
-    }
-
-    fn streaming_time(&self) -> Duration {
-        self.streamed + self.stream_started.map(|start| start.elapsed()).unwrap_or_default()
-    }
-
-    /// Output tokens per second, counting only time spent receiving tokens.
-    pub fn tokens_per_second(&self) -> Option<f64> {
-        let seconds = self.streaming_time().as_secs_f64();
-        let tokens = self.output_tokens();
-        (seconds > 0.3 && tokens > 0).then(|| tokens as f64 / seconds)
-    }
-
-    fn token_arrived(&mut self) {
-        if self.first_token.is_none() {
-            self.first_token = Some(self.started.elapsed());
-        }
-        if self.stream_started.is_none() {
-            self.stream_started = Some(Instant::now());
-        }
-    }
-
-    fn message_finished(&mut self, usage: Option<&pi_rpc::Usage>) {
-        if let Some(start) = self.stream_started.take() {
-            self.streamed += start.elapsed();
-        }
-        match usage {
-            Some(usage) => {
-                self.output += usage.output;
-                self.input += usage.input;
-                self.cache_read += usage.cache_read;
-            }
-            None => self.output += (self.message_chars / 3) as u64,
-        }
-        self.message_output = 0;
-        self.message_chars = 0;
-    }
-
-    fn summary(&self) -> TurnSummary {
-        let output = self.output_tokens();
-        let prompt = self.input + self.cache_read;
-        TurnSummary {
-            first_token: self.first_token,
-            total: self.started.elapsed(),
-            tokens_per_second: self.tokens_per_second(),
-            cache_hit: (prompt > 0).then(|| self.cache_read as f64 / prompt as f64 * 100.),
-            input: prompt,
-            output,
-        }
-    }
-}
-
-/// Token totals of one turn read back from the session file. Streaming timings are not stored there.
-#[derive(Default)]
-struct HistoryTurn {
-    started: Option<u64>,
-    ended: Option<u64>,
-    replies: usize,
-    input: u64,
-    cache_read: u64,
-    output: u64,
-}
-
-impl HistoryTurn {
-    fn add(&mut self, message: &AgentMessage) {
-        self.replies += 1;
-        // The timestamp marks when the reply started. pi also records how long it took.
-        self.ended = message.timestamp.map(|started| started + message.duration_ms.unwrap_or(0)).or(self.ended);
-        if let Some(usage) = &message.usage {
-            self.input += usage.input;
-            self.cache_read += usage.cache_read;
-            self.output += usage.output;
-        }
-    }
-
-    fn summary(&self) -> Option<TurnSummary> {
-        if self.replies == 0 {
-            return None;
-        }
-        let prompt = self.input + self.cache_read;
-        let total = match (self.started, self.ended) {
-            (Some(started), Some(ended)) => Duration::from_millis(ended.saturating_sub(started)),
-            _ => Duration::ZERO,
-        };
-        Some(TurnSummary {
-            first_token: None,
-            total,
-            tokens_per_second: None,
-            cache_hit: (prompt > 0).then(|| self.cache_read as f64 / prompt as f64 * 100.),
-            input: prompt,
-            output: self.output,
-        })
-    }
-}
-
-/// How the last finished turn went.
-#[derive(Debug, Clone, Copy)]
-pub struct TurnSummary {
-    pub first_token: Option<Duration>,
-    pub total: Duration,
-    pub tokens_per_second: Option<f64>,
-    pub cache_hit: Option<f64>,
-    /// Prompt tokens including cache reads.
-    pub input: u64,
-    pub output: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    Info,
-    Warning,
-    Error,
-}
-
-pub enum ItemKind {
-    User(SharedString),
-    Text(Entity<TextViewState>),
-    Thinking { text: String, expanded: bool },
-    Tool(ToolCard),
-    Notice { text: SharedString, tone: Tone },
-    /// A dialog from a pi extension other than Peregrine's approval gate.
-    Dialog { request: ExtensionUiRequest, answer: Option<DialogAnswer>, deadline: Option<Instant> },
-}
-
+/// One row of the timeline: a chat item and how it is shown.
 pub struct Item {
     pub id: u64,
     pub kind: ItemKind,
-    /// When the item appeared during this run. Items read from history have none and do not animate in.
+    /// The rendered reply, for `Assistant` items.
+    pub markdown: Option<Entity<TextViewState>>,
+    pub expanded: bool,
+    /// How many trailing output lines arrived in the latest live update, and when.
+    pub fresh_lines: Option<(usize, Instant)>,
+    /// When a question answers itself.
+    pub deadline: Option<Instant>,
+    /// When the row appeared during this run. Rows read from history have none and do not animate in.
     pub born: Option<Instant>,
-    /// When the item was last expanded or collapsed.
+    /// When the row was last expanded or collapsed.
     pub toggled: Option<Instant>,
+}
+
+pub struct PlanBar {
+    pub id: u64,
+    pub todos: Vec<Todo>,
+    pub opened: bool,
+    pub shown: Instant,
+    pub leaving: Option<Instant>,
+    pub toggled: Option<Instant>,
+    pub previous_count: usize,
+    pub changed: Option<Instant>,
+    pub changed_rows: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,27 +71,10 @@ pub enum Status {
     NeedsApproval,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApprovalChoice {
-    Allow,
-    AllowForSession,
-    Deny,
-}
-
-impl ApprovalChoice {
-    fn as_value(self) -> &'static str {
-        match self {
-            ApprovalChoice::Allow => "allow",
-            ApprovalChoice::AllowForSession => "allow-session",
-            ApprovalChoice::Deny => "deny",
-        }
-    }
-}
-
 pub enum SessionEvent {
     /// A tool that can change files finished, or a run settled.
     FilesMayHaveChanged,
-    /// Messages pulled back out of pi's queue by "stop", for the composer.
+    /// Messages pulled back out of the agent's queue by "stop", for the composer.
     RestoreDraft(String),
     Notify(SharedString),
     /// Title, file, status, or model changed: the sidebar should redraw.
@@ -275,41 +83,53 @@ pub enum SessionEvent {
     Finished,
 }
 
+/// What the sidebar shows of a session, to tell when it needs redrawing.
+#[derive(PartialEq)]
+struct Shown {
+    title: Option<String>,
+    file: Option<String>,
+    activity: Activity,
+    running: bool,
+    has_process: bool,
+    model: Option<String>,
+    reading: bool,
+}
+
 pub struct Session {
     pub cwd: PathBuf,
-    pub file: Option<PathBuf>,
-    pub title: SharedString,
+    pub extra_dirs: Vec<PathBuf>,
+    pub agent: AgentKind,
     pub items: Vec<Item>,
+    rows: HashMap<u64, usize>,
+    pub plan: Option<PlanBar>,
+    pending_plan: Option<u64>,
+    pub gate: bool,
     pub scroller: Entity<MessageScrollerState>,
-    pub queue: QueueContents,
-    pub model: Option<Model>,
-    pub thinking: ThinkingLevel,
-    pub approval: ApprovalMode,
-    pub context_percent: Option<f64>,
-    pub stats: Option<SessionStats>,
-    pub auto_compaction: bool,
     pub branch: Option<String>,
     /// Finished while the user was looking elsewhere.
     pub unread: bool,
-    pub live: Option<LiveTurn>,
-    pub last_turn: Option<TurnSummary>,
+    /// Time of the latest activity, retained when its tab is opened or closed.
+    pub modified: Option<SystemTime>,
     pub loading: bool,
+    /// Waiting for the agent to report the saved model and usage of a reopened session.
+    pub reading_state: bool,
     /// The composer text while another session is in view.
-    pub draft: String,
-    running: bool,
-    /// A prompt was sent and pi has not confirmed a run yet.
-    starting: bool,
-    client: Option<PiClient>,
-    /// Settings chosen while no process was running, applied on the next start.
-    pending_setup: Vec<Command>,
-    /// Content index of the streaming assistant message -> item index.
-    streaming_blocks: HashMap<usize, usize>,
-    tool_items: HashMap<String, usize>,
-    /// Text deltas for the current frame, per item index.
-    pending_text: HashMap<usize, String>,
+    pub draft: InputContent,
+    record: Option<ConversationMeta>,
+    resume: Option<NativeResume>,
+    native_observed: bool,
+    recovery_error: Option<String>,
+    /// Browsing and reading saved model settings never update the index.
+    wrote_conversation: bool,
+    awaiting_fork: bool,
+    runner: StageRunner,
+    pending_launch: Option<(UserMessage, PathBuf)>,
+    launch_timeout: Option<Task<()>>,
+    /// Ends the process when a stopped turn outlasts the agent's grace.
+    stop_deadline: Option<Task<()>>,
     changed_rows: BTreeSet<usize>,
     appended_rows: usize,
-    next_item_id: u64,
+    shown: Option<Shown>,
     _subscriptions: Vec<Subscription>,
     _io_task: Option<Task<()>>,
 }
@@ -319,40 +139,78 @@ impl EventEmitter<SessionEvent> for Session {}
 impl Session {
     /// A new conversation in `cwd`. No file exists until the first prompt.
     pub fn new(cwd: PathBuf, cx: &mut Context<Self>) -> Self {
-        let host = cx.global::<PiHost>();
-        let model = host.default_model.clone();
-        let thinking = host.default_thinking;
+        let agent = cx.global::<AgentHost>().draft_agent();
+        let options = DriverOptions { title: None, resume: None, mode: agent.descriptor().default_mode };
+        Session::with_options(cwd, agent, options, cx)
+    }
+
+    fn with_options(cwd: PathBuf, agent: AgentKind, options: DriverOptions, cx: &mut Context<Self>) -> Self {
         Session {
             cwd,
-            file: None,
-            title: "新对话".into(),
+            extra_dirs: Vec::new(),
+            agent,
             items: Vec::new(),
+            rows: HashMap::new(),
+            plan: None,
+            pending_plan: None,
+            gate: false,
             scroller: cx.new(|cx| MessageScrollerState::new(0, cx)),
-            queue: QueueContents::default(),
-            model,
-            thinking,
-            approval: ApprovalMode::Ask,
-            context_percent: None,
-            stats: None,
-            auto_compaction: true,
             branch: None,
             unread: false,
-            live: None,
-            last_turn: None,
+            modified: None,
             loading: false,
-            draft: String::new(),
-            running: false,
-            starting: false,
-            client: None,
-            pending_setup: Vec::new(),
-            streaming_blocks: HashMap::new(),
-            tool_items: HashMap::new(),
-            pending_text: HashMap::new(),
+            reading_state: false,
+            draft: InputContent::new(""),
+            record: None,
+            resume: None,
+            native_observed: false,
+            recovery_error: None,
+            wrote_conversation: false,
+            awaiting_fork: false,
+            runner: StageRunner::new(agent.adapter().create_driver(options), Some(stage_dir())),
+            pending_launch: None,
+            launch_timeout: None,
+            stop_deadline: None,
             changed_rows: BTreeSet::new(),
             appended_rows: 0,
-            next_item_id: 0,
+            shown: None,
             _subscriptions: Vec::new(),
             _io_task: None,
+        }
+    }
+
+    pub fn can_pick_agent(&self) -> bool {
+        !self.has_history() && self.pending_launch.is_none() && !self.runner.has_process() && self.turns() == 0
+    }
+
+    pub fn pick_agent(&mut self, agent: AgentKind, cx: &mut Context<Self>) -> Result<Option<String>, String> {
+        if self.agent == agent { return Ok(None); }
+        if !self.can_pick_agent() { return Err("已经发送的对话不能切换智能体".into()); }
+        if !cx.global::<AgentHost>().usable(agent) { return Err("这个智能体当前不可用".into()); }
+        let before = self.mode();
+        let old_label = self.descriptor().mode(before).map_or("", |item| item.label);
+        let old_description = self.descriptor().mode(before).map(|item| item.description);
+        let descriptor = agent.descriptor();
+        let mode = descriptor.mode(before).map_or(descriptor.default_mode, |entry| entry.mode);
+        let next = descriptor.mode(mode).expect("agent default mode is declared");
+        self.agent = agent;
+        self.runner = StageRunner::new(agent.adapter().create_driver(DriverOptions { title:None, resume:None, mode }), Some(stage_dir()));
+        self.items.clear();
+        self.rows.clear();
+        self.plan = None;
+        self.pending_plan = None;
+        self.gate = false;
+        self.changed_rows.clear();
+        self.appended_rows = 0;
+        self.scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
+        self.shown = None;
+        self.sync(cx);
+        if mode != before {
+            Ok(Some(format!("{} 没有「{}」，改用「{}」", descriptor.label, old_label, next.label)))
+        } else if before == PermissionMode::AcceptEdits && old_description != Some(next.description) {
+            Ok(Some(format!("{}「{}」：{}", descriptor.label, next.label, next.description)))
+        } else {
+            Ok(Some(format!("用 {} 跑这个对话", descriptor.label)))
         }
     }
 
@@ -372,24 +230,55 @@ impl Session {
         .detach();
     }
 
-    /// An existing session file. History loads in the background.
-    pub fn open(summary: &store::SessionSummary, cx: &mut Context<Self>) -> Self {
-        let mut session = Session::new(summary.cwd.clone(), cx);
-        session.file = Some(summary.path.clone());
-        session.title = summary.title.clone().into();
+    /// A stored conversation. History loads in the background.
+    pub fn open(summary: &store::SessionSummary, agent: AgentKind, extra_dirs: Vec<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let options = DriverOptions {
+            title: Some(summary.title.clone()),
+            resume: if agent.adapter().read_saved_state_on_open() {
+                summary.path().and_then(Path::to_str).map(str::to_owned)
+            } else { None },
+            mode: agent.descriptor().default_mode,
+        };
+        let mut session = Session::with_options(summary.cwd.clone(), agent, options, cx);
+        session.extra_dirs = extra_dirs;
+        session.record.clone_from(&summary.record);
+        session.resume.clone_from(&summary.resume);
+        session.native_observed = summary.resume.is_some();
+        session.modified = Some(summary.modified);
         session.loading = true;
+        session.reading_state = true;
 
-        let path = summary.path.clone();
+        let resume = summary.resume.clone();
+        let stage_dir = summary.id().map(|id| store::conversation_store().stages(id));
         cx.spawn(async move |this, cx| {
-            let history = cx.background_spawn(async move { store::load_history(&path) }).await;
+            let (history, stages) = cx.background_spawn(async move {
+                let history = resume.as_ref().ok_or_else(|| "没有已保存的原生恢复引用".to_string())
+                    .and_then(|reference| agent.adapter().load_history(reference).map_err(|error| error.to_string()));
+                let stages = stage_dir.as_deref().map_or_else(Vec::new, StageLog::read_stages);
+                (history, stages)
+            }).await;
             this.update(cx, |this, cx| {
                 this.loading = false;
                 match history {
-                    Ok(messages) => this.show_history(messages, cx),
-                    Err(error) => this.push_notice(format!("读取会话失败：{error}"), Tone::Error, cx),
+                    Ok(native) => {
+                        this.runner.driver_mut().restore(Some(native), &stages);
+                        // History appears as a whole, without the entrance new rows get.
+                        this.sync_rows(None, cx);
+                        if agent.adapter().read_saved_state_on_open() && cx.global::<AgentHost>().usable(agent) {
+                            this.read_saved_state(cx);
+                        } else {
+                            this.reading_state = false;
+                        }
+                    }
+                    Err(error) => {
+                        this.runner.driver_mut().restore(None, &stages);
+                        this.recovery_error = Some(error.clone());
+                        this.runner.note(Level::Error, format!("读取会话失败：{error}"));
+                        this.sync_rows(None, cx);
+                        this.reading_state = false;
+                    }
                 }
-                this.finish_frame(cx);
-                cx.notify();
+                this.sync(cx);
             })
             .ok();
         })
@@ -397,24 +286,93 @@ impl Session {
         session
     }
 
+    /// Start the agent on the session file; it reports the saved model and usage when it is up.
+    fn read_saved_state(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = self.ensure_process(cx) {
+            log::warn!("reading saved session state failed: {error}");
+            self.reading_state = false;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // What the window reads
+    // -----------------------------------------------------------------------
+
+    pub fn state(&self) -> &ChatState {
+        self.runner.driver().state()
+    }
+
+    pub fn descriptor(&self) -> &'static AgentDescriptor {
+        self.agent.descriptor()
+    }
+
+    pub fn title(&self) -> SharedString {
+        self.state().title.as_ref().or_else(|| self.record.as_ref().map(|record| &record.title))
+            .map_or_else(|| "新对话".into(), |title| SharedString::from(title.clone()))
+    }
+
+    pub fn file(&self) -> Option<PathBuf> {
+        self.resume.as_ref().and_then(NativeResume::path).map(Path::to_path_buf)
+    }
+
+    pub fn project(&self) -> &Path {
+        self.record.as_ref().map_or(&self.cwd, |record| &record.project)
+    }
+
+    pub fn has_history(&self) -> bool {
+        self.record.is_some() || self.resume.is_some()
+    }
+
+    pub fn matches(&self, summary: &store::SessionSummary) -> bool {
+        summary.matches(self.record.as_ref().map(|record| record.id), self.descriptor().id, self.resume.as_ref())
+    }
+
+    pub fn summary(&self) -> Option<store::SessionSummary> {
+        if let Some(record) = &self.record {
+            return Some(store::SessionSummary::from_record(record.clone()));
+        }
+        self.resume.clone().map(|resume| store::SessionSummary::legacy(
+            self.cwd.clone(), self.title().to_string(), self.modified.unwrap_or(SystemTime::UNIX_EPOCH), resume,
+        ))
+    }
+
+    /// The model the next message uses. Until the agent says otherwise, its default one.
+    pub fn model(&self, cx: &App) -> Option<ModelInfo> {
+        let model = self.state().model.clone();
+        if self.reading_state { return model; }
+        let runtime = cx.global::<AgentHost>().get(self.agent);
+        model.map(|model| runtime.models.iter().find(|entry| entry.id == model.id && entry.provider == model.provider)
+            .cloned().unwrap_or(model)).or_else(|| runtime.default_model.clone())
+    }
+
+    pub fn effort(&self, cx: &App) -> Effort {
+        self.state().effort.or_else(|| self.model(cx).and_then(|model| model.default_effort))
+            .or(cx.global::<AgentHost>().get(self.agent).default_effort).unwrap_or(Effort::Medium)
+    }
+
+    pub fn mode(&self) -> PermissionMode {
+        self.state().mode
+    }
+
+    pub fn context_percent(&self) -> Option<f64> {
+        self.state().context_percent()
+    }
+
     pub fn status(&self) -> Status {
-        if self.pending().is_some() {
-            Status::NeedsApproval
-        } else if self.running || self.starting {
-            Status::Running
-        } else {
-            Status::Idle
+        if self.pending_launch.is_some() { return Status::Running; }
+        match self.runner.driver().activity() {
+            Activity::Waiting => Status::NeedsApproval,
+            Activity::Running => Status::Running,
+            Activity::Idle => Status::Idle,
         }
     }
 
     /// The oldest request still waiting for the user.
     pub fn pending(&self) -> Option<Pending<'_>> {
         self.items.iter().find_map(|item| match &item.kind {
-            ItemKind::Tool(tool) if tool.state == ToolState::AwaitingApproval => {
-                Some(Pending::Approval { item_id: item.id, tool })
-            }
-            ItemKind::Dialog { request, answer: None, deadline } => {
-                Some(Pending::Dialog { item_id: item.id, request, deadline: *deadline })
+            ItemKind::Tool(tool) if tool.status == ToolStatus::AwaitingApproval => Some(Pending::Approval { item_id: item.id, tool }),
+            ItemKind::Question(question) if question.answer.is_none() => {
+                Some(Pending::Dialog { item_id: item.id, question, deadline: item.deadline })
             }
             _ => None,
         })
@@ -422,7 +380,7 @@ impl Session {
 
     /// Number of prompts the user has sent.
     pub fn turns(&self) -> usize {
-        self.items.iter().filter(|item| matches!(item.kind, ItemKind::User(_))).count()
+        self.items.iter().filter(|item| matches!(item.kind, ItemKind::User { .. })).count()
     }
 
     /// What the agent is doing right now, for the sidebar's second line.
@@ -430,14 +388,14 @@ impl Session {
         if let Some(pending) = self.pending() {
             return Some(match pending {
                 Pending::Approval { tool, .. } => crate::timeline::tool_activity(tool),
-                Pending::Dialog { request, .. } => request.title.clone().unwrap_or_default(),
+                Pending::Dialog { question, .. } => question.title.clone(),
             });
         }
         if !self.is_running() {
             return None;
         }
         self.items.iter().rev().find_map(|item| match &item.kind {
-            ItemKind::Tool(tool) if matches!(tool.state, ToolState::Running | ToolState::Pending) => {
+            ItemKind::Tool(tool) if matches!(tool.status, ToolStatus::Running | ToolStatus::Pending) => {
                 Some(crate::timeline::tool_activity(tool))
             }
             _ => None,
@@ -445,11 +403,11 @@ impl Session {
     }
 
     pub fn is_running(&self) -> bool {
-        self.running || self.starting
+        self.state().running
     }
 
     pub fn has_process(&self) -> bool {
-        self.client.is_some()
+        self.runner.has_process()
     }
 
     // -----------------------------------------------------------------------
@@ -458,315 +416,356 @@ impl Session {
 
     /// Send composer text. While a run is active the text steers it, or waits
     /// for the run to finish when `follow_up` is set.
-    pub fn submit(&mut self, text: String, follow_up: bool, cx: &mut Context<Self>) {
-        let client = match self.ensure_client(cx) {
-            Ok(client) => client,
-            Err(error) => {
-                self.push_notice(error, Tone::Error, cx);
-                self.finish_frame(cx);
-                return;
+    pub fn submit(&mut self, text: String, follow_up: bool, project: PathBuf, cx: &mut Context<Self>) -> bool {
+        let host = cx.global::<AgentHost>();
+        if !host.usable(self.agent) {
+            if host.enabled(self.agent) && AgentFix::for_runtime(self.agent, host.get(self.agent)).is_some() {
+                self.show_gate(cx);
+                return false;
             }
-        };
-        let streaming_behavior = self.is_running().then_some(if follow_up {
-            StreamingBehavior::FollowUp
-        } else {
-            StreamingBehavior::Steer
+            let error = if !host.enabled(self.agent) { "智能体已停用；历史仍可查看" }
+                else if host.get(self.agent).status == crate::host::AgentStatus::Missing { self.agent.missing_hint() }
+                else if host.get(self.agent).status == crate::host::AgentStatus::NeedsLogin { self.agent.no_models_hint() }
+                else { host.get(self.agent).status.label() };
+            cx.emit(SessionEvent::Notify(error.into()));
+            return false;
+        }
+        if self.gate {
+            self.gate = false;
+            let end = self.items.len();
+            self.scroller.update(cx, |scroller, cx| scroller.splice(end..end + 1, 0, cx));
+            cx.notify();
+        }
+        let references = agent_core::text::file_references(&text).into_iter().map(|path| self.cwd.join(path)).filter(|path| path.exists()).collect();
+        let message = UserMessage { text, follow_up, references };
+        let result = self.ensure_process(cx).and_then(|()| {
+            if self.waiting_for_runtime() {
+                if let Some(error) = self.runner.driver().startup_error() { return Err(error.to_owned()); }
+                if self.pending_launch.is_some() { return Err("智能体正在连接，请稍候".into()); }
+                self.pending_launch = Some((message, project));
+                return Ok(());
+            }
+            self.commit_submission(message, project)
         });
-        if self.items.is_empty() && self.file.is_none() {
-            self.title = store::first_line(&text).into();
-        }
-        let setup = std::mem::take(&mut self.pending_setup);
-        if streaming_behavior.is_none() {
-            self.starting = true;
-            self.live = Some(LiveTurn::new());
-        }
-        cx.emit(SessionEvent::Updated);
-        cx.notify();
+        if let Err(error) = &result { self.runner.note(Level::Error, format!("发送失败：{error}")); }
+        self.sync(cx);
+        result.is_ok()
+    }
 
-        cx.spawn(async move |this, cx| {
-            for command in setup {
-                if let Err(error) = client.request(command).await {
-                    log::warn!("applying session settings failed: {error}");
-                }
+    fn show_gate(&mut self, cx: &mut Context<Self>) {
+        if !self.gate {
+            self.gate = true;
+            let existing = self.items.len() - self.appended_rows;
+            self.scroller.update(cx, |scroller, cx| scroller.splice(existing..existing, 1, cx));
+        }
+        self.scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx));
+        cx.notify();
+    }
+
+    pub fn refresh_gate(&self, cx: &mut Context<Self>) {
+        if self.gate {
+            let end = self.items.len();
+            self.scroller.update(cx, |scroller, cx| scroller.remeasure_items(end..end + 1, cx));
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_plan_bar(&mut self, cx: &mut Context<Self>) {
+        if let Some(plan) = &mut self.plan && plan.leaving.is_none() {
+            plan.opened = !plan.opened;
+            plan.toggled = Some(Instant::now());
+            cx.notify();
+        }
+    }
+
+    pub fn plan_stopped(&self, id: u64) -> bool {
+        self.runner.driver().plan_stopped(id)
+    }
+
+    #[cfg(all(test, feature = "ui-test"))]
+    pub fn apply_records_for_test(&mut self, records: &[agent_core::Record], replay: bool, cx: &mut Context<Self>) {
+        if replay {
+            self.runner.driver_mut().restore(None, &[records.to_vec()]);
+            self.sync_rows(None, cx);
+            cx.notify();
+        } else {
+            for record in records { self.runner.driver_mut().apply(record); }
+            self.sync(cx);
+        }
+    }
+
+    fn commit_submission(&mut self, message: UserMessage, project: PathBuf) -> Result<(), String> {
+        self.confirm_recovery()?;
+        let index = store::conversation_store();
+        let first = self.record.is_none();
+        if first {
+            let title = if self.has_history() { self.title().to_string() } else { store::first_line(&message.text) };
+            let mut record = ConversationMeta::new(title, project, self.cwd.clone(), self.descriptor().id.to_string(), agent_core::now_ms());
+            record.resume.clone_from(&self.resume);
+            index.create(&record).map_err(|error| format!("无法登记会话：{error}"))?;
+            self.record = Some(record);
+        }
+        let record = self.record.as_ref().expect("record registered before send");
+        let sent = self.runner.send_recorded(&message, index.stages(record.id));
+        if sent.is_err() && first {
+            match index.discard_unsubmitted(record) {
+                Ok(()) => self.record = None,
+                Err(error) => log::warn!("cannot roll back unsent conversation {}: {error}", record.id),
             }
-            let prompt = Command::Prompt { message: text, images: Vec::new(), streaming_behavior };
-            let result = client.request(prompt).await;
-            this.update(cx, |this, cx| {
-                this.starting = false;
-                match result {
-                    Ok(data) if data.get("disposition").and_then(Value::as_str) == Some("started") => {
-                        this.running = true;
-                    }
-                    Ok(_) => {}
-                    Err(error) => this.push_notice(format!("发送失败：{error}"), Tone::Error, cx),
+        }
+        sent.map_err(|error| error.to_string())?;
+        self.modified = Some(SystemTime::now());
+        self.wrote_conversation = true;
+        Ok(())
+    }
+
+    fn waiting_for_runtime(&self) -> bool {
+        (self.runner.driver().needs_handshake() && !self.runner.driver().ready())
+            || (self.resume.is_some() && self.native_observed && !self.state().native_confirmed)
+    }
+
+    fn advance_launch(&mut self, cx: &mut Context<Self>) {
+        let err = self.runner.driver().startup_error().map(str::to_owned)
+            .or_else(|| (!self.runner.has_process()).then(|| "智能体在连接时退出".into()));
+        let ready = !self.waiting_for_runtime() && self.runner.has_process();
+        if (ready || err.is_some()) && let Some((message, project)) = self.pending_launch.take() {
+            self.launch_timeout = None;
+            let draft = message.text.clone();
+            if let Err(error) = match err { Some(error) => Err(error), None => self.commit_submission(message, project) } {
+                if self.agent == AgentKind::OpenCode && self.runner.driver().startup_needs_login() {
+                    cx.global_mut::<AgentHost>().mark_login_needed(self.agent);
+                    self.show_gate(cx);
+                } else {
+                    self.runner.note(Level::Error, format!("发送失败：{error}"));
                 }
-                this.finish_frame(cx);
-                cx.emit(SessionEvent::Updated);
-                cx.notify();
-            })
-            .ok();
-            Self::refresh_state(&this, &client, cx).await;
-        })
-        .detach();
+                cx.emit(SessionEvent::RestoreDraft(draft));
+                if !ready { self.cancel_launch(cx); }
+            }
+        }
+    }
+
+    fn cancel_launch(&mut self, cx: &mut Context<Self>) {
+        if let Some((message, _)) = self.pending_launch.take() {
+            cx.emit(SessionEvent::RestoreDraft(message.text));
+        }
+        if let Some(process) = self.runner.release() {
+            self._io_task = None;
+            cx.background_spawn(async move { process.shutdown(Duration::from_secs(2)) }).detach();
+        }
     }
 
     /// Stop the run. Queued messages come back to the composer.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
+        if self.pending_launch.is_some() {
+            self.launch_timeout = None;
+            self.cancel_launch(cx);
+            self.sync(cx);
             return;
-        };
-        for item in &mut self.items {
-            if let ItemKind::Tool(tool) = &mut item.kind
-                && let Some(request) = tool.approval_request.take()
-            {
-                let _ = client.respond_ui(&ExtensionUiResponse { id: request, answer: UiAnswer::Cancelled { cancelled: true } });
-                tool.state = ToolState::Stopped;
-                tool.approval = Some(ApprovalOutcome::Cancelled);
-            }
-            if let ItemKind::Dialog { request, answer: answer @ None, .. } = &mut item.kind {
-                let _ = client.respond_ui(&ExtensionUiResponse { id: request.id.clone(), answer: UiAnswer::Cancelled { cancelled: true } });
-                *answer = Some(DialogAnswer::Cancelled);
-            }
         }
-        self.changed_rows.extend(0..self.items.len());
-        self.finish_frame(cx);
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let queued: Option<QueueContents> = client.request_as(Command::ClearQueue).await.ok();
-            if let Err(error) = client.request(Command::Abort).await {
-                log::warn!("abort failed: {error}");
-            }
-            let restored: Vec<String> = queued.into_iter().flat_map(|q| q.steering.into_iter().chain(q.follow_up)).collect();
-            if !restored.is_empty() {
-                this.update(cx, |_, cx| cx.emit(SessionEvent::RestoreDraft(restored.join("\n\n")))).ok();
-            }
-        })
-        .detach();
+        if !self.runner.has_process() {
+            return;
+        }
+        self.runner.interrupt();
+        if let Some(grace) = self.agent.adapter().stop_grace() && self.status() != Status::Idle {
+            self.stop_deadline = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(grace).await;
+                this.update(cx, |this, cx| {
+                    this.stop_deadline = None;
+                    if this.status() == Status::Idle { return; }
+                    let Some(process) = this.runner.release() else { return };
+                    this._io_task = None;
+                    cx.background_spawn(async move { process.shutdown(Duration::from_secs(2)) }).detach();
+                    this.sync(cx);
+                }).ok();
+            }));
+        }
+        self.sync(cx);
     }
 
     /// Answer an approval request. `edited` replaces the command the agent
     /// proposed. `reason` tells the agent why the user declined.
     pub fn answer_approval(&mut self, item_id: u64, choice: ApprovalChoice, edited: Option<String>, reason: String, cx: &mut Context<Self>) {
-        let Some(index) = self.index_of(item_id) else {
-            return;
-        };
-        let ItemKind::Tool(tool) = &mut self.items[index].kind else {
-            return;
-        };
-        let (Some(client), Some(request)) = (self.client.clone(), tool.approval_request.take()) else {
-            return;
-        };
-        let reason = reason.trim().to_string();
-        let mut value = serde_json::json!({ "choice": choice.as_value() });
-        if let Some(command) = &edited {
-            value["command"] = Value::String(command.clone());
-            tool.args["command"] = Value::String(command.clone());
-        }
-        if choice == ApprovalChoice::Deny && !reason.is_empty() {
-            value["reason"] = Value::String(reason.clone());
-        }
-        let answer = UiAnswer::Value { value: value.to_string() };
-        if let Err(error) = client.respond_ui(&ExtensionUiResponse { id: request, answer }) {
-            log::warn!("approval response failed: {error}");
-        }
-        tool.state = if choice == ApprovalChoice::Deny { ToolState::Denied } else { ToolState::Running };
-        tool.approval = Some(match choice {
-            ApprovalChoice::Allow => ApprovalOutcome::Allowed { always: false, edited },
-            ApprovalChoice::AllowForSession => ApprovalOutcome::Allowed { always: true, edited },
-            ApprovalChoice::Deny => ApprovalOutcome::Denied { reason },
+        let request = self.row(item_id).and_then(|item| match &item.kind {
+            ItemKind::Tool(tool) => tool.approval_request.clone(),
+            _ => None,
         });
-        self.changed_rows.insert(index);
-        self.finish_frame(cx);
-        cx.emit(SessionEvent::Updated);
-        cx.notify();
-    }
-
-    pub fn answer_dialog(&mut self, item_id: u64, response: UiAnswer, shown: DialogAnswer, cx: &mut Context<Self>) {
-        let Some(index) = self.index_of(item_id) else {
+        let Some(request) = request else {
             return;
         };
-        let ItemKind::Dialog { request, answer, .. } = &mut self.items[index].kind else {
-            return;
-        };
-        if answer.is_some() {
-            return;
+        let answer = Answer::Approval { choice, edited, reason: reason.trim().to_string() };
+        if let Err(rejection) = self.runner.respond(&request, answer) {
+            log::warn!("approval response failed: {rejection}");
         }
-        if let Some(client) = &self.client {
-            let _ = client.respond_ui(&ExtensionUiResponse { id: request.id.clone(), answer: response });
-        }
-        *answer = Some(shown);
-        self.changed_rows.insert(index);
-        self.finish_frame(cx);
-        cx.emit(SessionEvent::Updated);
-        cx.notify();
+        self.sync(cx);
     }
 
-    /// pi resolves timed-out dialogs on its own. Mark them so the panel closes.
+    pub fn answer_dialog(&mut self, item_id: u64, answer: QuestionAnswer, cx: &mut Context<Self>) {
+        let request = self.row(item_id).and_then(|item| match &item.kind {
+            ItemKind::Question(question) if question.answer.is_none() => Some(question.request_id.clone()),
+            _ => None,
+        });
+        let Some(request) = request else {
+            return;
+        };
+        if let Err(rejection) = self.runner.respond(&request, Answer::Question { answer }) {
+            log::warn!("dialog response failed: {rejection}");
+        }
+        self.sync(cx);
+    }
+
+    /// The agent resolves timed-out dialogs on its own. Mark them so the panel closes.
     pub fn expire_dialogs(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let mut expired = false;
-        for (index, item) in self.items.iter_mut().enumerate() {
-            if let ItemKind::Dialog { answer: answer @ None, deadline: Some(deadline), .. } = &mut item.kind
-                && *deadline <= now
-            {
-                *answer = Some(DialogAnswer::TimedOut);
-                self.changed_rows.insert(index);
-                expired = true;
-            }
+        let expired: Vec<String> = self
+            .items
+            .iter()
+            .filter_map(|item| match &item.kind {
+                ItemKind::Question(question) if question.answer.is_none() && item.deadline.is_some_and(|deadline| deadline <= now) => {
+                    Some(question.request_id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        if expired.is_empty() {
+            return;
         }
-        if expired {
-            self.finish_frame(cx);
-            cx.emit(SessionEvent::Updated);
-            cx.notify();
+        for request in expired {
+            let _ = self.runner.respond(&request, Answer::Question { answer: QuestionAnswer::TimedOut });
         }
+        self.sync(cx);
     }
 
     pub fn compact(&mut self, instructions: String, cx: &mut Context<Self>) {
         let instructions = instructions.trim().to_string();
-        let command = Command::Compact { custom_instructions: (!instructions.is_empty()).then_some(instructions) };
-        self.run_command(command, "压缩上下文", cx);
+        self.run_command(SessionCommand::Compact { instructions: (!instructions.is_empty()).then_some(instructions) }, cx);
     }
 
     pub fn set_auto_compaction(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.auto_compaction = enabled;
-        self.send_setting(Command::SetAutoCompaction { enabled }, cx);
+        self.set_option(ChatOption::AutoCompaction(enabled), cx);
     }
 
     /// Duplicate this conversation into a new session file and keep working in the copy.
     pub fn clone_session(&mut self, cx: &mut Context<Self>) {
-        self.run_command(Command::Clone, "复制会话", cx);
+        self.run_command(SessionCommand::Fork, cx);
     }
 
     pub fn export_html(&mut self, cx: &mut Context<Self>) {
-        self.run_command(Command::ExportHtml, "导出 HTML", cx);
+        self.run_command(SessionCommand::ExportHtml, cx);
     }
 
-    /// Send a one-off command, starting pi if needed, and report the result.
-    fn run_command(&mut self, command: Command, what: &'static str, cx: &mut Context<Self>) {
-        let client = match self.ensure_client(cx) {
-            Ok(client) => client,
-            Err(error) => {
-                cx.emit(SessionEvent::Notify(error.into()));
-                return;
-            }
-        };
-        let is_clone = matches!(command, Command::Clone);
-        cx.spawn(async move |this, cx| {
-            let result = client.request(command).await;
-            this.update(cx, |this, cx| {
-                let message = match result {
-                    Ok(data) => match data.get("path").and_then(Value::as_str) {
-                        Some(path) => format!("已导出到 {path}"),
-                        None if is_clone => {
-                            this.title = format!("{} 副本", this.title).into();
-                            format!("已{what}，接下来在副本里继续")
-                        }
-                        None => format!("已{what}"),
-                    },
-                    Err(error) => format!("{what}失败：{error}"),
-                };
-                cx.emit(SessionEvent::Notify(message.into()));
-                cx.emit(SessionEvent::Updated);
-            })
-            .ok();
-            Self::refresh_state(&this, &client, cx).await;
-        })
-        .detach();
+    /// Send a one-off command, starting the agent if needed. The result arrives as a notification.
+    fn run_command(&mut self, command: SessionCommand, cx: &mut Context<Self>) {
+        let result = self.ensure_process(cx).and_then(|()| self.confirm_recovery())
+            .and_then(|()| self.runner.command(&command).map_err(|rejection| rejection.0));
+        if let Err(error) = result {
+            cx.emit(SessionEvent::Notify(error.into()));
+        }
+        self.sync(cx);
     }
 
     pub fn toggle_expanded(&mut self, item_id: u64, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(item_id) else {
             return;
         };
-        match &mut self.items[index].kind {
-            ItemKind::Tool(tool) => tool.expanded = !tool.expanded,
-            ItemKind::Thinking { expanded, .. } => *expanded = !*expanded,
-            _ => return,
+        let item = &mut self.items[index];
+        if !matches!(item.kind, ItemKind::Tool(_) | ItemKind::Reasoning { .. } | ItemKind::Todos(_)) {
+            return;
         }
-        self.items[index].toggled = Some(Instant::now());
+        item.expanded = !item.expanded;
+        item.toggled = Some(Instant::now());
         self.changed_rows.insert(index);
         self.finish_frame(cx);
         cx.notify();
     }
 
-    pub fn set_model(&mut self, model: Model, cx: &mut Context<Self>) {
-        let command = Command::SetModel { provider: model.provider.clone(), model_id: model.id.clone() };
-        self.model = Some(model);
-        self.send_setting(command, cx);
+    pub fn set_model(&mut self, model: ModelInfo, cx: &mut Context<Self>) {
+        self.set_option(ChatOption::Model(model), cx);
     }
 
-    pub fn set_thinking(&mut self, level: ThinkingLevel, cx: &mut Context<Self>) {
-        self.thinking = level;
-        self.send_setting(Command::SetThinkingLevel { level }, cx);
+    pub fn set_thinking(&mut self, level: Effort, cx: &mut Context<Self>) {
+        self.set_option(ChatOption::Effort(level), cx);
     }
 
-    pub fn set_approval(&mut self, mode: ApprovalMode, cx: &mut Context<Self>) {
-        self.approval = mode;
-        // Without a process the mode goes in through the environment at start.
-        if let Some(client) = self.client.clone() {
-            let streaming_behavior = self.is_running().then_some(StreamingBehavior::Steer);
-            let message = format!("/peregrine-approval {}", mode.as_arg());
-            cx.background_spawn(async move {
-                let _ = client.request(Command::Prompt { message, images: Vec::new(), streaming_behavior }).await;
-            })
-            .detach();
+    pub fn set_approval(&mut self, mode: PermissionMode, cx: &mut Context<Self>) {
+        self.set_option(ChatOption::Mode(mode), cx);
+    }
+
+    /// Applied now when the agent runs, otherwise when it next starts.
+    fn set_option(&mut self, option: ChatOption, cx: &mut Context<Self>) {
+        if let Err(rejection) = self.runner.set_option(option) {
+            log::warn!("setting failed: {rejection}");
         }
-        cx.notify();
+        self.sync(cx);
     }
 
-    /// Stop the pi process when nothing is happening in this session.
+    /// Stop the agent process when nothing is happening in this session.
     pub fn release_if_idle(&mut self, cx: &mut Context<Self>) {
         if self.status() != Status::Idle {
             return;
         }
-        let Some(client) = self.client.take() else {
+        let Some(process) = self.runner.release() else {
             return;
         };
         self._io_task = None;
-        cx.background_spawn(async move { client.shutdown(Duration::from_secs(2)) }).detach();
-        cx.emit(SessionEvent::Updated);
+        cx.background_spawn(async move { process.shutdown(Duration::from_secs(2)) }).detach();
+        self.sync(cx);
     }
 
-    fn send_setting(&mut self, command: Command, cx: &mut Context<Self>) {
-        match self.client.clone() {
-            Some(client) => cx
-                .background_spawn(async move {
-                    if let Err(error) = client.request(command).await {
-                        log::warn!("setting failed: {error}");
+    fn ensure_process(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.loading { return Err("正在读取会话，请稍候".into()); }
+        if self.awaiting_fork { return Err("正在读取会话副本，请稍候".into()); }
+        if let Some(error) = &self.recovery_error {
+            return Err(format!("无法恢复原会话：{error}"));
+        }
+        let resume = match self.resume.as_ref().map(|reference| self.agent.adapter().resume_argument(reference)).transpose() {
+            Ok(resume) => resume,
+            // Pi may report the target before it writes the first turn. The
+            // original live process can still take a queued message.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !self.native_observed
+                && self.runner.has_process() && self.wrote_conversation => None,
+            Err(error) => return Err(format!("无法恢复原会话：{error}")),
+        };
+        if self.runner.has_process() {
+            return Ok(());
+        }
+        if resume.is_none() && self.record.is_some() {
+            return Err("无法恢复原会话：没有已保存的原生恢复引用".into());
+        }
+        let binary = cx.global::<AgentHost>().get(self.agent).binary.clone().ok_or(self.agent.missing_hint())?;
+        let state = self.state();
+        let launch = Launch { cwd: self.cwd.clone(), resume, mode: state.mode, extra_dirs: self.extra_dirs.clone() };
+        let spawn = self.agent.adapter().command(&binary, &launch);
+        let output = if self.runner.driver().needs_handshake() {
+            self.runner.start_with_launch(&spawn, &launch)
+        } else {
+            self.runner.start(&spawn)
+        }.map_err(|error| format!("启动 {} 失败：{error}", self.descriptor().label))?;
+        if self.waiting_for_runtime() {
+            let timeout = self.agent.adapter().startup_timeout();
+            self.launch_timeout = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(timeout).await;
+                this.update(cx, |this, cx| {
+                    if this.waiting_for_runtime() && this.runner.has_process() {
+                        this.runner.note(Level::Error, "智能体连接超时".to_string());
+                        this.cancel_launch(cx);
+                        this.sync(cx);
                     }
-                })
-                .detach(),
-            None => {
-                let kind = std::mem::discriminant(&command);
-                self.pending_setup.retain(|pending| std::mem::discriminant(pending) != kind);
-                self.pending_setup.push(command);
-            }
+                }).ok();
+            }));
         }
-        cx.notify();
-    }
-
-    fn ensure_client(&mut self, cx: &mut Context<Self>) -> Result<PiClient, String> {
-        if let Some(client) = &self.client {
-            return Ok(client.clone());
-        }
-        let host = cx.global::<PiHost>();
-        let config = host
-            .config(&self.cwd, self.file.as_deref(), self.approval)
-            .ok_or("找不到 pi。运行 script/fetch-pi.sh 下载，或设置 PEREGRINE_PI_BIN。")?;
-        let (client, incoming) = PiClient::spawn(&config).map_err(|error| format!("启动 pi 失败：{error}"))?;
 
         self._io_task = Some(cx.spawn(async move |this, cx| {
-            while let Ok(first) = incoming.recv().await {
+            while let Ok(first) = output.recv().await {
                 let mut batch = vec![first];
-                while let Ok(next) = incoming.try_recv() {
+                while let Ok(next) = output.try_recv() {
                     batch.push(next);
                 }
                 let applied = this.update(cx, |this, cx| {
-                    for message in batch {
-                        this.handle_incoming(message, cx);
+                    for next in batch {
+                        this.runner.receive(next);
                     }
-                    this.finish_frame(cx);
-                    cx.notify();
+                    this.advance_launch(cx);
+                    this.sync(cx);
                 });
                 if applied.is_err() {
                     break;
@@ -774,460 +773,320 @@ impl Session {
                 cx.background_executor().timer(FRAME).await;
             }
         }));
-        self.client = Some(client.clone());
-        Ok(client)
+        Ok(())
     }
 
-    async fn refresh_state(this: &gpui_kit::WeakEntity<Self>, client: &PiClient, cx: &mut gpui_kit::AsyncApp) {
-        let state: Option<SessionState> = client.request_as(Command::GetState).await.ok();
-        let stats: Option<SessionStats> = client.request_as(Command::GetSessionStats).await.ok();
-        this.update(cx, |this, cx| {
-            if let Some(state) = state {
-                if let Some(file) = state.session_file {
-                    this.file = Some(PathBuf::from(file));
-                }
-                if let Some(name) = state.session_name {
-                    this.title = name.into();
-                }
-                this.model = state.model.filter(Model::is_configured).or(this.model.take());
-                this.thinking = state.thinking_level;
-                this.auto_compaction = state.auto_compaction_enabled;
-            }
-            if let Some(stats) = stats {
-                this.context_percent = stats.context_usage.as_ref().and_then(|usage| usage.percent);
-                this.stats = Some(stats);
-            }
-            cx.emit(SessionEvent::Updated);
-            cx.notify();
-        })
-        .ok();
+    fn confirm_recovery(&self) -> Result<(), String> {
+        if self.resume.is_some() && self.native_observed && !self.state().native_confirmed {
+            return Err("尚未确认恢复原会话，请稍候".into());
+        }
+        Ok(())
     }
 
     // -----------------------------------------------------------------------
-    // Incoming events
+    // Rows from chat items
     // -----------------------------------------------------------------------
 
-    fn handle_incoming(&mut self, message: Incoming, cx: &mut Context<Self>) {
-        match message {
-            Incoming::Event(Event::MessageUpdate { event, usage }) => {
-                if let (Some(live), Some(usage)) = (&mut self.live, usage) {
-                    live.message_output = usage.output;
+    /// Bring the rows up to date with the driver, then pass on its signals.
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        for signal in self.runner.driver_mut().take_signals() {
+            if signal == Signal::Forked {
+                self.awaiting_fork = true;
+                continue;
+            }
+            cx.emit(match signal {
+                Signal::Notify(message) => SessionEvent::Notify(message.into()),
+                Signal::RestoreDraft(text) => SessionEvent::RestoreDraft(text),
+                Signal::FilesChanged => SessionEvent::FilesMayHaveChanged,
+                Signal::Finished => {
+                    self.modified = Some(SystemTime::now());
+                    SessionEvent::Finished
                 }
-                self.handle_stream(event, cx)
-            }
-            Incoming::Event(event) => {
-                self.flush_text(cx);
-                self.handle_event(event, cx);
-            }
-            Incoming::UiRequest(request) => {
-                self.flush_text(cx);
-                self.handle_ui_request(request, cx);
-            }
-            Incoming::Unknown(_) => {}
-            Incoming::Log(line) => log::debug!("pi: {line}"),
-            Incoming::Exited(code) => {
-                self.flush_text(cx);
-                self.client = None;
-                self._io_task = None;
-                if self.is_running() {
-                    self.push_notice(format!("pi 意外退出（退出码 {code:?}）"), Tone::Error, cx);
-                }
-                self.running = false;
-                self.starting = false;
-                self.settle_open_tools();
-                self.end_turn();
-                cx.emit(SessionEvent::Updated);
-            }
+                Signal::Forked => unreachable!(),
+            });
         }
-    }
-
-    fn end_turn(&mut self) {
-        if let Some(live) = self.live.take() {
-            self.last_turn = Some(live.summary());
+        if self.status() == Status::Idle {
+            self.stop_deadline = None;
         }
-    }
-
-    fn handle_event(&mut self, event: Event, cx: &mut Context<Self>) {
-        match event {
-            Event::AgentStart => {
-                self.running = true;
-                self.starting = false;
-                if self.live.is_none() {
-                    self.live = Some(LiveTurn::new());
-                }
-                cx.emit(SessionEvent::Updated);
-            }
-            Event::AgentSettled { aborted } => {
-                self.running = false;
-                self.streaming_blocks.clear();
-                self.settle_open_tools();
-                self.end_turn();
-                if aborted {
-                    self.push_notice("已停止".to_string(), Tone::Info, cx);
-                } else {
-                    cx.emit(SessionEvent::Finished);
-                }
-                cx.emit(SessionEvent::FilesMayHaveChanged);
-                cx.emit(SessionEvent::Updated);
-                if let Some(client) = self.client.clone() {
-                    cx.spawn(async move |this, cx| Self::refresh_state(&this, &client, cx).await).detach();
-                }
-            }
-            Event::MessageStart { message } => match message.role.as_str() {
-                "user" => {
-                    let text = message.content.plain_text();
-                    self.push(ItemKind::User(text.into()), cx);
-                }
-                "assistant" => self.streaming_blocks.clear(),
-                _ => {}
-            },
-            Event::MessageEnd { message } if message.role == "assistant" => {
-                if let Some(live) = &mut self.live {
-                    live.message_finished(message.usage.as_ref());
-                }
-                self.finish_assistant(&message, cx);
-                self.streaming_blocks.clear();
-            }
-            Event::ToolExecutionStart { tool_call_id, tool_name, args } => {
-                let index = self.tool_item(&tool_call_id, &tool_name, cx);
-                if let ItemKind::Tool(tool) = &mut self.items[index].kind {
-                    tool.args = args;
-                    if tool.state == ToolState::Pending {
-                        tool.state = ToolState::Running;
-                    }
-                }
-                self.changed_rows.insert(index);
-            }
-            Event::ToolExecutionUpdate { tool_call_id, partial_result } => {
-                if let (Some(&index), Some(result)) = (self.tool_items.get(&tool_call_id), partial_result)
-                    && let ItemKind::Tool(tool) = &mut self.items[index].kind
-                {
-                    tool.output = tail(result.content.plain_text());
-                    self.changed_rows.insert(index);
-                }
-            }
-            Event::ToolExecutionEnd { tool_call_id, tool_name, result, is_error, duration_ms } => {
-                let index = self.tool_item(&tool_call_id, &tool_name, cx);
-                if let ItemKind::Tool(tool) = &mut self.items[index].kind {
-                    if let Some(result) = result {
-                        tool.output = tail(result.content.plain_text());
-                    }
-                    tool.duration_ms = duration_ms;
-                    tool.approval_request = None;
-                    tool.state = match (tool.state, is_error) {
-                        (ToolState::Denied, _) => ToolState::Denied,
-                        (_, true) => ToolState::Failed,
-                        (_, false) => ToolState::Done,
-                    };
-                }
-                self.changed_rows.insert(index);
-                if matches!(tool_name.as_str(), "edit" | "write" | "bash") {
-                    cx.emit(SessionEvent::FilesMayHaveChanged);
-                }
-            }
-            Event::QueueUpdate { steering, follow_up } => {
-                self.queue = QueueContents { steering, follow_up };
-            }
-            Event::SessionInfoChanged { name: Some(name) } => {
-                self.title = name.into();
-                cx.emit(SessionEvent::Updated);
-            }
-            Event::ThinkingLevelChanged { level } => self.thinking = level,
-            Event::CompactionStart { .. } => self.push_notice("正在压缩上下文…".to_string(), Tone::Info, cx),
-            Event::CompactionEnd { error_message: Some(error), .. } => {
-                self.push_notice(format!("压缩上下文失败：{error}"), Tone::Error, cx)
-            }
-            Event::CompactionEnd { aborted: false, .. } => {
-                self.push_notice("更早的对话已压缩为摘要".to_string(), Tone::Info, cx);
-                if let Some(client) = self.client.clone() {
-                    cx.spawn(async move |this, cx| Self::refresh_state(&this, &client, cx).await).detach();
-                }
-            }
-            Event::AutoRetryStart { attempt, max_attempts, error_message } => self.push_notice(
-                format!("请求失败，正在重试（{attempt}/{max_attempts}）：{}", error_message.unwrap_or_default()),
-                Tone::Warning,
-                cx,
-            ),
-            Event::AutoRetryEnd { success: false, final_error } => {
-                self.push_notice(format!("重试失败：{}", final_error.unwrap_or_default()), Tone::Error, cx)
-            }
-            Event::ExtensionError { extension_path, error } => {
-                self.push_notice(format!("扩展出错 {extension_path}：{error}"), Tone::Error, cx)
-            }
-            _ => {}
+        self.sync_metadata(cx);
+        self.sync_rows(Some(Instant::now()), cx);
+        if self.reading_state && self.state().synced {
+            self.reading_state = false;
         }
-    }
-
-    fn handle_stream(&mut self, event: AssistantMessageEvent, cx: &mut Context<Self>) {
-        if let Some(live) = &mut self.live {
-            match &event {
-                AssistantMessageEvent::TextDelta { delta, .. } | AssistantMessageEvent::ThinkingDelta { delta, .. } => {
-                    live.token_arrived();
-                    live.message_chars += delta.chars().count();
-                }
-                AssistantMessageEvent::ToolCallStart { .. } => live.token_arrived(),
-                _ => {}
-            }
-        }
-        match event {
-            AssistantMessageEvent::TextDelta { content_index, delta } => {
-                let index = self.stream_item(content_index, cx, |cx| ItemKind::Text(markdown("", cx)));
-                self.pending_text.entry(index).or_default().push_str(&delta);
-            }
-            AssistantMessageEvent::ThinkingDelta { content_index, delta } => {
-                let index =
-                    self.stream_item(content_index, cx, |_| ItemKind::Thinking { text: String::new(), expanded: false });
-                self.pending_text.entry(index).or_default().push_str(&delta);
-            }
-            AssistantMessageEvent::ToolCallStart { content_index, id, tool_name } => {
-                let index = self.tool_item(&id, &tool_name, cx);
-                self.streaming_blocks.insert(content_index, index);
-            }
-            _ => {}
-        }
-    }
-
-    fn handle_ui_request(&mut self, request: ExtensionUiRequest, cx: &mut Context<Self>) {
-        let approval_call = request.title.as_deref().and_then(|title| title.strip_prefix(APPROVAL_PREFIX));
-        if let Some(call_id) = approval_call {
-            let index = self.tool_item(call_id, "", cx);
-            if let ItemKind::Tool(tool) = &mut self.items[index].kind {
-                tool.state = ToolState::AwaitingApproval;
-                tool.approval_request = Some(request.id);
-            }
-            self.changed_rows.insert(index);
+        let shown = Some(self.shown());
+        if shown != self.shown {
+            self.shown = shown;
             cx.emit(SessionEvent::Updated);
+        }
+        cx.notify();
+    }
+
+    fn sync_metadata(&mut self, cx: &mut Context<Self>) {
+        if (self.state().session_ref.is_some() || self.state().provider_session_id.is_some()) && self.state().native_confirmed
+            && self.recovery_error.is_none() && (self.has_history() || self.awaiting_fork)
+        {
+            let path = self.state().session_ref.as_ref().map(|file| {
+                let path = self.cwd.join(file);
+                path.canonicalize().unwrap_or(path)
+            });
+            let incoming = match (self.state().provider_session_id.clone(), path) {
+                (Some(id), path) => NativeResume::Provider {
+                    path: path.or_else(|| self.resume.as_ref().filter(|old| matches!(old,
+                        NativeResume::Provider { id: old_id, .. } if old_id == &id))
+                        .and_then(NativeResume::path).map(Path::to_path_buf)),
+                    id,
+                },
+                (None, Some(path)) if self.resume.as_ref().is_some_and(|old| old.path() == Some(&path)) => {
+                    self.resume.clone().unwrap()
+                }
+                (None, Some(path)) => NativeResume::File { path },
+                (None, None) => unreachable!("native session must include an ID or path"),
+            };
+            let switched = self.resume.as_ref().is_some_and(|old| !old.same_session(&incoming));
+            if self.awaiting_fork && switched {
+                if self.agent.adapter().resume_argument(&incoming).is_err() { return; }
+                let at = SystemTime::now();
+                let mut fork = ConversationMeta::new(self.title().to_string(), self.project().to_path_buf(),
+                    self.cwd.clone(), self.descriptor().id.into(), store::unix_ms(at));
+                fork.resume = Some(incoming.clone());
+                match store::conversation_store().create(&fork) {
+                    Ok(()) => {
+                        self.record = Some(fork);
+                        self.resume = Some(incoming);
+                        self.native_observed = true;
+                        self.modified = Some(at);
+                        self.awaiting_fork = false;
+                        self.wrote_conversation = false;
+                        self.runner.use_log_directory(stage_dir());
+                    }
+                    Err(error) => {
+                        self.awaiting_fork = false;
+                        self.recovery_error = Some(format!("无法登记会话副本：{error}"));
+                        self.runner.note(Level::Error, self.recovery_error.clone().unwrap());
+                    }
+                }
+                cx.emit(SessionEvent::Updated);
+                return;
+            }
+            if switched {
+                let error = "智能体没有恢复索引所指的原会话".to_string();
+                self.recovery_error = Some(error.clone());
+                self.runner.note(Level::Error, error);
+                return;
+            }
+            if !self.awaiting_fork {
+                if !self.native_observed {
+                    self.native_observed = self.agent.adapter().resume_argument(&incoming).is_ok();
+                }
+                self.resume = Some(incoming);
+            }
+        }
+        if !self.wrote_conversation || self.awaiting_fork || self.recovery_error.is_some() {
             return;
         }
-        match request.method.as_str() {
-            "notify" => cx.emit(SessionEvent::Notify(request.message.unwrap_or_default().into())),
-            _ if request.expects_response() => {
-                let deadline = request.timeout.map(|ms| Instant::now() + Duration::from_millis(ms));
-                self.push(ItemKind::Dialog { request, answer: None, deadline }, cx);
-                cx.emit(SessionEvent::Updated);
+        let Some(old) = &self.record else { return };
+        let mut updated = old.clone();
+        updated.resume.clone_from(&self.resume);
+        updated.title = self.title().to_string();
+        if let Some(modified) = self.modified {
+            updated.updated_at = updated.updated_at.max(store::unix_ms(modified));
+        }
+        if updated != *old {
+            match store::conversation_store().update(&updated) {
+                Ok(()) => {
+                    self.record = Some(updated);
+                    cx.emit(SessionEvent::Updated);
+                }
+                Err(error) => log::warn!("could not update conversation {}: {error}", old.id),
+            }
+        }
+    }
+
+    fn shown(&self) -> Shown {
+        let state = self.state();
+        Shown {
+            title: state.title.clone(),
+            file: state.session_ref.clone(),
+            activity: self.runner.driver().activity(),
+            running: state.running,
+            has_process: self.runner.has_process(),
+            model: state.model.as_ref().map(|model| format!("{}/{}", model.provider, model.id)),
+            reading: self.reading_state,
+        }
+    }
+
+    /// `born` is when new rows appeared, or None for history.
+    fn sync_rows(&mut self, born: Option<Instant>, cx: &mut Context<Self>) {
+        for change in self.runner.driver_mut().take_changes() {
+            match change {
+                ItemChange::Added(id) => self.add_row(id, born, cx),
+                ItemChange::Updated(id) => self.update_row(id, cx),
+            }
+        }
+        if !self.is_running() {
+            self.archive_plan(born);
+        }
+        self.finish_frame(cx);
+    }
+
+    fn archive_plan(&mut self, born: Option<Instant>) {
+        if let Some(id) = self.pending_plan.take()
+            && let Some(chat) = self.runner.driver().item(id)
+            && let ItemKind::Todos(mut todos) = chat.kind.clone()
+            && !todos.is_empty()
+        {
+            for todo in &mut todos {
+                if todo.status == TodoStatus::InProgress { todo.status = TodoStatus::Pending; }
+            }
+            self.append_row(Item { id, kind: ItemKind::Todos(todos), markdown: None, expanded: false,
+                fresh_lines: None, deadline: None, born, toggled: None });
+        }
+        if let Some(plan) = &mut self.plan && plan.leaving.is_none() {
+            plan.leaving = born;
+        }
+    }
+
+    fn append_row(&mut self, item: Item) {
+        self.rows.insert(item.id, self.items.len());
+        self.items.push(item);
+        self.appended_rows += 1;
+    }
+
+    fn sync_plan(&mut self, id: u64, todos: Vec<Todo>, born: Option<Instant>) {
+        self.pending_plan = Some(id);
+        let Some(now) = born else { return; };
+        if todos.is_empty() {
+            self.plan = None;
+            return;
+        }
+        if let Some(plan) = &mut self.plan && plan.id == id {
+            if plan.todos != todos {
+                plan.previous_count = plan.todos.iter().filter(|todo| todo.status == TodoStatus::Done).count();
+                plan.changed_rows = todos.iter().enumerate().filter_map(|(index, todo)| {
+                    (plan.todos.get(index) != Some(todo)).then_some(index)
+                }).collect();
+                plan.todos = todos;
+                plan.changed = Some(now);
+            }
+        } else {
+            self.plan = Some(PlanBar { id, todos, opened: false, shown: now, leaving: None, toggled: None,
+                previous_count: 0, changed: Some(now), changed_rows: Vec::new() });
+        }
+    }
+
+    fn add_row(&mut self, id: u64, born: Option<Instant>, cx: &mut Context<Self>) {
+        let Some(kind) = self.runner.driver().item(id).map(|item| item.kind.clone()) else {
+            return;
+        };
+        if let ItemKind::Todos(todos) = kind {
+            self.sync_plan(id, todos, born);
+            return;
+        }
+        if matches!(kind, ItemKind::User { .. }) {
+            self.archive_plan(born);
+        }
+        let markdown = match &kind {
+            ItemKind::Assistant { text, .. } => {
+                let state = markdown(cx);
+                // Live replies light up as they stream in. History shows at once.
+                state.update(cx, |state, cx| if born.is_some() { state.push_str(text, cx) } else { state.set_text(text, cx) });
+                // Markdown parses in the background, so its row height changes later.
+                let subscription = cx.observe(&state, move |this, _, cx| {
+                    if let Some(index) = this.index_of(id) {
+                        this.scroller.update(cx, |scroller, cx| scroller.remeasure_items(index..index + 1, cx));
+                    }
+                });
+                self._subscriptions.push(subscription);
+                Some(state)
+            }
+            _ => None,
+        };
+        let deadline = match &kind {
+            ItemKind::Question(question) => question.timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms)),
+            _ => None,
+        };
+        let is_tool = matches!(kind, ItemKind::Tool(_));
+        self.append_row(Item { id, kind, markdown, expanded: false, fresh_lines: None, deadline, born, toggled: None });
+        if is_tool {
+            self.mark_group_head(self.items.len() - 1);
+        }
+    }
+
+    fn update_row(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.pending_plan == Some(id) && let Some(chat) = self.runner.driver().item(id)
+            && let ItemKind::Todos(todos) = &chat.kind
+        {
+            self.sync_plan(id, todos.clone(), self.plan.as_ref().map(|_| Instant::now()));
+            return;
+        }
+        let (Some(index), Some(chat)) = (self.index_of(id), self.runner.driver().item(id)) else {
+            return;
+        };
+        let item = &mut self.items[index];
+        match (&item.kind, &chat.kind) {
+            (_, ItemKind::Assistant { text, .. }) => {
+                if let Some(state) = &item.markdown {
+                    // An extension of the shown text streams in; anything else replaces it.
+                    state.update(cx, |state, cx| state.set_text(text, cx));
+                }
+            }
+            (ItemKind::Tool(old), ItemKind::Tool(new)) if matches!(new.status, ToolStatus::Pending | ToolStatus::Running) => {
+                let added = new.output.strip_prefix(old.output.as_str()).map_or(0, |delta| delta.matches('\n').count());
+                if added > 0 {
+                    item.fresh_lines = Some((added, Instant::now()));
+                }
             }
             _ => {}
         }
-    }
-
-    /// Replace streamed content with the authoritative final message.
-    fn finish_assistant(&mut self, message: &AgentMessage, cx: &mut Context<Self>) {
-        for (content_index, block) in message.content.blocks().iter().enumerate() {
-            match block {
-                ContentBlock::Text { text } if !text.is_empty() => {
-                    let index = self.stream_item(content_index, cx, |cx| ItemKind::Text(markdown("", cx)));
-                    if let ItemKind::Text(state) = &self.items[index].kind {
-                        state.update(cx, |state, cx| state.set_text(text, cx));
-                    }
-                }
-                ContentBlock::Thinking { thinking } if !thinking.is_empty() => {
-                    let index =
-                        self.stream_item(content_index, cx, |_| ItemKind::Thinking { text: String::new(), expanded: false });
-                    if let ItemKind::Thinking { text, .. } = &mut self.items[index].kind {
-                        text.clone_from(thinking);
-                    }
-                    self.changed_rows.insert(index);
-                }
-                ContentBlock::ToolCall { id, name, arguments } => {
-                    let index = self.tool_item(id, name, cx);
-                    if let ItemKind::Tool(tool) = &mut self.items[index].kind {
-                        tool.args = arguments.clone();
-                    }
-                    self.changed_rows.insert(index);
-                }
-                _ => {}
-            }
-        }
-        if message.stop_reason.as_deref() == Some("error") {
-            let error = message.error_message.clone().unwrap_or_else(|| "未知错误".to_string());
-            self.push_notice(error, Tone::Error, cx);
+        item.kind = chat.kind.clone();
+        self.changed_rows.insert(index);
+        if matches!(item.kind, ItemKind::Tool(_)) {
+            self.mark_group_head(index);
         }
     }
 
-    fn show_history(&mut self, messages: Vec<AgentMessage>, cx: &mut Context<Self>) {
-        let first_new = self.items.len();
-        // Totals of the last turn, so the status line has numbers for a reopened conversation.
-        let mut turn = HistoryTurn::default();
-        for message in messages {
-            match message.role.as_str() {
-                "user" => {
-                    let text = message.content.plain_text();
-                    self.push(ItemKind::User(text.into()), cx);
-                    turn = HistoryTurn { started: message.timestamp, ..HistoryTurn::default() };
-                }
-                "assistant" => {
-                    turn.add(&message);
-                    self.streaming_blocks.clear();
-                    self.finish_assistant(&message, cx);
-                    for &index in self.streaming_blocks.values() {
-                        if let ItemKind::Tool(tool) = &mut self.items[index].kind {
-                            tool.state = ToolState::Done;
-                        }
-                    }
-                    if message.stop_reason.as_deref() == Some("aborted") {
-                        self.push_notice("已停止".to_string(), Tone::Info, cx);
-                    }
-                }
-                "toolResult" => {
-                    if let Some(&index) = message.tool_call_id.as_ref().and_then(|id| self.tool_items.get(id))
-                        && let ItemKind::Tool(tool) = &mut self.items[index].kind
-                    {
-                        tool.output = tail(message.content.plain_text());
-                        tool.state = if message.is_error { ToolState::Failed } else { ToolState::Done };
-                        tool.duration_ms = message.duration_ms;
-                    }
-                }
-                "bashExecution" => {
-                    let call_id = format!("user-bash-{}", self.next_item_id);
-                    let index = self.tool_item(&call_id, "bash", cx);
-                    if let ItemKind::Tool(tool) = &mut self.items[index].kind {
-                        tool.args = serde_json::json!({ "command": message.command.unwrap_or_default() });
-                        tool.output = tail(message.output.unwrap_or_default());
-                        tool.state = if message.exit_code.unwrap_or(0) == 0 { ToolState::Done } else { ToolState::Failed };
-                    }
-                }
-                "compactionSummary" | "branchSummary" => {
-                    self.push_notice("更早的对话已压缩为摘要".to_string(), Tone::Info, cx)
-                }
-                _ => {}
-            }
-        }
-        self.streaming_blocks.clear();
-        self.last_turn = turn.summary();
-        // History appears as a whole, without the entrance new items get.
-        for item in &mut self.items[first_new..] {
-            item.born = None;
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Timeline bookkeeping
-    // -----------------------------------------------------------------------
-
-    fn push(&mut self, kind: ItemKind, cx: &mut Context<Self>) -> usize {
-        let id = self.next_item_id;
-        self.next_item_id += 1;
-        if let ItemKind::Text(state) = &kind {
-            // Markdown parses in the background, so its row height changes later.
-            let subscription = cx.observe(state, move |this, _, cx| {
-                if let Some(index) = this.index_of(id) {
-                    this.scroller.update(cx, |scroller, cx| {
-                        scroller.remeasure_items(index..index + 1, cx);
-                    });
-                }
-            });
-            self._subscriptions.push(subscription);
-        }
-        self.items.push(Item { id, kind, born: Some(Instant::now()), toggled: None });
-        self.appended_rows += 1;
-        self.items.len() - 1
-    }
-
-    fn push_notice(&mut self, text: String, tone: Tone, cx: &mut Context<Self>) {
-        self.push(ItemKind::Notice { text: text.into(), tone }, cx);
-    }
-
-    fn stream_item(
-        &mut self,
-        content_index: usize,
-        cx: &mut Context<Self>,
-        create: impl FnOnce(&mut Context<Self>) -> ItemKind,
-    ) -> usize {
-        if let Some(&index) = self.streaming_blocks.get(&content_index) {
-            return index;
-        }
-        let kind = create(cx);
-        let index = self.push(kind, cx);
-        self.streaming_blocks.insert(content_index, index);
-        index
-    }
-
-    fn tool_item(&mut self, call_id: &str, name: &str, cx: &mut Context<Self>) -> usize {
-        if let Some(&index) = self.tool_items.get(call_id) {
-            if let ItemKind::Tool(tool) = &mut self.items[index].kind
-                && tool.name.is_empty()
-            {
-                tool.name = name.to_string();
-            }
-            return index;
-        }
-        let card = ToolCard {
-            name: name.to_string(),
-            args: Value::Null,
-            output: String::new(),
-            state: ToolState::Pending,
-            duration_ms: None,
-            expanded: false,
-            approval: None,
-            approval_request: None,
-        };
-        let index = self.push(ItemKind::Tool(card), cx);
-        // Consecutive reads and edits are drawn as one step on the first row of the run.
+    /// Consecutive reads and edits are drawn as one step on the first row of the run.
+    fn mark_group_head(&mut self, index: usize) {
         if let Some(head) = crate::timeline::group_head(&self.items, index)
             && head != index
         {
             self.changed_rows.insert(head);
         }
-        self.tool_items.insert(call_id.to_string(), index);
-        index
     }
 
-    fn settle_open_tools(&mut self) {
-        for (index, item) in self.items.iter_mut().enumerate() {
-            if let ItemKind::Tool(tool) = &mut item.kind
-                && matches!(tool.state, ToolState::Pending | ToolState::Running | ToolState::AwaitingApproval)
-            {
-                tool.state = ToolState::Stopped;
-                tool.approval_request = None;
-                self.changed_rows.insert(index);
-            }
-        }
-    }
-
-    fn flush_text(&mut self, cx: &mut Context<Self>) {
-        for (index, delta) in self.pending_text.drain() {
-            match &mut self.items[index].kind {
-                ItemKind::Text(state) => state.update(cx, |state, cx| state.push_str(&delta, cx)),
-                ItemKind::Thinking { text, .. } => text.push_str(&delta),
-                _ => {}
-            }
-            self.changed_rows.insert(index);
-        }
-    }
-
-    /// Apply this frame's text and tell the virtual list what changed.
+    /// Tell the virtual list what changed.
     fn finish_frame(&mut self, cx: &mut Context<Self>) {
-        self.flush_text(cx);
         let appended = std::mem::take(&mut self.appended_rows);
         let first_new_row = self.items.len() - appended;
         let changed: Vec<usize> =
             std::mem::take(&mut self.changed_rows).into_iter().filter(|&row| row < first_new_row).collect();
         self.scroller.update(cx, |scroller, cx| {
             if appended > 0 {
-                scroller.append(appended, cx);
+                scroller.splice(first_new_row..first_new_row, appended, cx);
             }
             if let (Some(&first), Some(&last)) = (changed.first(), changed.last()) {
                 scroller.remeasure_items(first..last + 1, cx);
             }
+            if self.gate {
+                let end = first_new_row + appended;
+                scroller.remeasure_items(end..end + 1, cx);
+            }
         });
     }
 
+    fn row(&self, item_id: u64) -> Option<&Item> {
+        self.index_of(item_id).map(|index| &self.items[index])
+    }
+
     pub fn index_of(&self, item_id: u64) -> Option<usize> {
-        self.items.binary_search_by_key(&item_id, |item| item.id).ok()
+        self.rows.get(&item_id).copied()
     }
 }
 
-fn markdown(text: &str, cx: &mut Context<Session>) -> Entity<TextViewState> {
-    cx.new(|cx| TextViewState::markdown(text, cx))
-}
-
-fn tail(mut text: String) -> String {
-    if text.len() > MAX_TOOL_OUTPUT {
-        let mut cut = text.len() - MAX_TOOL_OUTPUT;
-        while !text.is_char_boundary(cut) {
-            cut += 1;
-        }
-        text.replace_range(..cut, "…\n");
-    }
-    text
+fn markdown(cx: &mut Context<Session>) -> Entity<TextViewState> {
+    // Streamed replies light up character by character. Text set in one go shows at once.
+    let motion = TextViewMotion::default()
+        .with_stream_fade(Duration::from_millis(260))
+        .with_stream_fade_stagger(Duration::from_millis(12));
+    cx.new(|cx| TextViewState::markdown("", cx).motion(motion))
 }

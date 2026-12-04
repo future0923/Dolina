@@ -1,0 +1,262 @@
+use std::io;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use agent_core::{
+    AgentAdapter, AgentDescriptor, Capabilities, Catalog, ChatDriver, DriverOptions, Launch,
+    ModeEntry, ModelInfo, NativeResume, Output, PermissionMode, Process, Spawn,
+};
+use serde_json::{Value, json};
+
+use crate::driver::{CodexDriver, effort, initialize, request};
+
+pub struct CodexAdapter;
+pub static CODEX: CodexAdapter = CodexAdapter;
+
+static DESCRIPTOR: AgentDescriptor = AgentDescriptor {
+    id: "codex",
+    label: "Codex",
+    cli: "codex",
+    modes: &[
+        ModeEntry {
+            mode: PermissionMode::ReadOnly,
+            label: "只读",
+            description: "只能读文件，命令在只读沙箱里跑",
+        },
+        ModeEntry {
+            mode: PermissionMode::AcceptEdits,
+            label: "自动",
+            description: "在项目目录里直接改、直接跑，越界才问你",
+        },
+        ModeEntry {
+            mode: PermissionMode::Bypass,
+            label: "全部放行",
+            description: "不再询问，也不限制沙箱",
+        },
+    ],
+    default_mode: PermissionMode::AcceptEdits,
+    read_only_mode: Some(PermissionMode::ReadOnly),
+    capabilities: Capabilities {
+        steer: true,
+        follow_up: false,
+        compact: false,
+        auto_compaction: false,
+        fork: false,
+        export_html: false,
+    },
+};
+
+fn home() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(std::env::temp_dir)
+}
+
+fn spawn(program: &Path, cwd: PathBuf) -> Spawn {
+    Spawn {
+        program: program.into(),
+        args: vec!["app-server".into()],
+        env: vec![],
+        cwd,
+    }
+}
+
+pub(crate) fn model(value: &Value) -> Option<ModelInfo> {
+    let id = value["model"]
+        .as_str()
+        .or_else(|| value["id"].as_str())?
+        .to_owned();
+    Some(ModelInfo {
+        name: value["displayName"].as_str().unwrap_or(&id).to_owned(),
+        id,
+        provider: "codex".into(),
+        reasoning: value["supportedReasoningEfforts"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()),
+        supported_efforts: value["supportedReasoningEfforts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| effort(&entry["reasoningEffort"]))
+            .collect(),
+        default_effort: effort(&value["defaultReasoningEffort"]),
+        ..Default::default()
+    })
+}
+
+/// Short-lived stdio connection for metadata-only requests. Never starts a
+/// conversation or refreshes account credentials.
+struct Probe {
+    process: Process,
+    output: async_channel::Receiver<Output>,
+    until: Instant,
+    next: u64,
+}
+
+impl Probe {
+    fn open(program: &Path) -> Result<Self, String> {
+        let (process, output) =
+            Process::spawn(&spawn(program, home())).map_err(|e| e.to_string())?;
+        let mut probe = Self {
+            process,
+            output,
+            until: Instant::now() + Duration::from_secs(10),
+            next: 1,
+        };
+        let id = probe.next;
+        probe.next += 1;
+        probe
+            .process
+            .write(&initialize(id))
+            .map_err(|e| e.to_string())?;
+        probe.receive(id)?;
+        probe
+            .process
+            .write(&json!({"method":"initialized"}))
+            .map_err(|e| e.to_string())?;
+        Ok(probe)
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.next;
+        self.next += 1;
+        self.process
+            .write(&request(id, method, params))
+            .map_err(|e| e.to_string())?;
+        self.receive(id)
+    }
+
+    fn receive(&mut self, id: u64) -> Result<Value, String> {
+        while Instant::now() < self.until {
+            match self.output.try_recv() {
+                Ok(Output::Frame { frame, .. })
+                    if frame["id"] == id && frame.get("method").is_none() =>
+                {
+                    if let Some(result) = frame.get("result") {
+                        return Ok(result.clone());
+                    }
+                    return Err(frame["error"]["message"]
+                        .as_str()
+                        .unwrap_or("无效的 Codex 响应")
+                        .to_owned());
+                }
+                Ok(Output::Exit(code)) => {
+                    return Err(format!("Codex app-server 已退出（{code:?}）"));
+                }
+                Err(async_channel::TryRecvError::Closed) => {
+                    return Err("Codex app-server 已断开".into());
+                }
+                Err(async_channel::TryRecvError::Empty) => thread::sleep(Duration::from_millis(10)),
+                Ok(_) => {}
+            }
+        }
+        Err("Codex app-server 响应超时".into())
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.process.shutdown(Duration::from_millis(150));
+    }
+}
+
+impl AgentAdapter for CodexAdapter {
+    fn descriptor(&self) -> &'static AgentDescriptor {
+        &DESCRIPTOR
+    }
+
+    fn locate(&self) -> Option<PathBuf> {
+        if let Some(override_path) = std::env::var_os("PEREGRINE_CODEX_BIN") {
+            let path = PathBuf::from(override_path);
+            return agent_core::executable(&path).then_some(path);
+        }
+        let mut candidates: Vec<_> = agent_core::locate_command("codex").into_iter().collect();
+        if cfg!(target_os = "macos") {
+            for dir in [PathBuf::from("/Applications"), home().join("Applications")] {
+                let app = dir.join("ChatGPT.app/Contents/Resources");
+                candidates.push(app.join("codex-cli/CodexCLI.app/Contents/MacOS/codex"));
+                candidates.push(app.join("codex"));
+            }
+        }
+        candidates.into_iter().find(|path| agent_core::executable(path))
+    }
+
+    fn catalog(&self, program: &Path) -> Result<Catalog, String> {
+        let mut probe = Probe::open(program)?;
+        let mut cursor = Value::Null;
+        let mut catalog = Catalog::default();
+        for _ in 0..32 {
+            let page = probe.call("model/list", json!({"cursor":cursor,"limit":100}))?;
+            if let Some(values) = page["data"].as_array() {
+                for value in values.iter().filter(|v| v["hidden"] != true) {
+                    if let Some(model) = model(value) {
+                        if value["isDefault"] == true {
+                            catalog.default_model = Some(model.clone());
+                            catalog.default_effort = effort(&value["defaultReasoningEffort"]);
+                        }
+                        if !catalog.models.iter().any(|m| m.id == model.id) {
+                            catalog.models.push(model);
+                        }
+                    }
+                }
+            }
+            if page["nextCursor"].is_null() {
+                return Ok(catalog);
+            }
+            if page["nextCursor"] == cursor {
+                return Err("Codex 模型目录分页未前进".into());
+            }
+            cursor = page["nextCursor"].clone();
+        }
+        Err("Codex 模型目录超出探测页数".into())
+    }
+
+    fn signed_in(&self, program: &Path) -> Result<Option<bool>, String> {
+        let response = Probe::open(program)?.call("account/read", json!({"refreshToken":false}))?;
+        Ok(response["requiresOpenaiAuth"]
+            .as_bool()
+            .map(|required| !required || response["account"].is_object()))
+    }
+
+    fn resume_argument(&self, reference: &NativeResume) -> io::Result<String> {
+        match reference {
+            NativeResume::Provider { id, .. } if uuid::Uuid::parse_str(id).is_ok() => {
+                Ok(id.clone())
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Codex 原生恢复引用缺少有效的 thread ID",
+            )),
+        }
+    }
+
+    fn load_history(&self, reference: &NativeResume) -> io::Result<Value> {
+        let id = self.resume_argument(reference)?;
+        let binary = self
+            .locate()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "未找到 Codex"))?;
+        let response = Probe::open(&binary)
+            .and_then(|mut probe| {
+                probe.call("thread/read", json!({"threadId":id,"includeTurns":true}))
+            })
+            .map_err(io::Error::other)?;
+        if response["thread"]["id"] != id {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Codex 返回了不同的原生 thread",
+            ));
+        }
+        Ok(response["thread"].clone())
+    }
+
+    fn read_saved_state_on_open(&self) -> bool {
+        false
+    }
+
+    fn command(&self, program: &Path, launch: &Launch) -> Spawn {
+        spawn(program, launch.cwd.clone())
+    }
+
+    fn create_driver(&self, options: DriverOptions) -> Box<dyn ChatDriver> {
+        Box::new(CodexDriver::new(options))
+    }
+}

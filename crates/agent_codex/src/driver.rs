@@ -1,0 +1,1555 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use agent_core::{
+    Activity, Answer, ApprovalChoice, ApprovalOutcome, ApprovalPrompt, ChatDriver, ChatItem,
+    ChatOption, ChatState, ContextUsage, DriverOptions, Effort, ItemChange, ItemKind, Level,
+    LiveTurn, PermissionMode, Record, Rejection, SessionCommand, Signal, Stats, TokenTotals, Tool,
+    ToolStatus, UserMessage,
+};
+use serde_json::{Value, json};
+
+use crate::adapter::CODEX;
+use agent_core::AgentAdapter as _;
+
+pub(crate) fn request(id: u64, method: &str, params: Value) -> Value {
+    json!({"id":id, "method":method, "params":params})
+}
+
+pub(crate) fn initialize(id: u64) -> Value {
+    request(
+        id,
+        "initialize",
+        json!({
+            "clientInfo":{"name":"peregrine","title":"Peregrine","version":env!("CARGO_PKG_VERSION")},
+            "capabilities":{"experimentalApi":false}
+        }),
+    )
+}
+
+pub(crate) fn effort(value: &Value) -> Option<Effort> {
+    match value.as_str()? {
+        "none" | "off" => Some(Effort::Off),
+        "ultra" => Some(Effort::Max),
+        value => Effort::ALL
+            .into_iter()
+            .find(|level| level.as_str() == value && *level != Effort::Max),
+    }
+}
+
+fn wire_effort(effort: Effort) -> &'static str {
+    match effort {
+        Effort::Off => "none",
+        Effort::Max => "ultra",
+        other => other.as_str(),
+    }
+}
+
+fn approval_policy(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::AcceptEdits => "on-request",
+        _ => "never",
+    }
+}
+
+fn sandbox_mode(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Bypass => "danger-full-access",
+        PermissionMode::AcceptEdits => "workspace-write",
+        _ => "read-only",
+    }
+}
+
+fn text_input(text: &str) -> Value {
+    json!([{"type":"text","text":text,"text_elements":[]}])
+}
+
+fn input_text(input: &Value) -> String {
+    input
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bootstrap {
+    Offline,
+    Initialize,
+    Notify,
+    Open,
+    Waiting,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone)]
+enum Approval {
+    Decision {
+        choices: Vec<ApprovalChoice>,
+        cancel: &'static str,
+    },
+    Permissions {
+        requested: Value,
+    },
+}
+
+impl Approval {
+    fn choices(&self) -> Vec<ApprovalChoice> {
+        match self {
+            Self::Decision { choices, .. } => choices.clone(),
+            // Grant only for the current turn; session-wide permission grants aren't implied.
+            Self::Permissions { .. } => vec![ApprovalChoice::Allow, ApprovalChoice::Deny],
+        }
+    }
+
+    fn result(&self, choice: ApprovalChoice) -> Option<Value> {
+        if !self.choices().contains(&choice) {
+            return None;
+        }
+        Some(match self {
+            Self::Decision { cancel, .. } => json!({"decision":match choice {
+                ApprovalChoice::Allow => "accept",
+                ApprovalChoice::AllowForSession => "acceptForSession",
+                ApprovalChoice::Deny => cancel,
+            }}),
+            Self::Permissions { requested } => json!({
+                "permissions":if choice == ApprovalChoice::Allow { requested.clone() } else { json!({}) },
+                "scope":"turn"
+            }),
+        })
+    }
+}
+
+#[derive(Clone)]
+struct Pending {
+    id: Value,
+    row: usize,
+    approval: Approval,
+}
+
+pub(crate) struct CodexDriver {
+    state: ChatState,
+    items: Vec<ChatItem>,
+    changes: Vec<ItemChange>,
+    signals: Vec<Signal>,
+    /// Provider item IDs, not JSON-RPC request IDs.
+    rows: BTreeMap<String, usize>,
+    pending: BTreeMap<String, Pending>,
+    request_errors: BTreeMap<String, Value>,
+    calls: BTreeMap<u64, String>,
+    next: u64,
+    bootstrap: Bootstrap,
+    startup_error: Option<String>,
+    cwd: PathBuf,
+    extra_dirs: Vec<PathBuf>,
+    resume: Option<String>,
+    thread: Option<String>,
+    turn: Option<String>,
+    /// Local turns take precedence over snapshots of those same native turns.
+    seen_turns: BTreeSet<String>,
+    optimistic_user: Option<usize>,
+    stop_requested: bool,
+    stopping: bool,
+    steer_requests: BTreeMap<u64, String>,
+    starting_text: Option<String>,
+}
+
+impl CodexDriver {
+    pub fn new(options: DriverOptions) -> Self {
+        let mut state = ChatState::new(options.mode);
+        state.title = options.title;
+        state.auto_compaction = false;
+        Self {
+            state,
+            items: vec![],
+            changes: vec![],
+            signals: vec![],
+            rows: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            request_errors: BTreeMap::new(),
+            calls: BTreeMap::new(),
+            next: 1,
+            bootstrap: Bootstrap::Offline,
+            startup_error: None,
+            cwd: PathBuf::new(),
+            extra_dirs: vec![],
+            resume: options.resume,
+            thread: None,
+            turn: None,
+            seen_turns: BTreeSet::new(),
+            optimistic_user: None,
+            stop_requested: false,
+            stopping: false,
+            steer_requests: BTreeMap::new(),
+            starting_text: None,
+        }
+    }
+
+    fn push(&mut self, kind: ItemKind) -> usize {
+        let index = self.items.len();
+        let id = index as u64 + 1;
+        self.items.push(ChatItem {
+            id,
+            revision: 0,
+            kind,
+        });
+        self.changes.push(ItemChange::Added(id));
+        index
+    }
+
+    fn touch(&mut self, index: usize) {
+        let item = &mut self.items[index];
+        item.revision += 1;
+        self.changes.push(ItemChange::Updated(item.id));
+    }
+
+    fn notice(&mut self, level: Level, text: impl Into<String>) {
+        self.push(ItemKind::Notice {
+            level,
+            text: text.into(),
+        });
+    }
+
+    fn upsert(&mut self, id: &str, kind: ItemKind) -> usize {
+        if let Some(&row) = self.rows.get(id) {
+            if self.items[row].kind != kind {
+                self.items[row].kind = kind;
+                self.touch(row);
+            }
+            row
+        } else {
+            let row = self.push(kind);
+            self.rows.insert(id.to_owned(), row);
+            row
+        }
+    }
+
+    fn tool(&self, index: usize) -> Option<&Tool> {
+        match &self.items.get(index)?.kind {
+            ItemKind::Tool(tool) => Some(tool),
+            _ => None,
+        }
+    }
+
+    fn blank_tool(id: &str, name: &str) -> Tool {
+        Tool {
+            call_id: id.to_owned(),
+            name: name.to_owned(),
+            input: Value::Null,
+            output: String::new(),
+            status: ToolStatus::Running,
+            duration_ms: None,
+            kind: None,
+            locations: vec![],
+            diffs: vec![],
+            approval_request: None,
+            approval_prompt: None,
+            approval: None,
+        }
+    }
+
+    fn item(&mut self, item: &Value, done: bool, at: u64) {
+        let Some(id) = item["id"].as_str() else {
+            return;
+        };
+        let item_type = item["type"].as_str().unwrap_or("");
+        match item_type {
+            "userMessage" => {
+                let text = input_text(&item["content"]);
+                if text.is_empty() {
+                    return;
+                }
+                if !self.rows.contains_key(id)
+                    && self.optimistic_user.is_some_and(|row| {
+                        matches!(&self.items[row].kind,
+                        ItemKind::User { text: old } if old == &text)
+                    })
+                {
+                    self.rows
+                        .insert(id.to_owned(), self.optimistic_user.take().unwrap());
+                } else {
+                    self.upsert(id, ItemKind::User { text });
+                }
+            }
+            "agentMessage" | "plan" | "reasoning" => {
+                let text = if item_type == "reasoning" {
+                    [&item["summary"], &item["content"]]
+                        .into_iter()
+                        .flat_map(|a| a.as_array().into_iter().flatten())
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    item["text"].as_str().unwrap_or("").to_owned()
+                };
+                let existing = self.rows.get(id).map(|row| &self.items[*row].kind);
+                let text = if text.is_empty() {
+                    match existing {
+                        Some(
+                            ItemKind::Assistant { text, .. } | ItemKind::Reasoning { text, .. },
+                        ) => text.clone(),
+                        _ => text,
+                    }
+                } else {
+                    text
+                };
+                if text.is_empty() {
+                    return;
+                }
+                if done
+                    && item_type == "agentMessage"
+                    && !matches!(
+                        existing,
+                        Some(ItemKind::Assistant {
+                            streaming: false,
+                            ..
+                        })
+                    )
+                    && let Some(live) = &mut self.state.live
+                {
+                    live.message_finished(at, None);
+                }
+                self.upsert(
+                    id,
+                    if item_type == "agentMessage" {
+                        ItemKind::Assistant {
+                            text,
+                            streaming: !done,
+                        }
+                    } else {
+                        ItemKind::Reasoning {
+                            text,
+                            streaming: !done,
+                        }
+                    },
+                );
+            }
+            "commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall" | "webSearch" => {
+                let name = match item_type {
+                    "commandExecution" => "bash",
+                    "fileChange" => "fileChange",
+                    other => other,
+                };
+                let mut tool = self
+                    .rows
+                    .get(id)
+                    .and_then(|row| self.tool(*row))
+                    .cloned()
+                    .unwrap_or_else(|| Self::blank_tool(id, name));
+                match item_type {
+                    "commandExecution" => {
+                        if let Some(command) = item["command"].as_str() {
+                            tool.input = json!({"command":command});
+                        }
+                        if let Some(output) = item["aggregatedOutput"].as_str() {
+                            tool.output = output.to_owned();
+                        }
+                    }
+                    "fileChange" => {
+                        if let Some(changes) = item["changes"].as_array() {
+                            tool.input = json!({"paths":changes.iter().filter_map(|change| change["path"].as_str()).collect::<Vec<_>>()});
+                            let diffs = changes
+                                .iter()
+                                .filter_map(|change| change["diff"].as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            if !diffs.is_empty() {
+                                tool.output = diffs;
+                            }
+                        }
+                    }
+                    "webSearch" => tool.input = json!({"query":item["query"]}),
+                    _ => {
+                        tool.input = json!({"tool":item["tool"],"arguments":item["arguments"]});
+                        if let Some(output) = item.get("result").filter(|v| !v.is_null()) {
+                            tool.output = output.to_string();
+                        }
+                        if let Some(error) = item["error"]["message"].as_str() {
+                            tool.output = error.to_owned();
+                        }
+                    }
+                }
+                tool.duration_ms = item["durationMs"].as_u64();
+                tool.status = if tool.approval_request.is_some() {
+                    ToolStatus::AwaitingApproval
+                } else {
+                    match item["status"].as_str() {
+                        Some("failed") => ToolStatus::Failed,
+                        Some("declined") => ToolStatus::Denied,
+                        Some("interrupted") => ToolStatus::Stopped,
+                        Some("completed") => ToolStatus::Done,
+                        _ if done => ToolStatus::Done,
+                        _ => ToolStatus::Running,
+                    }
+                };
+                self.upsert(id, ItemKind::Tool(tool));
+                if done && matches!(item_type, "fileChange" | "commandExecution") {
+                    self.signals.push(Signal::FilesChanged);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn delta(&mut self, method: &str, params: &Value, at: u64) {
+        let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) else {
+            return;
+        };
+        if delta.is_empty() {
+            return;
+        }
+        let kind = self.rows.get(id).map(|row| self.items[*row].kind.clone());
+        if method == "item/commandExecution/outputDelta" || method == "item/fileChange/outputDelta"
+        {
+            let mut tool = match kind {
+                Some(ItemKind::Tool(tool)) => tool,
+                _ => Self::blank_tool(
+                    id,
+                    if method.contains("commandExecution") {
+                        "bash"
+                    } else {
+                        "fileChange"
+                    },
+                ),
+            };
+            tool.output.push_str(delta);
+            self.upsert(id, ItemKind::Tool(tool));
+            return;
+        }
+        let mut text = match kind {
+            Some(ItemKind::Assistant { text, .. } | ItemKind::Reasoning { text, .. }) => text,
+            _ => String::new(),
+        };
+        text.push_str(delta);
+        if method == "item/agentMessage/delta" {
+            if let Some(live) = &mut self.state.live {
+                live.token_arrived(at);
+                live.add_chars(delta.chars().count());
+            }
+            self.upsert(
+                id,
+                ItemKind::Assistant {
+                    text,
+                    streaming: true,
+                },
+            );
+        } else {
+            self.upsert(
+                id,
+                ItemKind::Reasoning {
+                    text,
+                    streaming: true,
+                },
+            );
+        }
+    }
+
+    fn server_request(&mut self, method: &str, id: &Value, params: &Value) {
+        let key = id.to_string();
+        if self.pending.contains_key(&key) {
+            return;
+        }
+        let native_id = params["itemId"].as_str();
+        let (name, title, detail, approval) = match method {
+            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                let file = method.contains("fileChange");
+                let choices = params["availableDecisions"].as_array();
+                let allowed =
+                    |decision| choices.is_none_or(|choices| choices.iter().any(|v| v == decision));
+                let mut supported = Vec::new();
+                if allowed("accept") {
+                    supported.push(ApprovalChoice::Allow);
+                }
+                if allowed("acceptForSession") {
+                    supported.push(ApprovalChoice::AllowForSession);
+                }
+                let cancel = if allowed("decline") {
+                    "decline"
+                } else {
+                    "cancel"
+                };
+                if allowed(cancel) {
+                    supported.push(ApprovalChoice::Deny);
+                }
+                let title = if file {
+                    "允许修改文件？"
+                } else if params["kind"] == "stdin" {
+                    "允许向运行中的命令发送输入？"
+                } else if !params["networkApprovalContext"].is_null() {
+                    "允许此命令访问网络？"
+                } else {
+                    "运行这条命令？"
+                };
+                let detail = params["reason"].as_str().unwrap_or_default().to_owned();
+                (
+                    if file { "fileChange" } else { "bash" },
+                    title,
+                    detail,
+                    Approval::Decision {
+                        choices: supported,
+                        cancel,
+                    },
+                )
+            }
+            "item/permissions/requestApproval" if params["permissions"].is_object() => (
+                "permissions",
+                "允许额外权限？",
+                params["reason"].as_str().unwrap_or_default().to_owned(),
+                Approval::Permissions {
+                    requested: params["permissions"].clone(),
+                },
+            ),
+            // The app did not host these tools nor delegate auth. Never reply
+            // as if the user had granted them.
+            _ => {
+                self.request_errors.insert(key, json!({"id":id,"error":{"code":-32601,"message":"This request is not supported by Peregrine"}}));
+                self.notice(Level::Warning, format!("Codex 请求暂不支持：{method}"));
+                return;
+            }
+        };
+        if approval.choices().is_empty() {
+            self.request_errors.insert(
+                key,
+                json!({"id":id,"error":{"code":-32602,"message":"No supported approval decision"}}),
+            );
+            self.notice(Level::Warning, "Codex 没有提供 Peregrine 支持的审批决定。");
+            return;
+        }
+        let row_key = native_id
+            .filter(|id| {
+                self.rows
+                    .get(*id)
+                    .and_then(|row| self.tool(*row))
+                    .is_none_or(|tool| tool.approval_prompt.is_none())
+            })
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("approval:{key}"));
+        let mut tool = self
+            .rows
+            .get(&row_key)
+            .and_then(|index| self.tool(*index))
+            .cloned()
+            .unwrap_or_else(|| Self::blank_tool(&row_key, name));
+        if let Some(command) = params["command"].as_str() {
+            tool.input = json!({"command":command});
+        }
+        tool.status = ToolStatus::AwaitingApproval;
+        tool.approval_request = Some(key.clone());
+        let target = match name {
+            "bash" => tool.input["command"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            "fileChange" => params["grantRoot"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    tool.input["paths"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(
+                            "
+",
+                        )
+                }),
+            _ if params["permissions"]["network"]["enabled"] == true
+                && params["permissions"]["fileSystem"].is_null() =>
+            {
+                "本轮网络访问".into()
+            }
+            _ => serde_json::to_string_pretty(&params["permissions"]).unwrap_or_default(),
+        };
+        tool.approval_prompt = Some(ApprovalPrompt {
+            title: title.into(),
+            target,
+            detail,
+            choices: approval.choices(),
+            denial_stops_turn: matches!(
+                approval,
+                Approval::Decision {
+                    cancel: "cancel",
+                    ..
+                }
+            ),
+            allow_for_turn: matches!(approval, Approval::Permissions { .. }),
+        });
+        let row = self.upsert(&row_key, ItemKind::Tool(tool));
+        self.pending.insert(
+            key,
+            Pending {
+                id: id.clone(),
+                row,
+                approval,
+            },
+        );
+    }
+
+    fn resolve(&mut self, key: &str, outcome: ApprovalOutcome) {
+        if let Some(pending) = self.pending.remove(key)
+            && let ItemKind::Tool(tool) = &mut self.items[pending.row].kind
+        {
+            tool.approval_request = None;
+            tool.status = match outcome {
+                ApprovalOutcome::Allowed { .. } => ToolStatus::Running,
+                ApprovalOutcome::Denied { .. } => ToolStatus::Denied,
+                ApprovalOutcome::Cancelled => ToolStatus::Stopped,
+            };
+            tool.approval = Some(outcome);
+            self.touch(pending.row);
+        }
+    }
+
+    fn clear_pending(&mut self) {
+        for key in self.pending.keys().cloned().collect::<Vec<_>>() {
+            self.resolve(&key, ApprovalOutcome::Cancelled);
+        }
+    }
+
+    fn finish_turn(&mut self, at: u64, status: &str) {
+        self.clear_pending();
+        for index in 0..self.items.len() {
+            match &mut self.items[index].kind {
+                ItemKind::Assistant { streaming, .. } | ItemKind::Reasoning { streaming, .. }
+                    if *streaming =>
+                {
+                    *streaming = false;
+                    self.touch(index);
+                }
+                ItemKind::Tool(tool) if tool.status == ToolStatus::Running => {
+                    tool.status = match status {
+                        "completed" => ToolStatus::Done,
+                        "failed" => ToolStatus::Failed,
+                        _ => ToolStatus::Stopped,
+                    };
+                    self.touch(index);
+                }
+                _ => {}
+            }
+        }
+        if let Some(live) = self.state.live.take() {
+            self.state.last_turn = Some(live.summary(at));
+        }
+        self.turn = None;
+        self.starting_text = None;
+        self.optimistic_user = None;
+        self.state.running = false;
+        self.signals.push(Signal::FilesChanged);
+        if status == "completed" && !self.stop_requested {
+            self.signals.push(Signal::Finished);
+        }
+        self.stop_requested = false;
+        self.stopping = false;
+    }
+
+    fn fail_start(&mut self, error: String) {
+        self.bootstrap = Bootstrap::Failed;
+        self.state.synced = true;
+        self.state.native_confirmed = false;
+        self.startup_error = Some(error.clone());
+        self.notice(Level::Error, error);
+    }
+
+    fn thread_ready(&mut self, result: &Value) {
+        let thread = &result["thread"];
+        let Some(id) = thread["id"]
+            .as_str()
+            .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+        else {
+            self.fail_start("Codex 没有返回有效的 thread ID".into());
+            return;
+        };
+        if self
+            .resume
+            .as_deref()
+            .is_some_and(|expected| expected != id)
+        {
+            self.fail_start("Codex 没有恢复索引所指的原会话".into());
+            return;
+        }
+        self.bootstrap = Bootstrap::Ready;
+        self.thread = Some(id.to_owned());
+        self.state.provider_session_id = self.thread.clone();
+        self.state.session_ref = thread["path"].as_str().map(str::to_owned);
+        self.state.native_confirmed = true;
+        self.state.synced = true;
+        if let Some(model) = result["model"].as_str()
+            && self
+                .state
+                .model
+                .as_ref()
+                .is_none_or(|selected| selected.id == model)
+        {
+            self.state.model.get_or_insert_with(|| runtime_model(model));
+        }
+        if self.state.effort.is_none() {
+            self.state.effort = effort(&result["reasoningEffort"]);
+        }
+    }
+
+    fn response(&mut self, at: u64, id: u64, frame: &Value) {
+        let Some(method) = self.calls.remove(&id) else {
+            return;
+        };
+        if let Some(error) = frame.get("error") {
+            let message = error["message"].as_str().unwrap_or("未知错误");
+            if matches!(
+                method.as_str(),
+                "initialize" | "thread/start" | "thread/resume"
+            ) {
+                self.fail_start(format!("Codex {method} 失败：{message}"));
+                return;
+            }
+            self.notice(Level::Error, format!("Codex {method} 失败：{message}"));
+            match method.as_str() {
+                "turn/start" => {
+                    if let Some(text) = self.starting_text.take() {
+                        self.signals.push(Signal::RestoreDraft(text));
+                    }
+                    self.finish_turn(at, "failed");
+                }
+                "turn/steer" => {
+                    if let Some(text) = self.steer_requests.remove(&id) {
+                        self.signals.push(Signal::RestoreDraft(text));
+                    }
+                }
+                "turn/interrupt" => {
+                    self.stopping = false;
+                    self.stop_requested = false;
+                }
+                _ => {}
+            }
+            return;
+        }
+        let result = &frame["result"];
+        match method.as_str() {
+            "initialize" => self.bootstrap = Bootstrap::Notify,
+            "thread/start" | "thread/resume" => self.thread_ready(result),
+            "turn/start" => {
+                if self.state.running
+                    && let Some(turn) = result["turn"]["id"].as_str()
+                {
+                    self.turn = Some(turn.to_owned());
+                    self.seen_turns.insert(turn.to_owned());
+                }
+                // The server accepted the message; the native user item follows.
+                self.starting_text = None;
+            }
+            "turn/steer" => {
+                self.steer_requests.remove(&id);
+            }
+            _ => {}
+        }
+    }
+
+    fn received(&mut self, at: u64, frame: &Value) {
+        let Some(method) = frame["method"].as_str() else {
+            if let Some(id) = frame["id"].as_u64() {
+                self.response(at, id, frame);
+            }
+            return;
+        };
+        let params = &frame["params"];
+        if let Some(thread) = params["threadId"].as_str()
+            && self
+                .thread
+                .as_deref()
+                .is_some_and(|current| current != thread)
+        {
+            return;
+        }
+        if let Some(id) = frame.get("id") {
+            self.server_request(method, id, params);
+            return;
+        }
+        match method {
+            "turn/started" => {
+                let Some(turn) = params["turn"]["id"].as_str() else {
+                    return;
+                };
+                if !self.state.running {
+                    return;
+                }
+                self.turn = Some(turn.into());
+                self.seen_turns.insert(turn.into());
+            }
+            "turn/completed" if self.state.running => {
+                if self
+                    .turn
+                    .as_deref()
+                    .is_some_and(|id| params["turn"]["id"] != id)
+                {
+                    return;
+                }
+                if let Some(items) = params["turn"]["items"].as_array() {
+                    for item in items {
+                        self.item(item, true, at);
+                    }
+                }
+                let status = params["turn"]["status"].as_str().unwrap_or("failed");
+                if let Some(error) = params["turn"]["error"]["message"].as_str() {
+                    self.notice(Level::Error, error);
+                }
+                self.finish_turn(at, status);
+            }
+            "item/started" => self.item(&params["item"], false, at),
+            "item/completed" => self.item(&params["item"], true, at),
+            "item/agentMessage/delta"
+            | "item/reasoning/summaryTextDelta"
+            | "item/reasoning/textDelta"
+            | "item/plan/delta"
+            | "item/commandExecution/outputDelta"
+            | "item/fileChange/outputDelta" => self.delta(method, params, at),
+            "serverRequest/resolved" => {
+                self.resolve(&params["requestId"].to_string(), ApprovalOutcome::Cancelled)
+            }
+            "thread/tokenUsage/updated" => self.usage(&params["tokenUsage"]),
+            "thread/name/updated" => {
+                if let Some(name) = params["threadName"].as_str().filter(|s| !s.is_empty()) {
+                    self.state.title = Some(name.into());
+                }
+            }
+            "thread/started"
+                if self.state.native_confirmed
+                    && params["thread"]["id"] == self.thread.as_deref().unwrap_or_default() =>
+            {
+                if let Some(path) = params["thread"]["path"].as_str() {
+                    self.state.session_ref = Some(path.to_owned());
+                }
+            }
+            "error" if params["willRetry"] == true => {
+                if let Some(message) = params["error"]["message"].as_str() {
+                    self.notice(Level::Warning, message);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn usage(&mut self, usage: &Value) {
+        let tokens = |kind| usage["total"][kind].as_u64().unwrap_or_default();
+        let last = usage["last"]["totalTokens"].as_u64();
+        let window = usage["modelContextWindow"].as_u64().unwrap_or_default();
+        self.state.stats = Some(Stats {
+            tokens: TokenTotals {
+                input: tokens("inputTokens"),
+                output: tokens("outputTokens"),
+                cache_read: tokens("cachedInputTokens"),
+                cache_write: tokens("cacheWriteInputTokens"),
+                total: tokens("totalTokens"),
+            },
+            context_usage: Some(ContextUsage {
+                tokens: last,
+                context_window: window,
+                percent: last
+                    .filter(|_| window > 0)
+                    .map(|n| 100. * n as f64 / window as f64),
+            }),
+            ..Default::default()
+        });
+    }
+
+    fn sent(&mut self, at: u64, frame: &Value) {
+        let Some(method) = frame["method"].as_str() else {
+            let key = frame["id"].to_string();
+            self.request_errors.remove(&key);
+            // Resolve only from the successfully written wire decision, not
+            // the earlier UI Answer record (which may precede a broken pipe).
+            if let Some(pending) = self.pending.get(&key) {
+                let result = &frame["result"];
+                let outcome = if result["decision"] == "acceptForSession" {
+                    ApprovalOutcome::Allowed {
+                        always: true,
+                        edited: None,
+                    }
+                } else if result["decision"] == "accept"
+                    || matches!(&pending.approval,
+                    Approval::Permissions { requested } if result["permissions"] == *requested
+                        && requested.as_object().is_some_and(|permissions| !permissions.is_empty()))
+                {
+                    ApprovalOutcome::Allowed {
+                        always: false,
+                        edited: None,
+                    }
+                } else {
+                    ApprovalOutcome::Denied {
+                        reason: String::new(),
+                    }
+                };
+                self.resolve(&key, outcome);
+            }
+            return;
+        };
+        if let Some(id) = frame["id"].as_u64() {
+            self.next = self.next.max(id.saturating_add(1));
+            self.calls.insert(id, method.to_owned());
+        }
+        let params = &frame["params"];
+        match method {
+            "initialize" | "thread/start" | "thread/resume" => self.bootstrap = Bootstrap::Waiting,
+            "initialized" => self.bootstrap = Bootstrap::Open,
+            "turn/start" => {
+                self.thread = params["threadId"].as_str().map(str::to_owned);
+                let text = input_text(&params["input"]);
+                if self.state.title.is_none() {
+                    self.state.title = Some(agent_core::text::first_line(&text));
+                }
+                self.optimistic_user = Some(self.push(ItemKind::User { text: text.clone() }));
+                self.starting_text = Some(text);
+                self.state.running = true;
+                self.state.live = Some(LiveTurn::new(at));
+                self.turn = None;
+                if let Some(model) = params["model"].as_str()
+                    && self.state.model.as_ref().is_none_or(|m| m.id != model)
+                {
+                    self.state.model = Some(runtime_model(model));
+                }
+                if let Some(effort) = effort(&params["effort"]) {
+                    self.state.effort = Some(effort);
+                }
+                self.state.mode = match params["sandboxPolicy"]["type"].as_str() {
+                    Some("workspaceWrite") => PermissionMode::AcceptEdits,
+                    Some("dangerFullAccess") => PermissionMode::Bypass,
+                    Some("readOnly") => PermissionMode::ReadOnly,
+                    _ => self.state.mode,
+                };
+            }
+            "turn/steer" => {
+                if let Some(id) = frame["id"].as_u64() {
+                    self.steer_requests.insert(id, input_text(&params["input"]));
+                }
+            }
+            "turn/interrupt" => {
+                self.stop_requested = true;
+                self.stopping = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn open_thread(&self) -> Value {
+        let mut params = json!({
+            "cwd":self.cwd, "sandbox":sandbox_mode(self.state.mode),
+            "approvalPolicy":approval_policy(self.state.mode), "approvalsReviewer":"user"
+        });
+        if self.state.mode == PermissionMode::AcceptEdits && !self.extra_dirs.is_empty() {
+            params["config"] =
+                json!({"sandbox_workspace_write":{"writable_roots":self.extra_dirs}});
+        }
+        if let Some(resume) = &self.resume {
+            params["threadId"] = json!(resume);
+            params["excludeTurns"] = json!(true);
+            request(self.next, "thread/resume", params)
+        } else {
+            request(self.next, "thread/start", params)
+        }
+    }
+
+    fn turn_start(&self, thread: &str, input: Value) -> Value {
+        let sandbox = match self.state.mode {
+            PermissionMode::Bypass => json!({"type":"dangerFullAccess"}),
+            PermissionMode::AcceptEdits => {
+                json!({"type":"workspaceWrite","writableRoots":self.extra_dirs})
+            }
+            _ => json!({"type":"readOnly"}),
+        };
+        let mut params = json!({
+            "threadId":thread, "input":input, "sandboxPolicy":sandbox,
+            "approvalPolicy":approval_policy(self.state.mode), "approvalsReviewer":"user"
+        });
+        if let Some(model) = &self.state.model {
+            params["model"] = json!(model.id);
+        }
+        if let Some(effort) = self.state.effort {
+            params["effort"] = json!(wire_effort(effort));
+        }
+        request(self.next, "turn/start", params)
+    }
+
+    fn apply_setting(&mut self, option: &ChatOption) {
+        match option {
+            ChatOption::Mode(mode) => self.state.mode = *mode,
+            ChatOption::Model(model) => {
+                // Effort belongs to the new model, not the model we just left.
+                self.state.effort = model.default_effort;
+                self.state.model = Some(model.clone());
+            }
+            ChatOption::Effort(effort) => self.state.effort = Some(*effort),
+            ChatOption::AutoCompaction(_) => {}
+        }
+    }
+}
+
+fn runtime_model(model: &str) -> agent_core::ModelInfo {
+    agent_core::ModelInfo {
+        id: model.into(),
+        name: model.into(),
+        provider: "codex".into(),
+        ..Default::default()
+    }
+}
+
+impl ChatDriver for CodexDriver {
+    fn apply(&mut self, record: &Record) {
+        match record {
+            Record::Launch {
+                resume,
+                cwd,
+                extra_dirs,
+                ..
+            } => {
+                self.resume.clone_from(resume);
+                self.cwd.clone_from(cwd);
+                self.extra_dirs.clone_from(extra_dirs);
+            }
+            Record::Start { .. } => {
+                self.bootstrap = Bootstrap::Initialize;
+                self.calls.clear();
+                self.request_errors.clear();
+                self.thread = None;
+                self.startup_error = None;
+                self.state.native_confirmed = false;
+                self.state.synced = false;
+            }
+            Record::In { at, frame } => self.received(*at, frame),
+            Record::Out { at, frame } => self.sent(*at, frame),
+            Record::Import { at, frame } => {
+                if self.state.model.is_none()
+                    && let Some(model) = frame["model"].as_str()
+                {
+                    self.state.model = Some(runtime_model(model));
+                }
+                if self.state.effort.is_none() {
+                    self.state.effort = effort(&frame["reasoningEffort"]);
+                }
+                if let Some(turns) = frame["turns"].as_array() {
+                    for turn in turns {
+                        if turn["id"]
+                            .as_str()
+                            .is_some_and(|id| self.seen_turns.contains(id))
+                        {
+                            continue;
+                        }
+                        if let Some(items) = turn["items"].as_array() {
+                            for item in items {
+                                self.item(item, true, *at);
+                            }
+                        }
+                    }
+                }
+            }
+            Record::Note { level, text, .. } => self.notice(*level, text),
+            Record::Setting { option, .. } => self.apply_setting(option),
+            Record::Answer { .. } => {}
+            Record::Queue { .. } => {}
+            Record::Interrupt { .. } => {
+                if self.state.running {
+                    self.stop_requested = true;
+                }
+            }
+            Record::Exit { at, code, .. } => {
+                if self.state.running {
+                    if let Some(text) = self.starting_text.take() {
+                        self.signals.push(Signal::RestoreDraft(text));
+                    }
+                    self.finish_turn(*at, "interrupted");
+                    self.notice(Level::Warning, "Codex 在回复完成前退出。");
+                }
+                if code.is_some()
+                    && matches!(
+                        self.bootstrap,
+                        Bootstrap::Initialize
+                            | Bootstrap::Notify
+                            | Bootstrap::Open
+                            | Bootstrap::Waiting
+                    )
+                {
+                    self.fail_start(format!("Codex 在会话握手完成前退出（{code:?}）"));
+                } else {
+                    self.bootstrap = Bootstrap::Offline;
+                }
+                self.state.native_confirmed = false;
+                self.state.synced = true;
+                self.request_errors.clear();
+                self.calls.clear();
+                self.steer_requests.clear();
+            }
+        }
+    }
+
+    fn restore(&mut self, native: Option<Value>, stages: &[Vec<Record>]) {
+        // A Codex conversation is created here, so all normal native turns are
+        // also recorded locally. Native snapshots fill any unlogged turns;
+        // never replay both representations of a locally recorded turn.
+        for stage in stages {
+            for record in stage {
+                self.apply(record);
+            }
+            if let Some(last) = stage.last()
+                && !matches!(last, Record::Exit { .. })
+            {
+                self.apply(&Record::Exit {
+                    at: last.at(),
+                    code: None,
+                    stderr: String::new(),
+                });
+            }
+        }
+        if let Some(frame) = native {
+            self.apply(&Record::Import { at: 0, frame });
+        }
+        self.bootstrap = Bootstrap::Offline;
+        self.startup_error = None;
+        self.state.native_confirmed = false;
+        self.state.synced = true;
+        self.signals.clear();
+    }
+
+    fn due(&self) -> Vec<Value> {
+        let control = match self.bootstrap {
+            Bootstrap::Initialize => vec![initialize(self.next)],
+            Bootstrap::Notify => vec![json!({"method":"initialized"}), self.open_thread()],
+            Bootstrap::Open => vec![self.open_thread()],
+            _ => self.interrupt(),
+        };
+        control
+            .into_iter()
+            .chain(self.request_errors.values().cloned())
+            .collect()
+    }
+
+    fn ready(&self) -> bool {
+        self.bootstrap == Bootstrap::Ready
+    }
+    fn needs_handshake(&self) -> bool {
+        true
+    }
+    fn startup_error(&self) -> Option<&str> {
+        self.startup_error.as_deref()
+    }
+    fn items(&self) -> &[ChatItem] {
+        &self.items
+    }
+    fn state(&self) -> &ChatState {
+        &self.state
+    }
+    fn activity(&self) -> Activity {
+        if !self.pending.is_empty() {
+            Activity::Waiting
+        } else if self.state.running {
+            Activity::Running
+        } else {
+            Activity::Idle
+        }
+    }
+    fn take_changes(&mut self) -> Vec<ItemChange> {
+        std::mem::take(&mut self.changes)
+    }
+    fn take_signals(&mut self) -> Vec<Signal> {
+        std::mem::take(&mut self.signals)
+    }
+
+    fn send(&self, message: &UserMessage) -> Result<Vec<Value>, Rejection> {
+        let thread = self
+            .thread
+            .as_deref()
+            .filter(|_| self.ready())
+            .ok_or_else(|| {
+                Rejection(
+                    self.startup_error
+                        .clone()
+                        .unwrap_or_else(|| "Codex 正在连接，请稍候".into()),
+                )
+            })?;
+        let input = text_input(&message.text);
+        if self.state.running {
+            if self.stop_requested || message.follow_up {
+                return Err(Rejection("当前 Codex 回合无法接收排队消息".into()));
+            }
+            if !self.pending.is_empty() {
+                return Err(Rejection("请先处理 Codex 的审批请求".into()));
+            }
+            let turn = self
+                .turn
+                .as_deref()
+                .ok_or_else(|| Rejection("Codex 正在启动回合，请稍候".into()))?;
+            Ok(vec![request(
+                self.next,
+                "turn/steer",
+                json!({"threadId":thread, "expectedTurnId":turn,"input":input}),
+            )])
+        } else {
+            Ok(vec![self.turn_start(thread, input)])
+        }
+    }
+
+    fn respond(&self, request_id: &str, answer: &Answer) -> Result<Vec<Value>, Rejection> {
+        let pending = self
+            .pending
+            .get(request_id)
+            .filter(|_| !self.stop_requested)
+            .ok_or_else(|| Rejection("审批已结束".into()))?;
+        let Answer::Approval {
+            choice,
+            edited,
+            reason,
+        } = answer
+        else {
+            return Err(Rejection("需要审批决定".into()));
+        };
+        if edited.is_some() || !reason.trim().is_empty() {
+            return Err(Rejection(
+                "Codex 原生审批不支持改写操作或附加拒绝说明".into(),
+            ));
+        }
+        let result = pending
+            .approval
+            .result(*choice)
+            .ok_or_else(|| Rejection("Codex 未提供这一审批决定".into()))?;
+        Ok(vec![json!({"id":pending.id,"result":result})])
+    }
+
+    fn interrupt(&self) -> Vec<Value> {
+        if !self.stop_requested || self.stopping {
+            return vec![];
+        }
+        match (&self.thread, &self.turn) {
+            (Some(thread), Some(turn)) => vec![request(
+                self.next,
+                "turn/interrupt",
+                json!({"threadId":thread,"turnId":turn}),
+            )],
+            _ => vec![],
+        }
+    }
+
+    fn set_option(&self, option: &ChatOption) -> Result<Vec<Value>, Rejection> {
+        match option {
+            ChatOption::Mode(mode) if CODEX.descriptor().mode(*mode).is_some() => Ok(vec![]),
+            ChatOption::Model(model) if model.provider == "codex" && !model.id.is_empty() => {
+                Ok(vec![])
+            }
+            ChatOption::Effort(level)
+                if self.state.model.as_ref().is_none_or(|model| {
+                    model.supported_efforts.is_empty() || model.supported_efforts.contains(level)
+                }) =>
+            {
+                Ok(vec![])
+            }
+            _ => Err(Rejection("Codex 不支持这个选项".into())),
+        }
+    }
+
+    fn command(&self, _: &SessionCommand) -> Result<Vec<Value>, Rejection> {
+        Err(Rejection("此操作尚未接入 Codex".into()))
+    }
+
+    fn logged(&self, frame: &Value) -> Option<Value> {
+        // Only persist frames the driver uses. In particular, do not copy
+        // unrelated account/credential, MCP, or raw model transport payloads.
+        if let Some(method) = frame["method"].as_str() {
+            let keep = matches!(
+                method,
+                "turn/started"
+                    | "turn/completed"
+                    | "item/started"
+                    | "item/completed"
+                    | "item/agentMessage/delta"
+                    | "item/reasoning/summaryTextDelta"
+                    | "item/reasoning/textDelta"
+                    | "item/plan/delta"
+                    | "item/commandExecution/outputDelta"
+                    | "item/fileChange/outputDelta"
+                    | "serverRequest/resolved"
+                    | "thread/tokenUsage/updated"
+                    | "thread/name/updated"
+                    | "thread/started"
+                    | "error"
+                    | "item/commandExecution/requestApproval"
+                    | "item/fileChange/requestApproval"
+                    | "item/permissions/requestApproval"
+            );
+            if !keep {
+                // Replay the explaining notice for unhandled server requests,
+                // without preserving their original parameters.
+                return frame.get("id").map(|id| json!({"id":id,"method":method}));
+            }
+        }
+        if frame["result"]["thread"].is_object() {
+            let thread = &frame["result"]["thread"];
+            return Some(json!({"id":frame["id"],"result":{
+                "thread":{"id":thread["id"],"path":thread["path"]},
+                "model":frame["result"]["model"],"reasoningEffort":frame["result"]["reasoningEffort"]
+            }}));
+        }
+        if frame["method"] == "thread/started" {
+            let thread = &frame["params"]["thread"];
+            return Some(
+                json!({"method":"thread/started","params":{"thread":{"id":thread["id"],"path":thread["path"]}}}),
+            );
+        }
+        Some(frame.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const THREAD: &str = "3a5fd58a-1e5a-41de-9c32-e1a73072c961";
+    const OTHER: &str = "55b57d27-522e-48c4-81b9-b4cc4323abdb";
+
+    fn at() -> u64 {
+        1_000
+    }
+    fn driver(resume: Option<&str>) -> CodexDriver {
+        CodexDriver::new(DriverOptions {
+            title: None,
+            resume: resume.map(str::to_owned),
+            mode: PermissionMode::AcceptEdits,
+        })
+    }
+    fn out(d: &mut CodexDriver, frame: Value) {
+        d.apply(&Record::Out { at: at(), frame });
+    }
+    fn input(d: &mut CodexDriver, frame: Value) {
+        d.apply(&Record::In { at: at(), frame });
+    }
+    fn response(d: &mut CodexDriver, id: &Value, result: Value) {
+        input(d, json!({"id":id,"result":result}));
+    }
+    fn notify(d: &mut CodexDriver, method: &str, params: Value) {
+        input(d, json!({"method":method,"params":params}));
+    }
+
+    fn start(d: &mut CodexDriver, thread: &str) -> Value {
+        d.apply(&Record::Launch {
+            at: at(),
+            resume: d.resume.clone(),
+            cwd: "/workspace".into(),
+            extra_dirs: vec!["/extra".into()],
+        });
+        d.apply(&Record::Start { at: at() });
+        let hello = d.due().remove(0);
+        assert_eq!(hello["method"], "initialize");
+        assert!(!d.ready());
+        out(d, hello.clone());
+        response(d, &hello["id"], json!({}));
+        let frames = d.due();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["method"], "initialized");
+        out(d, frames[0].clone());
+        let open = &frames[1];
+        out(d, open.clone());
+        response(
+            d,
+            &open["id"],
+            json!({"thread":{"id":thread,"path":null}, "model":"native-model","reasoningEffort":"high"}),
+        );
+        open.clone()
+    }
+
+    fn start_turn(d: &mut CodexDriver) -> Value {
+        let frame = d
+            .send(&UserMessage {
+                text: "Hello".into(),
+                follow_up: false, references: vec![],
+            })
+            .unwrap()
+            .remove(0);
+        assert_eq!(frame["params"]["threadId"], THREAD);
+        out(d, frame.clone());
+        frame
+    }
+
+    #[test]
+    fn resume_must_confirm_the_original_thread_never_falls_back_to_start() {
+        let mut d = driver(Some(THREAD));
+        let open = start(&mut d, OTHER);
+        assert_eq!(open["method"], "thread/resume");
+        assert_eq!(open["params"]["threadId"], THREAD);
+        assert!(open["params"].get("path").is_none());
+        assert!(!d.ready());
+        assert!(!d.state().native_confirmed);
+        assert!(d.startup_error().is_some());
+        assert!(d.due().is_empty());
+        assert!(
+            d.send(&UserMessage {
+                text: "must not send".into(),
+                follow_up: false, references: vec![]
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn sandbox_model_and_effort_are_specific_to_codex() {
+        let mut d = driver(None);
+        assert!(
+            d.set_option(&ChatOption::Mode(PermissionMode::Ask))
+                .is_err()
+        );
+        assert!(
+            d.set_option(&ChatOption::Model(agent_core::ModelInfo {
+                id: "pi-model".into(),
+                provider: "anthropic".into(),
+                ..Default::default()
+            }))
+            .is_err()
+        );
+        let option = ChatOption::Model(agent_core::ModelInfo {
+            id: "selected".into(),
+            provider: "codex".into(),
+            supported_efforts: vec![Effort::Low],
+            default_effort: Some(Effort::Low),
+            ..Default::default()
+        });
+        assert!(d.set_option(&option).is_ok());
+        d.apply(&Record::Setting { at: at(), option });
+        assert!(d.set_option(&ChatOption::Effort(Effort::High)).is_err());
+        let open = start(&mut d, THREAD);
+        assert_eq!(open["method"], "thread/start");
+        assert_eq!(open["params"]["sandbox"], "workspace-write");
+        assert_eq!(
+            open["params"]["config"]["sandbox_workspace_write"]["writable_roots"][0],
+            "/extra"
+        );
+        let turn = start_turn(&mut d);
+        assert_eq!(turn["params"]["effort"], "low");
+        assert_eq!(turn["params"]["model"], "selected");
+        assert_eq!(turn["params"]["approvalPolicy"], "on-request");
+        assert_eq!(
+            turn["params"]["sandboxPolicy"]["writableRoots"][0],
+            "/extra"
+        );
+    }
+
+    #[test]
+    fn wire_decision_controls_the_approval_and_preserves_the_native_id() {
+        let mut d = driver(None);
+        start(&mut d, THREAD);
+        let start = start_turn(&mut d);
+        response(&mut d, &start["id"], json!({"turn":{"id":"turn-1"}}));
+        let prompt = json!({
+            "id":"remote-42","method":"item/commandExecution/requestApproval",
+            "params":{"threadId":THREAD,"itemId":"cmd","command":"printf OK","availableDecisions":["accept","cancel"]}
+        });
+        input(&mut d, prompt);
+        assert_eq!(d.activity(), Activity::Waiting);
+        let key = "\"remote-42\"";
+        let answer = |choice, edited| Answer::Approval {
+            choice,
+            edited,
+            reason: String::new(),
+        };
+        assert!(
+            d.respond(key, &answer(ApprovalChoice::AllowForSession, None))
+                .is_err()
+        );
+        assert!(
+            d.respond(
+                key,
+                &answer(ApprovalChoice::Allow, Some("different".into()))
+            )
+            .is_err()
+        );
+        let decision = answer(ApprovalChoice::Deny, None);
+        d.apply(&Record::Answer {
+            at: at(),
+            request_id: key.into(),
+            answer: decision.clone(),
+        });
+        assert_eq!(d.activity(), Activity::Waiting);
+        let trans = d.respond(key, &decision).unwrap().remove(0);
+        assert_eq!(
+            trans,
+            json!({"id":"remote-42","result":{"decision":"cancel"}})
+        );
+        out(&mut d, trans);
+        assert_eq!(d.activity(), Activity::Running);
+        assert!(d.respond(key, &decision).is_err());
+        let tool = d
+            .items()
+            .iter()
+            .find_map(|item| match &item.kind {
+                ItemKind::Tool(tool) => Some(tool),
+                _ => None,
+            })
+            .unwrap();
+        assert!(tool.approval_prompt.as_ref().unwrap().denial_stops_turn);
+        assert!(matches!(
+            tool.approval,
+            Some(ApprovalOutcome::Denied { .. })
+        ));
+    }
+
+    #[test]
+    fn early_stop_waits_for_the_native_turn_id() {
+        let mut d = driver(None);
+        start(&mut d, THREAD);
+        let turn = start_turn(&mut d);
+        d.apply(&Record::Interrupt { at: at() });
+        assert!(d.due().is_empty());
+        response(&mut d, &turn["id"], json!({"turn":{"id":"turn-1"}}));
+        let stop = d.due().remove(0);
+        assert_eq!(stop["method"], "turn/interrupt");
+        assert_eq!(stop["params"], json!({"threadId":THREAD,"turnId":"turn-1"}));
+        out(&mut d, stop);
+        assert!(d.due().is_empty());
+        notify(
+            &mut d,
+            "turn/completed",
+            json!({"threadId":THREAD,"turn":{"id":"turn-1","status":"interrupted"}}),
+        );
+        assert_eq!(d.activity(), Activity::Idle);
+        assert!(!d.take_signals().contains(&Signal::Finished));
+    }
+
+    #[test]
+    fn a_live_stage_and_its_persistent_tail_replay_without_duplicate_native_items() {
+        let mut live = driver(None);
+        start(&mut live, THREAD);
+        let mut records = vec![Record::Start { at: at() }];
+        let frame = live
+            .send(&UserMessage {
+                text: "test".into(),
+                follow_up: false, references: vec![],
+            })
+            .unwrap()
+            .remove(0);
+        records.push(Record::Out {
+            at: at(),
+            frame: frame.clone(),
+        });
+        for frame in [
+            json!({"id":frame["id"],"result":{"turn":{"id":"turn-1"}}}),
+            json!({"method":"turn/started","params":{"threadId":THREAD,"turn":{"id":"turn-1"}}}),
+            json!({"method":"item/completed","params":{"threadId":THREAD,"item":{"type":"userMessage","id":"user","content":[{"type":"text","text":"test"}]}}}),
+            json!({"method":"item/agentMessage/delta","params":{"threadId":THREAD,"itemId":"msg","delta":"ready"}}),
+            json!({"method":"item/completed","params":{"threadId":THREAD,"item":{"type":"agentMessage","id":"msg","text":"ready"}}}),
+            json!({"method":"turn/completed","params":{"threadId":THREAD,"turn":{"id":"turn-1","status":"completed"}}}),
+        ] {
+            records.push(Record::In { at: at(), frame });
+        }
+        for record in records.iter().skip(1) {
+            live.apply(record);
+        }
+        let mut rebuilt = driver(None);
+        rebuilt.restore(
+            Some(json!({"turns":[{"id":"turn-1","items":[
+                {"type":"userMessage","id":"native-user","content":[{"type":"text","text":"test"}]},
+                {"type":"agentMessage","id":"native-msg","text":"ready"}
+            ]}]})),
+            &[records],
+        );
+        assert_eq!(live.items(), rebuilt.items());
+        assert_eq!(rebuilt.items().len(), 2);
+        assert_eq!(rebuilt.state.last_turn, live.state.last_turn);
+        assert!(!rebuilt.ready());
+        assert!(rebuilt.take_signals().is_empty());
+    }
+}

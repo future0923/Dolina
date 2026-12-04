@@ -3,6 +3,10 @@
 //! Field names follow pi's JSON exactly. Data the UI does not use yet stays
 //! as `serde_json::Value`, so newer pi releases keep parsing.
 
+pub use agent_core::{
+    ContextUsage, Effort as ThinkingLevel, ModelCost, ModelInfo as Model, Queue as QueueContents, Stats as SessionStats,
+    TokenTotals,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -15,42 +19,6 @@ use serde_json::Value;
 pub enum StreamingBehavior {
     Steer,
     FollowUp,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ThinkingLevel {
-    Off,
-    Minimal,
-    Low,
-    Medium,
-    High,
-    Xhigh,
-    Max,
-}
-
-impl ThinkingLevel {
-    pub const ALL: [ThinkingLevel; 7] = [
-        ThinkingLevel::Off,
-        ThinkingLevel::Minimal,
-        ThinkingLevel::Low,
-        ThinkingLevel::Medium,
-        ThinkingLevel::High,
-        ThinkingLevel::Xhigh,
-        ThinkingLevel::Max,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ThinkingLevel::Off => "off",
-            ThinkingLevel::Minimal => "minimal",
-            ThinkingLevel::Low => "low",
-            ThinkingLevel::Medium => "medium",
-            ThinkingLevel::High => "high",
-            ThinkingLevel::Xhigh => "xhigh",
-            ThinkingLevel::Max => "max",
-        }
-    }
 }
 
 /// An image attached to a prompt, serialized as `{"type":"image","data":..,"mimeType":..}`.
@@ -143,43 +111,6 @@ pub struct Response {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Model {
-    pub id: String,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub provider: String,
-    #[serde(default)]
-    pub reasoning: bool,
-    #[serde(default)]
-    pub context_window: u64,
-    /// US dollars per million tokens.
-    #[serde(default)]
-    pub cost: ModelCost,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelCost {
-    #[serde(default)]
-    pub input: f64,
-    #[serde(default)]
-    pub output: f64,
-    #[serde(default)]
-    pub cache_read: f64,
-    #[serde(default)]
-    pub cache_write: f64,
-}
-
-impl Model {
-    /// pi reports a placeholder with provider `unknown` when no model is configured.
-    pub fn is_configured(&self) -> bool {
-        !self.provider.is_empty() && self.provider != "unknown"
-    }
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct AvailableModels {
     pub models: Vec<Model>,
@@ -204,57 +135,8 @@ pub struct SessionState {
     pub pending_message_count: u64,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ContextUsage {
-    pub tokens: Option<u64>,
-    #[serde(default)]
-    pub context_window: u64,
-    pub percent: Option<f64>,
-}
-
 fn default_true() -> bool {
     true
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TokenTotals {
-    #[serde(default)]
-    pub input: u64,
-    #[serde(default)]
-    pub output: u64,
-    #[serde(default)]
-    pub cache_read: u64,
-    #[serde(default)]
-    pub cache_write: u64,
-    #[serde(default)]
-    pub total: u64,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionStats {
-    pub session_file: Option<String>,
-    #[serde(default)]
-    pub user_messages: u64,
-    #[serde(default)]
-    pub assistant_messages: u64,
-    #[serde(default)]
-    pub tool_calls: u64,
-    #[serde(default)]
-    pub tokens: TokenTotals,
-    #[serde(default)]
-    pub cost: f64,
-    pub context_usage: Option<ContextUsage>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct QueueContents {
-    #[serde(default)]
-    pub steering: Vec<String>,
-    #[serde(default, rename = "followUp")]
-    pub follow_up: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -537,41 +419,34 @@ impl ExtensionUiRequest {
     }
 }
 
-/// Everything pi pushes to the client besides command responses.
+/// One line pi writes to stdout.
 #[derive(Debug, Clone)]
-pub enum Incoming {
-    Event(Event),
-    UiRequest(ExtensionUiRequest),
-    /// A stdout record this client does not model.
-    Unknown(Value),
-    /// One stderr line. pi writes warnings and diagnostics there.
-    Log(String),
-    /// The process exited. Nothing follows.
-    Exited(Option<i32>),
-}
-
-pub(crate) enum Record {
+pub enum Frame {
     Response(Response),
-    Incoming(Incoming),
+    Event(Event),
+    /// A request from an extension calling `ctx.ui.*`.
+    UiRequest(ExtensionUiRequest),
+    /// A record this crate does not model.
+    Unknown(Value),
 }
 
-pub(crate) fn parse_record(line: &str) -> Result<Record, serde_json::Error> {
-    let value: Value = serde_json::from_str(line)?;
+pub fn parse_frame(value: &Value) -> Frame {
     let kind = value.get("type").and_then(Value::as_str).unwrap_or_default();
-    let record = match kind {
-        "response" => Record::Response(serde_json::from_value(value)?),
-        "extension_ui_request" => Record::Incoming(Incoming::UiRequest(serde_json::from_value(value)?)),
-        _ => match Event::deserialize(&value) {
-            Ok(event) => Record::Incoming(Incoming::Event(event)),
-            Err(_) => Record::Incoming(Incoming::Unknown(value)),
-        },
+    let parsed = match kind {
+        "response" => Response::deserialize(value).map(Frame::Response),
+        "extension_ui_request" => ExtensionUiRequest::deserialize(value).map(Frame::UiRequest),
+        _ => Event::deserialize(value).map(Frame::Event),
     };
-    Ok(record)
+    parsed.unwrap_or_else(|_| Frame::Unknown(value.clone()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(line: &str) -> Frame {
+        parse_frame(&serde_json::from_str(line).unwrap())
+    }
 
     #[test]
     fn serializes_commands_like_pi_docs() {
@@ -599,18 +474,18 @@ mod tests {
     #[test]
     fn parses_stream_events() {
         let line = r#"{"type":"message_update","usage":{"input":1,"output":2,"cacheRead":0,"cacheWrite":0,"totalTokens":3,"cost":{"total":0}},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"He"}}"#;
-        let Ok(Record::Incoming(Incoming::Event(Event::MessageUpdate { event, .. }))) = parse_record(line) else {
+        let Frame::Event(Event::MessageUpdate { event, .. }) = parse(line) else {
             panic!("expected message_update");
         };
         assert!(matches!(event, AssistantMessageEvent::TextDelta { delta, .. } if delta == "He"));
 
         let line = r#"{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"content":[{"type":"text","text":"ok"}],"details":{}},"isError":false}"#;
-        assert!(matches!(
-            parse_record(line),
-            Ok(Record::Incoming(Incoming::Event(Event::ToolExecutionEnd { .. })))
-        ));
+        assert!(matches!(parse(line), Frame::Event(Event::ToolExecutionEnd { .. })));
 
         let line = r#"{"type":"something_new","x":1}"#;
-        assert!(matches!(parse_record(line), Ok(Record::Incoming(Incoming::Unknown(_)))));
+        assert!(matches!(parse(line), Frame::Unknown(_)));
+
+        let line = r#"{"type":"response","id":"p1","command":"prompt","success":true,"data":{"disposition":"started"}}"#;
+        assert!(matches!(parse(line), Frame::Response(Response { success: true, .. })));
     }
 }

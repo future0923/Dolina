@@ -1,0 +1,1444 @@
+//! The ACP driver: one state machine for every agent that speaks ACP. It does
+//! no I/O; a live stage and one rebuilt from its log end up the same.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use agent_core::{
+    Activity, AgentCommand, Answer, ApprovalChoice, ApprovalOutcome, ApprovalPrompt, ChatDriver, ChatItem, ChatOption,
+    ChatState, ContextUsage, DriverOptions, Effort, FileDiff, ItemChange, ItemKind, Level, LiveTurn, ModelInfo,
+    PermissionMode, Record, Rejection, ReplyUsage, SessionCommand, Signal, Stats, Todo, TodoStatus, Tool, ToolKind,
+    ToolLocation, ToolStatus, UserMessage,
+};
+use serde_json::{Value, json};
+
+use crate::dialect::AcpDialect;
+
+/// The only ACP version Peregrine speaks.
+pub const PROTOCOL_VERSION: u64 = 1;
+/// Marks the content block that lists the other directories, so the chat shows only what the user wrote.
+const NOTE_META: &str = "peregrine/note";
+
+pub(crate) fn request(id: u64, method: &str, params: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+}
+
+fn reply(id: &Value, result: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"result":result})
+}
+
+/// Files and terminals stay with the agent: Peregrine declares neither.
+pub(crate) fn initialize(id: u64) -> Value {
+    request(
+        id,
+        "initialize",
+        json!({
+            "protocolVersion":PROTOCOL_VERSION,
+            "clientInfo":{"name":"peregrine","title":"Peregrine","version":env!("CARGO_PKG_VERSION")},
+            "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}
+        }),
+    )
+}
+
+pub(crate) fn effort(value: &str) -> Option<Effort> {
+    Effort::ALL.into_iter().find(|level| level.as_str() == value && *level != Effort::Off)
+}
+
+/// A `file://` URI for an absolute path.
+fn file_uri(path: &Path) -> String {
+    let mut uri = String::from("file://");
+    for byte in path.to_string_lossy().bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            uri.push(byte as char);
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
+}
+
+/// One entry of the session's `configOptions`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ConfigOption {
+    pub id: String,
+    pub category: String,
+    pub current: String,
+    /// (value, name)
+    pub options: Vec<(String, String)>,
+}
+
+pub(crate) fn config_options(value: &Value) -> Option<Vec<ConfigOption>> {
+    let entries = value.as_array()?;
+    Some(
+        entries
+            .iter()
+            .filter_map(|entry| {
+                let mut options = Vec::new();
+                for option in entry["options"].as_array().into_iter().flatten() {
+                    // Options may come grouped.
+                    let members = option["options"].as_array().map_or_else(|| vec![option], |group| group.iter().collect());
+                    for member in members {
+                        if let Some(value) = member["value"].as_str() {
+                            options.push((value.to_owned(), member["name"].as_str().unwrap_or(value).to_owned()));
+                        }
+                    }
+                }
+                Some(ConfigOption {
+                    id: entry["id"].as_str()?.to_owned(),
+                    category: entry["category"].as_str().unwrap_or_default().to_owned(),
+                    current: entry["currentValue"].as_str().unwrap_or_default().to_owned(),
+                    options,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// What a model is called without the provider its name starts with.
+fn model_name(name: &str) -> String {
+    name.rsplit_once(" / ").or_else(|| name.split_once('/')).map_or(name, |(_, model)| model).trim().to_owned()
+}
+
+pub(crate) fn model_info(dialect: &AcpDialect, value: &str, name: &str, efforts: Vec<Effort>, default: Option<Effort>) -> ModelInfo {
+    ModelInfo {
+        id: value.to_owned(),
+        name: model_name(name),
+        provider: dialect.id.to_owned(),
+        reasoning: !efforts.is_empty(),
+        supported_efforts: efforts,
+        default_effort: default,
+        ..Default::default()
+    }
+}
+
+fn tool_kind(kind: &str) -> ToolKind {
+    match kind {
+        "read" => ToolKind::Read,
+        "edit" => ToolKind::Edit,
+        "delete" => ToolKind::Delete,
+        "move" => ToolKind::Move,
+        "search" => ToolKind::Search,
+        "execute" => ToolKind::Execute,
+        "think" => ToolKind::Think,
+        "fetch" => ToolKind::Fetch,
+        _ => ToolKind::Other,
+    }
+}
+
+/// Image bytes stay out of logs.
+fn strip_images(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if map.get("type").and_then(Value::as_str) == Some("image") && map.contains_key("data") {
+                map.insert("data".into(), Value::String(String::new()));
+            }
+            for child in map.values_mut() {
+                strip_images(child);
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(strip_images),
+        _ => {}
+    }
+}
+
+/// Updates that make up the conversation. Restoring replays them before the session is set up.
+const HISTORY: [&str; 8] = [
+    "user_message_chunk",
+    "agent_message_chunk",
+    "agent_thought_chunk",
+    "tool_call",
+    "tool_call_update",
+    "plan",
+    "session_info_update",
+    "usage_update",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Bootstrap {
+    Offline,
+    Initialize,
+    Authenticate,
+    Open,
+    Waiting,
+    Ready,
+    Failed,
+}
+
+/// A request Peregrine sent and waits on.
+#[derive(Clone, Debug)]
+struct Call {
+    method: String,
+    /// For a config switch: which option.
+    config: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct Pending {
+    id: Value,
+    row: usize,
+    /// (optionId, kind)
+    options: Vec<(String, String)>,
+}
+
+/// What a tool call said of itself, kept to rebuild what the card shows as updates arrive.
+#[derive(Clone, Debug, Default)]
+struct RawTool {
+    name: Option<String>,
+    title: String,
+    input: Value,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Completed,
+    Stopped,
+    Failed,
+}
+
+pub struct AcpDriver {
+    dialect: &'static AcpDialect,
+    state: ChatState,
+    items: Vec<ChatItem>,
+    changes: Vec<ItemChange>,
+    signals: Vec<Signal>,
+    rows: BTreeMap<String, usize>,
+    raw: BTreeMap<String, RawTool>,
+    calls: BTreeMap<u64, Call>,
+    next: u64,
+    bootstrap: Bootstrap,
+    /// Rebuilding from the local log, which holds no replayed history: every update counts,
+    /// even in a stage that began after the handshake was logged elsewhere.
+    restoring: bool,
+    /// The session's options are as Peregrine wants them; set once after the session opens.
+    configured: bool,
+    startup_error: Option<String>,
+    startup_needs_login: bool,
+    stopped_plans: BTreeSet<u64>,
+    cwd: PathBuf,
+    extra_dirs: Vec<PathBuf>,
+    resume: Option<String>,
+    session: Option<String>,
+    can_load: bool,
+    can_resume: bool,
+    directories: bool,
+    /// `session/resume` failed and `session/load` was tried instead.
+    load_fallback: bool,
+    config: Vec<ConfigOption>,
+    /// Standard session modes, where the agent has no mode config option.
+    session_mode: Option<String>,
+    want_model: Option<ModelInfo>,
+    want_effort: Option<Effort>,
+    pending: BTreeMap<String, Pending>,
+    /// Responses owed to the agent: refusals Peregrine makes on the user's behalf.
+    owed: BTreeMap<String, Value>,
+    /// Why the user declined, by request.
+    reasons: BTreeMap<String, String>,
+    queue: Vec<(String, Vec<PathBuf>)>,
+    turn: u64,
+    /// The kind and row key of the last text chunk without a message id.
+    last_chunk: Option<(&'static str, String)>,
+    stop_requested: bool,
+    cancel_sent: bool,
+    unknown: BTreeSet<String>,
+    dirs_announced: bool,
+    turn_user: Option<(usize, String)>,
+}
+
+impl AcpDriver {
+    pub fn new(dialect: &'static AcpDialect, options: DriverOptions) -> Self {
+        let mut state = ChatState::new(options.mode);
+        state.title = options.title;
+        state.auto_compaction = false;
+        Self {
+            dialect,
+            state,
+            items: vec![],
+            changes: vec![],
+            signals: vec![],
+            rows: BTreeMap::new(),
+            raw: BTreeMap::new(),
+            calls: BTreeMap::new(),
+            next: 1,
+            bootstrap: Bootstrap::Offline,
+            restoring: false,
+            configured: false,
+            startup_error: None,
+            startup_needs_login: false,
+            stopped_plans: BTreeSet::new(),
+            cwd: PathBuf::new(),
+            extra_dirs: vec![],
+            resume: options.resume,
+            session: None,
+            can_load: false,
+            can_resume: false,
+            directories: false,
+            load_fallback: false,
+            config: vec![],
+            session_mode: None,
+            want_model: None,
+            want_effort: None,
+            pending: BTreeMap::new(),
+            owed: BTreeMap::new(),
+            reasons: BTreeMap::new(),
+            queue: vec![],
+            turn: 0,
+            last_chunk: None,
+            stop_requested: false,
+            cancel_sent: false,
+            unknown: BTreeSet::new(),
+            dirs_announced: false,
+            turn_user: None,
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Items
+    // ---------------------------------------------------------------------
+
+    fn push(&mut self, kind: ItemKind) -> usize {
+        let index = self.items.len();
+        let id = index as u64 + 1;
+        self.items.push(ChatItem { id, revision: 0, kind });
+        self.changes.push(ItemChange::Added(id));
+        index
+    }
+
+    fn touch(&mut self, index: usize) {
+        let item = &mut self.items[index];
+        item.revision += 1;
+        self.changes.push(ItemChange::Updated(item.id));
+    }
+
+    fn notice(&mut self, level: Level, text: impl Into<String>) {
+        self.push(ItemKind::Notice { level, text: text.into() });
+    }
+
+    fn upsert(&mut self, key: &str, kind: ItemKind) -> usize {
+        if let Some(&row) = self.rows.get(key) {
+            if self.items[row].kind != kind {
+                self.items[row].kind = kind;
+                self.touch(row);
+            }
+            row
+        } else {
+            let row = self.push(kind);
+            self.rows.insert(key.to_owned(), row);
+            row
+        }
+    }
+
+    fn tool_at(&self, key: &str) -> Option<Tool> {
+        match &self.items.get(*self.rows.get(key)?)?.kind {
+            ItemKind::Tool(tool) => Some(tool.clone()),
+            _ => None,
+        }
+    }
+
+    fn blank_tool(id: &str) -> Tool {
+        Tool {
+            call_id: id.to_owned(),
+            name: "tool".into(),
+            input: Value::Null,
+            output: String::new(),
+            status: ToolStatus::Pending,
+            duration_ms: None,
+            kind: None,
+            locations: vec![],
+            diffs: vec![],
+            approval_request: None,
+            approval_prompt: None,
+            approval: None,
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Session updates
+    // ---------------------------------------------------------------------
+
+    fn update(&mut self, params: &Value, at: u64) {
+        if let (Some(session), Some(ours)) = (params["sessionId"].as_str(), &self.session)
+            && session != ours
+        {
+            return;
+        }
+        let update = &params["update"];
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        // A restore replays the conversation before the session is set up; the local log has it.
+        if !self.restoring && self.bootstrap != Bootstrap::Ready && HISTORY.contains(&kind) {
+            return;
+        }
+        match kind {
+            "user_message_chunk" => {}
+            "agent_message_chunk" => self.chunk("assistant", update, at),
+            "agent_thought_chunk" => self.chunk("reasoning", update, at),
+            "tool_call" | "tool_call_update" => {
+                self.last_chunk = None;
+                self.tool(update);
+            }
+            "plan" => self.plan(update),
+            "available_commands_update" => {
+                self.state.commands = available_commands(update);
+            }
+            "current_mode_update" => {
+                if let Some(mode) = update["currentModeId"].as_str() {
+                    self.reported_mode(mode);
+                    self.check_read_only();
+                }
+            }
+            "config_option_update" => {
+                if let Some(config) = config_options(&update["configOptions"]) {
+                    self.config = config;
+                    self.sync_config();
+                    self.check_read_only();
+                }
+            }
+            "session_info_update" => {
+                if let Some(title) = update["title"].as_str().filter(|title| !title.trim().is_empty()) {
+                    self.state.title = Some(title.to_owned());
+                }
+                if let Some(key) = self.dialect.retry_meta
+                    && let Some(retry) = update["_meta"].get(key).filter(|retry| retry.is_object())
+                {
+                    let attempt = retry["attempt"].as_u64().unwrap_or(1);
+                    let error = retry["error"]["message"].as_str().unwrap_or("连接失败");
+                    let text = format!("{} 连接服务商失败，正在第 {attempt} 次重试：{error}", self.dialect.name);
+                    self.upsert(&format!("retry:{}", self.turn), ItemKind::Notice { level: Level::Warning, text });
+                }
+            }
+            "usage_update" => {
+                let stats = self.state.stats.get_or_insert_with(Stats::default);
+                let used = update["used"].as_u64();
+                let size = update["size"].as_u64().unwrap_or_default();
+                stats.context_usage = Some(ContextUsage {
+                    tokens: used,
+                    context_window: size,
+                    percent: used.filter(|_| size > 0).map(|used| 100. * used as f64 / size as f64),
+                });
+                if let Some(cost) = update["cost"]["amount"].as_f64() {
+                    stats.cost = cost;
+                }
+            }
+            other => {
+                if self.unknown.insert(other.to_owned()) {
+                    self.notice(Level::Info, format!("{} 发来了 Peregrine 还不认识的更新（{other}），已跳过。", self.dialect.name));
+                }
+            }
+        }
+    }
+
+    fn chunk(&mut self, kind: &'static str, update: &Value, at: u64) {
+        let content = &update["content"];
+        let Some(delta) = content["text"].as_str().filter(|_| content["type"] == "text") else {
+            return;
+        };
+        if delta.is_empty() {
+            return;
+        }
+        let key = match update["messageId"].as_str() {
+            Some(id) => format!("{kind}:{id}"),
+            None => match &self.last_chunk {
+                Some((last, key)) if *last == kind => key.clone(),
+                _ => format!("{kind}:{}:{}", self.turn, self.items.len()),
+            },
+        };
+        self.last_chunk = Some((kind, key.clone()));
+        let mut text = match self.rows.get(&key).map(|row| &self.items[*row].kind) {
+            Some(ItemKind::Assistant { text, .. } | ItemKind::Reasoning { text, .. }) => text.clone(),
+            _ => String::new(),
+        };
+        text.push_str(delta);
+        if kind == "assistant" {
+            if let Some(live) = &mut self.state.live {
+                live.token_arrived(at);
+                live.add_chars(delta.chars().count());
+            }
+            self.upsert(&key, ItemKind::Assistant { text, streaming: true });
+        } else {
+            self.upsert(&key, ItemKind::Reasoning { text, streaming: true });
+        }
+    }
+
+    fn plan(&mut self, update: &Value) {
+        let todos = update["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                Some(Todo {
+                    text: entry["content"].as_str()?.to_owned(),
+                    status: match entry["status"].as_str() {
+                        Some("in_progress") => TodoStatus::InProgress,
+                        Some("completed") => TodoStatus::Done,
+                        _ => TodoStatus::Pending,
+                    },
+                })
+            })
+            .collect();
+        self.upsert(&format!("todos:{}", self.turn), ItemKind::Todos(todos));
+    }
+
+    fn tool(&mut self, update: &Value) -> Option<String> {
+        let id = update["toolCallId"].as_str()?;
+        let key = format!("tool:{id}");
+        let mut tool = self.tool_at(&key).unwrap_or_else(|| Self::blank_tool(id));
+        let raw = self.raw.entry(key.clone()).or_default();
+        if let Some(name) = update["name"].as_str() {
+            raw.name = Some(name.to_owned());
+        }
+        if let Some(title) = update["title"].as_str() {
+            raw.title = title.to_owned();
+        }
+        if update["rawInput"].as_object().is_some_and(|input| !input.is_empty()) {
+            raw.input = update["rawInput"].clone();
+        }
+        let raw = raw.clone();
+        if let Some(kind) = update["kind"].as_str() {
+            tool.kind = Some(tool_kind(kind));
+        }
+        if let Some(locations) = update["locations"].as_array() {
+            tool.locations = locations
+                .iter()
+                .filter_map(|location| {
+                    Some(ToolLocation {
+                        path: location["path"].as_str()?.into(),
+                        line: location["line"].as_u64().map(|line| line as u32),
+                    })
+                })
+                .collect();
+        }
+        if let Some(content) = update["content"].as_array() {
+            let mut output = Vec::new();
+            let mut diffs = Vec::new();
+            for entry in content {
+                match entry["type"].as_str() {
+                    Some("content") if entry["content"]["type"] == "text" => {
+                        output.extend(entry["content"]["text"].as_str().map(str::to_owned));
+                    }
+                    Some("diff") => {
+                        if let Some(path) = entry["path"].as_str() {
+                            diffs.push(FileDiff {
+                                path: path.into(),
+                                old_text: entry["oldText"].as_str().map(str::to_owned),
+                                new_text: entry["newText"].as_str().unwrap_or_default().to_owned(),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !output.is_empty() {
+                tool.output = agent_core::text::tail(output.join("\n"));
+            }
+            if !diffs.is_empty() {
+                tool.diffs = diffs;
+            }
+        }
+        if tool.output.is_empty()
+            && let Some(output) = update["rawOutput"]["output"].as_str()
+        {
+            tool.output = agent_core::text::tail(output.to_owned());
+        }
+        let (name, input) = display(&tool, &raw);
+        tool.name = name;
+        tool.input = input;
+        if let Some(status) = update["status"].as_str() {
+            let denied = matches!(tool.approval, Some(ApprovalOutcome::Denied { .. }));
+            tool.status = match status {
+                _ if tool.approval_request.is_some() => ToolStatus::AwaitingApproval,
+                "in_progress" => ToolStatus::Running,
+                "completed" => ToolStatus::Done,
+                "failed" if denied => ToolStatus::Denied,
+                "failed" => ToolStatus::Failed,
+                _ => ToolStatus::Pending,
+            };
+            if status == "completed" && tool.kind.is_some_and(|kind| kind.writes() || kind == ToolKind::Execute) {
+                self.signals.push(Signal::FilesChanged);
+            }
+        }
+        self.upsert(&key, ItemKind::Tool(tool));
+        Some(key)
+    }
+
+    /// A read-only turn whose agent switched itself to another mode is stopped.
+    fn left_read_only(&self) -> bool {
+        self.state.mode == PermissionMode::ReadOnly
+            && self.state.running
+            && !self.calls.values().any(|call| call.config.as_deref() == Some("mode"))
+            && self.current("mode").is_some_and(|value| Some(value.as_str()) != self.dialect.mode_value(PermissionMode::ReadOnly))
+    }
+
+    fn check_read_only(&mut self) {
+        if self.left_read_only() {
+            let text = format!("{} 自行切换出了只读模式，已停止本轮", self.dialect.name);
+            self.upsert(&format!("read-only:{}", self.turn), ItemKind::Notice { level: Level::Warning, text });
+        }
+    }
+
+    fn reported_mode(&mut self, value: &str) {
+        if let Some(option) = self.config.iter_mut().find(|option| option.category == "mode") {
+            option.current = value.to_owned();
+        } else {
+            self.session_mode = Some(value.to_owned());
+        }
+    }
+
+    /// The model and effort the session runs with, unless the user picked others not yet applied.
+    fn sync_config(&mut self) {
+        let efforts = self.option("thought_level").map(|option| {
+            (option.options.iter().filter_map(|(value, _)| effort(value)).collect::<Vec<_>>(), effort(&option.current))
+        });
+        let (efforts, current_effort) = efforts.unwrap_or_default();
+        if let Some(option) = self.option("model") {
+            let name = option.options.iter().find(|(value, _)| *value == option.current).map_or(&option.current, |(_, name)| name);
+            let model = model_info(self.dialect, &option.current, name, efforts, current_effort);
+            if self.want_model.as_ref().is_none_or(|want| want.id == model.id) {
+                self.want_model = None;
+                self.state.model = Some(model);
+            }
+        }
+        if self.want_effort.is_none_or(|want| Some(want) == current_effort) {
+            self.want_effort = None;
+            if current_effort.is_some() {
+                self.state.effort = current_effort;
+            }
+        }
+    }
+
+    fn option(&self, category: &str) -> Option<&ConfigOption> {
+        self.config.iter().find(|option| option.category == category)
+    }
+
+    // ---------------------------------------------------------------------
+    // Requests from the agent
+    // ---------------------------------------------------------------------
+
+    fn agent_request(&mut self, method: &str, id: &Value, params: &Value) {
+        let key = id.to_string();
+        if self.pending.contains_key(&key) || self.owed.contains_key(&key) {
+            return;
+        }
+        if method != "session/request_permission" {
+            // Peregrine declared no file system or terminal; never answer as if it had done the work.
+            self.owed.insert(key, json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not supported"}}));
+            self.notice(Level::Warning, format!("{} 的请求暂不支持：{method}", self.dialect.name));
+            return;
+        }
+        let call = &params["toolCall"];
+        let row_key = self.tool(call).unwrap_or_else(|| {
+            let key = format!("approval:{key}");
+            self.upsert(&key, ItemKind::Tool(Self::blank_tool(&key)));
+            key
+        });
+        let options: Vec<(String, String)> = params["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|option| Some((option["optionId"].as_str()?.to_owned(), option["kind"].as_str()?.to_owned())))
+            .collect();
+        let mut tool = self.tool_at(&row_key).expect("tool row");
+        let writes = tool.kind.is_some_and(ToolKind::writes) || !tool.diffs.is_empty();
+        if self.state.mode == PermissionMode::ReadOnly && !self.dialect.native_read_only && writes {
+            let refusal = options.iter().find(|(_, kind)| kind == "reject_once");
+            let outcome = refusal.map_or_else(|| json!({"outcome":"cancelled"}), |(option, _)| json!({"outcome":"selected","optionId":option}));
+            self.owed.insert(key, reply(id, json!({"outcome":outcome})));
+            tool.status = ToolStatus::Denied;
+            tool.approval = Some(ApprovalOutcome::Denied { reason: "只读模式，Peregrine 已拒绝修改文件".into() });
+            self.upsert(&row_key, ItemKind::Tool(tool));
+            return;
+        }
+        let mut choices = Vec::new();
+        if options.iter().any(|(_, kind)| kind == "allow_once") {
+            choices.push(ApprovalChoice::Allow);
+        }
+        if options.iter().any(|(_, kind)| kind == "allow_always") {
+            choices.push(ApprovalChoice::AllowForSession);
+        }
+        choices.push(ApprovalChoice::Deny);
+        let (title, target) = match tool.kind {
+            Some(ToolKind::Execute) => ("运行这条命令？", tool.input["command"].as_str().unwrap_or_default().to_owned()),
+            Some(kind) if kind.writes() || writes => ("允许修改文件？", paths(&tool)),
+            _ => ("允许这个操作？", self.raw.get(&row_key).map(|raw| raw.title.clone()).unwrap_or_default()),
+        };
+        tool.status = ToolStatus::AwaitingApproval;
+        tool.approval_request = Some(key.clone());
+        tool.approval_prompt = Some(ApprovalPrompt {
+            title: title.into(),
+            target,
+            detail: String::new(),
+            choices,
+            // The ACP agents recorded so far end the turn on a refusal.
+            denial_stops_turn: true,
+            allow_for_turn: false,
+        });
+        let row = self.upsert(&row_key, ItemKind::Tool(tool));
+        self.pending.insert(key, Pending { id: id.clone(), row, options });
+    }
+
+    fn resolve(&mut self, key: &str, outcome: ApprovalOutcome) {
+        if let Some(pending) = self.pending.remove(key)
+            && let ItemKind::Tool(tool) = &mut self.items[pending.row].kind
+        {
+            tool.approval_request = None;
+            tool.status = match outcome {
+                ApprovalOutcome::Allowed { .. } => ToolStatus::Running,
+                ApprovalOutcome::Denied { .. } => ToolStatus::Denied,
+                ApprovalOutcome::Cancelled => ToolStatus::Stopped,
+            };
+            tool.approval = Some(outcome);
+            self.touch(pending.row);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Responses
+    // ---------------------------------------------------------------------
+
+    fn fail_start(&mut self, error: String) {
+        self.bootstrap = Bootstrap::Failed;
+        self.state.synced = true;
+        self.state.native_confirmed = false;
+        self.startup_error = Some(error.clone());
+        self.notice(Level::Error, error);
+    }
+
+    fn response(&mut self, at: u64, id: u64, frame: &Value) {
+        let Some(call) = self.calls.remove(&id) else {
+            return;
+        };
+        let name = self.dialect.name;
+        if let Some(error) = frame.get("error") {
+            let message = error["message"].as_str().unwrap_or("未知错误").to_owned();
+            match call.method.as_str() {
+                "initialize" => self.fail_start(format!("{name} 初始化失败：{message}")),
+                "authenticate" => {
+                    self.startup_needs_login = true;
+                    self.fail_start(format!("{name} 需要登录：{message}"));
+                }
+                "session/new" if error["code"] == -32000 => {
+                    self.startup_needs_login = true;
+                    self.fail_start(format!("{name} 需要登录：{message}"));
+                }
+                "session/new" => self.fail_start(format!("{name} 无法新建会话：{message}")),
+                "session/resume" | "session/load" if (self.dialect.session_lost)(&message) => self.fail_start(format!(
+                    "{name} 找不到原会话，可能已在 {name} 里删除。本地记录仍保留，但这条对话不能续聊。"
+                )),
+                "session/resume" if self.can_load && !self.load_fallback => {
+                    self.load_fallback = true;
+                    self.bootstrap = Bootstrap::Open;
+                }
+                "session/resume" | "session/load" => self.fail_start(format!("{name} 无法恢复原会话：{message}")),
+                "session/prompt" => {
+                    self.notice(Level::Error, format!("{name} 回复失败：{message}"));
+                    if let Some((row, text)) = self.turn_user.take()
+                        && row + 1 == self.items.len().saturating_sub(1)
+                    {
+                        self.signals.push(Signal::RestoreDraft(text));
+                    }
+                    self.finish_turn(at, Ending::Failed, None);
+                }
+                "session/set_config_option" | "session/set_mode" | "session/set_model" => {
+                    let category = call.config.clone().unwrap_or_default();
+                    if !self.configured && category == "mode" {
+                        self.fail_start(format!("{name} 无法切换到所选权限模式：{message}"));
+                        return;
+                    }
+                    self.notice(Level::Error, format!("{name} 切换选项失败：{message}"));
+                    match category.as_str() {
+                        "mode" => {
+                            if let Some(mode) = self.current("mode").and_then(|value| self.dialect.mode_of(&value)) {
+                                self.state.mode = mode;
+                            }
+                        }
+                        "model" => self.want_model = None,
+                        _ => self.want_effort = None,
+                    }
+                    self.sync_config();
+                }
+                _ => self.notice(Level::Error, format!("{name} {} 失败：{message}", call.method)),
+            }
+            return;
+        }
+        let result = &frame["result"];
+        match call.method.as_str() {
+            "initialize" => {
+                let version = result["protocolVersion"].as_u64();
+                if version != Some(PROTOCOL_VERSION) {
+                    let version = version.map_or_else(|| "未知".to_owned(), |v| v.to_string());
+                    self.fail_start(format!("{name} 使用 ACP 协议版本 {version}，Peregrine 只支持版本 {PROTOCOL_VERSION}"));
+                    return;
+                }
+                let capabilities = &result["agentCapabilities"];
+                self.can_load = capabilities["loadSession"] == true;
+                let sessions = &capabilities["sessionCapabilities"];
+                self.can_resume = sessions.get("resume").is_some_and(|value| !value.is_null() && *value != false);
+                self.directories =
+                    sessions.get("additionalDirectories").is_some_and(|value| !value.is_null() && *value != false);
+                let advertised = self.dialect.auth_method.is_some_and(|method| {
+                    result["authMethods"].as_array().into_iter().flatten().any(|entry| entry["id"] == method)
+                });
+                self.bootstrap = if advertised { Bootstrap::Authenticate } else { Bootstrap::Open };
+                if self.resume.is_some() && !self.can_load && !self.can_resume {
+                    self.fail_start(format!("{name} 不支持恢复会话。本地记录仍保留，但这条对话不能续聊。"));
+                }
+            }
+            "authenticate" => self.bootstrap = Bootstrap::Open,
+            "session/new" => match result["sessionId"].as_str() {
+                Some(session) => {
+                    self.session = Some(session.to_owned());
+                    self.opened(result);
+                }
+                None => self.fail_start(format!("{name} 没有返回会话 ID")),
+            },
+            "session/resume" | "session/load" => {
+                self.session.clone_from(&self.resume);
+                self.opened(result);
+            }
+            "session/prompt" => {
+                let stop = result["stopReason"].as_str().unwrap_or("end_turn");
+                let usage = &result["usage"];
+                let usage = usage.is_object().then(|| ReplyUsage {
+                    input: usage["inputTokens"].as_u64().unwrap_or_default(),
+                    output: usage["outputTokens"].as_u64().unwrap_or_default(),
+                    cache_read: usage["cachedReadTokens"].as_u64().unwrap_or_default(),
+                });
+                if let Some(usage) = usage {
+                    let stats = self.state.stats.get_or_insert_with(Stats::default);
+                    stats.tokens.input += usage.input;
+                    stats.tokens.output += usage.output;
+                    stats.tokens.cache_read += usage.cache_read;
+                    stats.tokens.total += result["usage"]["totalTokens"].as_u64().unwrap_or(usage.input + usage.output);
+                }
+                match stop {
+                    "cancelled" => self.finish_turn(at, Ending::Stopped, usage),
+                    "refusal" => {
+                        self.notice(Level::Warning, format!("{name} 拒绝了这个请求。"));
+                        self.finish_turn(at, Ending::Failed, usage);
+                    }
+                    "max_tokens" | "max_turn_requests" => {
+                        self.notice(Level::Warning, format!("{name} 的回复达到上限，已中止。"));
+                        self.finish_turn(at, Ending::Failed, usage);
+                    }
+                    _ => self.finish_turn(at, Ending::Completed, usage),
+                }
+            }
+            "session/set_config_option" => {
+                if let Some(config) = config_options(&result["configOptions"]) {
+                    self.config = config;
+                }
+                self.sync_config();
+            }
+            _ => {}
+        }
+        self.settle();
+    }
+
+    fn opened(&mut self, result: &Value) {
+        self.bootstrap = Bootstrap::Ready;
+        self.state.provider_session_id.clone_from(&self.session);
+        self.state.native_confirmed = true;
+        self.state.synced = true;
+        if let Some(config) = config_options(&result["configOptions"]) {
+            self.config = config;
+        }
+        self.session_mode = result["modes"]["currentModeId"].as_str().map(str::to_owned);
+        self.sync_config();
+    }
+
+    /// After the session opens, it takes messages once its options are Peregrine's.
+    fn settle(&mut self) {
+        if self.bootstrap == Bootstrap::Ready
+            && !self.configured
+            && !self.calls.values().any(|call| call.config.is_some())
+            && self.config_frames(self.next).is_empty()
+        {
+            self.configured = true;
+        }
+    }
+
+    fn current(&self, category: &str) -> Option<String> {
+        match self.option(category) {
+            Some(option) => Some(option.current.clone()),
+            None if category == "mode" => self.session_mode.clone(),
+            None => None,
+        }
+    }
+
+    /// Requests that bring the session's options to what Peregrine wants, skipping those in flight.
+    fn config_frames(&self, first_id: u64) -> Vec<Value> {
+        self.frames_for(self.state.mode, self.want_model.as_ref().map(|model| model.id.clone()), self.want_effort, first_id)
+    }
+
+    fn frames_for(&self, mode: PermissionMode, model: Option<String>, effort: Option<Effort>, first_id: u64) -> Vec<Value> {
+        let Some(session) = &self.session else {
+            return vec![];
+        };
+        let wanted = [
+            ("mode", self.dialect.mode_value(mode).map(str::to_owned)),
+            ("model", model),
+            ("thought_level", effort.map(|effort| effort.as_str().to_owned())),
+        ];
+        let mut frames = Vec::new();
+        for (category, value) in wanted {
+            let Some(value) = value else { continue };
+            if self.current(category).as_deref() == Some(value.as_str())
+                || self.calls.values().any(|call| call.config.as_deref() == Some(category))
+            {
+                continue;
+            }
+            let id = first_id + frames.len() as u64;
+            let frame = match self.option(category) {
+                Some(option) => request(
+                    id,
+                    "session/set_config_option",
+                    json!({"sessionId":session,"configId":option.id,"value":value}),
+                ),
+                None if category == "mode" && self.session_mode.is_some() => {
+                    request(id, "session/set_mode", json!({"sessionId":session,"modeId":value}))
+                }
+                None if category == "model" => {
+                    request(id, "session/set_model", json!({"sessionId":session,"modelId":value}))
+                }
+                None => continue,
+            };
+            frames.push(frame);
+        }
+        frames
+    }
+
+    fn finish_turn(&mut self, at: u64, ending: Ending, usage: Option<ReplyUsage>) {
+        if (self.stop_requested || ending == Ending::Stopped)
+            && let Some(&row) = self.rows.get(&format!("todos:{}", self.turn))
+        {
+            self.stopped_plans.insert(self.items[row].id);
+        }
+        for key in self.pending.keys().cloned().collect::<Vec<_>>() {
+            self.resolve(&key, ApprovalOutcome::Cancelled);
+        }
+        for index in 0..self.items.len() {
+            match &mut self.items[index].kind {
+                ItemKind::Assistant { streaming, .. } | ItemKind::Reasoning { streaming, .. } if *streaming => {
+                    *streaming = false;
+                    self.touch(index);
+                }
+                ItemKind::Tool(tool) if matches!(tool.status, ToolStatus::Running | ToolStatus::Pending) => {
+                    tool.status = match ending {
+                        Ending::Completed => ToolStatus::Done,
+                        Ending::Failed => ToolStatus::Failed,
+                        Ending::Stopped => ToolStatus::Stopped,
+                    };
+                    self.touch(index);
+                }
+                _ => {}
+            }
+        }
+        if let Some(mut live) = self.state.live.take() {
+            live.message_finished(at, usage);
+            self.state.last_turn = Some(live.summary(at));
+        }
+        self.state.running = false;
+        self.turn_user = None;
+        self.last_chunk = None;
+        self.signals.push(Signal::FilesChanged);
+        if ending == Ending::Completed && !self.stop_requested {
+            self.signals.push(Signal::Finished);
+        }
+        self.stop_requested = false;
+        self.cancel_sent = false;
+    }
+
+    fn received(&mut self, at: u64, frame: &Value) {
+        match (frame["method"].as_str(), frame.get("id")) {
+            (Some(method), Some(id)) => self.agent_request(method, id, &frame["params"]),
+            (Some("session/update"), None) => self.update(&frame["params"], at),
+            (Some(_), None) => {}
+            (None, Some(id)) => {
+                if let Some(id) = id.as_u64() {
+                    self.response(at, id, frame);
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Frames Peregrine sent
+    // ---------------------------------------------------------------------
+
+    fn sent(&mut self, at: u64, frame: &Value) {
+        let Some(method) = frame["method"].as_str() else {
+            self.answered(frame);
+            return;
+        };
+        let params = &frame["params"];
+        if let Some(id) = frame["id"].as_u64() {
+            self.next = self.next.max(id.saturating_add(1));
+            let config = match method {
+                "session/set_config_option" => {
+                    let id = params["configId"].as_str().unwrap_or_default();
+                    self.config.iter().find(|option| option.id == id).map(|option| option.category.clone())
+                }
+                "session/set_mode" => Some("mode".into()),
+                "session/set_model" => Some("model".into()),
+                _ => None,
+            };
+            self.calls.insert(id, Call { method: method.to_owned(), config });
+        }
+        match method {
+            "initialize" | "authenticate" | "session/new" | "session/resume" | "session/load" => {
+                self.bootstrap = Bootstrap::Waiting;
+            }
+            "session/prompt" => self.prompt_sent(at, params),
+            "session/cancel" => self.cancel_sent = true,
+            "session/set_mode" => {
+                if let Some(mode) = params["modeId"].as_str() {
+                    self.session_mode = Some(mode.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn prompt_sent(&mut self, at: u64, params: &Value) {
+        let blocks = params["prompt"].as_array().cloned().unwrap_or_default();
+        let text = blocks
+            .iter()
+            .filter(|block| block["type"] == "text" && block["_meta"][NOTE_META] != true)
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if self.queue.first().is_some_and(|(queued, _)| *queued == text) {
+            self.queue.remove(0);
+            if !self.state.queue.follow_up.is_empty() {
+                self.state.queue.follow_up.remove(0);
+            }
+        }
+        if self.state.title.is_none() {
+            self.state.title = Some(agent_core::text::first_line(&text));
+        }
+        self.turn += 1;
+        let row = self.push(ItemKind::User { text: text.clone() });
+        self.turn_user = Some((row, text));
+        self.dirs_announced = true;
+        self.state.running = true;
+        self.state.live = Some(LiveTurn::new(at));
+        self.last_chunk = None;
+    }
+
+    /// A response to the agent's request went out: the decision it carried is what happened.
+    fn answered(&mut self, frame: &Value) {
+        let key = frame["id"].to_string();
+        self.owed.remove(&key);
+        let Some(pending) = self.pending.get(&key) else {
+            return;
+        };
+        let outcome = &frame["result"]["outcome"];
+        let kind = outcome["optionId"]
+            .as_str()
+            .and_then(|chosen| pending.options.iter().find(|(option, _)| option == chosen))
+            .map(|(_, kind)| kind.as_str());
+        let reason = self.reasons.remove(&key).unwrap_or_default();
+        let resolved = match kind {
+            Some("allow_once") => ApprovalOutcome::Allowed { always: false, edited: None },
+            Some("allow_always") => ApprovalOutcome::Allowed { always: true, edited: None },
+            _ if self.stop_requested => ApprovalOutcome::Cancelled,
+            _ => ApprovalOutcome::Denied { reason: reason.clone() },
+        };
+        if matches!(resolved, ApprovalOutcome::Denied { .. }) && !reason.is_empty() {
+            // ACP has no field for it: the agent hears why once its turn is over.
+            let text = format!("我拒绝了上一步操作，原因：{reason}");
+            self.state.queue.follow_up.push(text.clone());
+            self.queue.push((text, vec![]));
+        }
+        self.resolve(&key, resolved);
+    }
+
+    fn prompt(&self, id: u64, text: &str, references: &[PathBuf]) -> Value {
+        let mut blocks = Vec::new();
+        if !self.directories && !self.dirs_announced && !self.extra_dirs.is_empty() {
+            let dirs = self.extra_dirs.iter().map(|dir| format!("- {}", dir.display())).collect::<Vec<_>>().join("\n");
+            blocks.push(json!({
+                "type":"text",
+                "text":format!("除了工作目录，这次对话还可以使用这些目录：\n{dirs}"),
+                "_meta":{NOTE_META:true}
+            }));
+        }
+        blocks.push(json!({"type":"text","text":text}));
+        for path in references {
+            let name = path.file_name().map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy());
+            blocks.push(json!({"type":"resource_link","uri":file_uri(path),"name":name}));
+        }
+        request(id, "session/prompt", json!({"sessionId":self.session,"prompt":blocks}))
+    }
+
+    fn apply_setting(&mut self, option: &ChatOption) {
+        match option {
+            ChatOption::Mode(mode) => self.state.mode = *mode,
+            ChatOption::Model(model) => {
+                self.want_effort = None;
+                self.state.effort = model.default_effort;
+                self.want_model = Some(model.clone());
+                self.state.model = Some(model.clone());
+            }
+            ChatOption::Effort(effort) => {
+                self.want_effort = Some(*effort);
+                self.state.effort = Some(*effort);
+            }
+            ChatOption::AutoCompaction(_) => {}
+        }
+        self.settle();
+    }
+
+    fn ready_to_prompt(&self) -> bool {
+        self.bootstrap == Bootstrap::Ready && self.configured
+    }
+}
+
+/// The tool name and input the existing tool cards know, from the ACP kind.
+fn display(tool: &Tool, raw: &RawTool) -> (String, Value) {
+    let input = &raw.input;
+    let path = tool
+        .locations
+        .first()
+        .map(|location| location.path.to_string_lossy().into_owned())
+        .or_else(|| ["path", "filePath", "file_path"].iter().find_map(|key| input[key].as_str().map(str::to_owned)))
+        .unwrap_or_default();
+    let text = |keys: &[&str]| keys.iter().find_map(|key| input[*key].as_str()).unwrap_or(&raw.title).to_owned();
+    match tool.kind {
+        Some(ToolKind::Execute) => ("bash".into(), json!({"command":text(&["command", "cmd"])})),
+        Some(ToolKind::Read) => ("read".into(), json!({"path":path})),
+        Some(ToolKind::Search) => ("grep".into(), json!({"pattern":text(&["pattern", "query"]),"path":path})),
+        Some(ToolKind::Fetch) => ("webfetch".into(), json!({"url":text(&["url"])})),
+        Some(ToolKind::Edit | ToolKind::Delete | ToolKind::Move) => {
+            if !tool.diffs.is_empty() && tool.diffs.iter().all(|diff| diff.old_text.is_none()) {
+                let diff = &tool.diffs[0];
+                ("write".into(), json!({"path":diff.path,"content":diff.new_text}))
+            } else if !tool.diffs.is_empty() {
+                let edits: Vec<Value> = tool
+                    .diffs
+                    .iter()
+                    .map(|diff| json!({"oldText":diff.old_text.clone().unwrap_or_default(),"newText":diff.new_text}))
+                    .collect();
+                ("edit".into(), json!({"path":path,"edits":edits}))
+            } else if input["content"].is_string() {
+                ("write".into(), json!({"path":path,"content":input["content"]}))
+            } else {
+                ("edit".into(), json!({"path":path}))
+            }
+        }
+        _ => {
+            let name = raw.name.clone().filter(|name| !name.is_empty()).unwrap_or_else(|| {
+                if raw.title.is_empty() { "tool".into() } else { raw.title.clone() }
+            });
+            (name, input.clone())
+        }
+    }
+}
+
+fn paths(tool: &Tool) -> String {
+    let mut paths: Vec<String> = tool.diffs.iter().map(|diff| diff.path.to_string_lossy().into_owned()).collect();
+    if paths.is_empty() {
+        paths = tool.locations.iter().map(|location| location.path.to_string_lossy().into_owned()).collect();
+    }
+    if paths.is_empty()
+        && let Some(path) = tool.input["path"].as_str()
+    {
+        paths.push(path.to_owned());
+    }
+    paths.join("\n")
+}
+
+pub(crate) fn available_commands(update: &Value) -> Vec<AgentCommand> {
+    update["availableCommands"].as_array().into_iter().flatten().filter_map(|command| {
+        Some(AgentCommand {
+            name: command["name"].as_str()?.to_owned(),
+            description: command["description"].as_str().unwrap_or_default().to_owned(),
+            hint: command["input"]["hint"].as_str().map(str::to_owned),
+        })
+    }).collect()
+}
+
+impl ChatDriver for AcpDriver {
+    fn apply(&mut self, record: &Record) {
+        match record {
+            Record::Launch { resume, cwd, extra_dirs, .. } => {
+                self.resume.clone_from(resume);
+                self.cwd.clone_from(cwd);
+                self.extra_dirs.clone_from(extra_dirs);
+            }
+            Record::Start { .. } => {
+                self.bootstrap = Bootstrap::Initialize;
+                self.configured = false;
+                self.calls.clear();
+                self.owed.clear();
+                self.session = None;
+                self.config.clear();
+                self.session_mode = None;
+                self.load_fallback = false;
+                self.startup_error = None;
+                self.startup_needs_login = false;
+                self.state.native_confirmed = false;
+                self.state.synced = false;
+            }
+            Record::In { at, frame } => self.received(*at, frame),
+            Record::Out { at, frame } => self.sent(*at, frame),
+            Record::Import { .. } => {}
+            Record::Note { level, text, .. } => self.notice(*level, text),
+            Record::Queue { text, references, .. } => {
+                self.queue.push((text.clone(), references.clone()));
+                self.state.queue.follow_up.push(text.clone());
+            }
+            Record::Setting { option, .. } => self.apply_setting(option),
+            Record::Answer { request_id, answer, .. } => {
+                if let Answer::Approval { choice: ApprovalChoice::Deny, reason, .. } = answer {
+                    self.reasons.insert(request_id.clone(), reason.trim().to_owned());
+                }
+            }
+            Record::Interrupt { .. } => {
+                if self.state.running || !self.pending.is_empty() {
+                    self.stop_requested = true;
+                }
+                if !self.queue.is_empty() {
+                    let text = self.queue.drain(..).map(|(text, _)| text).collect::<Vec<_>>().join("\n\n");
+                    self.state.queue.follow_up.clear();
+                    self.signals.push(Signal::RestoreDraft(text));
+                }
+            }
+            Record::Exit { at, code, .. } => {
+                if self.state.running {
+                    let stopped = self.stop_requested;
+                    self.finish_turn(*at, Ending::Stopped, None);
+                    if !stopped {
+                        self.notice(Level::Warning, format!("{} 在回复完成前退出。", self.dialect.name));
+                    }
+                }
+                for key in self.pending.keys().cloned().collect::<Vec<_>>() {
+                    self.resolve(&key, ApprovalOutcome::Cancelled);
+                }
+                if code.is_some()
+                    && matches!(
+                        self.bootstrap,
+                        Bootstrap::Initialize | Bootstrap::Authenticate | Bootstrap::Open | Bootstrap::Waiting
+                    )
+                {
+                    self.fail_start(format!("{} 在会话握手完成前退出（{code:?}）", self.dialect.name));
+                } else if self.bootstrap != Bootstrap::Failed {
+                    self.bootstrap = Bootstrap::Offline;
+                }
+                if !self.queue.is_empty() {
+                    let text = self.queue.drain(..).map(|(text, _)| text).collect::<Vec<_>>().join("\n\n");
+                    self.state.queue.follow_up.clear();
+                    self.signals.push(Signal::RestoreDraft(text));
+                }
+                self.configured = false;
+                self.state.native_confirmed = false;
+                self.state.synced = true;
+                self.calls.clear();
+                self.owed.clear();
+            }
+        }
+    }
+
+    fn restore(&mut self, _native: Option<Value>, stages: &[Vec<Record>]) {
+        // ACP has no history to read without a process: the local stage logs are the conversation.
+        self.restoring = true;
+        for stage in stages {
+            for record in stage {
+                self.apply(record);
+            }
+            if let Some(last) = stage.last()
+                && !matches!(last, Record::Exit { .. })
+            {
+                self.apply(&Record::Exit { at: last.at(), code: None, stderr: String::new() });
+            }
+        }
+        self.restoring = false;
+        self.bootstrap = Bootstrap::Offline;
+        self.startup_error = None;
+        self.startup_needs_login = false;
+        self.state.native_confirmed = false;
+        self.state.synced = true;
+        self.signals.clear();
+    }
+
+    fn due(&self) -> Vec<Value> {
+        let mut frames = match self.bootstrap {
+            Bootstrap::Initialize => vec![initialize(self.next)],
+            Bootstrap::Authenticate => {
+                vec![request(self.next, "authenticate", json!({"methodId":self.dialect.auth_method}))]
+            }
+            Bootstrap::Open => {
+                let mut params = json!({"cwd":self.cwd,"mcpServers":[]});
+                if self.directories && !self.extra_dirs.is_empty() {
+                    params["additionalDirectories"] = json!(self.extra_dirs);
+                }
+                let method = match &self.resume {
+                    None => "session/new",
+                    Some(_) if self.can_resume && !self.load_fallback && (self.dialect.prefer_resume || !self.can_load) => {
+                        "session/resume"
+                    }
+                    Some(_) => "session/load",
+                };
+                if let Some(resume) = &self.resume {
+                    params["sessionId"] = json!(resume);
+                }
+                vec![request(self.next, method, params)]
+            }
+            Bootstrap::Ready => {
+                let mut frames = self.config_frames(self.next);
+                if self.configured
+                    && frames.is_empty()
+                    && !self.state.running
+                    && !self.calls.values().any(|call| call.method == "session/prompt")
+                    && let Some((text, references)) = self.queue.first()
+                {
+                    frames.push(self.prompt(self.next, text, references));
+                }
+                frames
+            }
+            _ => vec![],
+        };
+        if self.left_read_only() {
+            frames.extend(self.interrupt());
+        }
+        frames.extend(self.owed.values().cloned());
+        frames
+    }
+
+    fn ready(&self) -> bool {
+        self.ready_to_prompt()
+    }
+    fn needs_handshake(&self) -> bool {
+        true
+    }
+    fn startup_error(&self) -> Option<&str> {
+        self.startup_error.as_deref()
+    }
+    fn startup_needs_login(&self) -> bool {
+        self.startup_needs_login
+    }
+    fn plan_stopped(&self, id: u64) -> bool {
+        self.stopped_plans.contains(&id)
+    }
+    fn items(&self) -> &[ChatItem] {
+        &self.items
+    }
+    fn state(&self) -> &ChatState {
+        &self.state
+    }
+    fn activity(&self) -> Activity {
+        if !self.pending.is_empty() {
+            Activity::Waiting
+        } else if self.state.running {
+            Activity::Running
+        } else {
+            Activity::Idle
+        }
+    }
+    fn take_changes(&mut self) -> Vec<ItemChange> {
+        std::mem::take(&mut self.changes)
+    }
+    fn take_signals(&mut self) -> Vec<Signal> {
+        std::mem::take(&mut self.signals)
+    }
+
+    fn send(&self, message: &UserMessage) -> Result<Vec<Value>, Rejection> {
+        if !self.ready_to_prompt() {
+            return Err(Rejection(
+                self.startup_error.clone().unwrap_or_else(|| format!("{} 正在连接，请稍候", self.dialect.name)),
+            ));
+        }
+        if self.state.running {
+            return Err(Rejection(format!("{} 正在回复，消息会在本轮结束后发送", self.dialect.name)));
+        }
+        Ok(vec![self.prompt(self.next, &message.text, &message.references)])
+    }
+
+    fn queues(&self, _message: &UserMessage) -> bool {
+        self.ready_to_prompt() && (self.state.running || !self.queue.is_empty())
+    }
+
+    fn respond(&self, request_id: &str, answer: &Answer) -> Result<Vec<Value>, Rejection> {
+        let pending =
+            self.pending.get(request_id).filter(|_| !self.stop_requested).ok_or_else(|| Rejection("审批已结束".into()))?;
+        let Answer::Approval { choice, edited, .. } = answer else {
+            return Err(Rejection("需要审批决定".into()));
+        };
+        if edited.is_some() {
+            return Err(Rejection(format!("{} 的审批不能改写操作", self.dialect.name)));
+        }
+        let wanted = match choice {
+            ApprovalChoice::Allow => "allow_once",
+            ApprovalChoice::AllowForSession => "allow_always",
+            ApprovalChoice::Deny => "reject_once",
+        };
+        let outcome = match pending.options.iter().find(|(_, kind)| kind == wanted) {
+            Some((option, _)) => json!({"outcome":"selected","optionId":option}),
+            None if *choice == ApprovalChoice::Deny => json!({"outcome":"cancelled"}),
+            None => return Err(Rejection(format!("{} 没有提供这一审批决定", self.dialect.name))),
+        };
+        Ok(vec![reply(&pending.id, json!({"outcome":outcome}))])
+    }
+
+    fn interrupt(&self) -> Vec<Value> {
+        if self.cancel_sent || !(self.state.running || !self.pending.is_empty()) {
+            return vec![];
+        }
+        let mut frames: Vec<Value> =
+            self.pending.values().map(|pending| reply(&pending.id, json!({"outcome":{"outcome":"cancelled"}}))).collect();
+        if let Some(session) = &self.session {
+            frames.push(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}}));
+        }
+        frames
+    }
+
+    fn set_option(&self, option: &ChatOption) -> Result<Vec<Value>, Rejection> {
+        let name = self.dialect.name;
+        let valid = match option {
+            ChatOption::Mode(mode) => self.dialect.mode_value(*mode).is_some(),
+            ChatOption::Model(model) => {
+                model.provider == self.dialect.id
+                    && !model.id.is_empty()
+                    && self.option("model").is_none_or(|config| config.options.iter().any(|(value, _)| *value == model.id))
+            }
+            ChatOption::Effort(level) => match self.option("thought_level") {
+                Some(config) => config.options.iter().any(|(value, _)| value == level.as_str()),
+                None => self.state.model.as_ref().is_none_or(|model| model.supported_efforts.contains(level)),
+            },
+            ChatOption::AutoCompaction(_) => false,
+        };
+        if !valid {
+            return Err(Rejection(format!("{name} 不支持这个选项")));
+        }
+        if self.bootstrap != Bootstrap::Ready {
+            return Ok(vec![]);
+        }
+        let (mut mode, mut model, mut effort) = (self.state.mode, self.want_model.as_ref().map(|m| m.id.clone()), self.want_effort);
+        match option {
+            ChatOption::Mode(chosen) => mode = *chosen,
+            ChatOption::Model(chosen) => {
+                model = Some(chosen.id.clone());
+                effort = None;
+            }
+            ChatOption::Effort(chosen) => effort = Some(*chosen),
+            ChatOption::AutoCompaction(_) => {}
+        }
+        Ok(self.frames_for(mode, model, effort, self.next))
+    }
+
+    fn command(&self, _: &SessionCommand) -> Result<Vec<Value>, Rejection> {
+        Err(Rejection(format!("此操作尚未接入 {}", self.dialect.name)))
+    }
+
+    fn logged(&self, frame: &Value) -> Option<Value> {
+        if frame["method"] == "session/update" {
+            let kind = frame["params"]["update"]["sessionUpdate"].as_str().unwrap_or_default();
+            if self.bootstrap != Bootstrap::Ready && HISTORY.contains(&kind) {
+                return None;
+            }
+        }
+        // ACP has no final message: every delta is needed to rebuild the conversation.
+        let mut frame = frame.clone();
+        strip_images(&mut frame);
+        Some(frame)
+    }
+}

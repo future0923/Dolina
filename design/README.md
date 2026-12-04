@@ -1,0 +1,15 @@
+# Peregrine 设计稿
+
+[打开统一原型](./peregrine-prototype.html)。直接用浏览器打开 HTML 即可，无需编译或联网。默认进入「新对话」，待审批示例仍可从原有标签页打开。原型里的项目、会话和用量均为演示数据。
+
+| 页面或状态 | 入口 |
+| --- | --- |
+| 左侧项目与会话 | [项目列表](./peregrine-prototype.html#sidebar) · [空状态](./peregrine-prototype.html#sidebar-empty) |
+| 新建、编辑项目 | [新建并选目录](./peregrine-prototype.html#project-add) · [编辑项目](./peregrine-prototype.html#project-edit) |
+| 跨目录文件引用 | [输入 @ 的文件列表](./peregrine-prototype.html#mention) · [行内文件标签（亮）](./peregrine-prototype.html?theme=light#mention-inline) · [两个同名文件（暗）](./peregrine-prototype.html?theme=dark#mention-inline-dupe) |
+| Codex 第三阶段改稿（待审核） | [权限模式](./peregrine-prototype.html#agent-modes) · [命令审批](./peregrine-prototype.html#codex-approval) · [支持会话内许可时](./peregrine-prototype.html#codex-approval-session) · [文件修改](./peregrine-prototype.html#codex-file-approval) · [额外权限](./peregrine-prototype.html#codex-permission-approval) |
+| OpenCode 第四阶段（已审核） | [需要登录（对话）](./peregrine-prototype.html#opencode-login) · [需要登录（设置）](./peregrine-prototype.html#agents-login) · [版本过旧（对话）](./peregrine-prototype.html#opencode-outdated) · [版本过旧（设置）](./peregrine-prototype.html#agents-outdated) · [斜杠命令列表](./peregrine-prototype.html#slash-commands) · [计划进度条](./peregrine-prototype.html#plan-bar) |
+| 总览与主题 | [总览](./peregrine-prototype.html#overview) · [亮色总览](./peregrine-prototype.html?theme=light#overview) |
+| 对话分屏、模型和用量 | [分屏](./peregrine-prototype.html#split) · [模型选择](./peregrine-prototype.html#model-picker) · [固定底栏与上下文详情](./peregrine-prototype.html#status-aligned) |
+
+此 HTML 是唯一设计稿。也可以在原型里点击对话输入框底部的模型按钮打开选择器。原型只用于设计和验收，应用继续使用 Rust + GPUI。

@@ -64,7 +64,7 @@ pub fn plain_button(id: impl Into<gpui_kit::ElementId>, label: impl Into<gpui_ki
         .bg(color(theme::RAISED))
         .border_color(color(theme::LINE))
         .text_color(color(theme::TEXT_2))
-        .hover(|style| style.bg(color(theme::RAISED_2)).border_color(color(0x3a3a40)))
+        .hover(|style| style.bg(color(theme::RAISED_2)).border_color(color(theme::BORDER_HOVER)))
 }
 
 /// Shape shared by the `.b` buttons. GPUI allows one hover style per element, so each variant adds its own.
@@ -173,7 +173,7 @@ pub fn switch(on: bool) -> Div {
         .w(px(30.))
         .h(px(18.))
         .rounded(px(9.))
-        .bg(color(if on { theme::ACCENT } else { 0x3a3a40 }))
+        .bg(color(if on { theme::ACCENT } else { theme::SWITCH_OFF }))
         .child(
             div()
                 .absolute()
@@ -181,7 +181,7 @@ pub fn switch(on: bool) -> Div {
                 .left(px(if on { 14. } else { 2. }))
                 .size(px(14.))
                 .rounded_full()
-                .bg(color(if on { 0xffffff } else { 0xd8d8dc })),
+                .bg(if on { color(0xffffff) } else { color(theme::SWITCH_KNOB) }),
         )
 }
 

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Download the pi release for this machine into vendor/pi and verify its checksum.
-# Usage: script/fetch-pi.sh [version]   (proxies come from https_proxy / http_proxy)
+# Download the pi release for this machine, verify its checksum, and install it as
+# $PI_TOOLS_DIR/pi-<version> with a pi-current link. Put $PI_TOOLS_DIR/pi-current on PATH.
+# Usage: script/fetch-pi.sh [version]   (PI_TOOLS_DIR defaults to ~/Tools, proxies come from https_proxy / http_proxy)
 set -euo pipefail
 
 version="${1:-1.7.0}"
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-vendor_dir="$repo_root/vendor"
+tools_dir="${PI_TOOLS_DIR:-$HOME/Tools}"
+install_dir="$tools_dir/pi-$version"
 base_url="https://github.com/earendil-works/pi/releases/download/v$version"
 
 case "$(uname -s)" in
@@ -48,11 +49,14 @@ if [ "$expected" != "$actual" ]; then
 fi
 
 # The archive holds a single `pi` directory: the executable plus the files it loads.
-rm -rf "$vendor_dir/pi"
-mkdir -p "$vendor_dir"
 if [ "$os" = windows ]; then
-  unzip -q "$download_dir/$asset" -d "$vendor_dir"
+  unzip -q "$download_dir/$asset" -d "$download_dir"
 else
-  tar -xzf "$download_dir/$asset" -C "$vendor_dir"
+  tar -xzf "$download_dir/$asset" -C "$download_dir"
 fi
-echo "pi $version is in $vendor_dir/pi"
+mkdir -p "$tools_dir"
+rm -rf "$install_dir"
+mv "$download_dir/pi" "$install_dir"
+ln -sfn "pi-$version" "$tools_dir/pi-current"
+echo "pi $version is in $install_dir"
+echo "Add $tools_dir/pi-current to PATH if it is not there yet."

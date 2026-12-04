@@ -4,28 +4,30 @@
 //! expand on click. Consecutive reads, and consecutive edits, share one step:
 //! the first row of the run draws the whole group and the others draw nothing.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::text::{TextView, TextViewStyle};
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Entity, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
 };
 use serde_json::Value;
 
-use crate::session::{ApprovalOutcome, DialogAnswer, Item, ItemKind, Session, Tone, ToolCard, ToolState};
+use agent_core::{ApprovalOutcome, ItemKind, Level, QuestionAnswer, QuestionKind, Todo, TodoStatus, Tool, ToolStatus};
+
+use crate::session::{Item, Session};
 use crate::theme::{self, color};
 use crate::widgets::{entrance, icon_button};
 use crate::workspace::Workspace;
 
 /// Widest the conversation column gets.
-pub const COLUMN_WIDTH: f32 = 720.;
 const ITEM_ENTRANCE: Duration = Duration::from_millis(320);
 const TOGGLE_DURATION: Duration = Duration::from_millis(200);
+const LINE_FADE: Duration = Duration::from_millis(200);
 /// Lines of command output kept on screen.
 const OUTPUT_LINES: usize = 400;
 
@@ -48,7 +50,7 @@ pub fn step_kind(tool_name: &str) -> StepKind {
 
 fn groupable(item: &Item) -> Option<StepKind> {
     match &item.kind {
-        ItemKind::Tool(tool) if tool.approval.is_none() && tool.state != ToolState::AwaitingApproval => {
+        ItemKind::Tool(tool) if tool.approval.is_none() && tool.status != ToolStatus::AwaitingApproval => {
             Some(step_kind(&tool.name)).filter(|kind| matches!(kind, StepKind::Browse | StepKind::Edit))
         }
         _ => None,
@@ -65,7 +67,7 @@ pub fn group_head(items: &[Item], index: usize) -> Option<usize> {
     Some(head)
 }
 
-fn group_members(items: &[Item], head: usize, kind: StepKind) -> Vec<&ToolCard> {
+fn group_members(items: &[Item], head: usize, kind: StepKind) -> Vec<&Tool> {
     items[head..]
         .iter()
         .map_while(|item| match &item.kind {
@@ -75,16 +77,16 @@ fn group_members(items: &[Item], head: usize, kind: StepKind) -> Vec<&ToolCard> 
         .collect()
 }
 
-fn arg(tool: &ToolCard, key: &str) -> String {
-    tool.args.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
+fn arg(tool: &Tool, key: &str) -> String {
+    tool.input.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
-pub fn command_of(tool: &ToolCard) -> String {
+pub fn command_of(tool: &Tool) -> String {
     arg(tool, "command").lines().next().unwrap_or_default().to_string()
 }
 
 /// A short description of a running tool, for the sidebar and the changes card.
-pub fn tool_activity(tool: &ToolCard) -> String {
+pub fn tool_activity(tool: &Tool) -> String {
     match tool.name.as_str() {
         "bash" => format!("$ {}", command_of(tool)),
         "edit" | "write" => format!("编辑 {}", arg(tool, "path")),
@@ -104,20 +106,20 @@ pub fn line_counts(items: &[Item]) -> (usize, usize) {
     items
         .iter()
         .filter_map(|item| match &item.kind {
-            ItemKind::Tool(tool) if tool.state == ToolState::Done && step_kind(&tool.name) == StepKind::Edit => Some(edit_counts(tool)),
+            ItemKind::Tool(tool) if tool.status == ToolStatus::Done && step_kind(&tool.name) == StepKind::Edit => Some(edit_counts(tool)),
             _ => None,
         })
         .fold((0, 0), |(added, removed), (more_added, more_removed)| (added + more_added, removed + more_removed))
 }
 
 /// Lines added and removed by an `edit` or `write` call.
-fn edit_counts(tool: &ToolCard) -> (usize, usize) {
+fn edit_counts(tool: &Tool) -> (usize, usize) {
     if tool.name == "write" {
         return (arg(tool, "content").lines().count(), 0);
     }
-    let mut edits: Vec<&Value> = tool.args.get("edits").and_then(Value::as_array).map(|edits| edits.iter().collect()).unwrap_or_default();
-    if tool.args.get("oldText").is_some() {
-        edits.push(&tool.args);
+    let mut edits: Vec<&Value> = tool.input.get("edits").and_then(Value::as_array).map(|edits| edits.iter().collect()).unwrap_or_default();
+    if tool.input.get("oldText").is_some() {
+        edits.push(&tool.input);
     }
     edits.iter().fold((0, 0), |(added, removed), edit| {
         let text = |key: &str| edit.get(key).and_then(Value::as_str).unwrap_or_default().lines().count();
@@ -125,23 +127,12 @@ fn edit_counts(tool: &ToolCard) -> (usize, usize) {
     })
 }
 
-pub fn format_duration(duration: Duration) -> String {
-    let seconds = duration.as_secs_f64();
-    if seconds < 10. {
-        format!("{seconds:.1}s")
-    } else if seconds < 60. {
-        format!("{seconds:.0}s")
-    } else {
-        format!("{}m {}s", duration.as_secs() / 60, duration.as_secs() % 60)
-    }
-}
-
 fn format_ms(ms: u64) -> String {
     let seconds = ms / 1000;
     if seconds < 60 { format!("{:.0} 秒", (ms as f64 / 1000.).max(1.)) } else { format!("{} 分 {} 秒", seconds / 60, seconds % 60) }
 }
 
-/// One row of the virtual list, padded into the conversation column.
+/// One row of the virtual list.
 pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, cx: &mut App) -> AnyElement {
     let hidden = {
         let items = &session.read(cx).items;
@@ -152,7 +143,7 @@ pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, 
     }
     let (is_last, born) = {
         let items = &session.read(cx).items;
-        (index + 1 == items.len(), items.get(index).and_then(|item| item.born))
+        (index + 1 == items.len() && !session.read(cx).gate, items.get(index).and_then(|item| item.born))
     };
     // New items fade in and rise 8px.
     let shown = entrance(born, ITEM_ENTRANCE, window);
@@ -162,9 +153,6 @@ pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, 
         .top(px((1. - shown) * 8.))
         .opacity(shown)
         .w_full()
-        .max_w(px(COLUMN_WIDTH))
-        .mx_auto()
-        .px(px(32.))
         .pb(px(if is_last { 20. } else { 16. }))
         .child(render_item(session, index, window, cx))
         .into_any_element()
@@ -180,28 +168,75 @@ fn render_item(session: &Entity<Session>, index: usize, window: &mut Window, cx:
     let is_last = index + 1 == session_ref.items.len();
     let running = session_ref.is_running();
     match &item.kind {
-        ItemKind::User(text) => user_message(id, text.clone()),
-        ItemKind::Text(state) => div()
-            .w_full()
-            .text_size(px(14.5))
-            .line_height(relative(1.75))
-            .text_color(color(theme::TEXT))
-            .child(TextView::new(state).selectable(true).style(prose_style()))
-            .into_any_element(),
-        ItemKind::Thinking { text, expanded } => thinking(session, id, text, *expanded, motion, is_last && running),
+        ItemKind::User { text } => user_message(id, text.clone().into()),
+        ItemKind::Assistant { .. } => match &item.markdown {
+            Some(state) => div()
+                .w_full()
+                .text_size(px(14.5))
+                .line_height(relative(1.75))
+                .text_color(color(theme::TEXT))
+                .child(TextView::new(state).selectable(true).style(prose_style()))
+                .into_any_element(),
+            None => div().into_any_element(),
+        },
+        ItemKind::Reasoning { text, .. } => thinking(session, id, text, item.expanded, motion, is_last && running),
         ItemKind::Tool(tool) => {
             let kind = step_kind(&tool.name);
             let members = match kind {
                 StepKind::Browse | StepKind::Edit if groupable(item).is_some() => group_members(&session_ref.items, index, kind),
                 _ => vec![tool],
             };
-            tool_row(session, id, tool, kind, &members, motion, cx)
+            tool_row(session, id, tool, (item.expanded, item.fresh_lines), kind, &members, motion, window, cx)
         }
-        ItemKind::Notice { text, tone } => notice(text.clone(), *tone),
-        ItemKind::Dialog { request, answer, .. } => {
-            dialog_line(request.title.clone().unwrap_or_default(), &request.method, answer.as_ref())
-        }
+        ItemKind::Notice { text, level } => notice(text.clone().into(), *level),
+        ItemKind::Question(question) => dialog_line(question.title.clone(), question.kind, question.answer.as_ref()),
+        ItemKind::Todos(todos) => plan_summary(session, item, todos, motion, session_ref.plan_stopped(id)),
     }
+}
+
+pub fn todo_list(todos: &[Todo], changed: &[usize], motion: f32) -> gpui_kit::Div {
+    v_flex().children(todos.iter().enumerate().map(|(index, todo)| {
+        let (mark, tint) = match todo.status {
+            TodoStatus::Done => (Icon::new(Lucide::Check).size(px(14.)).text_color(color(theme::GREEN)).into_any_element(), theme::FAINT),
+            TodoStatus::InProgress => (gpui_kit::component::spinner::Spinner::new().color(color(theme::ACCENT_TEXT))
+                .with_size(gpui_kit::component::Size::Size(px(11.))).into_any_element(), theme::TEXT),
+            TodoStatus::Pending => (div().size(px(11.)).rounded_full().border_1().border_color(color(theme::FAINT)).into_any_element(), theme::TEXT_2),
+        };
+        h_flex().items_start().gap(px(9.)).py(px(3.)).text_size(px(13.)).line_height(px(18.))
+            .child(h_flex().w(px(14.)).h(px(18.)).flex_none().justify_center()
+                .opacity(if changed.contains(&index) { motion } else { 1. }).child(mark))
+            .child(div().min_w_0().text_color(color(tint)).child(todo.text.clone()))
+    }))
+}
+
+fn plan_summary(session: &Entity<Session>, item: &Item, todos: &[Todo], motion: f32, stopped: bool) -> AnyElement {
+    let count = todos.iter().filter(|todo| todo.status == TodoStatus::Done).count();
+    let all = count == todos.len();
+    let label = format!("计划 {count}/{}", todos.len());
+    let tail = if all { "全部完成" } else if stopped { "已停止" } else { "未完成" };
+    let target = session.clone();
+    let id = item.id;
+    let height = if item.expanded { motion } else { 1. - motion };
+    v_flex().child(h_flex().id(("plan-summary", id)).role(Role::Button).tab_index(0)
+        .aria_label(format!("{label} · {tail}，{}", if item.expanded { "收起" } else { "展开" }))
+        .min_h(px(24.)).gap(px(9.)).rounded(px(6.)).text_size(px(14.)).text_color(color(theme::MUTED))
+        .cursor_pointer().hover(|row| row.text_color(color(theme::TEXT_2)))
+        .focus_visible(|row| row.bg(color(theme::HOVER)))
+        .on_click(toggle(session, id))
+        .on_key_down(move |event, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                target.update(cx, |session, cx| session.toggle_expanded(id, cx));
+                cx.stop_propagation();
+            }
+        })
+        .child(icon(Lucide::FileText).size(px(14.)).text_color(color(theme::FAINT)))
+        .child(label)
+        .child(div().text_size(px(12.5)).text_color(color(if all { theme::GREEN } else { theme::FAINT })).child(format!("· {tail}")))
+        .child(icon(if item.expanded { Lucide::ChevronDown } else { Lucide::ChevronRight }).size(px(13.)).text_color(color(theme::FAINT))))
+        .when(height > 0., |row| row.child(div().max_h(px(height * (todos.len() as f32 * 24. + 14.))).overflow_hidden().opacity(height)
+            .child(div().ml(px(7.)).mt(px(8.)).mb(px(2.)).pl(px(16.)).py(px(2.)).border_l_2()
+                .border_color(color(theme::LINE)).child(todo_list(todos, &[], 1.)))))
+        .into_any_element()
 }
 
 /// Inline code in agent replies reads as an accent chip, like the design's `code.inline`.
@@ -298,14 +333,24 @@ fn spinner() -> AnyElement {
     crate::widgets::spinner(13.)
 }
 
-fn tool_row(session: &Entity<Session>, id: u64, tool: &ToolCard, kind: StepKind, members: &[&ToolCard], motion: f32, cx: &App) -> AnyElement {
+fn tool_row(
+    session: &Entity<Session>,
+    id: u64,
+    tool: &Tool,
+    (expanded, fresh_lines): (bool, Option<(usize, Instant)>),
+    kind: StepKind,
+    members: &[&Tool],
+    motion: f32,
+    window: &mut Window,
+    cx: &App,
+) -> AnyElement {
     let command = command_of(tool);
     let target = match kind {
         StepKind::Run => command.clone(),
         _ => tool_activity(tool),
     };
-    match (&tool.approval, tool.state) {
-        (_, ToolState::AwaitingApproval) => return waiting_line(Lucide::ShieldCheck, "等你批准", Some(target), "在下方处理", cx),
+    match (&tool.approval, tool.status) {
+        (_, ToolStatus::AwaitingApproval) => return waiting_line(Lucide::ShieldCheck, "等你批准", Some(target), "在下方处理", cx),
         (Some(ApprovalOutcome::Denied { reason }), _) => {
             return resolved_line(Lucide::ShieldX, color(theme::RED), "已拒绝".into(), Some(target), Some(reason.clone()), cx);
         }
@@ -321,7 +366,8 @@ fn tool_row(session: &Entity<Session>, id: u64, tool: &ToolCard, kind: StepKind,
         Some(ApprovalOutcome::Allowed { always, .. }) => Some(resolved_line(
             Lucide::ShieldCheck,
             color(theme::GREEN),
-            if *always { "已允许，本对话内不再询问" } else { "已允许" }.into(),
+            if *always && tool.approval_prompt.is_some() { "已允许，本对话内允许同类请求" }
+            else if *always { "已允许，本对话内不再询问" } else { "已允许" }.into(),
             None,
             None,
             cx,
@@ -329,10 +375,10 @@ fn tool_row(session: &Entity<Session>, id: u64, tool: &ToolCard, kind: StepKind,
         _ => None,
     };
     let step = match kind {
-        StepKind::Browse => browse_step(session, id, tool.expanded, motion, members, cx),
-        StepKind::Edit => edit_step(session, id, tool.expanded, motion, members, cx),
-        StepKind::Run => run_step(session, id, tool, motion, cx),
-        StepKind::Other => other_step(session, id, tool, motion, cx),
+        StepKind::Browse => browse_step(session, id, expanded, motion, members, cx),
+        StepKind::Edit => edit_step(session, id, expanded, motion, members, cx),
+        StepKind::Run => run_step(session, id, tool, (expanded, fresh_lines), motion, window, cx),
+        StepKind::Other => other_step(session, id, tool, expanded, motion, cx),
     };
     match approval_line {
         Some(line) => v_flex().w_full().gap(px(16.)).child(line).child(step).into_any_element(),
@@ -340,8 +386,8 @@ fn tool_row(session: &Entity<Session>, id: u64, tool: &ToolCard, kind: StepKind,
     }
 }
 
-fn any_running(members: &[&ToolCard]) -> bool {
-    members.iter().any(|tool| matches!(tool.state, ToolState::Pending | ToolState::Running))
+fn any_running(members: &[&Tool]) -> bool {
+    members.iter().any(|tool| matches!(tool.status, ToolStatus::Pending | ToolStatus::Running))
 }
 
 fn toggle(session: &Entity<Session>, id: u64) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static {
@@ -349,7 +395,7 @@ fn toggle(session: &Entity<Session>, id: u64) -> impl Fn(&gpui_kit::ClickEvent, 
     move |_, _, cx| session.update(cx, |session, cx| session.toggle_expanded(id, cx))
 }
 
-fn browse_step(session: &Entity<Session>, id: u64, open: bool, motion: f32, members: &[&ToolCard], cx: &App) -> AnyElement {
+fn browse_step(session: &Entity<Session>, id: u64, open: bool, motion: f32, members: &[&Tool], cx: &App) -> AnyElement {
     let running = any_running(members);
     let all_reads = members.iter().all(|tool| tool.name == "read");
     let title = match (running, all_reads) {
@@ -357,7 +403,7 @@ fn browse_step(session: &Entity<Session>, id: u64, open: bool, motion: f32, memb
         (false, true) => format!("浏览了 {} 个文件", members.len()),
         (false, false) => format!("浏览了 {} 处", members.len()),
     };
-    let chip_text = |tool: &ToolCard| match tool.name.as_str() {
+    let chip_text = |tool: &Tool| match tool.name.as_str() {
         "read" => file_name(&arg(tool, "path")),
         "grep" | "find" => arg(tool, "pattern"),
         _ => file_name(&arg(tool, "path")),
@@ -421,7 +467,7 @@ fn file_line(
         .when_some(counts, |this, (added, removed)| this.child(line_counts_inline(added, removed, cx)))
 }
 
-fn edit_step(session: &Entity<Session>, id: u64, open: bool, motion: f32, members: &[&ToolCard], cx: &App) -> AnyElement {
+fn edit_step(session: &Entity<Session>, id: u64, open: bool, motion: f32, members: &[&Tool], cx: &App) -> AnyElement {
     let running = any_running(members);
     // One line per file, in first-edited order.
     let mut files: Vec<(String, usize, usize)> = Vec::new();
@@ -438,7 +484,7 @@ fn edit_step(session: &Entity<Session>, id: u64, open: bool, motion: f32, member
     }
     let added: usize = files.iter().map(|file| file.1).sum();
     let removed: usize = files.iter().map(|file| file.2).sum();
-    let failed = members.iter().any(|tool| tool.state == ToolState::Failed);
+    let failed = members.iter().any(|tool| tool.status == ToolStatus::Failed);
     let title = if running { "正在编辑".to_string() } else { format!("编辑了 {} 个文件", files.len()) };
     let head = step_head(("step", id))
         .child(icon(Lucide::Pencil).size(px(16.)).text_color(color(theme::FAINT)))
@@ -482,11 +528,11 @@ fn edit_step(session: &Entity<Session>, id: u64, open: bool, motion: f32, member
     v_flex().w_full().child(head).children(body.map(|body| div().opacity(motion).child(body))).into_any_element()
 }
 
-fn step_meta(tool: &ToolCard) -> Option<AnyElement> {
-    match tool.state {
-        ToolState::Pending | ToolState::Running => Some(spinner()),
-        ToolState::Stopped => Some(div().flex_none().text_size(px(12.5)).text_color(color(theme::FAINT)).child("已停止").into_any_element()),
-        ToolState::Failed => Some(
+fn step_meta(tool: &Tool) -> Option<AnyElement> {
+    match tool.status {
+        ToolStatus::Pending | ToolStatus::Running => Some(spinner()),
+        ToolStatus::Stopped => Some(div().flex_none().text_size(px(12.5)).text_color(color(theme::FAINT)).child("已停止").into_any_element()),
+        ToolStatus::Failed => Some(
             div()
                 .flex_none()
                 .text_size(px(12.5))
@@ -497,16 +543,24 @@ fn step_meta(tool: &ToolCard) -> Option<AnyElement> {
                 })
                 .into_any_element(),
         ),
-        ToolState::Done => tool.duration_ms.map(|ms| {
+        ToolStatus::Done => tool.duration_ms.map(|ms| {
             div().flex_none().text_size(px(12.5)).text_color(color(theme::GREEN)).child(format!("✓ {}", format_ms(ms))).into_any_element()
         }),
-        ToolState::AwaitingApproval | ToolState::Denied => None,
+        ToolStatus::AwaitingApproval | ToolStatus::Denied => None,
     }
 }
 
-fn run_step(session: &Entity<Session>, id: u64, tool: &ToolCard, motion: f32, cx: &App) -> AnyElement {
-    let running = matches!(tool.state, ToolState::Pending | ToolState::Running);
-    let open = tool.expanded || running;
+fn run_step(
+    session: &Entity<Session>,
+    id: u64,
+    tool: &Tool,
+    (expanded, fresh_lines): (bool, Option<(usize, Instant)>),
+    motion: f32,
+    window: &mut Window,
+    cx: &App,
+) -> AnyElement {
+    let running = matches!(tool.status, ToolStatus::Pending | ToolStatus::Running);
+    let open = expanded || running;
     let head = step_head(("step", id))
         .child(icon(Lucide::SquareTerminal).size(px(16.)).text_color(color(theme::FAINT)))
         .child(div().flex_none().child(if running { "正在运行" } else { "运行了" }))
@@ -527,29 +581,38 @@ fn run_step(session: &Entity<Session>, id: u64, tool: &ToolCard, motion: f32, cx
     let body = (open && !tool.output.trim().is_empty()).then(|| {
         let lines: Vec<&str> = tool.output.lines().collect();
         let skip = lines.len().saturating_sub(OUTPUT_LINES);
+        // Lines from the latest live update fade in.
+        let (fresh_count, fresh_started) = fresh_lines.map_or((0, None), |(count, started)| (count, Some(started)));
+        let fresh_opacity = entrance(fresh_started, LINE_FADE, window);
+        let first_fresh = lines.len().saturating_sub(fresh_count);
         step_body(vec![
             v_flex()
                 .font_family(mono(cx))
                 .text_size(px(12.5))
                 .line_height(relative(1.75))
                 .text_color(color(theme::MUTED))
-                .children(lines.into_iter().skip(skip).map(|line| div().whitespace_nowrap().child(line.to_string())))
+                .children(lines.into_iter().enumerate().skip(skip).map(|(number, line)| {
+                    div()
+                        .whitespace_nowrap()
+                        .when(number >= first_fresh, |this| this.opacity(fresh_opacity))
+                        .child(line.to_string())
+                }))
                 .into_any_element(),
         ])
     });
     v_flex().w_full().child(head).children(body.map(|body| div().opacity(motion).child(body))).into_any_element()
 }
 
-fn other_step(session: &Entity<Session>, id: u64, tool: &ToolCard, motion: f32, cx: &App) -> AnyElement {
-    let running = matches!(tool.state, ToolState::Pending | ToolState::Running);
+fn other_step(session: &Entity<Session>, id: u64, tool: &Tool, expanded: bool, motion: f32, cx: &App) -> AnyElement {
+    let running = matches!(tool.status, ToolStatus::Pending | ToolStatus::Running);
     let head = step_head(("step", id))
         .child(icon(Lucide::Wrench).size(px(16.)).text_color(color(theme::FAINT)))
         .child(div().flex_none().child(if running { "正在调用" } else { "调用了" }))
         .child(div().min_w_0().font_family(mono(cx)).text_size(px(13.)).text_color(color(theme::TEXT_2)).child(tool.name.clone()))
         .children(step_meta(tool))
-        .child(chevron(tool.expanded, motion))
+        .child(chevron(expanded, motion))
         .on_click(toggle(session, id));
-    let body = (tool.expanded && !tool.output.trim().is_empty()).then(|| {
+    let body = (expanded && !tool.output.trim().is_empty()).then(|| {
         step_body(vec![
             div()
                 .font_family(mono(cx))
@@ -625,16 +688,27 @@ fn resolved_line(glyph: Lucide, tint: Hsla, label: SharedString, target: Option<
         .into_any_element()
 }
 
-fn dialog_glyph(method: &str) -> Lucide {
-    match method {
-        "input" => Lucide::TextAlignStart,
-        "editor" => Lucide::Pencil,
-        _ => Lucide::CircleQuestionMark,
+pub fn dialog_glyph(kind: QuestionKind) -> Lucide {
+    match kind {
+        QuestionKind::Input => Lucide::TextAlignStart,
+        QuestionKind::Editor => Lucide::Pencil,
+        QuestionKind::Select | QuestionKind::Confirm => Lucide::CircleQuestionMark,
     }
 }
 
-fn dialog_line(title: String, method: &str, answer: Option<&DialogAnswer>) -> AnyElement {
-    let glyph = dialog_glyph(method);
+/// What the timeline says the user answered, or None when they did not.
+fn answer_text(kind: QuestionKind, answer: &QuestionAnswer) -> Option<String> {
+    match answer {
+        QuestionAnswer::Chosen(option) => Some(option.clone()),
+        QuestionAnswer::Confirmed(yes) => Some(if *yes { "是" } else { "否" }.to_string()),
+        QuestionAnswer::Entered(_) if kind == QuestionKind::Editor => Some("已确认内容".to_string()),
+        QuestionAnswer::Entered(text) => Some(text.clone()),
+        QuestionAnswer::Skipped | QuestionAnswer::Cancelled | QuestionAnswer::TimedOut => None,
+    }
+}
+
+fn dialog_line(title: String, kind: QuestionKind, answer: Option<&QuestionAnswer>) -> AnyElement {
+    let glyph = dialog_glyph(kind);
     let base = h_flex().w_full().gap(px(9.)).text_size(px(14.));
     match answer {
         None => base
@@ -652,17 +726,17 @@ fn dialog_line(title: String, method: &str, answer: Option<&DialogAnswer>) -> An
                     .child(icon(Lucide::ChevronDown).size(px(12.))),
             )
             .into_any_element(),
-        Some(DialogAnswer::Answered(text)) => base
+        Some(answer) if let Some(text) = answer_text(kind, answer) => base
             .text_color(color(theme::MUTED))
             .child(icon(Lucide::CircleCheck).size(px(16.)).text_color(color(theme::GREEN)))
             .child(div().flex_none().child(title))
-            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(color(theme::TEXT_2)).child(text.clone()))
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(color(theme::TEXT_2)).child(text))
             .into_any_element(),
         Some(other) => {
             let why = match other {
-                DialogAnswer::Skipped => "你跳过了",
-                DialogAnswer::TimedOut if method == "confirm" => "超时，按「否」继续",
-                DialogAnswer::TimedOut => "超时，自动跳过",
+                QuestionAnswer::Skipped => "你跳过了",
+                QuestionAnswer::TimedOut if kind == QuestionKind::Confirm => "超时，按「否」继续",
+                QuestionAnswer::TimedOut => "超时，自动跳过",
                 _ => "已取消",
             };
             base.text_color(color(theme::MUTED))
@@ -703,10 +777,10 @@ fn thinking(session: &Entity<Session>, id: u64, text: &str, expanded: bool, moti
     v_flex().w_full().child(head).children(body.map(|body| div().opacity(motion).child(body))).into_any_element()
 }
 
-fn notice(text: SharedString, tone: Tone) -> AnyElement {
-    if tone != Tone::Info {
-        let (glyph, tint) = match tone {
-            Tone::Warning => (Lucide::TriangleAlert, color(theme::ACCENT_TEXT)),
+fn notice(text: SharedString, level: Level) -> AnyElement {
+    if level != Level::Info {
+        let (glyph, tint) = match level {
+            Level::Warning => (Lucide::TriangleAlert, color(theme::ACCENT_TEXT)),
             _ => (Lucide::CircleAlert, color(theme::RED)),
         };
         return h_flex()

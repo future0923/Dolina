@@ -3,11 +3,15 @@
 //! takes the composer's place.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState};
+use gpui_kit::component::input::{Escape as InputEscape, InlineTokenContext, Input, InputContent, InputEvent, InputState, MoveDown, MoveUp, Position, Textarea, TextareaState};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::message_scroller::MessageScroller;
@@ -15,47 +19,60 @@ use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, BoxShadow, Bounds, ClipboardItem, Context, DragMoveEvent, Entity, EntityId, FocusHandle,
-    Focusable as _, FontWeight, Hsla, PathBuilder, ScrollHandle, StyleRefinement, canvas, fill, linear_color_stop, linear_gradient, point, size, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Render, SharedString,
+    Anchor, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Bounds, ClipboardItem, Context, DragMoveEvent, Entity, EntityId, FocusHandle,
+    Focusable as _, FontFeatures, FontWeight, Hsla, PathBuilder, Pixels, ScrollHandle, StyleRefinement, canvas, fill, linear_color_stop, linear_gradient, point, size, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Render, SharedString,
     Role, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div, px, relative,
 };
-use pi_rpc::{Model, ThinkingLevel, UiAnswer};
+use agent_core::{AgentCommand, ApprovalChoice, Effort, ItemKind, ModelInfo as Model, PermissionMode, QuestionAnswer, QuestionKind, Stats, TodoStatus, ToolStatus};
 
+use crate::agents::{self, AgentKind};
 use crate::assets::MARK;
-use crate::host::{ApprovalMode, PiHost};
+use crate::host::{AgentFix, AgentHost, AgentStatus};
+use crate::mention;
 use crate::review::ReviewPanel;
-use crate::session::{ApprovalChoice, DialogAnswer, ItemKind, Pending, Session, Status, ToolState};
+use crate::session::{Pending, Session, Status};
 use crate::store;
 use crate::theme::{self, alpha, color};
-use crate::timeline::{self, format_duration};
+use crate::timeline;
 use crate::widgets::{Trigger, entrance, ghost_button, icon_button, plain_button, primary_button, spinner, switch, window_drag_area};
 use crate::workspace::{CloseTab, Workspace};
 
 const PANE_CONTEXT: &str = "Pane";
 const DOCK_CONTEXT: &str = "PeregrineDock";
 const TAB_MENU_CONTEXT: &str = "PeregrineTabMenu";
+const MENTION_CONTEXT: &str = "PeregrineMention > Input";
 pub const TAB_BAR_HEIGHT: f32 = 52.;
 const COMPACT_WIDTH: f32 = 360.;
-const COMPOSER_WIDTH: f32 = 760.;
+const CHAT_WIDTH: f32 = 760.;
 const EMPTY_PLACEHOLDER: &str = "描述任务，@ 引用文件，/ 调用命令";
+static STATUS_DIGITS: LazyLock<FontFeatures> = LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
 /// pi keeps this many tokens free and compacts when the context reaches it.
 const RESERVE_TOKENS: u64 = 16_384;
 
-actions!(peregrine_pane, [StopRun, DockUp, DockDown, DockConfirm, DockPick1, DockPick2, DockPick3, TabMenuUp, TabMenuDown, TabMenuConfirm]);
+actions!(peregrine_pane, [StopRun, DockUp, DockDown, DockConfirm, DockPick1, DockPick2, DockPick3, DockPick4, DockPick5, DockPick6, DockPick7, DockPick8, DockPick9, TabMenuUp, TabMenuDown, TabMenuConfirm, MentionAccept]);
 
 pub fn key_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("escape", StopRun, Some(PANE_CONTEXT)),
         KeyBinding::new("up", DockUp, Some(DOCK_CONTEXT)),
         KeyBinding::new("down", DockDown, Some(DOCK_CONTEXT)),
+        KeyBinding::new("tab", DockDown, Some(DOCK_CONTEXT)),
+        KeyBinding::new("shift-tab", DockUp, Some(DOCK_CONTEXT)),
         KeyBinding::new("enter", DockConfirm, Some(DOCK_CONTEXT)),
         KeyBinding::new("1", DockPick1, Some(DOCK_CONTEXT)),
         KeyBinding::new("2", DockPick2, Some(DOCK_CONTEXT)),
         KeyBinding::new("3", DockPick3, Some(DOCK_CONTEXT)),
+        KeyBinding::new("4", DockPick4, Some(DOCK_CONTEXT)),
+        KeyBinding::new("5", DockPick5, Some(DOCK_CONTEXT)),
+        KeyBinding::new("6", DockPick6, Some(DOCK_CONTEXT)),
+        KeyBinding::new("7", DockPick7, Some(DOCK_CONTEXT)),
+        KeyBinding::new("8", DockPick8, Some(DOCK_CONTEXT)),
+        KeyBinding::new("9", DockPick9, Some(DOCK_CONTEXT)),
         KeyBinding::new("up", TabMenuUp, Some(TAB_MENU_CONTEXT)),
         KeyBinding::new("down", TabMenuDown, Some(TAB_MENU_CONTEXT)),
         KeyBinding::new("enter", TabMenuConfirm, Some(TAB_MENU_CONTEXT)),
         KeyBinding::new("space", TabMenuConfirm, Some(TAB_MENU_CONTEXT)),
+        KeyBinding::new("tab", MentionAccept, Some(MENTION_CONTEXT)),
     ]
 }
 
@@ -101,12 +118,83 @@ impl Render for DraggedTab {
 #[derive(Default)]
 struct Dock {
     item_id: Option<u64>,
-    selected: usize,
+    selected: Option<usize>,
+    leaving: Option<Instant>,
     /// The "tell it to do something else" field is open.
     saying: bool,
     original_command: String,
     /// When the panel appeared, for its entrance.
     shown: Option<Instant>,
+}
+
+struct MentionMenu {
+    query: String,
+    results: Vec<mention::File>,
+    selected: usize,
+}
+
+struct SlashMenu {
+    results: Vec<AgentCommand>,
+    selected: Option<usize>,
+}
+
+fn slash_query(text: &str, cursor: usize) -> Option<&str> {
+    let query = text.get(..cursor)?.strip_prefix('/')?;
+    (!query.contains(|ch: char| ch.is_whitespace() || ch == '/')).then_some(query)
+}
+
+fn slash_hits(commands: &[AgentCommand], query: &str) -> Vec<AgentCommand> {
+    let query = query.to_lowercase();
+    let mut hits: Vec<_> = commands.iter().filter(|command| command.name.to_lowercase().contains(&query)).cloned().collect();
+    hits.sort_by_key(|command| !command.name.to_lowercase().starts_with(&query));
+    hits
+}
+
+fn insert_slash(content: &InputContent, cursor: usize, name: &str) -> Option<InputContent> {
+    slash_query(content.text(), cursor)?;
+    let suffix = &content.text()[cursor..];
+    let rest = suffix.trim_start_matches(|ch: char| !ch.is_whitespace()).trim_start();
+    let prefix = format!("/{name} ");
+    let rest_start = content.text().len() - rest.len();
+    let mut result = InputContent::new(format!("{prefix}{rest}"));
+    for span in content.tokens().iter().filter(|span| span.range().start >= rest_start) {
+        let start = prefix.len() + span.range().start - rest_start;
+        let end = prefix.len() + span.range().end - rest_start;
+        result = result.with_token(start..end, span.token().clone()).ok()?;
+    }
+    Some(result)
+}
+
+/// Paint only the compact label; the editor still copies and submits the
+/// token's underlying path, and keeps it whole during ordinary text edits.
+fn file_reference_label(context: &InlineTokenContext) -> gpui_kit::Div {
+    let token = context.token();
+    let title = token.label().as_ref();
+    let file = Path::new(token.id().as_ref()).file_name().and_then(|part| part.to_str());
+    let (name, source) = file.and_then(|name| title.strip_prefix(name).map(|source| (name, source)))
+        .unwrap_or((title, ""));
+    let focus = context.is_selected();
+    let dark = theme::is_dark();
+    h_flex()
+        .h(context.line_height())
+        .max_w(context.available_width())
+        .min_w_0()
+        .pr(px(4.))
+        .child(h_flex()
+            .min_w_0()
+            .h((context.line_height() - px(3.)).max(px(16.)))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(alpha(theme::FILE_REF_BORDER, if focus { 1. } else if dark { 0.18 } else { 1. }))
+            .bg(alpha(theme::FILE_REF_FILL, if dark { if focus { 0.34 } else { 0.16 } } else { 1. }))
+            .px(px(3.))
+            .text_size(px(14.5))
+            .text_color(color(theme::FILE_REF_INK))
+            .child(div().flex_none().mr(px(4.)).child("▤"))
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name.to_owned()))
+            .when(!source.is_empty(), |label| label.child(div().ml(px(3.)).min_w_0().max_w(relative(0.50))
+                .overflow_hidden().whitespace_nowrap().text_ellipsis()
+                .text_color(color(theme::FILE_REF_SOURCE)).child(source.trim_start().to_owned()))))
 }
 
 pub struct Pane {
@@ -138,9 +226,18 @@ pub struct Pane {
     model_picker_open: bool,
     /// The group shown in the model picker, or every group when `None`.
     model_group_filter: Option<String>,
-    /// The picker row that ↑↓ move and Enter picks, as (provider, id). `None` means the first row.
+    /// The picker row that ↑↓ move and Enter picks, as (provider, id).
     model_highlight: Option<(String, String)>,
     model_rows_scroll: ScrollHandle,
+    mention: Option<MentionMenu>,
+    slash: Option<SlashMenu>,
+    plan_focus: FocusHandle,
+    gate_recheck: Option<EntityId>,
+    mention_roots: Vec<PathBuf>,
+    mention_files: Vec<mention::File>,
+    mention_scan: Option<u64>,
+    mention_version: u64,
+    mention_indexed_at: Option<Instant>,
     drop_zone: Option<DropZone>,
     _session_observer: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -166,10 +263,17 @@ impl Pane {
 
         let subscriptions = vec![
             cx.subscribe_in(&composer, window, |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { secondary, .. } => this.submit(*secondary, window, cx),
-                InputEvent::Change => cx.notify(),
-                InputEvent::Focus => this.request_focus(window, cx),
-                _ => {}
+                InputEvent::PressEnter { secondary, .. } => {
+                    if *secondary || !this.pick_suggestion(None, window, cx) {
+                        this.submit(*secondary, window, cx);
+                    }
+                }
+                InputEvent::Change => this.update_suggestions(window, cx),
+                InputEvent::Blur => { this.mention = None; this.slash = None; cx.notify(); }
+                InputEvent::Focus => {
+                    this.request_focus(window, cx);
+                    this.update_suggestions(window, cx);
+                }
             }),
             cx.subscribe_in(&dock_command, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.dock_confirm(window, cx),
@@ -230,6 +334,15 @@ impl Pane {
             model_group_filter: None,
             model_highlight: None,
             model_rows_scroll: ScrollHandle::new(),
+            mention: None,
+            slash: None,
+            plan_focus: cx.focus_handle(),
+            gate_recheck: None,
+            mention_roots: Vec::new(),
+            mention_files: Vec::new(),
+            mention_scan: None,
+            mention_version: 0,
+            mention_indexed_at: None,
             drop_zone: None,
             _session_observer: None,
             _subscriptions: subscriptions,
@@ -237,6 +350,9 @@ impl Pane {
         pane.insert_tab(0, session, window, cx);
         pane
     }
+
+    #[cfg(all(test, feature = "ui-test"))]
+    pub fn draft_text_for_test(&self, cx: &App) -> String { self.composer.read(cx).value().to_string() }
 
     pub fn active_session(&self) -> Option<&Entity<Session>> {
         self.tabs.get(self.active)
@@ -251,7 +367,7 @@ impl Pane {
         let composer_empty = self.composer.read(cx).value().trim().is_empty();
         self.active_session().is_some_and(|session| {
             let session = session.read(cx);
-            session.items.is_empty() && !session.loading && !session.is_running()
+            session.can_pick_agent() && session.items.is_empty() && !session.loading
         }) && composer_empty
     }
 
@@ -335,13 +451,16 @@ impl Pane {
             return;
         }
         if let Some(session) = self.tabs.get(self.active).cloned() {
-            let draft = self.composer.read(cx).value().to_string();
+            let draft = self.composer.read(cx).content();
             session.update(cx, |session, _| session.draft = draft);
         }
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index;
+        self.mention = None;
+        self.slash = None;
+        self.gate_recheck = None;
         let session = self.tabs[index].clone();
         let draft = session.update(cx, |session, cx| {
             session.unread = false;
@@ -349,8 +468,15 @@ impl Pane {
             session.draft.clone()
         });
         self.composer.update(cx, |composer, cx| composer.set_value(draft, window, cx));
-        self._session_observer = Some(cx.observe_in(&session, window, |this, _, window, cx| {
+        self._session_observer = Some(cx.observe_in(&session, window, |this, session, window, cx| {
             this.sync_dock(window, cx);
+            let host = cx.global::<AgentHost>();
+            let rechecked = this.gate_recheck == Some(session.entity_id()) && !host.checking;
+            let focus_after_check = rechecked && this.focused && host.usable(session.read(cx).agent);
+            if rechecked { this.gate_recheck = None; }
+            if focus_after_check || (this.plan_focus.is_focused(window) && !session.read(cx).is_running()) {
+                window.focus(&this.composer.read(cx).focus_handle(cx), cx);
+            }
             cx.notify();
         }));
         self.dock = Dock::default();
@@ -379,6 +505,134 @@ impl Pane {
     // Composer
     // -----------------------------------------------------------------------
 
+    fn update_mention(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.read(cx);
+        let value = composer.value();
+        let range = (!composer.is_composing() && composer.focus_handle(cx).contains_focused(window, cx))
+            .then(|| mention::range(&value, composer.cursor())).flatten();
+        let Some(range) = range else {
+            self.mention = None;
+            cx.notify();
+            return;
+        };
+        let roots = self.active_session().and_then(|s| self.workspace.upgrade()
+            .map(|w| w.read(cx).mention_roots(s.read(cx).project()))).unwrap_or_default();
+        let same_roots = self.mention_roots == roots;
+        if !same_roots {
+            self.mention_roots = roots.clone();
+            self.mention_files.clear();
+            self.mention_scan = None;
+            self.mention_indexed_at = None;
+        }
+        let query = value[range.start + 1..range.end].to_string();
+        self.mention = Some(MentionMenu { results: mention::find(&self.mention_files, &query), query, selected: 0 });
+        if !roots.is_empty() && self.mention_scan.is_none()
+            && self.mention_indexed_at.is_none_or(|at| at.elapsed() > Duration::from_secs(15))
+        {
+            self.mention_version += 1;
+            let version = self.mention_version;
+            self.mention_scan = Some(version);
+            cx.spawn_in(window, async move |this, cx| {
+                let files = cx.background_spawn(async move { mention::index(&roots) }).await;
+                this.update_in(cx, |this, _, cx| {
+                    if this.mention_scan == Some(version) {
+                        this.mention_scan = None;
+                        this.mention_indexed_at = Some(Instant::now());
+                        this.mention_files = files;
+                        if let Some(menu) = &mut this.mention {
+                            let selected = menu.results.get(menu.selected);
+                            let results = mention::find(&this.mention_files, &menu.query);
+                            menu.selected = selected.and_then(|s| results.iter().position(|f| f.root == s.root && f.relative == s.relative)).unwrap_or(0);
+                            menu.results = results;
+                        }
+                        cx.notify();
+                    }
+                }).ok();
+            }).detach();
+        }
+        cx.notify();
+    }
+
+    fn update_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.composer.read(cx);
+        let text = input.value();
+        let command_menu = (!input.is_composing() && input.focus_handle(cx).is_focused(window))
+            .then(|| slash_query(&text, input.cursor())).flatten()
+            .and_then(|query| {
+                let session = self.active_session()?.read(cx);
+                let live = &session.state().commands;
+                let commands = if live.is_empty() { &cx.global::<AgentHost>().get(session.agent).commands } else { live };
+                (!commands.is_empty()).then(|| SlashMenu { results: slash_hits(commands, query), selected: None })
+            });
+        self.slash = command_menu;
+        if self.slash.is_some() {
+            self.mention = None;
+            cx.notify();
+        } else {
+            self.update_mention(window, cx);
+        }
+    }
+
+    fn pick_suggestion(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = &self.slash else { return self.pick_mention(index, window, cx); };
+        let Some(command) = index.or(menu.selected).and_then(|index| menu.results.get(index)) else { return !menu.results.is_empty(); };
+        let composer = self.composer.read(cx);
+        if composer.is_composing() { return false; }
+        let Some(content) = insert_slash(&composer.content(), composer.cursor(), &command.name) else { return true; };
+        let column = format!("/{} ", command.name).encode_utf16().count() as u32;
+        self.slash = None;
+        self.composer.update(cx, |input, cx| {
+            input.set_value(content, window, cx);
+            input.set_cursor_position(Position::new(0, column), window, cx);
+        });
+        cx.notify();
+        true
+    }
+
+    fn pick_mention(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = &self.mention else { return false; };
+        let Some(file) = menu.results.get(index.unwrap_or(menu.selected)) else { return false; };
+        let composer = self.composer.read(cx);
+        let text = composer.value();
+        let cursor = composer.cursor();
+        if composer.is_composing() { return false; }
+        let Some(range) = mention::range(&text, cursor) else { return false; };
+        if text[range.start + 1..range.end] != menu.query { return false; }
+        let Some(session) = self.active_session() else { return false; };
+        let token = file.token(&session.read(cx).cwd, self.mention_roots.first().map(PathBuf::as_path), &self.mention_files);
+        let inserted = self.composer.update(cx, |composer, cx| composer.replace_range_with_token(range, token, window, cx));
+        if let Err(error) = inserted {
+            log::warn!("cannot insert file reference: {error}");
+            window.push_notification("无法插入这个文件引用", cx);
+            // Don't turn a rejected selection into sending the partial query.
+            return true;
+        }
+        self.mention = None;
+        cx.notify();
+        true
+    }
+
+    fn move_mention(&mut self, direction: isize, cx: &mut Context<Self>) {
+        if self.composer.read(cx).is_composing() {
+            cx.propagate();
+            return;
+        }
+        if let Some(menu) = &mut self.slash && !menu.results.is_empty() {
+            let len = menu.results.len();
+            menu.selected = Some(menu.selected.map_or(if direction > 0 { 0 } else { len - 1 }, |ix| (ix as isize + direction).rem_euclid(len as isize) as usize));
+            cx.notify();
+            cx.stop_propagation();
+        } else if let Some(menu) = &mut self.mention
+            && !menu.results.is_empty()
+        {
+            menu.selected = (menu.selected as isize + direction).rem_euclid(menu.results.len() as isize) as usize;
+            cx.notify();
+            cx.stop_propagation();
+        } else {
+            cx.propagate();
+        }
+    }
+
     fn submit(&mut self, follow_up: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
         let Some(session) = self.active_session().cloned() else {
@@ -387,15 +641,17 @@ impl Pane {
         if text.is_empty() {
             return;
         }
-        session.update(cx, |session, cx| session.submit(text, follow_up, cx));
+        let key = session.read(cx).project().to_path_buf();
+        let project = self.workspace.upgrade().map_or_else(|| key.clone(), |workspace| workspace.read(cx).project_key(&key));
+        if !session.update(cx, |session, cx| session.submit(text, follow_up, project, cx)) {
+            return;
+        }
         self.composer.update(cx, |composer, cx| composer.set_value("", window, cx));
-        let id = cx.entity_id();
-        self.with_workspace(window, cx, move |workspace, _, cx| workspace.session_started(id, cx));
+        self.with_workspace(window, cx, move |workspace, _, cx| workspace.session_started(session, cx));
     }
 
     pub fn restore_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.composer.read(cx).value().to_string();
-        let joined = if current.trim().is_empty() { text.to_string() } else { format!("{text}\n\n{current}") };
+        let joined = mention::prepend_to_draft(text, self.composer.read(cx).content());
         self.composer.update(cx, |composer, cx| composer.set_value(joined, window, cx));
     }
 
@@ -418,13 +674,14 @@ impl Pane {
     fn set_model_picker_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.model_picker_open = open;
         if open {
-            let current = self.active_session().and_then(|session| session.read(cx).model.clone());
+            let current = self.active_session().and_then(|session| session.read(cx).model(cx));
             self.model_group_filter = current.as_ref().map(model_group);
-            self.model_highlight = current.as_ref().map(model_key);
+            self.model_highlight = None;
             self.model_search.update(cx, |search, cx| search.set_value("", window, cx));
             let visible = self.picker_visible(cx);
-            let position = highlighted_position(&visible, self.model_highlight.as_ref());
-            self.model_rows_scroll.scroll_to_item(picker_row_index(&visible, position, self.model_group_filter.is_none()));
+            if let Some(position) = current.as_ref().and_then(|model| highlighted_position(&visible, Some(&model_key(model)))) {
+                self.model_rows_scroll.scroll_to_item(picker_row_index(&visible, position, self.model_group_filter.is_none()));
+            }
         }
         cx.notify();
     }
@@ -439,10 +696,11 @@ impl Pane {
 
     fn picker_visible(&self, cx: &App) -> Vec<Model> {
         let query = self.model_search.read(cx).value();
-        picker_models(&cx.global::<PiHost>().models, self.model_group_filter.as_deref(), &query)
+        let Some(session) = self.active_session() else { return Vec::new() };
+        picker_models(&cx.global::<AgentHost>().get(session.read(cx).agent).models, self.model_group_filter.as_deref(), &query)
     }
 
-    /// After the search or group changes, the first row is highlighted and the list starts at the top.
+    /// After a filter changes, wait for an explicit choice.
     fn reset_model_highlight(&mut self) {
         self.model_highlight = None;
         self.model_rows_scroll.set_offset(point(px(0.), px(0.)));
@@ -454,7 +712,7 @@ impl Pane {
             return;
         }
         let position = highlighted_position(&visible, self.model_highlight.as_ref());
-        let next = (position as isize + delta).rem_euclid(visible.len() as isize) as usize;
+        let next = move_selection(position, delta, visible.len());
         self.model_highlight = Some(model_key(&visible[next]));
         self.model_rows_scroll.scroll_to_item(picker_row_index(&visible, next, self.model_group_filter.is_none()));
         cx.notify();
@@ -463,7 +721,7 @@ impl Pane {
     fn choose_highlighted_model(&mut self, cx: &mut Context<Self>) {
         let visible = self.picker_visible(cx);
         let position = highlighted_position(&visible, self.model_highlight.as_ref());
-        if let Some(model) = visible.get(position) {
+        if let Some(model) = position.and_then(|i| visible.get(i)) {
             self.choose_model(model.clone(), cx);
         }
     }
@@ -478,8 +736,8 @@ impl Pane {
             return;
         };
         let pending = session.read(cx).pending().map(|pending| match pending {
-            Pending::Approval { item_id, tool } => (item_id, Some(tool.args.get("command").and_then(|c| c.as_str()).unwrap_or_default().to_string()), None),
-            Pending::Dialog { item_id, request, .. } => (item_id, None, Some(request.prefill.clone().unwrap_or_default())),
+            Pending::Approval { item_id, tool } => (item_id, Some(tool.input.get("command").and_then(|c| c.as_str()).unwrap_or_default().to_string()), None),
+            Pending::Dialog { item_id, question, .. } => (item_id, None, Some(question.prefill.clone().unwrap_or_default())),
         });
         let current = pending.as_ref().map(|(id, _, _)| *id);
         if current == self.dock.item_id {
@@ -509,6 +767,20 @@ impl Pane {
         };
         let session = session.read(cx);
         match session.pending() {
+            Some(Pending::Approval { tool, .. }) if tool.approval_prompt.is_some() => {
+                let prompt = tool.approval_prompt.as_ref().unwrap();
+                prompt.choices.iter().map(|choice| {
+                    let label = match choice {
+                        ApprovalChoice::Allow if prompt.allow_for_turn => "仅本轮允许",
+                        ApprovalChoice::Allow if tool.name == "fileChange" => "允许修改",
+                        ApprovalChoice::Allow => "允许运行",
+                        ApprovalChoice::AllowForSession => "本对话内允许同类请求",
+                        ApprovalChoice::Deny if prompt.denial_stops_turn => "拒绝并停止本轮",
+                        ApprovalChoice::Deny => "拒绝",
+                    };
+                    (label.into(), *choice == ApprovalChoice::Deny)
+                }).collect()
+            }
             Some(Pending::Approval { .. }) => {
                 let edited = self.command_edited(cx);
                 vec![
@@ -517,10 +789,10 @@ impl Pane {
                     ("不行，告诉它换个做法".into(), true),
                 ]
             }
-            Some(Pending::Dialog { request, .. }) => match request.method.as_str() {
-                "select" => request.options.iter().map(|option| (option.clone().into(), false)).collect(),
-                "confirm" => vec![("是".into(), false), ("否".into(), true)],
-                _ => Vec::new(),
+            Some(Pending::Dialog { question, .. }) => match question.kind {
+                QuestionKind::Select => question.options.iter().map(|option| (option.clone().into(), false)).collect(),
+                QuestionKind::Confirm => vec![("是".into(), false), ("否".into(), true)],
+                QuestionKind::Input | QuestionKind::Editor => Vec::new(),
             },
             None => Vec::new(),
         }
@@ -533,10 +805,10 @@ impl Pane {
 
     fn dock_move(&mut self, delta: isize, cx: &mut Context<Self>) {
         let count = self.dock_options(cx).len();
-        if count == 0 || self.dock.saying {
+        if count == 0 || self.dock.saying || self.dock.leaving.is_some() {
             return;
         }
-        self.dock.selected = (self.dock.selected as isize + delta).rem_euclid(count as isize) as usize;
+        self.dock.selected = Some(move_selection(self.dock.selected, delta, count));
         cx.notify();
     }
 
@@ -544,7 +816,7 @@ impl Pane {
         if index >= self.dock_options(cx).len() {
             return;
         }
-        self.dock.selected = index;
+        self.dock.selected = Some(index);
         self.dock_confirm(window, cx);
     }
 
@@ -555,14 +827,34 @@ impl Pane {
         let Some(item_id) = self.dock.item_id else {
             return;
         };
+        if self.dock.leaving.is_some() { return; }
         let selected = self.dock.selected;
-        let (is_approval, method, options) = match session.read(cx).pending() {
-            Some(Pending::Approval { .. }) => (true, String::new(), Vec::new()),
-            Some(Pending::Dialog { request, .. }) => (false, request.method.clone(), request.options.clone()),
+        let (kind, options) = match session.read(cx).pending() {
+            Some(Pending::Approval { tool, .. }) if tool.approval_prompt.is_some() => {
+                let prompt = tool.approval_prompt.as_ref().unwrap();
+                let Some(choice) = selected.and_then(|i| prompt.choices.get(i)).copied() else { return; };
+                self.dock.leaving = Some(Instant::now());
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(180)).await;
+                    session.update(cx, |s, cx| s.answer_approval(item_id, choice, None, String::new(), cx));
+                    this.update(cx, |pane, cx| {
+                        if pane.active_session() == Some(&session) && pane.dock.item_id == Some(item_id) {
+                            pane.dock.leaving = None;
+                            pane.dock.selected = None;
+                        }
+                        cx.notify();
+                    }).ok();
+                }).detach();
+                return;
+            }
+            Some(Pending::Approval { .. }) => (None, Vec::new()),
+            Some(Pending::Dialog { question, .. }) => (Some(question.kind), question.options.clone()),
             None => return,
         };
-        if is_approval {
+        let Some(kind) = kind else {
             let edited = self.command_edited(cx).then(|| self.dock_command.read(cx).value().trim().to_string());
+            let Some(selected) = selected else { return; };
             let choice = match selected {
                 0 => ApprovalChoice::Allow,
                 1 => ApprovalChoice::AllowForSession,
@@ -578,22 +870,21 @@ impl Pane {
             let edited = if choice == ApprovalChoice::Deny { None } else { edited };
             session.update(cx, |session, cx| session.answer_approval(item_id, choice, edited, reason, cx));
             return;
-        }
-        let (response, shown) = match method.as_str() {
-            "select" => {
-                let Some(option) = options.get(selected).cloned() else {
+        };
+        let answer = match kind {
+            QuestionKind::Select => {
+                let Some(option) = selected.and_then(|index| options.get(index)).cloned() else {
                     return;
                 };
-                (UiAnswer::Value { value: option.clone() }, DialogAnswer::Answered(option))
+                QuestionAnswer::Chosen(option)
             }
-            "confirm" => (UiAnswer::Confirmed { confirmed: selected == 0 }, DialogAnswer::Answered(if selected == 0 { "是" } else { "否" }.into())),
-            _ => {
-                let value = self.dock_field.read(cx).value().to_string();
-                let shown = if method == "editor" { "已确认内容".to_string() } else { value.clone() };
-                (UiAnswer::Value { value }, DialogAnswer::Answered(shown))
-            }
+            QuestionKind::Confirm => {
+                let Some(selected) = selected else { return; };
+                QuestionAnswer::Confirmed(selected == 0)
+            },
+            QuestionKind::Input | QuestionKind::Editor => QuestionAnswer::Entered(self.dock_field.read(cx).value().to_string()),
         };
-        session.update(cx, |session, cx| session.answer_dialog(item_id, response, shown, cx));
+        session.update(cx, |session, cx| session.answer_dialog(item_id, answer, cx));
     }
 
     fn dock_skip(&mut self, cx: &mut Context<Self>) {
@@ -601,11 +892,23 @@ impl Pane {
             return;
         };
         session.update(cx, |session, cx| {
-            session.answer_dialog(item_id, UiAnswer::Cancelled { cancelled: true }, DialogAnswer::Skipped, cx)
+            session.answer_dialog(item_id, QuestionAnswer::Skipped, cx)
         });
     }
 
     fn on_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dock.leaving.is_some() { return; }
+        if self.slash.take().is_some() || self.mention.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.plan_focus.is_focused(window)
+            && let Some(session) = self.active_session().cloned()
+            && session.read(cx).plan.as_ref().is_some_and(|plan| plan.opened && plan.leaving.is_none())
+        {
+            session.update(cx, |session, cx| session.toggle_plan_bar(cx));
+            return;
+        }
         if self.dock.saying {
             self.dock.saying = false;
             window.focus(&self.dock_focus, cx);
@@ -699,10 +1002,10 @@ impl Pane {
         // A new tab fades in and drops 4px into place.
         let shown = entrance(self.tab_added.get(&session.entity_id()).copied(), Duration::from_millis(300), window);
         let is_active = index == self.active;
-        let (title, status, unread) = {
+        let (title, status, unread, agent) = {
             let session = session.read(cx);
-            let title: SharedString = if session.items.is_empty() && session.file.is_none() { "新对话".into() } else { session.title.clone() };
-            (title, session.status(), session.unread)
+            let title: SharedString = session.title();
+            (title, session.status(), session.unread, session.descriptor().label)
         };
         let mark: Option<AnyElement> = match status {
             Status::Running => Some(spinner(11.)),
@@ -729,7 +1032,7 @@ impl Pane {
             .rounded(px(6.))
             .text_color(color(theme::FAINT))
             .when(!is_active, |this| this.invisible().group_hover("ptab", |style| style.visible()))
-            .hover(|style| style.bg(color(0x38383e)).text_color(color(theme::TEXT)))
+            .hover(|style| style.bg(color(theme::TAB_CLOSE_HOVER)).text_color(color(theme::TEXT)))
             .child(Icon::new(Lucide::X).size(px(12.)))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -741,6 +1044,7 @@ impl Pane {
 
         let tab = h_flex()
             .id(("ptab", session.entity_id().as_u64()))
+            .role(Role::Tab).aria_label(format!("{title} · {agent}"))
             .group("ptab")
             .relative()
             .top(px((shown - 1.) * 4.))
@@ -759,7 +1063,9 @@ impl Pane {
             .when_some(background, |this, background| this.bg(background))
             .when(!is_active, |this| this.hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT_2))))
             .tooltip({
-                let tip = title.clone();
+                let s = session.read(cx);
+                let where_ = store::project_name(s.project());
+                let tip = format!("{title}\n{where_} · {}", s.descriptor().label);
                 move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .when_some(mark, |this, mark| this.child(h_flex().w(px(12.)).ml(px(-2.)).flex_none().justify_center().child(mark)))
@@ -835,7 +1141,7 @@ impl Pane {
     // Rendering: thread
     // -----------------------------------------------------------------------
 
-    fn render_thread(&self, session: &Entity<Session>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_thread(&self, session: &Entity<Session>, gutter: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let (loading, scroller) = {
             let session = session.read(cx);
             (session.loading, session.scroller.clone())
@@ -844,18 +1150,27 @@ impl Pane {
             return v_flex().flex_1().items_center().justify_center().child(spinner(16.)).into_any_element();
         }
         let render_session = session.clone();
+        let probe_owner = self.workspace.clone();
+        let pane = cx.entity().downgrade();
         div()
             .flex_1()
             .min_h_0()
             .child(
                 MessageScroller::new("timeline", scroller, move |index, window, cx| {
-                    let row = timeline::render_row(&render_session, index, window, cx);
-                    // The first row keeps the column's top padding.
-                    if index == 0 { div().pt(px(6.)).child(row).into_any_element() } else { row }
+                    div()
+                        .w_full()
+                        .max_w(px(CHAT_WIDTH))
+                        .mx_auto()
+                        .when(index == 0, |this| this.pt(px(6.)))
+                        .child(if index == render_session.read(cx).items.len() && render_session.read(cx).gate {
+                            render_gate(&render_session, &probe_owner, &pane, cx)
+                        } else {
+                            timeline::render_row(&render_session, index, window, cx)
+                        })
+                        .into_any_element()
                 })
                 .with_jump_button_label("回到最新")
-                // The column spaces rows itself. The scroller's default 32px gap and 12px inset would double it.
-                .with_row_style(StyleRefinement::default().px(px(0.)).pb(px(0.)))
+                .with_row_style(StyleRefinement::default().px(gutter).pb(px(0.)))
                 .size_full(),
             )
             .into_any_element()
@@ -865,11 +1180,12 @@ impl Pane {
         let compact = self.width <= COMPACT_WIDTH;
         let (project, branch) = {
             let session = session.read(cx);
-            (store::project_name(&session.cwd), session.branch.clone())
+            let project = self.workspace.upgrade().map(|w| w.read(cx).project_title(session.project()))
+                .unwrap_or_else(|| store::project_name(&session.cwd));
+            (project, session.branch.clone())
         };
         let pane = cx.entity_id();
-        let projects = self.workspace.upgrade().map(|workspace| workspace.read(cx).project_dirs()).unwrap_or_default();
-        let project_session = session.clone();
+        let projects = self.workspace.upgrade().map(|workspace| workspace.read(cx).project_choices()).unwrap_or_default();
         let project_button = Button::new("hero-project")
             .custom(ButtonCustomVariant::new(cx).color(color(theme::RAISED)).foreground(color(theme::TEXT_2)).hover(color(theme::RAISED_2)).active(color(theme::RAISED_2)))
             .h(px(28.))
@@ -880,17 +1196,11 @@ impl Pane {
             .text_size(px(13.))
             .child(h_flex().gap(px(6.)).child(Icon::new(Lucide::Folder).size(px(14.))).child(project).child(Icon::new(Lucide::ChevronDown).size(px(14.)).text_color(color(theme::FAINT))))
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
-                for cwd in &projects {
-                    let session = project_session.clone();
+                for (name, cwd) in &projects {
                     let cwd = cwd.clone();
-                    let current = session.clone();
-                    menu = menu.item(PopupMenuItem::new(store::project_name(&cwd)).icon(Icon::new(Lucide::Folder)).on_click(move |_, _, cx| {
+                    menu = menu.item(PopupMenuItem::new(name.clone()).icon(Icon::new(Lucide::Folder)).on_click(move |_, window, cx| {
                         let cwd = cwd.clone();
-                        current.update(cx, |session, cx| {
-                            session.cwd = cwd;
-                            session.refresh_branch(cx);
-                            cx.notify();
-                        });
+                        Workspace::with_global(window, cx, move |workspace, window, cx| workspace.new_tab_in(pane, Some(cwd), window, cx));
                     }));
                 }
                 menu.separator().item(PopupMenuItem::new("打开文件夹…").icon(Icon::new(Lucide::FolderOpen)).on_click(move |_, window, cx| {
@@ -930,7 +1240,7 @@ impl Pane {
         h_flex()
             .when(compact, |list| list.flex_col())
             .w_full()
-            .max_w(px(COMPOSER_WIDTH))
+            .max_w(px(CHAT_WIDTH))
             .mx_auto()
             .gap(px(if compact { 6. } else { 10. }))
             .items_stretch()
@@ -946,7 +1256,7 @@ impl Pane {
                     .rounded(px(14.))
                     .border_1()
                     .border_color(color(theme::LINE_SOFT))
-                    .bg(color(0x1a1a1c))
+                    .bg(color(theme::LANE))
                     .text_size(px(13.))
                     .line_height(relative(1.5))
                     .text_color(color(theme::TEXT_2))
@@ -968,22 +1278,98 @@ impl Pane {
     // Rendering: composer, panel, status line
     // -----------------------------------------------------------------------
 
-    fn render_composer(&self, session: &Entity<Session>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let host = cx.global::<PiHost>();
-        let probed = host.probed;
+    fn render_agent_picker(&self, session: &Entity<Session>, cx: &App) -> AnyElement {
         let state = session.read(cx);
+        let current = state.agent;
+        let setup = current.setup();
+        let unlocked = state.can_pick_agent();
+        let host = cx.global::<AgentHost>();
+        let default = host.default_agent();
+        let width = self.width;
+        let entries = AgentKind::ALL.map(|agent| {
+            let runtime = host.get(agent);
+            let status = runtime.status;
+            let desc = if !host.enabled(agent) { "已停用".into() }
+                else if let Some(version) = &runtime.version { format!("{} · {}", status.label(), version) }
+                else { status.label().into() };
+            (agent, status, desc, host.usable(agent))
+        });
+        let candidates: Vec<_> = host.candidates.iter().filter(|(setup, path)| setup.install.is_some() && path.is_none())
+            .map(|(setup, _)| *setup).collect();
+        let session = session.clone();
+        let tip = if unlocked { "选择用哪个 Agent".to_owned() } else { format!("这个对话由 {} 运行", setup.name) };
+        Button::new("agent-picker").custom(picker_variant(color(theme::TEXT_2), cx))
+            .h(px(28.)).pl(px(6.)).pr(px(8.)).rounded(px(8.)).text_size(px(13.)).tooltip(tip)
+            .child(h_flex().gap(px(6.)).child(agents::mark(setup, 16.))
+                .when(width > 560., |r| r.child(setup.name))
+                .child(Icon::new(Lucide::ChevronDown).size(px(14.)).text_color(color(theme::FAINT))))
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+                menu = menu.check_side(gpui_kit::component::Side::Right);
+                if unlocked {
+                    menu = menu.label("用哪个 Agent");
+                    for (agent, status, desc, enabled) in &entries {
+                        let agent = *agent;
+                        if *status == AgentStatus::Missing { continue; }
+                        let desc = desc.clone();
+                        let target = session.clone();
+                        let setup = agent.setup();
+                        let is_default = default == Some(agent) && current != agent;
+                        let accessible = format!("{}，{}{}", setup.name, desc, if is_default { "，默认" } else { "" });
+                        menu = menu.item(PopupMenuItem::element(move |_, _| h_flex().flex_1().min_w_0().items_center().py(px(5.)).gap(px(10.))
+                            .child(agents::mark(setup, 16.).mt(px(2.)))
+                            .child(v_flex().flex_1().gap(px(2.)).child(div().text_size(px(13.5)).child(setup.name))
+                                .child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child(desc.clone())))
+                            .when(is_default, |r| r.child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child("默认"))))
+                            .accessibility_label(accessible).checked(agent == current).disabled(!*enabled)
+                            .on_click(move |_, window, cx| {
+                                match target.update(cx, |state, cx| state.pick_agent(agent, cx)) {
+                                    Ok(Some(text)) | Err(text) => window.push_notification(text, cx),
+                                    Ok(None) => {}
+                                }
+                            }));
+                    }
+                    let missing = entries.iter().filter(|(_, status, _, _)| *status == AgentStatus::Missing)
+                        .map(|(agent, _, _, _)| agent.setup()).chain(candidates.iter().copied());
+                    menu = menu.separator();
+                    for setup in missing {
+                        menu = menu.item(PopupMenuItem::element(move |_, _| h_flex().flex_1().min_w_0().py(px(5.)).gap(px(10.)).child(agents::mark(setup, 16.))
+                            .child(div().flex_1().child(setup.name)).child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child("未安装")))
+                            .accessibility_label(format!("{}，未安装", setup.name)).disabled(true));
+                    }
+                } else {
+                    menu = menu.label(format!("这个对话由 {} 运行", setup.name));
+                }
+                menu.separator().item(PopupMenuItem::new("管理智能体…").icon(Icon::new(Lucide::Cog)).on_click(|_, window, cx|
+                    Workspace::with_global(window, cx, |this, window, cx| this.open_agent_settings(window, cx))))
+                    .min_w(px(220.)).max_w(px(320.))
+            }).into_any_element()
+    }
+
+    fn render_composer(&self, session: &Entity<Session>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let state = session.read(cx);
+        let host = cx.global::<AgentHost>();
+        let runtime = host.get(state.agent);
+        let can_send = host.usable(state.agent) || (host.enabled(state.agent) && AgentFix::for_runtime(state.agent, host.get(state.agent)).is_some());
+        let agent_picker = self.render_agent_picker(session, cx);
         let busy = state.status() != Status::Idle;
         let empty_thread = state.items.is_empty();
-        let model_name: SharedString = match &state.model {
+        let model = state.model(cx);
+        let model_name: SharedString = match &model {
             Some(model) if is_free_model(model) => format!("{}（免费）", model_display_name(model)).into(),
             Some(model) => model_display_name(model).into(),
-            None if probed => "未配置模型".into(),
+            None if runtime.status == AgentStatus::Missing => "未安装".into(),
+            None if runtime.status == AgentStatus::NeedsLogin => "需登录".into(),
+            None if runtime.status == AgentStatus::Outdated => "版本过旧".into(),
+            None if runtime.status != AgentStatus::Checking => "未配置模型".into(),
             None => "读取模型…".into(),
         };
-        let model_source = state.model.as_ref().map(model_source);
-        let thinking = state.thinking;
-        let approval = state.approval;
-        let context_percent = state.context_percent;
+        let model_source = model.as_ref().map(model_source);
+        let thinking = state.effort(cx);
+        let approval = state.mode();
+        let modes = state.descriptor().modes;
+        let approval_label = state.descriptor().mode(approval).map_or("", |entry| entry.label);
+        let reading_state = state.reading_state;
+        let context_percent = if reading_state { None } else { state.context_percent() };
         let has_text = !self.composer.read(cx).value().trim().is_empty();
         let composer_focused = self.composer.read(cx).focus_handle(cx).contains_focused(window, cx);
         let narrow = self.width < 620.;
@@ -1001,11 +1387,15 @@ impl Pane {
                 h_flex()
                     .gap(px(6.))
                     .child(Icon::new(mode_icon(approval)).size(px(14.)))
-                    .when(!very_narrow, |this| this.child(approval.label()))
+                    .when(!very_narrow, |this| this.child(approval_label))
                     .child(Icon::new(Lucide::ChevronDown).size(px(14.)).text_color(color(theme::FAINT))),
             )
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
-                for mode in ApprovalMode::ALL {
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, {
+                let label = state.descriptor().label;
+                move |mut menu, _, _| {
+                menu = menu.check_side(gpui_kit::component::Side::Right).label(format!("{label} 的权限模式"));
+                for entry in modes {
+                    let mode = entry.mode;
                     let session = mode_session.clone();
                     menu = menu.item(
                         PopupMenuItem::element(move |_, _| {
@@ -1015,57 +1405,74 @@ impl Pane {
                                 .child(Icon::new(mode_icon(mode)).size(px(16.)).mt(px(2.)).text_color(mode_color_of(mode)))
                                 .child(
                                     v_flex()
-                                        .child(div().text_size(px(13.5)).child(mode.label()))
-                                        .child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child(mode.description())),
+                                        .child(div().text_size(px(13.5)).child(entry.label))
+                                        .child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child(entry.description)),
                                 )
                         })
-                        .checked(mode == approval)
+                        .accessibility_label(format!("{}，{}", entry.label, entry.description)).checked(mode == approval)
                         .on_click(move |_, window, cx| {
                             session.update(cx, |session, cx| session.set_approval(mode, cx));
-                            window.push_notification(format!("权限模式：{}", mode.label()), cx);
+                            window.push_notification(format!("权限模式：{}", entry.label), cx);
                         }),
                     );
                 }
                 menu.min_w(px(300.))
+                }
             });
 
         let picker_session = session.clone();
         let picker_pane = cx.entity();
         let open_pane = cx.entity().downgrade();
         let picker_width = (self.width - 32.).clamp(370., 660.);
-        let model_picker = Popover::new("model-picker")
-            .anchor(Anchor::BottomRight)
-            .appearance(false)
-            .trigger_style(StyleRefinement::default().min_w_0())
-            .open(self.model_picker_open)
-            .track_focus(&self.model_search.read(cx).focus_handle(cx))
-            .on_open_change(move |open, window, cx| {
-                open_pane.update(cx, |pane, cx| pane.set_model_picker_open(*open, window, cx)).ok();
-            })
-            .trigger(Trigger::new(move |open| {
-                h_flex()
-                    .id("model-picker-trigger")
-                    .h(px(28.))
-                    .min_w_0()
-                    .gap(px(4.))
-                    .px(px(8.))
-                    .rounded(px(8.))
-                    .text_size(px(13.))
-                    .text_color(color(if open { theme::ACCENT_TEXT } else { theme::TEXT_2 }))
-                    .cursor_pointer()
-                    .when(open, |this| this.bg(alpha(theme::ACCENT, 0.12)))
-                    .hover(|style| style.bg(color(theme::HOVER)))
-                    .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(model_name))
-                    .when(!narrow, |this| {
-                        this.child(div().flex_none().text_color(color(theme::MUTED)).child(format!("· {}", effort_label(thinking))))
-                            .when_some(model_source, |this, source| {
-                                this.child(div().flex_none().text_size(px(12.)).text_color(color(theme::FAINT)).child(format!("· {source}")))
-                            })
-                    })
-                    .child(Icon::new(if open { Lucide::ChevronUp } else { Lucide::ChevronDown }).size(px(14.)).ml(px(2.)).text_color(color(theme::FAINT)))
-                    .into_any_element()
-            }))
-            .content(move |_, _, cx| model_picker_panel(&picker_session, &picker_pane, picker_width, cx));
+        let model_picker = if reading_state {
+            h_flex()
+                .id("model-picker-reading")
+                .h(px(28.))
+                .flex_none()
+                .gap(px(6.))
+                .px(px(8.))
+                .rounded(px(8.))
+                .text_size(px(13.))
+                .text_color(color(theme::MUTED))
+                .child(spinner(11.))
+                .child("读取中")
+                .into_any_element()
+        } else {
+            Popover::new("model-picker")
+                .anchor(Anchor::BottomRight)
+                .appearance(false)
+                .trigger_style(StyleRefinement::default().min_w_0())
+                .open(self.model_picker_open)
+                .track_focus(&self.model_search.read(cx).focus_handle(cx))
+                .on_open_change(move |open, window, cx| {
+                    open_pane.update(cx, |pane, cx| pane.set_model_picker_open(*open, window, cx)).ok();
+                })
+                .trigger(Trigger::new(move |open| {
+                    h_flex()
+                        .id("model-picker-trigger")
+                        .h(px(28.))
+                        .min_w_0()
+                        .gap(px(4.))
+                        .px(px(8.))
+                        .rounded(px(8.))
+                        .text_size(px(13.))
+                        .text_color(color(if open { theme::ACCENT_TEXT } else { theme::TEXT_2 }))
+                        .cursor_pointer()
+                        .when(open, |this| this.bg(alpha(theme::ACCENT, 0.12)))
+                        .hover(|style| style.bg(color(theme::HOVER)))
+                        .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(model_name))
+                        .when(!narrow, |this| {
+                            this.child(div().flex_none().text_color(color(theme::MUTED)).child(format!("· {}", effort_label(thinking))))
+                                .when_some(model_source, |this, source| {
+                                    this.child(div().flex_none().text_size(px(12.)).text_color(color(theme::FAINT)).child(format!("· {source}")))
+                                })
+                        })
+                        .child(Icon::new(if open { Lucide::ChevronUp } else { Lucide::ChevronDown }).size(px(14.)).ml(px(2.)).text_color(color(theme::FAINT)))
+                        .into_any_element()
+                }))
+                .content(move |_, _, cx| model_picker_panel(&picker_session, &picker_pane, picker_width, cx))
+                .into_any_element()
+        };
 
         let attach = Button::new("attach")
             .custom(picker_variant(color(theme::MUTED), cx))
@@ -1075,19 +1482,24 @@ impl Pane {
             .dropdown_menu_with_anchor(Anchor::BottomLeft, {
                 let pane = cx.entity_id();
                 let composer = self.composer.clone();
+                let owner = cx.entity().downgrade();
                 move |menu, _, _| {
-                    let mention = composer.clone();
+                    let owner = owner.clone();
                     let command = composer.clone();
                     menu.item(PopupMenuItem::new("引用文件").icon(Icon::new(Lucide::AtSign)).on_click(move |_, window, cx| {
-                        mention.update(cx, |composer, cx| {
-                            let text = format!("{}@", composer.value());
-                            composer.set_value(text, window, cx);
-                            composer.focus(window, cx);
-                        });
+                        owner.update(cx, |this, cx| {
+                            this.composer.update(cx, |composer, cx| {
+                                let before = composer.value();
+                                let prefix = if before[..composer.cursor()].ends_with(char::is_whitespace) || composer.cursor() == 0 { "@" } else { " @" };
+                                composer.replace(prefix, window, cx);
+                                composer.focus(window, cx);
+                            });
+                            this.update_mention(window, cx);
+                        }).ok();
                     }))
                     .item(PopupMenuItem::new("调用命令").icon(Icon::new(Lucide::SquareSlash)).on_click(move |_, window, cx| {
                         command.update(cx, |composer, cx| {
-                            composer.set_value("/", window, cx);
+                            if composer.value().is_empty() { composer.set_value("/", window, cx); }
                             composer.focus(window, cx);
                         });
                     }))
@@ -1100,7 +1512,7 @@ impl Pane {
 
         let send: AnyElement = if busy {
             div()
-                .id("stop")
+                .id("stop").role(Role::Button).aria_label("停止")
                 .flex_none()
                 .size(px(32.))
                 .ml(px(2.))
@@ -1110,12 +1522,12 @@ impl Pane {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .child(div().size(px(10.)).rounded(px(2.)).bg(color(0x111111)))
+                .child(div().size(px(10.)).rounded(px(2.)).bg(color(theme::MAIN)))
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
                 .into_any_element()
         } else {
             div()
-                .id("send")
+                .id("send").role(Role::Button).aria_label("发送")
                 .flex_none()
                 .size(px(32.))
                 .ml(px(2.))
@@ -1123,23 +1535,41 @@ impl Pane {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(color(if has_text { theme::ACCENT } else { 0x3a3a3f }))
-                .text_color(color(if has_text { theme::ACCENT_INK } else { 0x6a6a72 }))
-                .when(has_text, |this| this.cursor_pointer())
+                .bg(color(if has_text && can_send { theme::ACCENT } else { theme::SEND_DISABLED }))
+                .text_color(color(if has_text && can_send { theme::ACCENT_INK } else { theme::SEND_DISABLED_ICON }))
+                .when(has_text && can_send, |this| this.cursor_pointer())
                 .child(Icon::new(Lucide::ArrowUp).size(px(16.)))
                 .on_click(cx.listener(|this, _, window, cx| this.submit(false, window, cx)))
                 .into_any_element()
         };
 
-        let context = context_percent.filter(|_| !empty_thread && !narrow).map(|percent| {
-            h_flex()
-                .flex_none()
-                .gap(px(6.))
-                .px(px(6.))
-                .text_size(px(12.))
-                .text_color(color(theme::FAINT))
-                .child(ring(percent))
-                .child(format!("{percent:.0}%"))
+        let context = (!empty_thread && !narrow).then(|| {
+            let shown = context_percent.map_or(0., |percent| if percent > 0. { percent.max(3.) } else { percent });
+            let label = context_label(context_percent);
+            let panel_session = session.clone();
+            let pane = cx.entity();
+            Popover::new("composer-context-panel")
+                .anchor(Anchor::BottomRight)
+                .appearance(false)
+                .trigger_style(StyleRefinement::default().flex_none())
+                .trigger(Trigger::new(move |open| {
+                    h_flex()
+                        .id("composer-context")
+                        .flex_none()
+                        .h(px(28.))
+                        .gap(px(6.))
+                        .px(px(6.))
+                        .rounded(px(8.))
+                        .text_size(px(12.))
+                        .text_color(color(if open { theme::TEXT_2 } else { theme::FAINT }))
+                        .when(open, |this| this.bg(color(theme::HOVER)))
+                        .hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT_2)))
+                        .cursor_pointer()
+                        .child(ring(shown))
+                        .child(label.clone())
+                        .into_any_element()
+                }))
+                .content(move |_, window, cx| context_panel(&panel_session, &pane, window, cx))
         });
 
         let mic = (!very_narrow).then(|| {
@@ -1148,9 +1578,29 @@ impl Pane {
             })
         });
 
+        let mention = self.render_slash(cx).or_else(|| self.render_mention(cx));
         v_flex()
+            .id("project-composer")
+            .relative()
+            .when(self.mention.is_some() || self.slash.is_some(), |el| el.key_context("PeregrineMention"))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_mention(-1, cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_mention(1, cx)))
+            .on_action(cx.listener(|this, _: &MentionAccept, window, cx| {
+                if this.slash.as_ref().is_some_and(|menu| menu.selected.is_none()) {
+                    cx.propagate();
+                } else if !this.pick_suggestion(None, window, cx) {
+                    cx.propagate();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &InputEscape, _, cx| {
+                if this.composer.read(cx).is_composing() { cx.propagate(); return; }
+                if this.mention.take().is_some() || this.slash.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                } else { cx.propagate(); }
+            }))
             .w_full()
-            .max_w(px(COMPOSER_WIDTH))
+            .max_w(px(CHAT_WIDTH))
             .mx_auto()
             // XSmall gives the textarea 4px side padding and none vertically, so these
             // add up to the design's 12/18 frame plus the textarea's own 2px top padding.
@@ -1161,23 +1611,26 @@ impl Pane {
             .rounded(px(22.))
             .bg(color(theme::RAISED))
             .border_1()
-            .border_color(color(if composer_focused { 0x3e3e45 } else { theme::LINE }))
+            .border_color(color(if composer_focused { theme::COMPOSER_FOCUSED } else { theme::LINE }))
             .when(composer_focused, |this| {
                 this.shadow(vec![BoxShadow {
-                    color: theme::alpha(0xffffff, 0.025),
+                    color: if theme::is_dark() { alpha(0xffffff, 0.025) } else { theme::shadow(0., 0.03) },
                     offset: point(px(0.), px(0.)),
                     blur_radius: px(0.),
                     spread_radius: px(4.),
                     inset: false,
                 }])
             })
-            .child(Textarea::new(&self.composer).appearance(false).xsmall().text_size(px(14.5)).line_height(relative(1.6)))
+            .child(Textarea::new(&self.composer).appearance(false).xsmall()
+                .text_size(px(14.5)).line_height(relative(1.6))
+                .token(|context, _, _| file_reference_label(context)))
             .child(
                 h_flex()
                     .mt(px(4.))
                     .ml(px(-6.))
                     .gap(px(6.))
                     .child(attach)
+                    .child(agent_picker)
                     .child(mode_picker)
                     .child(div().flex_1().min_w_0())
                     .children(context)
@@ -1185,19 +1638,135 @@ impl Pane {
                     .children(mic)
                     .child(send),
             )
+            .children(mention)
             .into_any_element()
+    }
+
+    fn render_slash(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.slash.as_ref()?;
+        let name = self.active_session()?.read(cx).agent.setup().name;
+        let mono = cx.theme().mono_font_family.clone();
+        let body = v_flex().id("slash-command-menu").test_support().w(px(480.)).max_w(relative(1.)).p(px(6.)).rounded(px(12.))
+            .bg(color(theme::MENU)).border_1().border_color(color(theme::MENU_BORDER))
+            .shadow(vec![BoxShadow { color: theme::shadow(0.45, 0.12), offset: point(px(0.), px(18.)), blur_radius: px(40.), spread_radius: px(0.), inset: false }])
+            .child(div().px(px(10.)).pt(px(6.)).pb(px(4.)).text_size(px(12.)).text_color(color(theme::FAINT))
+                .child(format!("{name} 的命令")))
+            .when(menu.results.is_empty(), |body| body.child(div().p(px(10.)).text_size(px(13.)).text_color(color(theme::FAINT)).child("没有匹配的命令")))
+            .child(v_flex().id("slash-command-items").max_h(px(256.)).overflow_y_scroll().children(menu.results.iter().enumerate().map(|(index, command)| {
+                let description = command.description.clone();
+                h_flex().id(("slash-command", index)).role(Role::Button).aria_label(format!("/{}：{}", command.name, command.description))
+                    .min_h(px(32.)).flex_none().px(px(10.)).gap(px(10.)).rounded(px(8.)).cursor_pointer()
+                    .hover(|row| row.bg(color(theme::MENU_HOVER)))
+                    .when(menu.selected == Some(index), |row| row.bg(color(theme::MENU_HOVER)))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(move |this, _, window, cx| { this.pick_suggestion(Some(index), window, cx); }))
+                    .child(div().flex_none().font_family(mono.clone()).text_size(px(12.5)).text_color(color(theme::TEXT)).child(format!("/{}", command.name)))
+                    .child(div().id("slash-description").flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
+                        .text_size(px(12.)).text_color(color(theme::FAINT)).child(command.description.clone())
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(description.clone()).build(window, cx)))
+                    .when_some(command.hint.clone(), |row, hint| row.child(div().max_w(relative(0.35)).overflow_hidden().whitespace_nowrap().text_ellipsis()
+                        .font_family(mono.clone()).text_size(px(11.5)).text_color(color(theme::MUTED)).child(hint)))
+            })));
+        Some(div().absolute().left(px(8.)).right(px(8.)).bottom(relative(1.)).mb(px(6.))
+            .child(body.with_animation("slash-enter", gpui_kit::Animation::new(Duration::from_millis(160)),
+                |body, t| body.opacity(t).relative().top(px(-4. * (1. - t)))))
+            .into_any_element())
+    }
+
+    fn render_plan_bar(&self, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let plan = session.read(cx).plan.as_ref()?;
+        let exit = plan.leaving.map_or(0., |time| entrance(Some(time), Duration::from_millis(240), window));
+        if exit >= 1. { return None; }
+        let entry = entrance(Some(plan.shown), Duration::from_millis(250), window);
+        let expanded = entrance(plan.toggled, Duration::from_millis(260), window);
+        let height = if plan.opened { expanded } else { 1. - expanded };
+        let row_motion = entrance(plan.changed, Duration::from_millis(220), window);
+        let progress = entrance(plan.changed, Duration::from_millis(450), window);
+        let count = plan.todos.iter().filter(|todo| todo.status == TodoStatus::Done).count();
+        let total = plan.todos.len();
+        let share = (plan.previous_count as f32 + (count as f32 - plan.previous_count as f32) * progress) / total as f32;
+        let now = plan.todos.iter().find(|todo| todo.status == TodoStatus::InProgress)
+            .or_else(|| plan.todos.iter().find(|todo| todo.status == TodoStatus::Pending))
+            .map_or("全部完成", |todo| todo.text.as_str()).to_owned();
+        let target = session.clone();
+        let key_target = session.clone();
+        let cap = f32::from(window.viewport_size().height) * 0.38;
+        Some(v_flex().w_full().max_w(px(CHAT_WIDTH)).mx_auto().mb(px(8.)).relative()
+            .top(px(8. * (1. - entry) + 6. * exit)).opacity(entry * (1. - exit))
+            .bg(color(theme::QUEUE)).rounded(px(11.)).border_1().border_color(color(theme::LINE_SOFT)).overflow_hidden()
+            .when(height > 0., |row| row.child(div().id("plan-todos").max_h(px(cap.min(16. + total as f32 * 32.) * height))
+                .overflow_y_scroll().opacity(height).border_b_1().border_color(color(theme::LINE_SOFT))
+                .px(px(11.)).pt(px(9.)).pb(px(6.)).child(timeline::todo_list(&plan.todos, &plan.changed_rows, row_motion))))
+            .child(h_flex().id("plan-bar").test_support().role(Role::Button)
+                .aria_label(format!("计划 {count}/{total} · {now}，{}", if plan.opened { "收起计划" } else { "展开计划" }))
+                .track_focus(&self.plan_focus).tab_index(if plan.leaving.is_some() { -1 } else { 0 })
+                .h(px(32.)).gap(px(8.)).pl(px(12.)).pr(px(10.)).rounded(px(10.)).text_size(px(13.)).cursor_pointer()
+                .text_color(color(theme::TEXT_2))
+                .focus_visible(|row| row.bg(color(theme::HOVER)))
+                .on_click(move |_, _, cx| target.update(cx, |session, cx| session.toggle_plan_bar(cx)))
+                .on_key_down(move |event, _, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        key_target.update(cx, |session, cx| session.toggle_plan_bar(cx));
+                        cx.stop_propagation();
+                    }
+                })
+                .child(progress_ring(share, 12., color(if count == total { theme::GREEN } else { theme::ACCENT }), true))
+                .child("计划")
+                .child(div().flex_none().text_size(px(12.)).text_color(color(theme::FAINT)).child(format!("{count}/{total}")))
+                .child(div().flex_none().text_size(px(12.)).text_color(color(theme::FAINT)).child("·"))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
+                    .relative().top(px((1. - row_motion) * 5.)).opacity(row_motion).text_color(color(theme::TEXT)).child(now))
+                .child(Icon::new(if plan.opened { Lucide::ChevronDown } else { Lucide::ChevronUp }).size(px(14.)).text_color(color(theme::FAINT))))
+            .into_any_element())
+    }
+
+    fn render_mention(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.mention.as_ref()?;
+        let directories = self.mention_roots.len();
+        let body = v_flex().id("file-mention-menu").w(px(480.)).max_w(relative(1.)).p(px(6.)).rounded(px(12.))
+            .bg(color(theme::MENU)).border_1().border_color(color(theme::MENU_BORDER))
+            .shadow(vec![BoxShadow { color: theme::shadow(0.45, 0.12), offset: point(px(0.), px(18.)), blur_radius: px(40.), spread_radius: px(0.), inset: false }])
+            .text_color(color(theme::TEXT_2))
+            .child(div().px(px(10.)).pt(px(6.)).pb(px(4.)).text_size(px(12.)).text_color(color(theme::FAINT))
+                .child(format!("引用文件 · 在 {directories} 个目录里找")))
+            .when(menu.results.is_empty(), |body| body.child(div().p(px(10.)).text_size(px(13.)).text_color(color(theme::FAINT))
+                .child(if directories == 0 { "这个对话还没关联项目，先选一个项目" }
+                    else if self.mention_scan.is_some() { "正在查找文件…" } else { "没有匹配的文件" })))
+            .child(v_flex().id("file-mention-items").max_h(px(256.)).overflow_y_scroll().children(menu.results.iter().enumerate().map(|(i, file)| {
+                h_flex().id(("mention-file", i)).role(Role::Button)
+                    .aria_label(format!("{}, {}", file.relative.display(), file.root.display()))
+                    .min_h(px(32.)).flex_none().px(px(10.)).gap(px(10.)).rounded(px(8.))
+                    .text_size(px(13.5)).cursor_pointer().hover(|row| row.bg(color(theme::MENU_HOVER)))
+                    .when(i == menu.selected, |row| row.bg(color(theme::MENU_HOVER)))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(move |this, _, window, cx| { this.pick_mention(Some(i), window, cx); }))
+                    .child(Icon::new(Lucide::File).size(px(14.)).text_color(color(theme::MUTED)))
+                    .child(div().max_w(relative(0.50)).overflow_hidden().whitespace_nowrap().text_ellipsis()
+                        .text_color(color(theme::TEXT)).child(file.name()))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
+                        .font_family("IBM Plex Mono").text_size(px(12.)).text_color(color(theme::FAINT))
+                        .child(file.relative.parent().map(|p| p.display().to_string()).unwrap_or_default()))
+                    .child(h_flex().gap(px(5.)).min_w_0().max_w(relative(0.40)).text_size(px(12.)).text_color(color(theme::MUTED))
+                        .child(Icon::new(Lucide::Folder).size(px(12.)).flex_none())
+                        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(store::project_name(&file.root))))
+            })));
+        Some(div().absolute().left(px(8.)).right(px(8.)).bottom(relative(1.)).mb(px(6.))
+            .child(body.with_animation("mention-enter",
+                gpui_kit::Animation::new(Duration::from_millis(160)), |body, t| body.opacity(t).relative().top(px(-4. * (1. - t)))))
+            .into_any_element())
     }
 
     fn render_queue(&self, session: &Entity<Session>, cx: &App) -> Option<AnyElement> {
         let state = session.read(cx);
-        let queued: Vec<String> = state.queue.steering.iter().chain(&state.queue.follow_up).cloned().collect();
+        let queue = &state.state().queue;
+        let queued: Vec<String> = queue.steering.iter().chain(&queue.follow_up).cloned().collect();
         if queued.is_empty() {
             return None;
         }
         Some(
             v_flex()
                 .w_full()
-                .max_w(px(COMPOSER_WIDTH))
+                .max_w(px(CHAT_WIDTH))
                 .mx_auto()
                 .mb(px(8.))
                 .gap(px(6.))
@@ -1209,7 +1778,7 @@ impl Pane {
                         .pl(px(12.))
                         .pr(px(8.))
                         .rounded(px(11.))
-                        .bg(color(0x1c1c1e))
+                        .bg(color(theme::QUEUE))
                         .border_1()
                         .border_dashed()
                         .border_color(color(theme::LINE))
@@ -1231,7 +1800,24 @@ impl Pane {
         let saying = self.dock.saying;
         let selected = self.dock.selected;
 
-        let (glyph, title, body, method, deadline): (Lucide, SharedString, Option<AnyElement>, String, Option<Instant>) = match &pending {
+        let (glyph, title, body, method, deadline): (Lucide, SharedString, Option<AnyElement>, Option<QuestionKind>, Option<Instant>) = match &pending {
+            Pending::Approval { tool, .. } if tool.approval_prompt.is_some() => {
+                let prompt = tool.approval_prompt.as_ref().unwrap();
+                let command = tool.name == "bash" && !prompt.target.is_empty();
+                let target = if prompt.target.is_empty() && tool.name == "fileChange" {
+                    tool.input["paths"].as_array().into_iter().flatten().filter_map(|path| path.as_str()).collect::<Vec<_>>().join("
+")
+                } else { prompt.target.clone() };
+                let body = v_flex().when(!target.is_empty(), |r| r.child(h_flex()
+                    .mt(px(12.)).gap(px(8.)).px(px(12.)).py(px(9.)).rounded(px(11.)).bg(color(theme::FIELD))
+                    .border_1().border_color(color(theme::LINE_SOFT)).font_family(mono.clone()).text_size(px(13.))
+                    .when(command, |r| r.child(div().text_color(color(theme::ACCENT)).child("$"))
+                        .child(div().flex_1().min_w_0().child(Input::new(&self.dock_command).readonly(true).appearance(false))))
+                    .when(!command, |r| r.child(div().min_w_0().max_h(px(100.)).overflow_hidden().child(target)))))
+                    .when(!prompt.detail.is_empty(), |r| r.child(div().mt(px(4.)).ml(px(4.))
+                        .text_size(px(13.)).line_height(relative(1.55)).text_color(color(theme::MUTED)).child(prompt.detail.clone())));
+                (Lucide::ShieldCheck, prompt.title.clone().into(), Some(body.into_any_element()), None, None)
+            }
             Pending::Approval { tool, .. } if tool.name == "bash" => {
                 let edited = self.command_edited(cx);
                 let command = h_flex()
@@ -1248,7 +1834,7 @@ impl Pane {
                     .child(div().text_color(color(theme::ACCENT)).child("$"))
                     .child(div().flex_1().min_w_0().child(Input::new(&self.dock_command).appearance(false)))
                     .when(edited, |this| this.child(div().flex_none().text_size(px(11.5)).text_color(color(theme::ACCENT_TEXT)).child("已修改")));
-                (Lucide::ShieldCheck, "运行这条命令？".into(), Some(command.into_any_element()), String::new(), None)
+                (Lucide::ShieldCheck, "运行这条命令？".into(), Some(command.into_any_element()), None, None)
             }
             Pending::Approval { tool, .. } => {
                 let detail = div()
@@ -1258,14 +1844,14 @@ impl Pane {
                     .text_color(color(theme::MUTED))
                     .font_family(mono.clone())
                     .child(timeline::tool_activity(tool));
-                (Lucide::ShieldCheck, format!("允许调用 {}？", tool.name).into(), Some(detail.into_any_element()), String::new(), None)
+                (Lucide::ShieldCheck, format!("允许调用 {}？", tool.name).into(), Some(detail.into_any_element()), None, None)
             }
-            Pending::Dialog { request, deadline, .. } => {
+            Pending::Dialog { question, deadline, .. } => {
                 let mut parts: Vec<AnyElement> = Vec::new();
-                if let Some(message) = request.message.clone().filter(|message| !message.is_empty()) {
+                if let Some(message) = question.message.clone().filter(|message| !message.is_empty()) {
                     parts.push(div().mt(px(4.)).ml(px(27.)).text_size(px(13.)).line_height(relative(1.55)).text_color(color(theme::MUTED)).child(message).into_any_element());
                 }
-                if matches!(request.method.as_str(), "input" | "editor") {
+                if matches!(question.kind, QuestionKind::Input | QuestionKind::Editor) {
                     let field = div()
                         .mt(px(12.))
                         .px(px(12.))
@@ -1275,17 +1861,17 @@ impl Pane {
                         .border_1()
                         .border_color(color(theme::LINE))
                         .text_size(px(13.5))
-                        .when(request.method == "editor", |this| this.font_family(mono.clone()).text_size(px(12.5)))
+                        .when(question.kind == QuestionKind::Editor, |this| this.font_family(mono.clone()).text_size(px(12.5)))
                         .child(Textarea::new(&self.dock_field).appearance(false));
                     parts.push(field.into_any_element());
                 }
-                let glyph = match request.method.as_str() {
-                    "input" => Lucide::TextAlignStart,
-                    "editor" => Lucide::Pencil,
-                    _ => Lucide::CircleQuestionMark,
+                let glyph = match question.kind {
+                    QuestionKind::Input => Lucide::TextAlignStart,
+                    QuestionKind::Editor => Lucide::Pencil,
+                    QuestionKind::Select | QuestionKind::Confirm => Lucide::CircleQuestionMark,
                 };
                 let body = (!parts.is_empty()).then(|| v_flex().children(parts).into_any_element());
-                (glyph, request.title.clone().unwrap_or_default().into(), body, request.method.clone(), *deadline)
+                (glyph, question.title.clone().into(), body, Some(question.kind), *deadline)
             }
         };
 
@@ -1293,19 +1879,19 @@ impl Pane {
             .iter()
             .enumerate()
             .map(|(index, (label, is_no))| {
-                let is_selected = index == selected;
+                let is_selected = Some(index) == selected;
                 let number_bg = match (is_selected, is_no) {
                     (true, true) => color(theme::RED),
                     (true, false) => color(theme::ACCENT),
-                    _ => color(0x2c2c31),
+                    _ => color(theme::BADGE_TILE),
                 };
                 let number_fg = match (is_selected, is_no) {
-                    (true, true) => color(0x1d0b0a),
+                    (true, true) => color(theme::DENY_INK),
                     (true, false) => color(theme::ACCENT_INK),
                     _ => color(theme::MUTED),
                 };
                 h_flex()
-                    .id(("dock-option", index))
+                    .id(("dock-option", index)).role(Role::Button).aria_label(label.clone())
                     .w_full()
                     .min_h(px(38.))
                     .gap(px(12.))
@@ -1314,8 +1900,8 @@ impl Pane {
                     .rounded(px(11.))
                     .text_size(px(14.))
                     .text_color(color(if is_selected { theme::TEXT } else { theme::TEXT_2 }))
-                    .when(is_selected, |this| this.bg(color(0x2b2b30)))
-                    .when(!is_selected, |this| this.hover(|style| style.bg(color(0x26262a))))
+                    .when(is_selected, |this| this.bg(color(theme::DOCK_SELECTED)))
+                    .when(!is_selected, |this| this.hover(|style| style.bg(color(theme::DOCK_HOVER))))
                     .cursor_pointer()
                     .child(
                         div()
@@ -1342,7 +1928,7 @@ impl Pane {
             keys.push(if saying { "⏎ 拒绝并发送" } else { "↑↓ 选择" });
             keys.push(if saying { "Esc 返回" } else { "⏎ 确认" });
         }
-        if matches!(method.as_str(), "input" | "editor") {
+        if matches!(method, Some(QuestionKind::Input | QuestionKind::Editor)) {
             keys.push("⏎ 提交");
         }
         if !saying {
@@ -1351,13 +1937,13 @@ impl Pane {
 
         let timer = deadline.map(|deadline| {
             let left = deadline.saturating_duration_since(Instant::now()).as_secs() + 1;
-            let suffix = if method == "confirm" { "秒后按「否」继续" } else { "秒后自动跳过" };
+            let suffix = if method == Some(QuestionKind::Confirm) { "秒后按「否」继续" } else { "秒后自动跳过" };
             format!("{left} {suffix}")
         });
 
-        let buttons: Vec<AnyElement> = match method.as_str() {
-            "select" => vec![ghost_button("dock-skip", "跳过").h(px(30.)).on_click(cx.listener(|this, _, _, cx| this.dock_skip(cx))).into_any_element()],
-            "input" | "editor" => vec![
+        let buttons: Vec<AnyElement> = match method {
+            Some(QuestionKind::Select) => vec![ghost_button("dock-skip", "跳过").h(px(30.)).on_click(cx.listener(|this, _, _, cx| this.dock_skip(cx))).into_any_element()],
+            Some(QuestionKind::Input | QuestionKind::Editor) => vec![
                 ghost_button("dock-skip", "跳过").h(px(30.)).on_click(cx.listener(|this, _, _, cx| this.dock_skip(cx))).into_any_element(),
                 primary_button("dock-submit", "提交").h(px(30.)).on_click(cx.listener(|this, _, window, cx| this.dock_confirm(window, cx))).into_any_element(),
             ],
@@ -1366,21 +1952,37 @@ impl Pane {
 
         Some(
             v_flex()
-                .id("dock")
+                .id("dock").key_context(DOCK_CONTEXT).track_focus(&self.dock_focus)
+                .on_action(cx.listener(|this, _: &DockUp, _, cx| this.dock_move(-1, cx)))
+                .on_action(cx.listener(|this, _: &DockDown, _, cx| this.dock_move(1, cx)))
+                .on_action(cx.listener(|this, _: &DockConfirm, window, cx| this.dock_confirm(window, cx)))
+                .on_action(cx.listener(|this, _: &DockPick1, window, cx| this.dock_pick(0, window, cx)))
+                .on_action(cx.listener(|this, _: &DockPick2, window, cx| this.dock_pick(1, window, cx)))
+                .on_action(cx.listener(|this, _: &DockPick3, window, cx| this.dock_pick(2, window, cx)))
+                .on_action(cx.listener(|this, _: &DockPick4, window, cx| this.dock_pick(3, window, cx)))
+                .on_action(cx.listener(|this, _: &DockPick5, window, cx| this.dock_pick(4, window, cx)))
+                .on_action(cx.listener(|this, _: &DockPick6, window, cx| this.dock_pick(5, window, cx)))
+                .on_action(cx.listener(|this, _: &DockPick7, window, cx| this.dock_pick(6, window, cx)))
+                .on_action(cx.listener(|this, _: &DockPick8, window, cx| this.dock_pick(7, window, cx)))
+                .on_action(cx.listener(|this, _: &DockPick9, window, cx| this.dock_pick(8, window, cx)))
                 .relative()
                 .w_full()
-                .max_w(px(COMPOSER_WIDTH))
+                .max_w(px(CHAT_WIDTH))
                 .mx_auto()
                 .overflow_hidden()
                 .rounded(px(22.))
                 .bg(color(theme::RAISED))
                 .border_1()
                 .border_color(alpha(theme::ACCENT, 0.42))
+                .shadow(vec![
+                    BoxShadow { color:alpha(theme::ACCENT, 0.045), offset:point(px(0.), px(0.)), blur_radius:px(0.), spread_radius:px(4.), inset:false },
+                    BoxShadow { color:theme::shadow(0.25, 0.08), offset:point(px(0.), px(-12.)), blur_radius:px(40.), spread_radius:px(0.), inset:false },
+                ])
                 .pt(px(14.))
                 .px(px(14.))
                 .pb(px(10.))
                 .when_some(deadline.zip(match &pending {
-                    Pending::Dialog { request, .. } => request.timeout,
+                    Pending::Dialog { question, .. } => question.timeout_ms,
                     _ => None,
                 }), |this, (deadline, timeout)| {
                     // The bar drains every frame. The 1-second ticker only redraws the countdown text.
@@ -1400,16 +2002,7 @@ impl Pane {
                 .when(!option_rows.is_empty(), |this| {
                     this.child(
                         v_flex()
-                            .key_context(DOCK_CONTEXT)
-                            .track_focus(&self.dock_focus)
-                            .mt(px(10.))
-                            .gap(px(2.))
-                            .on_action(cx.listener(|this, _: &DockUp, _, cx| this.dock_move(-1, cx)))
-                            .on_action(cx.listener(|this, _: &DockDown, _, cx| this.dock_move(1, cx)))
-                            .on_action(cx.listener(|this, _: &DockConfirm, window, cx| this.dock_confirm(window, cx)))
-                            .on_action(cx.listener(|this, _: &DockPick1, window, cx| this.dock_pick(0, window, cx)))
-                            .on_action(cx.listener(|this, _: &DockPick2, window, cx| this.dock_pick(1, window, cx)))
-                            .on_action(cx.listener(|this, _: &DockPick3, window, cx| this.dock_pick(2, window, cx)))
+                            .mt(px(10.)).gap(px(2.))
                             .children(option_rows),
                     )
                 })
@@ -1444,112 +2037,95 @@ impl Pane {
 
     fn render_status(&self, session: &Entity<Session>, cx: &mut Context<Self>) -> AnyElement {
         let state = session.read(cx);
-        let status = state.status();
         let turns = state.turns();
         let branch = state.branch.clone();
-        let wide = self.width >= 900.;
-        let show_branch = self.width >= 640.;
-        let cost = state.stats.as_ref().map(|stats| stats.cost);
-        let bold = |text: String| div().text_color(color(theme::MUTED)).child(text);
-        let live_bold = |text: String| div().text_color(color(theme::TEXT_2)).child(text);
-
-        let mut segments: Vec<AnyElement> = Vec::new();
-        let mut running_hint = false;
-        if let Some(live) = &state.live {
-            let running = status == Status::Running;
-            running_hint = running;
-            segments.push(h_flex().gap(px(5.)).when(running, |this| this.child(spinner(11.))).child(format!("第 {turns} 轮")).into_any_element());
-            if !running {
-                segments.push(div().text_color(color(theme::TEXT_2)).child("等你处理").into_any_element());
-            }
-            let elapsed = live.started.elapsed();
-            segments.push(match live.first_token {
-                Some(first) => h_flex()
-                    .gap(px(5.))
-                    .child("首 token")
-                    .child(live_bold(format_duration(first)))
-                    .child("· 已")
-                    .child(live_bold(format_duration(elapsed)))
-                    .into_any_element(),
-                None => h_flex().gap(px(5.)).child("等首 token").child(live_bold(format_duration(elapsed))).into_any_element(),
-            });
-            if wide {
-                segments.push(
-                    h_flex()
-                        .gap(px(5.))
-                        .child("输出")
-                        .child(live_bold(format_tokens(live.output_tokens())))
-                        .child("tok")
-                        .when_some(live.tokens_per_second(), |this, rate| this.child("·").child(live_bold(format!("{rate:.0}"))).child("tok/s"))
-                        .into_any_element(),
-                );
-            }
-        } else if let Some(last) = &state.last_turn {
-            segments.push(div().child(format!("{turns} 轮")).into_any_element());
-            if wide {
-                segments.push(
-                    h_flex()
-                        .gap(px(5.))
-                        .when_some(last.first_token, |this, first| this.child("首 token").child(bold(format_duration(first))).child("·"))
-                        .child("回复")
-                        .child(bold(format_duration(last.total)))
-                        .when_some(last.tokens_per_second, |this, rate| this.child("· 流式").child(bold(format!("{rate:.0}"))).child("tok/s"))
-                        .into_any_element(),
-                );
-                if let Some(hit) = last.cache_hit {
-                    segments.push(h_flex().gap(px(5.)).child("缓存命中").child(bold(format!("{hit:.0}%"))).into_any_element());
-                }
-            }
-            segments.push(
+        let width = self.width;
+        let running = state.status() == Status::Running;
+        let live = state.state().live.as_ref();
+        let (elapsed, first, rate) = if let Some(live) = live {
+            let now = agent_core::now_ms();
+            (Some(live.elapsed(now)), live.first_token(), live.tokens_per_second(now))
+        } else if let Some(last) = state.state().last_turn {
+            (Some(last.total), last.first_token, last.tokens_per_second)
+        } else {
+            (None, None, None)
+        };
+        let in_turn = live.is_some();
+        let usage = UsageLabels::new(state.state().stats.as_ref().filter(|_| !state.reading_state));
+        let (time_width, count_width, scope_width) = if width <= 320. {
+            (66., 50., 36.)
+        } else if width <= 455. {
+            (78., 55., 39.)
+        } else {
+            (91., 62., 39.)
+        };
+        let show_round = width > 455.;
+        let panel_session = session.clone();
+        let pane = cx.entity();
+        let stats = Popover::new("context-panel")
+            .anchor(Anchor::BottomRight)
+            .appearance(false)
+            .trigger_style(StyleRefinement::default().flex_none())
+            .trigger(Trigger::new(move |open| {
+                let tint = color(if open { theme::TEXT_2 } else { theme::MUTED });
+                let detail = if in_turn {
+                    if running { "运行中 · Esc 停止" } else { "等你处理" }
+                } else {
+                    "上轮耗时"
+                };
                 h_flex()
-                    .gap(px(5.))
-                    .child("输入")
-                    .child(bold(format_tokens(last.input)))
-                    .child("· 输出")
-                    .child(bold(format_tokens(last.output)))
-                    .child("tok")
-                    .into_any_element(),
-            );
-            if let Some(cost) = cost {
-                segments.push(bold(format!("${cost:.2}")).into_any_element());
-            }
-        }
-
-        let separated: Vec<AnyElement> = segments
-            .into_iter()
-            .enumerate()
-            .flat_map(|(index, segment)| {
-                let bar = (index > 0).then(|| div().w(px(1.)).h(px(10.)).bg(color(0x34343a)).into_any_element());
-                bar.into_iter().chain([segment])
-            })
-            .collect();
-
-        let stats = (!separated.is_empty()).then(|| {
-            let panel_session = session.clone();
-            let pane = cx.entity();
-            Popover::new("context-panel")
-                .anchor(Anchor::BottomRight)
-                .appearance(false)
-                .trigger(Trigger::new(move |open| {
-                    h_flex()
-                        .id("status-stats")
-                        .h(px(22.))
-                        .gap(px(9.))
-                        .px(px(6.))
-                        .rounded(px(7.))
-                        .text_color(color(theme::FAINT))
-                        .when(open, |this| this.bg(color(theme::HOVER)))
-                        .hover(|style| style.bg(color(theme::HOVER)))
-                        .cursor_pointer()
-                        .children(separated)
-                        .into_any_element()
-                }))
-                .content(move |_, window, cx| context_panel(&panel_session, &pane, window, cx))
-        });
+                    .id("status-stats")
+                    .flex_none()
+                    .h(px(22.))
+                    .gap(px(8.))
+                    .px(px(6.))
+                    .rounded(px(7.))
+                    .text_color(color(if open { theme::MUTED } else { theme::FAINT }))
+                    .when(open, |this| this.bg(color(theme::HOVER)))
+                    .hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::MUTED)))
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(format!("{detail}；输入、输出、命中率与花费均为本会话累计"))
+                            .build(window, cx)
+                    })
+                    .when(show_round, |this| {
+                        this.child(h_flex().flex_none().w(px(51.)).gap(px(4.)).overflow_hidden()
+                            .child(h_flex().flex_none().w(px(11.)).justify_center()
+                                .when(in_turn && running, |this| this.child(spinner(11.)))
+                                .when(in_turn && !running, |this| this.child(div().size(px(6.)).rounded_full().bg(color(theme::ACCENT)))))
+                            .child(if turns == 0 { "– 轮".to_string() } else { format!("{turns} 轮") }))
+                    })
+                    .child(
+                        h_flex().flex_none().gap(px(5.))
+                            .when(show_round, |this| this.pl(px(8.)).border_l_1().border_color(color(theme::LINE)))
+                            .child(status_metric(if in_turn { "本轮" } else { "上轮" }, status_time(elapsed), time_width,
+                                if in_turn { color(theme::TEXT_2) } else { tint }))
+                            .when(width > 790., |this| {
+                                this.child(status_metric("首 token", status_time(first), 77., tint))
+                                    .child(status_metric("流式", rate.map_or_else(|| "–".into(), |rate| format!("{rate:.0} tok/s")), 83., tint))
+                            }),
+                    )
+                    .child(
+                        h_flex().flex_none()
+                            .gap(px(if width <= 320. { 3. } else { 5. }))
+                            .pl(px(if width <= 320. { 6. } else { 8. }))
+                            .border_l_1().border_color(color(theme::LINE))
+                            .child(div().flex_none().w(px(scope_width)).child("本会话"))
+                            .child(status_metric("输入", usage.input.clone(), count_width, tint))
+                            .child(status_metric("输出", usage.output.clone(), count_width, tint))
+                            .when(width > 560., |this| {
+                                this.child(status_metric("命中", usage.hit.clone(), 59., tint))
+                                    .child(div().flex_none().w(px(49.)).overflow_hidden().text_ellipsis().text_right()
+                                        .font_features(STATUS_DIGITS.clone()).text_color(tint).child(usage.cost.clone()))
+                            }),
+                    )
+                    .into_any_element()
+            }))
+            .content(move |_, window, cx| context_panel(&panel_session, &pane, window, cx));
 
         h_flex()
             .w_full()
-            .max_w(px(COMPOSER_WIDTH))
+            .max_w(px(CHAT_WIDTH))
             .mx_auto()
             .mt(px(7.))
             .h(px(22.))
@@ -1559,9 +2135,10 @@ impl Pane {
             .text_size(px(12.))
             .text_color(color(theme::FAINT))
             .whitespace_nowrap()
-            .when(show_branch, |this| {
+            .when(width > 640., |this| {
                 this.child(
                     h_flex()
+                        .flex_1()
                         .min_w_0()
                         .overflow_hidden()
                         .gap(px(6.))
@@ -1574,9 +2151,8 @@ impl Pane {
                         }),
                 )
             })
-            .child(div().flex_1())
-            .children(stats)
-            .when(running_hint, |this| this.child(div().flex_none().child("Esc 停止")))
+            .when(width <= 640., |this| this.child(div().flex_1()))
+            .child(stats)
             .into_any_element()
     }
 
@@ -1650,7 +2226,7 @@ impl Pane {
                 .w(px(248.))
                 .p(px(12.))
                 .rounded(px(14.))
-                .bg(color(0x1e1e20))
+                .bg(color(theme::SUGGESTION))
                 .border_1()
                 .border_color(color(theme::LINE))
                 .shadow_lg()
@@ -1691,10 +2267,10 @@ impl Pane {
                 })
                 .when(!has_files, |this| this.child(div().py(px(4.)).text_size(px(12.5)).text_color(color(theme::FAINT)).child("还没有改动")))
                 .when_some(last_run, |this, run| {
-                    let status: AnyElement = match run.state {
-                        ToolState::Running | ToolState::Pending => spinner(13.),
-                        ToolState::Done => Icon::new(Lucide::Check).size(px(14.)).text_color(color(theme::GREEN)).into_any_element(),
-                        ToolState::AwaitingApproval => Icon::new(Lucide::ShieldCheck).size(px(14.)).text_color(color(theme::ACCENT)).into_any_element(),
+                    let status: AnyElement = match run.status {
+                        ToolStatus::Running | ToolStatus::Pending => spinner(13.),
+                        ToolStatus::Done => Icon::new(Lucide::Check).size(px(14.)).text_color(color(theme::GREEN)).into_any_element(),
+                        ToolStatus::AwaitingApproval => Icon::new(Lucide::ShieldCheck).size(px(14.)).text_color(color(theme::ACCENT)).into_any_element(),
                         _ => Icon::new(Lucide::X).size(px(14.)).text_color(color(theme::FAINT)).into_any_element(),
                     };
                     this.child(divider()).child(div().mb(px(2.)).text_size(px(12.5)).text_color(color(theme::MUTED)).child("终端")).child(
@@ -1751,7 +2327,7 @@ impl Pane {
                         .px(px(12.))
                         .py(px(7.))
                         .rounded(px(10.))
-                        .bg(color(0x2a2414))
+                        .bg(color(theme::MODEL_OPEN))
                         .text_size(px(13.))
                         .text_color(color(theme::ACCENT_TEXT))
                         .child(Icon::new(glyph).size(px(14.)))
@@ -1792,7 +2368,7 @@ impl Render for Pane {
         };
         let empty = {
             let session = session.read(cx);
-            session.items.is_empty() && !session.loading
+            session.items.is_empty() && !session.loading && !session.gate
         };
         let compact = self.width <= COMPACT_WIDTH;
         let placeholder = match session.read(cx).status() {
@@ -1829,11 +2405,17 @@ impl Render for Pane {
             .pt(px(4.))
             .px(gutter)
             .pb(px(if empty && compact { 10. } else { 16. }))
+            .children(self.render_plan_bar(&session, window, cx))
             .children(self.render_queue(&session, cx))
             .children(dock.map(|dock| {
                 // The panel rises 10px into the composer's place.
                 let shown = entrance(self.dock.shown, Duration::from_millis(340), window);
-                div().relative().top(px((1. - shown) * 10.)).opacity(shown).child(dock)
+                let leaving = if self.dock.leaving.is_some() {
+                    entrance(self.dock.leaving, Duration::from_millis(200), window)
+                } else { 0. };
+                let scale = 1. - 0.015 * (1. - shown) - 0.01 * leaving;
+                div().w(relative(scale)).max_w(px(CHAT_WIDTH * scale)).mx_auto()
+                    .relative().top(px((1. - shown) * 10. + leaving * 6.)).opacity(shown * (1. - leaving)).child(dock)
             }))
             .when(!asking, |this| this.child(self.render_composer(&session, window, cx)))
             .when(!empty, |this| this.child(self.render_status(&session, cx)));
@@ -1857,7 +2439,7 @@ impl Render for Pane {
             v_flex()
                 .flex_1()
                 .min_h_0()
-                .child(self.render_thread(&session, cx))
+                .child(self.render_thread(&session, gutter, cx))
                 .child(composer_area)
                 .into_any_element()
         };
@@ -1892,23 +2474,197 @@ impl Render for Pane {
     }
 }
 
+fn render_gate(session: &Entity<Session>, workspace: &WeakEntity<Workspace>, pane: &WeakEntity<Pane>, cx: &mut App) -> AnyElement {
+    let agent = session.read(cx).agent;
+    let host = cx.global::<AgentHost>();
+    let runtime = host.get(agent);
+    let checking = host.checking;
+    let fix = host.enabled(agent).then(|| AgentFix::for_runtime(agent, runtime)).flatten();
+    let status = if host.enabled(agent) { runtime.status.label() } else { "已停用" };
+    let Some(fix) = fix else {
+        let ready = host.usable(agent);
+        return h_flex().pb(px(20.)).gap(px(8.)).text_size(px(12.5)).text_color(color(theme::FAINT))
+            .child(div().flex_1().border_t_1().border_color(color(theme::LINE)))
+            .child(Icon::new(if ready { Lucide::CircleCheck } else { Lucide::Lock }).size(px(13.)))
+            .child(if ready { format!("{} 已就绪，可以继续发送", agent.setup().name) } else { format!("{} {status}", agent.setup().name) })
+            .child(div().flex_1().border_t_1().border_color(color(theme::LINE))).into_any_element();
+    };
+    let owner = workspace.clone();
+    let pane = pane.clone();
+    let session_id = session.entity_id();
+    div().pb(px(20.)).child(v_flex().w_full().px(px(14.)).py(px(12.)).rounded(px(12.))
+        .border_1().border_color(alpha(theme::ACCENT, 0.26)).bg(alpha(theme::ACCENT, 0.05))
+        .child(h_flex().gap(px(8.)).text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(color(theme::TEXT))
+            .child(Icon::new(Lucide::Lock).size(px(14.)).text_color(color(theme::ACCENT_TEXT))).child(fix.title))
+        .child(div().mt(px(4.)).text_size(px(12.5)).text_color(color(theme::MUTED))
+            .child(format!("{}刚才的消息还在输入框里。", fix.detail)))
+        .child(h_flex().flex_wrap().mt(px(10.)).gap(px(8.))
+            .child(crate::settings::fix_command(fix.command, cx))
+            .child(div().flex_1())
+            .child(crate::settings::fix_action(&fix))
+            .child(Button::new("gate-recheck").outline().h(px(28.)).text_size(px(12.)).disabled(checking)
+                .when(checking, |button| button.child(spinner(13.)).label("正在检测…"))
+                .when(!checking, |button| button.icon(Icon::new(Lucide::RefreshCw)).label("重新检测"))
+                .on_click(move |_, window, cx| {
+                    pane.update(cx, |pane, _| pane.gate_recheck = Some(session_id)).ok();
+                    window.defer(cx, {
+                        let owner = owner.clone();
+                        move |window, cx| { owner.update(cx, |workspace, cx| workspace.probe_agents(window, cx)).ok(); }
+                    });
+                }))))
+        .into_any_element()
+}
+
+fn status_metric(label: &'static str, value: String, width: f32, tint: Hsla) -> impl IntoElement {
+    h_flex()
+        .flex_none()
+        .w(px(width))
+        .items_baseline()
+        .gap(px(4.))
+        .child(div().flex_none().child(label))
+        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_right()
+            .font_features(STATUS_DIGITS.clone()).text_color(tint).child(value))
+}
+
+fn status_time(duration: Option<Duration>) -> String {
+    let Some(duration) = duration else {
+        return "–".into();
+    };
+    match duration.as_secs() {
+        0..10 => format!("{:.1}s", duration.as_secs_f64()),
+        seconds @ 10..60 => format!("{seconds}s"),
+        seconds @ 60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
+        seconds => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
+    }
+}
+
+struct UsageLabels {
+    input: String,
+    output: String,
+    hit: String,
+    cost: String,
+}
+
+impl UsageLabels {
+    fn new(stats: Option<&Stats>) -> Self {
+        let Some(stats) = stats else {
+            return Self { input: "–".into(), output: "–".into(), hit: "–".into(), cost: "–".into() };
+        };
+        let tokens = &stats.tokens;
+        let sent = tokens.input as f64 + tokens.cache_read as f64;
+        let hit = if sent > 0. {
+            format!("{:.0}%", (tokens.cache_read as f64 / sent * 100.).round())
+        } else {
+            "–".into()
+        };
+        Self {
+            input: format_usage_tokens(tokens.input),
+            output: format_usage_tokens(tokens.output),
+            hit,
+            cost: format!("${:.2}", stats.cost),
+        }
+    }
+}
+
+fn format_usage_tokens(count: u64) -> String {
+    match count {
+        0..1000 => count.to_string(),
+        1000..10_000 => {
+            let rounded = (count as f64 / 100.).round() / 10.;
+            format!("{rounded}k")
+        }
+        10_000..1_000_000 => format!("{:.0}k", (count as f64 / 1000.).round()),
+        _ => {
+            let rounded = (count as f64 / 10_000.).round() / 100.;
+            format!("{rounded}M")
+        }
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+    use agent_core::TokenTotals;
+
+    #[test]
+    fn session_usage_keeps_uncached_input_separate_from_cache_reads() {
+        let usage = UsageLabels::new(Some(&Stats {
+            tokens: TokenTotals { input: 2900, output: 1400, cache_read: 24_700, ..TokenTotals::default() },
+            cost: 0.12,
+            ..Stats::default()
+        }));
+        assert_eq!((usage.input.as_str(), usage.output.as_str(), usage.hit.as_str(), usage.cost.as_str()),
+            ("2.9k", "1.4k", "89%", "$0.12"));
+    }
+
+    #[test]
+    fn missing_usage_is_not_zero_usage() {
+        let missing = UsageLabels::new(None);
+        assert_eq!((missing.input.as_str(), missing.output.as_str(), missing.hit.as_str(), missing.cost.as_str()),
+            ("–", "–", "–", "–"));
+        let empty = UsageLabels::new(Some(&Stats::default()));
+        assert_eq!((empty.input.as_str(), empty.output.as_str(), empty.hit.as_str(), empty.cost.as_str()),
+            ("0", "0", "–", "$0.00"));
+    }
+
+    #[test]
+    fn status_formats_stay_compact_across_units() {
+        assert_eq!(status_time(None), "–");
+        assert_eq!(status_time(Some(Duration::from_millis(59_990))), "59s");
+        assert_eq!(status_time(Some(Duration::from_secs(61))), "1m 01s");
+        assert_eq!(status_time(Some(Duration::from_secs(3661))), "1h 01m");
+        assert_eq!([999, 1_000, 28_900, 1_000_000].map(format_usage_tokens), ["999", "1k", "29k", "1M"]);
+    }
+}
+
 fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut Window, cx: &mut App) -> AnyElement {
     let state = session.read(cx);
     let busy = state.status() != Status::Idle;
-    let model = state.model.clone();
-    let stats = state.stats.clone().unwrap_or_default();
+    let model = state.model(cx);
+    let known_stats = state.state().stats.as_ref();
+    let labels = UsageLabels::new(known_stats);
+    let placeholder = Stats::default();
+    let stats = known_stats.unwrap_or(&placeholder);
     let usage = stats.context_usage.clone().unwrap_or_default();
     let window_size = usage.context_window.max(model.as_ref().map(|model| model.context_window).unwrap_or(0));
     let used = usage.tokens;
     let percent = usage.percent;
-    let auto = state.auto_compaction;
-    let file = state.file.clone();
+    let auto = state.state().auto_compaction;
+    let file = state.file();
     let compact_open = pane.read(cx).compact_open;
     let compact_input = pane.read(cx).compact_input.clone();
     let mono = cx.theme().mono_font_family.clone();
     let model_label = model.as_ref().map(|model| if model.name.is_empty() { model.id.clone() } else { model.name.clone() }).unwrap_or_else(|| "未选模型".into());
 
     let section = || v_flex().px(px(16.)).py(px(13.)).border_t_1().border_color(color(theme::LINE));
+    if state.reading_state {
+        return v_flex()
+            .w(px(400.))
+            .rounded(px(12.))
+            .bg(color(theme::MENU))
+            .border_1()
+            .border_color(color(theme::MENU_BORDER))
+            .shadow_xl()
+            .overflow_hidden()
+            .child(
+                section()
+                    .border_t_0()
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .mb(px(10.))
+                            .text_size(px(12.))
+                            .text_color(color(theme::FAINT))
+                            .child("上下文占用")
+                            .child(div().flex_1())
+                            .child(div().text_color(color(theme::MUTED)).child("读取中")),
+                    )
+                    .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).text_color(color(theme::TEXT)).child("–"))
+                    .child(div().h(px(8.)).mt(px(10.)).mb(px(8.)).rounded(px(4.)).bg(color(theme::COVER_TRACK)))
+                    .child(div().text_size(px(12.5)).text_color(color(theme::MUTED)).child("正在读取这个会话保存的模型和用量")),
+            )
+            .into_any_element();
+    }
     let kv = |label: &str, value: AnyElement| {
         h_flex().gap(px(8.)).text_size(px(12.5)).text_color(color(theme::MUTED)).child(label.to_string()).child(div().flex_1()).child(value)
     };
@@ -1931,14 +2687,14 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
     let fill = percent.unwrap_or(0.) as f32 / 100.;
 
     let tokens = &stats.tokens;
+    let shown_count = |count| known_stats.map_or_else(|| "–".into(), |_| format_usage_tokens(count));
     let parts = [
-        ("输入", tokens.input, color(theme::SLATE)),
-        ("输出", tokens.output, color(theme::ACCENT)),
-        ("缓存读取", tokens.cache_read, color(theme::GREEN)),
-        ("缓存写入", tokens.cache_write, color(0xb58cf0)),
+        ("输入", tokens.input, color(theme::SLATE), labels.input),
+        ("输出", tokens.output, color(theme::ACCENT), labels.output),
+        ("缓存读取", tokens.cache_read, color(theme::GREEN), shown_count(tokens.cache_read)),
+        ("缓存写入", tokens.cache_write, color(theme::Tone::new(0xb58cf0, 0x8a3fd1)), shown_count(tokens.cache_write)),
     ];
-    let total: u64 = parts.iter().map(|part| part.1).sum();
-    let hit = (tokens.cache_read + tokens.input > 0).then(|| tokens.cache_read as f64 / (tokens.cache_read + tokens.input) as f64 * 100.);
+    let total = parts.iter().fold(0u64, |sum, part| sum.saturating_add(part.1));
     let price = model.as_ref().map(|model| model.cost).filter(|cost| cost.input > 0. || cost.output > 0.);
 
     let gauge = div()
@@ -1947,7 +2703,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
         .mt(px(10.))
         .mb(px(8.))
         .rounded(px(4.))
-        .bg(color(0x34343a))
+        .bg(color(theme::COVER_TRACK))
         .child(
             div()
                 .absolute()
@@ -1957,8 +2713,8 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
                 .w(relative(reserve_fraction))
                 .rounded_r(px(4.))
                 .border_l_2()
-                .border_color(color(0x8a8a93))
-                .bg(alpha(0xffffff, 0.12)),
+                .border_color(color(theme::MUTED))
+                .bg(if theme::is_dark() { alpha(0xffffff, 0.12) } else { theme::shadow(0., 0.08) }),
         )
         .child(div().absolute().top_0().bottom_0().left_0().w(relative(fill.clamp(0., 1.))).rounded(px(4.)).bg(color(theme::ACCENT)));
 
@@ -1969,10 +2725,10 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
         .gap(px(2.))
         .rounded(px(3.))
         .overflow_hidden()
-        .children(parts.iter().filter(|part| part.1 > 0).map(|(_, count, tint)| div().h_full().flex_grow(1.).flex_basis(relative(*count as f32 / total.max(1) as f32)).bg(*tint)));
+        .children(parts.iter().filter(|part| part.1 > 0).map(|(_, count, tint, _)| div().h_full().flex_grow(1.).flex_basis(relative(*count as f32 / total.max(1) as f32)).bg(*tint)));
 
     let legend = v_flex().gap(px(6.)).children([&parts[0..2], &parts[2..4]].map(|row| {
-        h_flex().gap(px(16.)).children(row.iter().map(|(label, count, tint)| {
+        h_flex().gap(px(16.)).children(row.iter().map(|(label, _, tint, shown)| {
             h_flex()
                 .flex_1()
                 .gap(px(7.))
@@ -1981,7 +2737,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
                 .child(div().size(px(8.)).rounded(px(2.)).bg(*tint))
                 .child(label.to_string())
                 .child(div().flex_1())
-                .child(div().font_family(mono.clone()).text_size(px(12.)).text_color(color(theme::TEXT_2)).child(format_tokens(*count)))
+                .child(div().font_family(mono.clone()).text_size(px(12.)).text_color(color(theme::TEXT_2)).child(shown.clone()))
         }))
     }));
 
@@ -1996,7 +2752,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
         .rounded(px(12.))
         .bg(color(theme::MENU))
         .border_1()
-        .border_color(color(0x34343a))
+        .border_color(color(theme::MENU_BORDER))
         .shadow_xl()
         .overflow_hidden()
         .child(
@@ -2008,7 +2764,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
                         .mb(px(10.))
                         .text_size(px(12.))
                         .text_color(color(theme::FAINT))
-                        .child("上下文")
+                        .child("上下文占用")
                         .child(div().flex_1())
                         .child(div().text_color(color(theme::MUTED)).child(if window_size > 0 {
                             format!("{model_label} · {} 窗口", format_tokens(window_size))
@@ -2020,10 +2776,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
                     h_flex()
                         .items_baseline()
                         .gap(px(4.))
-                        .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).text_color(color(theme::TEXT)).child(match percent {
-                            Some(percent) => format!("{percent:.0}%"),
-                            None => "–".to_string(),
-                        }))
+                        .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).text_color(color(theme::TEXT)).child(context_label(percent)))
                         .when_some(used.filter(|_| window_size > 0), |this, used| {
                             this.child(div().text_size(px(13.)).text_color(color(theme::MUTED)).child(format!("{} / {}", format_tokens(used), format_tokens(window_size))))
                         }),
@@ -2038,18 +2791,21 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
                         .mb(px(10.))
                         .text_size(px(12.))
                         .text_color(color(theme::FAINT))
-                        .child("本会话用量")
+                        .child("本会话累计")
                         .child(div().flex_1())
-                        .child(div().text_color(color(theme::MUTED)).child(format!("{} token", format_tokens(tokens.total.max(total))))),
+                        .child(div().text_color(color(theme::MUTED)).child(known_stats.map_or_else(
+                            || "–".into(),
+                            |_| format!("合计 · {} token", format_usage_tokens(tokens.total.max(total))),
+                        ))),
                 )
                 .child(stack)
                 .child(legend)
-                .child(div().mt(px(10.)).child(kv("缓存命中率", value(hit.map(|hit| format!("{hit:.0}%")).unwrap_or_else(|| "–".into()))))),
+                .child(div().mt(px(10.)).child(kv("缓存命中率", value(labels.hit)))),
         )
         .child(
             section()
                 .gap(px(7.))
-                .child(kv("花费", div().text_size(px(15.)).text_color(color(theme::TEXT)).child(format!("${:.2}", stats.cost)).into_any_element()))
+                .child(kv("花费", div().text_size(px(15.)).text_color(color(theme::TEXT)).child(labels.cost).into_any_element()))
                 .child(kv(
                     "单价",
                     value(match price {
@@ -2072,7 +2828,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
                             .pl(px(10.))
                             .pr(px(6.))
                             .rounded(px(8.))
-                            .bg(color(0x1a1a1c))
+                            .bg(color(theme::LANE))
                             .font_family(mono.clone())
                             .text_size(px(11.5))
                             .text_color(color(theme::MUTED))
@@ -2165,38 +2921,50 @@ pub fn format_tokens(count: u64) -> String {
 
 /// A 14px ring showing how full the context is.
 /// A 14px pie: the used share of the context window over a dark disc.
+/// Context use as shown to the user: `–` until known, `<1%` for a sliver, else a whole percent.
+fn context_label(percent: Option<f64>) -> String {
+    match percent {
+        None => "–".to_string(),
+        Some(percent) if percent > 0. && percent < 1. => "<1%".to_string(),
+        Some(percent) => format!("{percent:.0}%"),
+    }
+}
+
 fn ring(percent: f64) -> AnyElement {
     let tint = if percent > 80. { color(theme::ACCENT) } else { color(theme::MUTED) };
-    let share = (percent / 100.).clamp(0., 1.) as f32;
+    progress_ring((percent / 100.).clamp(0., 1.) as f32, 14., tint, false)
+}
+
+fn progress_ring(share: f32, diameter: f32, tint: Hsla, hollow: bool) -> AnyElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             let radius = bounds.size.width.min(bounds.size.height) / 2.;
             let center = bounds.center();
-            window.paint_quad(fill(Bounds::centered_at(center, size(radius * 2., radius * 2.)), color(0x3a3a3f)).corner_radii(radius));
+            window.paint_quad(fill(Bounds::centered_at(center, size(radius * 2., radius * 2.)), color(theme::TRACK)).corner_radii(radius));
             if share >= 1. {
                 window.paint_quad(fill(Bounds::centered_at(center, size(radius * 2., radius * 2.)), tint).corner_radii(radius));
-                return;
+            } else if share > 0. {
+                let angle = share * std::f32::consts::TAU;
+                let start = point(center.x, center.y - radius);
+                let end = point(center.x + radius * angle.sin(), center.y - radius * angle.cos());
+                let mut path = PathBuilder::fill();
+                path.move_to(center);
+                path.line_to(start);
+                path.arc_to(point(radius, radius), px(0.), share > 0.5, true, end);
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, tint);
+                }
             }
-            if share <= 0. {
-                return;
-            }
-            // Clockwise from twelve o'clock, like a CSS conic gradient.
-            let angle = share * std::f32::consts::TAU;
-            let start = point(center.x, center.y - radius);
-            let end = point(center.x + radius * angle.sin(), center.y - radius * angle.cos());
-            let mut path = PathBuilder::fill();
-            path.move_to(center);
-            path.line_to(start);
-            path.arc_to(point(radius, radius), px(0.), share > 0.5, true, end);
-            path.close();
-            if let Ok(path) = path.build() {
-                window.paint_path(path, tint);
+            if hollow {
+                let inner = px(3.5);
+                window.paint_quad(fill(Bounds::centered_at(center, size(inner * 2., inner * 2.)), color(theme::QUEUE)).corner_radii(inner));
             }
         },
     )
     .flex_none()
-    .size(px(14.))
+    .size(px(diameter))
     .into_any_element()
 }
 
@@ -2292,14 +3060,14 @@ fn model_groups(models: &[Model]) -> Vec<String> {
 }
 
 /// Letter badge shown before a group in the picker: letter, background and text color.
-fn group_badge(group: &str, label: &str) -> (String, u32, u32) {
+fn group_badge(group: &str, label: &str) -> (String, theme::Tone, theme::Tone) {
     match group {
-        "workbuddy" => ("W".into(), 0x21463e, 0x8fe4c5),
-        "trae-cn" => ("T".into(), 0x3e3d53, 0xd2d0f5),
-        "qoder" => ("Q".into(), 0x373b40, 0xd6dce3),
-        "codex" => ("C".into(), 0x31433b, 0xbbd8c8),
-        "yyh" => ("Y".into(), 0x4b3431, 0xedb6a7),
-        "auto" => ("A".into(), 0x373b50, 0xbdcafa),
+        "workbuddy" => ("W".into(), theme::Tone::new(0x21463e, 0xd8f0e8), theme::Tone::new(0x8fe4c5, 0x28634e)),
+        "trae-cn" => ("T".into(), theme::Tone::new(0x3e3d53, 0xe9e7f7), theme::Tone::new(0xd2d0f5, 0x51487e)),
+        "qoder" => ("Q".into(), theme::Tone::new(0x373b40, 0xe7eaf0), theme::Tone::new(0xd6dce3, 0x474d56)),
+        "codex" => ("C".into(), theme::Tone::new(0x31433b, 0xe2ede5), theme::Tone::new(0xbbd8c8, 0x3b5e4b)),
+        "yyh" => ("Y".into(), theme::Tone::new(0x4b3431, 0xfae6df), theme::Tone::new(0xedb6a7, 0x89483b)),
+        "auto" => ("A".into(), theme::Tone::new(0x373b50, 0xe5eafb), theme::Tone::new(0xbdcafa, 0x405b97)),
         _ => {
             let letter = label.chars().next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
             (letter, theme::RAISED_2, theme::TEXT_2)
@@ -2326,8 +3094,12 @@ fn model_key(model: &Model) -> (String, String) {
     (model.provider.clone(), model.id.clone())
 }
 
-fn highlighted_position(visible: &[Model], highlight: Option<&(String, String)>) -> usize {
-    highlight.and_then(|key| visible.iter().position(|model| &model_key(model) == key)).unwrap_or(0)
+fn highlighted_position(visible: &[Model], highlight: Option<&(String, String)>) -> Option<usize> {
+    highlight.and_then(|key| visible.iter().position(|model| &model_key(model) == key))
+}
+
+fn move_selection(current: Option<usize>, delta: isize, count: usize) -> usize {
+    current.map_or(if delta < 0 { count - 1 } else { 0 }, |i| (i as isize + delta).rem_euclid(count as isize) as usize)
 }
 
 /// Child index of a model in the picker list. With every group shown, each group has a caption row above it.
@@ -2418,11 +3190,11 @@ fn render_tab_menu(pane: &WeakEntity<Pane>, session: &Entity<Session>, has_other
         .w(px(220.))
         .p(px(6.))
         .rounded(px(12.))
-        .bg(color(0x222225))
+        .bg(color(theme::MENU))
         .border_1()
-        .border_color(color(0x34343a))
+        .border_color(color(theme::MENU_BORDER))
         .shadow(vec![BoxShadow {
-            color: alpha(0x000000, 0.45),
+            color: theme::shadow(0.45, 0.12),
             offset: point(px(0.), px(18.)),
             blur_radius: px(40.),
             spread_radius: px(0.),
@@ -2447,7 +3219,7 @@ fn render_tab_menu(pane: &WeakEntity<Pane>, session: &Entity<Session>, has_other
         let (label, icon) = item.presentation();
         let click = run(item);
         if item == Close {
-            menu = menu.child(div().mx(px(4.)).my(px(6.)).h(px(1.)).bg(color(0x303035)));
+            menu = menu.child(div().mx(px(4.)).my(px(6.)).h(px(1.)).bg(color(theme::MENU_RULE)));
         }
         menu = menu.child(
             h_flex()
@@ -2460,8 +3232,8 @@ fn render_tab_menu(pane: &WeakEntity<Pane>, session: &Entity<Session>, has_other
                 .rounded(px(8.))
                 .text_size(px(13.5))
                 .text_color(color(theme::TEXT_2))
-                .when(Some(index) == selected, |row| row.bg(color(0x2d2d31)).text_color(color(theme::TEXT)))
-                .hover(|row| row.bg(color(0x2d2d31)).text_color(color(theme::TEXT)))
+                .when(Some(index) == selected, |row| row.bg(color(theme::MENU_HOVER)).text_color(color(theme::TEXT)))
+                .hover(|row| row.bg(color(theme::MENU_HOVER)).text_color(color(theme::TEXT)))
                 .cursor_pointer()
                 .when_some(icon, |row, icon| row.child(Icon::new(icon).size(px(14.)).text_color(color(theme::MUTED))))
                 .child(div().flex_1().child(label))
@@ -2477,10 +3249,10 @@ fn render_tab_menu(pane: &WeakEntity<Pane>, session: &Entity<Session>, has_other
 }
 
 fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32, cx: &mut App) -> AnyElement {
-    let models = cx.global::<PiHost>().models.clone();
     let state = session.read(cx);
-    let current = state.model.as_ref().map(|model| (model.provider.clone(), model.id.clone()));
-    let thinking = state.thinking;
+    let models = cx.global::<AgentHost>().get(state.agent).models.clone();
+    let current = state.model(cx).map(|model| (model.provider.clone(), model.id.clone()));
+    let thinking = state.effort(cx);
     let pane_state = pane.read(cx);
     let search = pane_state.model_search.clone();
     let group_filter = pane_state.model_group_filter.clone();
@@ -2581,7 +3353,7 @@ fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32
             other.id != model.id && model_group(other) == group && model_display_name(other) == name && is_free_model(other) == is_free_model(model)
         });
         let checked = current.as_ref() == Some(&model_key(model));
-        let border = if index == highlighted {
+        let border = if Some(index) == highlighted {
             alpha(theme::ACCENT, 0.6)
         } else if checked {
             alpha(theme::ACCENT, 0.32)
@@ -2600,7 +3372,7 @@ fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32
                 .rounded(px(7.))
                 .border_1()
                 .border_color(border)
-                .when(index == highlighted && !checked, |this| this.bg(color(theme::HOVER)))
+                .when(Some(index) == highlighted, |this| this.bg(color(theme::HOVER)))
                 .when(checked, |this| this.bg(alpha(theme::ACCENT, 0.12)))
                 .cursor_pointer()
                 .hover(|style| style.bg(color(theme::HOVER)))
@@ -2655,7 +3427,12 @@ fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32
         rows.push(div().p(px(16.)).text_size(px(13.)).text_color(color(theme::MUTED)).child("没有匹配的模型").into_any_element());
     }
 
-    let efforts = [ThinkingLevel::Off, ThinkingLevel::Low, ThinkingLevel::Medium, ThinkingLevel::High, ThinkingLevel::Xhigh];
+    let efforts = if state.agent == AgentKind::Pi {
+        vec![Effort::Off, Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh]
+    } else {
+        state.state().model.as_ref().map(|model| model.supported_efforts.clone()).filter(|efforts| !efforts.is_empty())
+            .or_else(|| state.model(cx).map(|model| model.supported_efforts)).unwrap_or_default()
+    };
     let effort_buttons = efforts.into_iter().map(|level| {
         let selected = level == thinking;
         let session = session.clone();
@@ -2685,9 +3462,9 @@ fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32
         .overflow_hidden()
         .bg(color(theme::MENU))
         .border_1()
-        .border_color(color(0x3a3a40))
+        .border_color(color(theme::MODEL_OPEN_BORDER))
         .shadow(vec![BoxShadow {
-            color: theme::alpha(0x000000, 0.45),
+            color: theme::shadow(0.45, 0.12),
             offset: point(px(0.), px(18.)),
             blur_radius: px(40.),
             spread_radius: px(0.),
@@ -2703,6 +3480,10 @@ fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(Icon::new(Lucide::Sparkle).size(px(16.)).text_color(color(theme::ACCENT_TEXT)))
                 .child("选择模型")
+                .when(state.agent != AgentKind::Pi, |r| r.child(h_flex().gap(px(6.)).min_w_0()
+                    .child(agents::mark(state.agent.setup(), 16.))
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5))
+                        .text_color(color(theme::MUTED)).child(format!("{} 只能用其配置里的模型", state.agent.setup().name)))))
                 .child(div().flex_1())
                 .child(div().px(px(5.)).rounded(px(4.)).border_1().border_color(color(theme::LINE)).font_family(mono.clone()).text_size(px(10.5)).text_color(color(theme::FAINT)).child("esc")),
         )
@@ -2774,34 +3555,58 @@ fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32
         .into_any_element()
 }
 
-fn mode_icon(mode: ApprovalMode) -> Lucide {
+pub(crate) fn mode_icon(mode: PermissionMode) -> Lucide {
     match mode {
-        ApprovalMode::Read => Lucide::Lock,
-        ApprovalMode::Ask => Lucide::ShieldCheck,
-        ApprovalMode::Full => Lucide::Zap,
+        PermissionMode::ReadOnly => Lucide::Lock,
+        PermissionMode::Plan => Lucide::ListChecks,
+        PermissionMode::Ask | PermissionMode::AcceptEdits => Lucide::ShieldCheck,
+        PermissionMode::Bypass => Lucide::Zap,
     }
 }
 
-fn mode_color_of(mode: ApprovalMode) -> Hsla {
+pub(crate) fn mode_color_of(mode: PermissionMode) -> Hsla {
     match mode {
-        ApprovalMode::Read => color(theme::SLATE),
-        ApprovalMode::Ask => color(theme::ACCENT_TEXT),
-        ApprovalMode::Full => color(theme::ORANGE),
+        PermissionMode::ReadOnly | PermissionMode::Plan => color(theme::SLATE),
+        PermissionMode::Ask | PermissionMode::AcceptEdits => color(theme::ACCENT_TEXT),
+        PermissionMode::Bypass => color(theme::ORANGE),
     }
 }
 
-fn mode_color(mode: ApprovalMode) -> Hsla {
+fn mode_color(mode: PermissionMode) -> Hsla {
     mode_color_of(mode)
 }
 
-pub fn effort_label(level: ThinkingLevel) -> &'static str {
+pub fn effort_label(level: Effort) -> &'static str {
     match level {
-        ThinkingLevel::Off => "关闭",
-        ThinkingLevel::Minimal => "最低",
-        ThinkingLevel::Low => "低",
-        ThinkingLevel::Medium => "中",
-        ThinkingLevel::High => "高",
-        ThinkingLevel::Xhigh => "极高",
-        ThinkingLevel::Max => "最高",
+        Effort::Off => "关闭",
+        Effort::Minimal => "最低",
+        Effort::Low => "低",
+        Effort::Medium => "中",
+        Effort::High => "高",
+        Effort::Xhigh => "极高",
+        Effort::Max => "最高",
+    }
+}
+
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_navigation_selects_first_or_last_from_an_unselected_dock() {
+        assert_eq!(move_selection(None, 1, 3), 0);
+        assert_eq!(move_selection(None, -1, 3), 2);
+        assert_eq!(move_selection(Some(2), 1, 3), 0);
+    }
+
+    #[test]
+    fn model_highlight_is_not_the_saved_model_or_an_automatic_first_row() {
+        let a = Model { id:"one".into(), provider:"codex".into(), ..Default::default() };
+        let b = Model { id:"two".into(), provider:"codex".into(), ..Default::default() };
+        let models = [a, b.clone()];
+        assert_eq!(highlighted_position(&models, None), None);
+        assert_eq!(highlighted_position(&models, Some(&model_key(&b))), Some(1));
+        assert_eq!(highlighted_position(&models[..1], Some(&model_key(&b))), None);
     }
 }

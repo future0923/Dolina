@@ -4,7 +4,10 @@
 //
 // The first reply to a user message streams some text and calls `bash`, or
 // `write` when the message mentions "文件". After the tool result arrives it
-// streams a short summary.
+// streams a short summary. Agents that name their shell tool `shell`
+// (OpenCode 2) get that name instead of `bash`. A message containing
+// "[qa:think]" first streams `reasoning_content`; one containing
+// "[qa:reply]" only answers with text.
 
 import http from "node:http";
 
@@ -22,12 +25,21 @@ function chunk(delta, finishReason = null) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+async function think(send) {
+  for (const word of ["先想", "一下", "要做什么。"]) {
+    send(chunk({ role: "assistant", reasoning_content: word }));
+    await sleep(15);
+  }
+}
+
 http
   .createServer(async (req, res) => {
     let body = "";
     for await (const part of req) body += part;
     const request = JSON.parse(body || "{}");
     const last = request.messages?.at(-1);
+    const prompt = typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? "");
+    const tools = (request.tools ?? []).map((tool) => tool.function?.name);
 
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     const send = (data) => res.write(`data: ${JSON.stringify(data)}\n\n`);
@@ -38,11 +50,30 @@ http
         await sleep(15);
       }
       send(chunk({}, "stop"));
+    } else if (!request.tools?.length) {
+      send(chunk({ role: "assistant", content: "这是本地验收使用的会话摘要。" }));
+      send(chunk({}, "stop"));
+    } else if (prompt.includes("[qa:slow]")) {
+      for (let index = 0; index < 80 && !res.destroyed; index++) {
+        send(chunk({ role: "assistant", content: "流式验收。 " }));
+        await sleep(250);
+      }
+      if (res.destroyed) return;
+      send(chunk({}, "stop"));
+    } else if (prompt.includes("[qa:reply]")) {
+      if (prompt.includes("[qa:think]")) await think(send);
+      for (const word of ["收到，", "这是", "一段", "回复。"]) {
+        send(chunk({ role: "assistant", content: word }));
+        await sleep(15);
+      }
+      send(chunk({}, "stop"));
     } else {
-      const wantsFile = JSON.stringify(last?.content ?? "").includes("文件");
+      if (prompt.includes("[qa:think]")) await think(send);
+      const wantsFile = prompt.includes("文件");
+      const shell = tools.includes("bash") || !tools.includes("shell") ? "bash" : "shell";
       const call = wantsFile
         ? { name: "write", arguments: { path: "notes.md", content: "# Notes\n\n- written by pi\n- reviewed in Peregrine\n" } }
-        : { name: "bash", arguments: { command: "echo hello from pi && pwd" } };
+        : { name: shell, arguments: { command: "echo hello from pi && pwd" } };
       for (const word of ["我先", "看一下", "当前目录。\n"]) {
         send(chunk({ role: "assistant", content: word }));
         await sleep(30);

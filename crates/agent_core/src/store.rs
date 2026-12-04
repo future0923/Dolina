@@ -1,0 +1,436 @@
+//! Peregrine's index, independent of any agent's native history.
+
+use std::fs::{self, File};
+use std::io::{self, BufReader, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+const FORMAT_VERSION: u32 = 1;
+
+pub type ConversationId = Uuid;
+
+/// The provider ID survives a native file move; the optional path lets an
+/// adapter open the file directly. File-only providers use a canonical path
+/// as their fallback identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NativeResume {
+    Provider { id: String, path: Option<PathBuf> },
+    File { path: PathBuf },
+}
+
+impl NativeResume {
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Provider { path, .. } => path.as_deref(),
+            Self::File { path } => Some(path),
+        }
+    }
+
+    /// A provider ID is authoritative when both sides have one. A legacy
+    /// file-only reference may be promoted to a provider ID at the same path.
+    pub fn same_session(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Provider { id, .. }, Self::Provider { id: other, .. }) => id == other,
+            _ => self.path().is_some_and(|path| other.path() == Some(path)),
+        }
+    }
+
+    /// Give imports a stable slot, including if that slot is no longer readable.
+    /// The adapter must supply a canonical path for a file-only reference.
+    pub fn import_id(&self, agent: &str) -> ConversationId {
+        const NAMESPACE: Uuid = Uuid::from_u128(0x61f3703c_8877_4a37_a200_67e65f20eb5a);
+        let namespace = Uuid::new_v5(&NAMESPACE, agent.as_bytes());
+        match self {
+            Self::Provider { id, .. } => {
+                Uuid::new_v5(&namespace, &[b"id:", id.as_bytes()].concat())
+            }
+            Self::File { path } => Uuid::new_v5(
+                &namespace,
+                &[b"file:", path.as_os_str().as_encoded_bytes()].concat(),
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationMeta {
+    version: u32,
+    pub id: ConversationId,
+    pub title: String,
+    /// The owning project's key in projects.json, not necessarily its original cwd.
+    pub project: PathBuf,
+    /// The working directory at creation time, even if the project changes roots.
+    pub cwd: PathBuf,
+    /// The agent descriptor's stable ID. An unregistered agent is still readable.
+    pub agent: String,
+    /// A new conversation may be registered before the agent has saved a session.
+    pub resume: Option<NativeResume>,
+    /// Unix milliseconds; reading the metadata does not change these.
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+impl ConversationMeta {
+    pub fn new(
+        title: String,
+        project: PathBuf,
+        cwd: PathBuf,
+        agent: String,
+        created_at: u64,
+    ) -> Self {
+        Self {
+            version: FORMAT_VERSION,
+            id: Uuid::new_v4(),
+            title,
+            project,
+            cwd,
+            agent,
+            resume: None,
+            created_at,
+            updated_at: created_at,
+        }
+    }
+
+    fn validate(&self, id: ConversationId) -> io::Result<()> {
+        let error = if self.version != FORMAT_VERSION {
+            format!("unsupported conversation metadata version {}", self.version)
+        } else if self.id != id {
+            format!(
+                "conversation metadata ID {} does not match directory {id}",
+                self.id
+            )
+        } else if self.agent.trim().is_empty()
+            || self.project.as_os_str().is_empty()
+            || self.cwd.as_os_str().is_empty()
+        {
+            "conversation metadata is missing an agent, project, or working directory".into()
+        } else if match &self.resume {
+            Some(NativeResume::Provider { id, path }) => {
+                id.trim().is_empty()
+                    || path
+                        .as_ref()
+                        .is_some_and(|path| path.as_os_str().is_empty())
+            }
+            Some(NativeResume::File { path }) => path.as_os_str().is_empty(),
+            None => false,
+        } {
+            "conversation metadata has an empty native recovery reference".into()
+        } else {
+            return Ok(());
+        };
+        Err(io::Error::new(io::ErrorKind::InvalidData, error))
+    }
+}
+
+#[derive(Debug)]
+pub struct ConversationReadError {
+    pub path: PathBuf,
+    pub error: io::Error,
+}
+
+#[derive(Debug, Default)]
+pub struct ConversationIndex {
+    /// Newest update first, with the ID as a deterministic tie-breaker.
+    pub conversations: Vec<ConversationMeta>,
+    pub errors: Vec<ConversationReadError>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConversationStore {
+    root: PathBuf,
+}
+
+impl ConversationStore {
+    /// Pass the application's existing data directory (not the conversations
+    /// subdirectory). Tests can supply a temp directory without changing env vars.
+    pub fn new(data_dir: &Path) -> Self {
+        Self {
+            root: data_dir.join("conversations"),
+        }
+    }
+
+    fn metadata_path(&self, id: ConversationId) -> PathBuf {
+        self.root.join(id.to_string()).join("meta.json")
+    }
+
+    pub fn stages(&self, id: ConversationId) -> PathBuf {
+        self.root.join(id.to_string()).join("stages")
+    }
+
+    pub fn load(&self, id: ConversationId) -> io::Result<ConversationMeta> {
+        let reader = BufReader::new(File::open(self.metadata_path(id))?);
+        let meta: ConversationMeta = serde_json::from_reader(reader).map_err(|error| {
+            io::Error::new(
+                error.io_error_kind().unwrap_or(io::ErrorKind::InvalidData),
+                error,
+            )
+        })?;
+        meta.validate(id)?;
+        Ok(meta)
+    }
+
+    pub fn list(&self) -> io::Result<ConversationIndex> {
+        let mut index = ConversationIndex::default();
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(index),
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    index.errors.push(ConversationReadError {
+                        path: self.root.clone(),
+                        error,
+                    });
+                    continue;
+                }
+            };
+            let name = entry.file_name();
+            let Some(id) = name.to_str().and_then(|name| name.parse::<Uuid>().ok()) else {
+                continue;
+            };
+            if name != id.to_string().as_str() {
+                continue;
+            }
+            match self.load(id) {
+                Ok(meta) => index.conversations.push(meta),
+                Err(error) => index.errors.push(ConversationReadError {
+                    path: self.metadata_path(id),
+                    error,
+                }),
+            }
+        }
+        index
+            .conversations
+            .sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+        Ok(index)
+    }
+
+    /// Create a record; even an unreadable file at the same ID is not replaced.
+    pub fn create(&self, meta: &ConversationMeta) -> io::Result<()> {
+        self.write(meta, false)
+    }
+
+    /// Replace only an existing readable record. Store writes are owned by
+    /// the application's single process; the temporary file keeps reads atomic.
+    pub fn update(&self, meta: &ConversationMeta) -> io::Result<()> {
+        self.load(meta.id)?;
+        self.write(meta, true)
+    }
+
+    /// Roll back a fresh registration if its first transport write failed.
+    /// Never remove a record that gained a native reference or was changed.
+    pub fn discard_unsubmitted(&self, meta: &ConversationMeta) -> io::Result<()> {
+        if self.load(meta.id)? != *meta {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "conversation changed during first send",
+            ));
+        }
+        let path = self.metadata_path(meta.id);
+        fs::remove_file(&path)?;
+        // No durable stage starts before a successful transport write.
+        let _ = fs::remove_dir(
+            path.parent()
+                .expect("metadata path has a conversation directory"),
+        );
+        Ok(())
+    }
+
+    fn write(&self, meta: &ConversationMeta, replace: bool) -> io::Result<()> {
+        meta.validate(meta.id)?;
+        let path = self.metadata_path(meta.id);
+        let directory = path
+            .parent()
+            .expect("metadata path has a conversation directory");
+        fs::create_dir_all(directory)?;
+        let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+        serde_json::to_writer_pretty(&mut temp, meta)?;
+        temp.write_all(b"\n")?;
+        temp.as_file().sync_all()?;
+        if replace {
+            temp.persist(path)?;
+        } else {
+            temp.persist_noclobber(path)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(root: &Path) -> ConversationMeta {
+        ConversationMeta::new(
+            "同一个标题".into(),
+            root.join("project"),
+            root.join("original"),
+            "pi".into(),
+            123,
+        )
+    }
+
+    #[test]
+    fn pruning_temporary_stages_cannot_remove_conversation_logs() {
+        use crate::{Record, StageLog};
+        let data = tempfile::tempdir().unwrap();
+        let store = ConversationStore::new(data.path());
+        let meta = sample(data.path());
+        store.create(&meta).unwrap();
+        let scratch = data.path().join("stages");
+        let mut old = StageLog::create(&scratch).unwrap();
+        old.append(&Record::Start { at: 1 }).unwrap();
+        let mut saved = StageLog::create(&store.stages(meta.id)).unwrap();
+        saved.append(&Record::Start { at: 2 }).unwrap();
+        StageLog::prune(&scratch, std::time::Duration::ZERO, 0);
+        assert!(!old.path().exists());
+        assert_eq!(
+            StageLog::read_stages(&store.stages(meta.id)),
+            [vec![Record::Start { at: 2 }]]
+        );
+    }
+
+    #[test]
+    fn rollback_only_removes_the_unchanged_unsent_record() {
+        let data = tempfile::tempdir().unwrap();
+        let store = ConversationStore::new(data.path());
+        let record = sample(data.path());
+        store.create(&record).unwrap();
+        store.discard_unsubmitted(&record).unwrap();
+        assert!(store.list().unwrap().conversations.is_empty());
+        store.create(&record).unwrap();
+        let mut changed = record.clone();
+        changed.resume = Some(NativeResume::File {
+            path: data.path().join("native.jsonl"),
+        });
+        store.update(&changed).unwrap();
+        assert!(store.discard_unsubmitted(&record).is_err());
+        assert_eq!(store.load(record.id).unwrap(), changed);
+    }
+
+    #[test]
+    fn creates_updates_and_reopens_one_stable_record() {
+        let data = tempfile::tempdir().unwrap();
+        let store = ConversationStore::new(data.path());
+        let empty = store.list().unwrap();
+        assert!(empty.conversations.is_empty() && empty.errors.is_empty());
+        assert!(!data.path().join("conversations").exists());
+        let mut meta = sample(data.path());
+        store.create(&meta).unwrap();
+        let path = data
+            .path()
+            .join("conversations")
+            .join(meta.id.to_string())
+            .join("meta.json");
+        assert_eq!(store.metadata_path(meta.id), path);
+        assert_eq!(store.load(meta.id).unwrap(), meta);
+        assert_eq!(
+            store.create(&meta).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+
+        meta.resume = Some(NativeResume::Provider {
+            id: "native-id".into(),
+            path: Some(data.path().join("session.jsonl")),
+        });
+        meta.updated_at = 234;
+        store.update(&meta).unwrap();
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        let reopened = ConversationStore::new(data.path());
+        let before_browsing = fs::read(&path).unwrap();
+        let index = reopened.list().unwrap();
+        assert!(index.errors.is_empty());
+        assert_eq!(index.conversations, [meta]);
+        assert_eq!(fs::read(path).unwrap(), before_browsing);
+        assert!(!data.path().join("projects.json").exists());
+    }
+
+    #[test]
+    fn skips_bad_records_without_overwriting_them_or_blocking_healthy_history() {
+        let data = tempfile::tempdir().unwrap();
+        let store = ConversationStore::new(data.path());
+        let corrupt = sample(data.path());
+        store.create(&corrupt).unwrap();
+        let corrupt_path = store.metadata_path(corrupt.id);
+        let broken = b"{ incomplete";
+        fs::write(&corrupt_path, broken).unwrap();
+
+        let incompatible = sample(data.path());
+        store.create(&incompatible).unwrap();
+        let incompatible_path = store.metadata_path(incompatible.id);
+        let mut future = serde_json::to_value(&incompatible).unwrap();
+        future["version"] = (FORMAT_VERSION + 1).into();
+        let future = serde_json::to_vec(&future).unwrap();
+        fs::write(&incompatible_path, &future).unwrap();
+
+        let mismatched = sample(data.path());
+        store.create(&mismatched).unwrap();
+        let mismatched_path = store.metadata_path(mismatched.id);
+        fs::write(&mismatched_path, serde_json::to_vec(&corrupt).unwrap()).unwrap();
+
+        let first = sample(data.path());
+        store.create(&first).unwrap();
+        let mut latest = sample(data.path());
+        latest.updated_at += 1;
+        latest.agent = "other-agent".into();
+        store.create(&latest).unwrap();
+
+        let index = store.list().unwrap();
+        assert_eq!(index.conversations, [latest, first]);
+        assert_eq!(index.errors.len(), 3);
+        for (meta, path) in [
+            (&corrupt, &corrupt_path),
+            (&incompatible, &incompatible_path),
+            (&mismatched, &mismatched_path),
+        ] {
+            assert!(
+                index
+                    .errors
+                    .iter()
+                    .any(|e| &e.path == path && e.error.kind() == io::ErrorKind::InvalidData)
+            );
+            assert_eq!(
+                store.update(meta).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                store.create(meta).unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+        }
+        assert_eq!(fs::read(corrupt_path).unwrap(), broken);
+        assert_eq!(fs::read(incompatible_path).unwrap(), future);
+        assert_eq!(
+            fs::read(mismatched_path).unwrap(),
+            serde_json::to_vec(&corrupt).unwrap()
+        );
+    }
+
+    #[test]
+    fn failed_update_leaves_the_old_metadata_intact() {
+        let data = tempfile::tempdir().unwrap();
+        let store = ConversationStore::new(data.path());
+        let mut meta = sample(data.path());
+        assert_eq!(
+            store.update(&meta).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        store.create(&meta).unwrap();
+        let path = store.metadata_path(meta.id);
+        let original = fs::read(&path).unwrap();
+        meta.resume = Some(NativeResume::File {
+            path: PathBuf::new(),
+        });
+        assert_eq!(
+            store.update(&meta).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(fs::read(path).unwrap(), original);
+    }
+}

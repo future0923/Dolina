@@ -1,0 +1,6 @@
+//! Codex's native app-server transport. The driver is independent of the
+//! process and can rebuild a conversation from its recorded JSON-RPC frames.
+mod adapter;
+mod driver;
+
+pub use adapter::{CODEX, CodexAdapter};

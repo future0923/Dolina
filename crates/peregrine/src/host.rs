@@ -1,146 +1,349 @@
-//! Locating the pi binary, installing Peregrine's pi extension, and the
-//! app-wide facts every session shares (available models, defaults).
+//! App-wide discovery, independent catalogs and persisted Agent preferences.
 
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
+pub use agent_core::data_dir;
+use agent_core::{AgentCommand, Effort, ModelInfo, StageLog};
 use gpui_kit::Global;
-use pi_rpc::{AvailableModels, Command, Model, PiClient, PiConfig, SessionState, ThinkingLevel};
+use serde::{Deserialize, Serialize};
 
-const EXTENSION_SOURCE: &str = include_str!("../assets/peregrine-extension.ts");
+use crate::agents::{AgentKind, AgentSetup, CANDIDATES};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApprovalMode {
-    /// Read and search only. Every other tool is blocked.
-    Read,
-    /// Edit files freely, ask before commands and other tools.
-    Ask,
-    /// Never ask.
-    Full,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AgentStatus {
+    #[default]
+    Checking,
+    Ready,
+    NeedsLogin,
+    Outdated,
+    NeedsCheck,
+    Missing,
 }
-
-impl ApprovalMode {
-    pub const ALL: [ApprovalMode; 3] = [ApprovalMode::Read, ApprovalMode::Ask, ApprovalMode::Full];
-
-    /// The value the extension understands.
-    pub fn as_arg(self) -> &'static str {
-        match self {
-            ApprovalMode::Read => "read",
-            ApprovalMode::Ask => "ask",
-            ApprovalMode::Full => "full",
-        }
-    }
-
+impl AgentStatus {
     pub fn label(self) -> &'static str {
         match self {
-            ApprovalMode::Read => "只读",
-            ApprovalMode::Ask => "执行命令前询问",
-            ApprovalMode::Full => "完全访问",
-        }
-    }
-
-    pub fn description(self) -> &'static str {
-        match self {
-            ApprovalMode::Read => "只读文件和搜索，不做任何改动",
-            ApprovalMode::Ask => "改文件直接进行，运行命令前问你",
-            ApprovalMode::Full => "不再询问，直接改文件和运行命令",
+            Self::Checking => "正在检测",
+            Self::Ready => "已就绪",
+            Self::NeedsLogin => "需登录",
+            Self::Outdated => "版本过旧",
+            Self::NeedsCheck => "需检查",
+            Self::Missing => "未安装",
         }
     }
 }
-
-pub struct PiHost {
+#[derive(Default)]
+pub struct AgentRuntime {
+    pub commands: Vec<AgentCommand>,
     pub binary: Option<PathBuf>,
-    extension: Option<PathBuf>,
-    pub models: Vec<Model>,
-    pub default_model: Option<Model>,
-    pub default_thinking: ThinkingLevel,
-    pub probed: bool,
+    pub version: Option<String>,
+    pub models: Vec<ModelInfo>,
+    pub default_model: Option<ModelInfo>,
+    pub default_effort: Option<Effort>,
+    pub status: AgentStatus,
+    pub error: Option<String>,
 }
 
-impl Global for PiHost {}
+impl AgentRuntime {
+    pub fn probe(agent: AgentKind) -> Self {
+        let adapter = agent.adapter();
+        let Some(binary) = adapter.locate() else {
+            return Self {
+                status: AgentStatus::Missing,
+                ..Default::default()
+            };
+        };
+        let mut runtime = Self {
+            binary: Some(binary.clone()),
+            status: AgentStatus::NeedsCheck,
+            ..Default::default()
+        };
+        match agent_core::version(&binary) {
+            Ok(version) => runtime.version = Some(version),
+            Err(error) => {
+                runtime.error = Some(error);
+                return runtime;
+            }
+        }
+        if agent == AgentKind::OpenCode && runtime.version.as_deref().is_some_and(agent_acp::version_too_old) {
+            runtime.status = AgentStatus::Outdated;
+            return runtime;
+        }
+        match (adapter.catalog(&binary), adapter.signed_in(&binary)) {
+            (Ok(catalog), Ok(account)) => {
+                runtime.models = catalog.models;
+                runtime.commands = catalog.commands;
+                runtime.default_model = catalog.default_model;
+                runtime.default_effort = catalog.default_effort;
+                runtime.status =
+                    if account == Some(false) || (account.is_none() && runtime.models.is_empty()) {
+                        AgentStatus::NeedsLogin
+                    } else if runtime.models.is_empty() {
+                        AgentStatus::NeedsCheck
+                    } else {
+                        AgentStatus::Ready
+                    };
+            }
+            (_, Ok(Some(false))) => runtime.status = AgentStatus::NeedsLogin,
+            (Err(error), _) | (_, Err(error)) => runtime.error = Some(error),
+        }
+        runtime
+    }
+}
 
-impl PiHost {
+pub struct AgentFix {
+    pub title: &'static str,
+    pub detail: String,
+    pub command: &'static str,
+    pub action: &'static str,
+}
+
+impl AgentFix {
+    pub fn for_runtime(agent: AgentKind, runtime: &AgentRuntime) -> Option<Self> {
+        if agent != AgentKind::OpenCode { return None; }
+        match runtime.status {
+            AgentStatus::NeedsLogin => Some(Self {
+                title: "OpenCode 需要登录",
+                detail: "登录后才能列出模型和开始对话。在终端里登录，回来点「重新检测」。".into(),
+                command: "opencode auth login",
+                action: "在终端里登录",
+            }),
+            AgentStatus::Outdated => Some(Self {
+                title: "OpenCode 版本过旧",
+                detail: format!("Peregrine 需要 OpenCode {}.0 以上，本机是 {}。升级后点「重新检测」。", agent_acp::MIN_MAJOR, runtime.version.as_deref().unwrap_or("未知")),
+                command: agent.setup().install?,
+                action: "在终端里升级",
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Preferences {
+    preferred_agent: Option<String>,
+    disabled_agents: BTreeSet<String>,
+    #[serde(flatten)]
+    other: BTreeMap<String, serde_json::Value>,
+}
+
+fn settings_file() -> PathBuf {
+    data_dir().join("settings.json")
+}
+
+fn load(path: &Path) -> std::io::Result<Preferences> {
+    match std::fs::File::open(path) {
+        Ok(file) => serde_json::from_reader(file).map_err(std::io::Error::other),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Preferences::default()),
+        Err(error) => Err(error),
+    }
+}
+
+fn save(path: &Path, preferences: &Preferences) -> std::io::Result<()> {
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(temp.as_file_mut(), preferences)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
+    Ok(())
+}
+
+pub struct AgentHost {
+    agents: [(AgentKind, AgentRuntime); AgentKind::ALL.len()],
+    preferences: Preferences,
+    preference_error: Option<String>,
+    pub candidates: Vec<(AgentSetup, Option<PathBuf>)>,
+    pub checking: bool,
+    pub checked_at: Option<std::time::SystemTime>,
+}
+
+impl Global for AgentHost {}
+
+impl AgentHost {
     pub fn new() -> Self {
-        let extension = install_extension()
-            .inspect_err(|error| log::error!("could not install the Peregrine pi extension: {error}"))
-            .ok();
-        PiHost {
-            binary: find_binary(),
-            extension,
-            models: Vec::new(),
-            default_model: None,
-            default_thinking: ThinkingLevel::Medium,
-            probed: false,
+        let (preferences, preference_error) = match load(&settings_file()) {
+            Ok(prefs) => (prefs, None),
+            Err(error) => {
+                log::warn!("agent preferences unreadable: {error}");
+                (Preferences::default(), Some(error.to_string()))
+            }
+        };
+        Self::with_preferences(preferences, preference_error)
+    }
+
+    #[cfg(all(test, feature = "ui-test"))]
+    pub fn fixture() -> Self {
+        Self::with_preferences(Preferences::default(), None)
+    }
+
+    #[cfg(all(test, feature = "ui-test"))]
+    pub fn set_fixture_default(&mut self, agent: AgentKind) {
+        self.preferences.preferred_agent = Some(agent.descriptor().id.into());
+    }
+
+    fn with_preferences(preferences: Preferences, preference_error: Option<String>) -> Self {
+        Self {
+            agents: AgentKind::ALL.map(|agent| (agent, AgentRuntime::default())),
+            preferences,
+            preference_error,
+            candidates: CANDIDATES.iter().map(|setup| (*setup, None)).collect(),
+            checking: false,
+            checked_at: None,
         }
     }
 
-    /// Process settings for one session. `session_file` resumes an existing session.
-    pub fn config(&self, cwd: &Path, session_file: Option<&Path>, approval: ApprovalMode) -> Option<PiConfig> {
-        let mut args = Vec::new();
-        if let Some(extension) = &self.extension {
-            args.push("--extension".to_string());
-            args.push(extension.display().to_string());
+    pub fn get(&self, agent: AgentKind) -> &AgentRuntime {
+        &self
+            .agents
+            .iter()
+            .find(|(kind, _)| *kind == agent)
+            .expect("registered agent")
+            .1
+    }
+    pub fn replace(&mut self, agent: AgentKind, value: AgentRuntime) {
+        self.agents
+            .iter_mut()
+            .find(|(kind, _)| *kind == agent)
+            .expect("registered agent")
+            .1 = value;
+    }
+    pub fn mark_login_needed(&mut self, agent: AgentKind) {
+        if let Some((_, runtime)) = self.agents.iter_mut().find(|(kind, _)| *kind == agent) {
+            runtime.status = AgentStatus::NeedsLogin;
         }
-        if let Some(file) = session_file {
-            args.push("--session".to_string());
-            args.push(file.display().to_string());
+    }
+    pub fn enabled(&self, agent: AgentKind) -> bool {
+        !self
+            .preferences
+            .disabled_agents
+            .contains(agent.descriptor().id)
+    }
+    pub fn usable(&self, agent: AgentKind) -> bool {
+        self.enabled(agent) && self.get(agent).status == AgentStatus::Ready
+    }
+    pub fn preferred(&self) -> AgentKind {
+        self.preferences
+            .preferred_agent
+            .as_deref()
+            .and_then(AgentKind::from_id)
+            .unwrap_or(AgentKind::Pi)
+    }
+    pub fn default_agent(&self) -> Option<AgentKind> {
+        let preferred = self.preferred();
+        if self.usable(preferred) {
+            Some(preferred)
+        } else {
+            AgentKind::ALL.into_iter().find(|agent| self.usable(*agent))
         }
-        Some(PiConfig {
-            binary: self.binary.clone()?,
-            cwd: cwd.to_path_buf(),
-            args,
-            env: vec![("PEREGRINE_APPROVAL".to_string(), approval.as_arg().to_string())],
-        })
+    }
+    pub fn draft_agent(&self) -> AgentKind {
+        self.default_agent().unwrap_or_else(|| self.preferred())
+    }
+    fn persist(&mut self, prefs: Preferences) -> Result<(), String> {
+        if let Some(error) = &self.preference_error {
+            return Err(format!("无法读取原设置，未覆盖文件：{error}"));
+        }
+        save(&settings_file(), &prefs).map_err(|error| format!("保存设置失败：{error}"))?;
+        self.preferences = prefs;
+        Ok(())
+    }
+    pub fn set_default(&mut self, agent: AgentKind) -> Result<(), String> {
+        if !self.usable(agent) {
+            return Err("只能将已就绪且启用的智能体设为默认".into());
+        }
+        let mut prefs = self.preferences.clone();
+        prefs.preferred_agent = Some(agent.descriptor().id.into());
+        self.persist(prefs)
+    }
+    pub fn set_enabled(&mut self, agent: AgentKind, enabled: bool) -> Result<(), String> {
+        let mut prefs = self.preferences.clone();
+        let id = agent.descriptor().id;
+        if enabled {
+            prefs.disabled_agents.remove(id);
+        } else {
+            prefs.disabled_agents.insert(id.into());
+            if self.preferred() == agent {
+                prefs.preferred_agent = AgentKind::ALL
+                    .into_iter()
+                    .find(|a| *a != agent && self.usable(*a))
+                    .map(|a| a.descriptor().id.to_owned());
+            }
+        }
+        self.persist(prefs)
     }
 }
 
-pub struct Probe {
-    pub models: Vec<Model>,
-    pub state: Option<SessionState>,
+pub fn stage_dir() -> PathBuf {
+    data_dir().join("stages")
 }
 
-/// Ask a short-lived pi process for the configured models and defaults.
-/// Run it on the background executor: shutting pi down blocks briefly.
-pub async fn probe(binary: PathBuf) -> Result<Probe, pi_rpc::PiError> {
-    let config = PiConfig {
-        binary,
-        cwd: crate::store::home_dir(),
-        args: vec!["--no-session".to_string()],
-        env: Vec::new(),
-    };
-    let (client, _incoming) = PiClient::spawn(&config)?;
-    let models: Result<AvailableModels, _> = client.request_as(Command::GetAvailableModels).await;
-    let state: Option<SessionState> = client.request_as(Command::GetState).await.ok();
-    client.shutdown(Duration::from_secs(2));
-    Ok(Probe { models: models?.models, state })
+pub fn prune_stage_logs() {
+    StageLog::prune(&stage_dir(), Duration::from_secs(7 * 24 * 3600), 200);
 }
 
-/// Order: `PEREGRINE_PI_BIN`, a `pi` folder next to the executable (bundled
-/// builds), the repository's `vendor/pi` (development), then `PATH`.
-fn find_binary() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "pi.exe" } else { "pi" };
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(path) = std::env::var_os("PEREGRINE_PI_BIN") {
-        candidates.push(PathBuf::from(path));
-    }
-    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
-        candidates.push(exe_dir.join("pi").join(name));
-        candidates.push(exe_dir.join("../Resources/pi").join(name));
-    }
-    candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/pi").join(name));
-    if let Some(paths) = std::env::var_os("PATH") {
-        candidates.extend(std::env::split_paths(&paths).map(|dir| dir.join(name)));
-    }
-    candidates.into_iter().find(|path| path.is_file())
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Write the bundled extension where pi can load it.
-fn install_extension() -> std::io::Result<PathBuf> {
-    let dir = dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("Peregrine");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("peregrine-extension.ts");
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(EXTENSION_SOURCE) {
-        std::fs::write(&path, EXTENSION_SOURCE)?;
+    #[test]
+    fn defaults_only_to_a_ready_and_enabled_agent() {
+        let mut host = AgentHost {
+            agents: AgentKind::ALL.map(|agent| (agent, AgentRuntime::default())),
+            preferences: Preferences {
+                preferred_agent: Some("codex".into()),
+                ..Default::default()
+            },
+            preference_error: None,
+            candidates: Vec::new(),
+            checking: false,
+            checked_at: None,
+        };
+        assert_eq!(host.default_agent(), None);
+        host.replace(
+            AgentKind::Pi,
+            AgentRuntime {
+                status: AgentStatus::Ready,
+                ..Default::default()
+            },
+        );
+        host.replace(
+            AgentKind::Codex,
+            AgentRuntime {
+                status: AgentStatus::Missing,
+                ..Default::default()
+            },
+        );
+        assert_eq!(host.default_agent(), Some(AgentKind::Pi));
+        assert!(!host.usable(AgentKind::Codex));
+        host.replace(
+            AgentKind::Codex,
+            AgentRuntime {
+                status: AgentStatus::Ready,
+                ..Default::default()
+            },
+        );
+        assert_eq!(host.default_agent(), Some(AgentKind::Codex));
+        host.preferences.disabled_agents.insert("codex".into());
+        assert_eq!(host.default_agent(), Some(AgentKind::Pi));
     }
-    Ok(path)
+
+    #[test]
+    fn persists_agent_settings_without_discarding_unrelated_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        std::fs::write(&path, r#"{"concurrency":{"total":5}}"#).unwrap();
+        let mut prefs = load(&path).unwrap();
+        prefs.preferred_agent = Some("codex".into());
+        prefs.disabled_agents.insert("pi".into());
+        save(&path, &prefs).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.preferred_agent.as_deref(), Some("codex"));
+        assert!(loaded.disabled_agents.contains("pi"));
+        assert_eq!(loaded.other["concurrency"]["total"], 5);
+    }
 }
