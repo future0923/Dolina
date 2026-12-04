@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -12,20 +13,34 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
+    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    div, point, px,
 };
 
 use crate::git::{self, Changes, FileDiff, FileStatus, LineKind};
 use crate::theme::{self, color};
-use crate::timeline::line_counts;
+use crate::widgets::entrance;
 
 /// Files with more changed lines start collapsed.
 const AUTO_EXPAND_LINES: usize = 400;
 /// Upper bound on diff lines drawn per file.
 const MAX_FILE_LINES: usize = 2000;
+/// A jump waits for the panel to finish sliding in before it scrolls.
+const JUMP_DELAY: Duration = Duration::from_millis(320);
+const JUMP_SCROLL: Duration = Duration::from_millis(420);
+/// The header of the file jumped to glows in the accent color, then fades.
+const FLASH: Duration = Duration::from_millis(1400);
 
 pub enum ReviewEvent {
     Message(SharedString),
+}
+
+/// A requested scroll to one file's diff.
+struct Jump {
+    path: String,
+    requested: Instant,
+    /// Set once the target is measured: the start and end offsets and when the scroll began.
+    scroll: Option<(f32, f32, Instant)>,
 }
 
 pub struct ReviewPanel {
@@ -35,6 +50,9 @@ pub struct ReviewPanel {
     loading: bool,
     error: Option<String>,
     expanded: HashMap<String, bool>,
+    scroll_handle: ScrollHandle,
+    jump: Option<Jump>,
+    flash: Option<(String, Instant)>,
     _refresh: Option<Task<()>>,
 }
 
@@ -49,12 +67,23 @@ impl ReviewPanel {
             loading: false,
             error: None,
             expanded: HashMap::new(),
+            scroll_handle: ScrollHandle::new(),
+            jump: None,
+            flash: None,
             _refresh: None,
         }
     }
 
     pub fn file_count(&self) -> usize {
         self.changes.files.len()
+    }
+
+    pub fn changes(&self) -> &Changes {
+        &self.changes
+    }
+
+    pub fn cwd(&self) -> Option<&Path> {
+        self.cwd.as_deref()
     }
 
     pub fn set_cwd(&mut self, cwd: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -95,6 +124,69 @@ impl ReviewPanel {
             })
             .ok();
         }));
+    }
+
+    pub fn stage_all(&mut self, cx: &mut Context<Self>) {
+        self.run(cx, |cwd| git::stage_all(cwd).map(|_| String::new()));
+    }
+
+    /// Expand `path`, scroll its diff into view and flash its header.
+    pub fn jump_to(&mut self, path: &str, cx: &mut Context<Self>) {
+        // Tool calls may name a file by an absolute or cwd-relative path, git by a repository-relative one.
+        let found = self.changes.files.iter().find(|file| {
+            file.path == path || path.ends_with(&format!("/{}", file.path)) || file.path.ends_with(&format!("/{path}"))
+        });
+        let Some(path) = found.map(|file| file.path.clone()) else {
+            cx.emit(ReviewEvent::Message("这个文件的改动已经撤销或提交".into()));
+            return;
+        };
+        self.expanded.insert(path.clone(), true);
+        self.jump = Some(Jump { path, requested: Instant::now(), scroll: None });
+        cx.notify();
+    }
+
+    /// Advance a pending jump by one frame.
+    fn step_jump(&mut self, window: &mut Window) {
+        let Some(jump) = self.jump.as_mut() else {
+            return;
+        };
+        window.request_animation_frame();
+        if jump.scroll.is_none() {
+            if jump.requested.elapsed() < JUMP_DELAY {
+                return;
+            }
+            let index = self.changes.files.iter().position(|file| file.path == jump.path);
+            let Some(item) = index.and_then(|index| self.scroll_handle.bounds_for_item(index)) else {
+                self.jump = None;
+                return;
+            };
+            let from = f32::from(self.scroll_handle.offset().y);
+            let top_in_content = f32::from(item.origin.y - self.scroll_handle.bounds().origin.y) - from;
+            let to = -top_in_content.clamp(0., f32::from(self.scroll_handle.max_offset().y));
+            jump.scroll = Some((from, to, Instant::now()));
+            self.flash = Some((jump.path.clone(), Instant::now()));
+        }
+        let Some((from, to, started)) = jump.scroll else {
+            return;
+        };
+        let progress = entrance(Some(started), JUMP_SCROLL, window);
+        self.scroll_handle.set_offset(point(px(0.), px(from + (to - from) * progress)));
+        if progress >= 1. {
+            self.jump = None;
+        }
+    }
+
+    /// Accent wash on a file header: full for the first 40% of the flash, then fading out.
+    fn flash_alpha(&self, path: &str, window: &mut Window) -> f32 {
+        let Some((flashed, started)) = &self.flash else {
+            return 0.;
+        };
+        let linear = started.elapsed().as_secs_f32() / FLASH.as_secs_f32();
+        if flashed != path || linear >= 1. {
+            return 0.;
+        }
+        window.request_animation_frame();
+        0.18 * (1. - ((linear - 0.4) / 0.6).max(0.))
     }
 
     pub fn open_commit_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -197,7 +289,7 @@ impl ReviewPanel {
         self.expanded.get(&file.path).copied().unwrap_or(changed <= AUTO_EXPAND_LINES)
     }
 
-    fn render_file(&self, file_index: usize, file: &FileDiff, cx: &mut Context<Self>) -> AnyElement {
+    fn render_file(&self, file_index: usize, file: &FileDiff, flash: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let mono = theme.mono_font_family.clone();
         let muted = theme.muted_foreground;
@@ -212,11 +304,18 @@ impl ReviewPanel {
 
         let header = h_flex()
             .id(("file", file_index))
-            .px_3()
-            .py_2()
+            .relative()
+            .h(px(38.))
+            .px(px(18.))
             .gap_2()
+            .bg(color(0x1d1d1f))
+            .border_y_1()
+            .border_color(color(theme::LINE_SOFT))
+            .text_size(px(12.5))
+            .text_color(color(theme::TEXT_2))
             .cursor_pointer()
-            .hover(|style| style.bg(color(theme::SUBTLE)))
+            .hover(|style| style.bg(color(0x212124)))
+            .when(flash > 0., |this| this.child(div().absolute().inset_0().bg(theme::alpha(theme::ACCENT, flash))))
             .child(Icon::new(if expanded { Lucide::ChevronDown } else { Lucide::ChevronRight }).size_3p5().text_color(muted))
             .child(
                 div()
@@ -226,7 +325,6 @@ impl ReviewPanel {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .font_family(mono.clone())
-                    .text_size(px(12.5))
                     .child(file.path.clone()),
             )
             .when_some(tag, |this, tag| {
@@ -235,7 +333,7 @@ impl ReviewPanel {
                         .px_1p5()
                         .rounded(px(4.))
                         .border_1()
-                        .border_color(color(theme::ADDED))
+                        .border_color(theme::alpha(theme::GREEN, 0.45))
                         .text_color(color(theme::ADDED))
                         .text_size(px(11.))
                         .child(tag),
@@ -261,25 +359,30 @@ impl ReviewPanel {
                 }
                 body.push(
                     div()
-                        .px_3()
-                        .py_1()
-                        .bg(color(theme::SUBTLE))
+                        .pl(px(98.))
+                        .h(px(23.))
+                        .flex()
+                        .items_center()
+                        .bg(theme::alpha(theme::SLATE, 0.06))
                         .font_family(mono.clone())
-                        .text_size(px(12.))
-                        .text_color(color(theme::STEEL))
+                        .text_size(px(12.5))
+                        .text_color(color(theme::SLATE))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
                         .child(hunk.header.clone())
                         .into_any_element(),
                 );
                 for line in hunk.lines.iter().take(MAX_FILE_LINES - drawn) {
-                    body.push(diff_row(line, mono.clone(), muted));
+                    body.push(diff_row(line, mono.clone()));
                 }
                 drawn += hunk.lines.len();
                 body.push(
                     h_flex()
                         .justify_end()
-                        .gap_2()
-                        .px_3()
-                        .py_1p5()
+                        .gap(px(6.))
+                        .px(px(16.))
+                        .pt(px(8.))
+                        .pb(px(14.))
                         .child(
                             Button::new(("revert-hunk", file_index * 1000 + hunk_index))
                                 .outline()
@@ -329,18 +432,16 @@ impl ReviewPanel {
 
         v_flex()
             .w_full()
-            .border_b_1()
-            .border_color(cx.theme().border)
             .child(header)
             .children(body)
             .into_any_element()
     }
 }
 
-fn diff_row(line: &git::DiffLine, mono: SharedString, muted: gpui_kit::Hsla) -> AnyElement {
+fn diff_row(line: &git::DiffLine, mono: SharedString) -> AnyElement {
     let (sign, background, foreground) = match line.kind {
-        LineKind::Added => ("+", Some(color(theme::ADDED_BG)), Some(color(theme::ADDED))),
-        LineKind::Removed => ("-", Some(color(theme::REMOVED_BG)), Some(color(theme::REMOVED))),
+        LineKind::Added => ("+", Some(theme::alpha(theme::GREEN, 0.11)), Some(color(theme::GREEN))),
+        LineKind::Removed => ("-", Some(theme::alpha(theme::RED, 0.11)), Some(color(theme::RED))),
         LineKind::Context => (" ", None, None),
     };
     let number = |value: Option<u32>| value.map(|n| n.to_string()).unwrap_or_default();
@@ -348,28 +449,29 @@ fn diff_row(line: &git::DiffLine, mono: SharedString, muted: gpui_kit::Hsla) -> 
         .w_full()
         .when_some(background, |this, background| this.bg(background))
         .font_family(mono)
-        .text_size(px(12.))
-        .line_height(px(19.))
-        .child(div().w(px(40.)).flex_shrink_0().pr_2().text_right().text_color(muted).child(number(line.old_number)))
-        .child(div().w(px(40.)).flex_shrink_0().pr_2().text_right().text_color(muted).child(number(line.new_number)))
-        .child(div().w(px(14.)).flex_shrink_0().when_some(foreground, |this, color| this.text_color(color)).child(sign))
+        .text_size(px(12.5))
+        .line_height(px(23.))
+        .text_color(color(theme::TEXT_2))
+        .child(div().w(px(42.)).flex_shrink_0().pr(px(10.)).text_right().text_color(color(theme::FAINT)).child(number(line.old_number)))
+        .child(div().w(px(42.)).flex_shrink_0().pr(px(10.)).text_right().text_color(color(theme::FAINT)).child(number(line.new_number)))
+        .child(div().w(px(18.)).flex_shrink_0().when_some(foreground, |this, color| this.text_color(color)).child(sign))
         .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().child(line.text.clone()))
         .into_any_element()
 }
 
 impl Render for ReviewPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.step_jump(window);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let file_count = self.changes.files.len();
 
         let summary = h_flex()
-            .px_4()
-            .h(px(40.))
-            .gap_2()
+            .px(px(18.))
+            .h(px(42.))
+            .flex_none()
+            .gap(px(10.))
             .text_size(px(13.))
-            .border_b_1()
-            .border_color(theme.border)
             .child(div().text_color(muted).child(format!("{file_count} 个文件")))
             .child(line_counts(self.changes.additions(), self.changes.deletions()))
             .child(div().flex_1())
@@ -396,19 +498,26 @@ impl Render for ReviewPanel {
             None
         };
 
-        let files: Vec<AnyElement> =
-            (0..file_count).map(|index| self.render_file(index, &self.changes.files[index].clone(), cx)).collect();
+        let files: Vec<AnyElement> = (0..file_count)
+            .map(|index| {
+                let file = self.changes.files[index].clone();
+                let flash = self.flash_alpha(&file.path, window);
+                self.render_file(index, &file, flash, cx)
+            })
+            .collect();
 
         let footer = h_flex()
-            .px_4()
-            .py_3()
+            .h(px(60.))
+            .flex_none()
+            .px(px(16.))
             .gap_2()
             .border_t_1()
-            .border_color(cx.theme().border)
+            .border_color(color(theme::LINE_SOFT))
             .child(
                 Button::new("revert-all")
-                    .outline()
+                    .ghost()
                     .small()
+                    .icon(Icon::new(Lucide::Undo2))
                     .label("撤销全部")
                     .disabled(file_count == 0)
                     .on_click(cx.listener(|this, _, window, cx| this.confirm_revert_all(window, cx))),
@@ -420,7 +529,7 @@ impl Render for ReviewPanel {
                     .small()
                     .label("暂存全部")
                     .disabled(file_count == 0)
-                    .on_click(cx.listener(|this, _, _, cx| this.run(cx, |cwd| git::stage_all(cwd).map(|_| String::new())))),
+                    .on_click(cx.listener(|this, _, _, cx| this.stage_all(cx))),
             )
             .child(
                 Button::new("commit")
@@ -433,7 +542,6 @@ impl Render for ReviewPanel {
 
         v_flex()
             .size_full()
-            .bg(color(theme::PANEL))
             .child(summary)
             .when_some(self.error.clone(), |this, error| {
                 this.child(div().px_4().py_2().text_size(px(12.)).text_color(color(theme::REMOVED)).child(error))
@@ -444,11 +552,30 @@ impl Render for ReviewPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
                     .when_some(empty_text, |this, text| {
-                        this.child(div().p_6().text_size(px(13.)).text_color(muted).child(text))
+                        this.child(
+                            v_flex()
+                                .size_full()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(10.))
+                                .text_size(px(13.5))
+                                .text_color(muted)
+                                .child(Icon::new(Lucide::CircleCheck).size(px(28.)).text_color(color(theme::GREEN)))
+                                .child(text),
+                        )
                     })
                     .children(files),
             )
             .when(self.is_repository, |this| this.child(footer))
     }
+}
+
+pub fn line_counts(added: usize, removed: usize) -> impl IntoElement {
+    h_flex()
+        .gap(px(6.))
+        .text_size(px(12.))
+        .when(added > 0, |this| this.child(div().text_color(color(theme::GREEN)).child(format!("+{added}"))))
+        .when(removed > 0, |this| this.child(div().text_color(color(theme::RED)).child(format!("-{removed}"))))
 }

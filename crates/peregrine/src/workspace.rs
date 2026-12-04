@@ -1,119 +1,196 @@
-//! The window: sessions on the left, the conversation in the middle, and the
-//! project's changes on the right.
+//! The window: an icon rail, the session sidebar, up to three panes of tabs
+//! side by side, and the review panel on the right.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::message_scroller::MessageScroller;
-use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, div, px,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, DragMoveEvent, EmptyView, Entity, EntityId, FocusHandle, Focusable, FontWeight,
+    Global, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div, px, relative,
 };
-use pi_rpc::ThinkingLevel;
 
-use crate::git;
-use crate::host::{self, ApprovalMode, PiHost};
+use crate::assets::MARK;
+use crate::host::{self, PiHost};
+use crate::pane::{MIN_PANE_WIDTH, Pane, Side};
 use crate::review::{ReviewEvent, ReviewPanel};
-use crate::session::{Session, SessionEvent, Status};
+use crate::session::{ItemKind, Pending, Session, SessionEvent, Status};
 use crate::store::{self, Project, SessionSummary};
-use crate::theme::{self, color};
-use crate::timeline::render_item;
+use crate::theme::{self, alpha, color};
+use crate::timeline::{self, StepKind, command_of, step_kind};
+use crate::widgets::{Reveal, entrance, icon_button, spinner, window_drag_area};
 
 const CONTEXT: &str = "Workspace";
-const SIDEBAR_WIDTH: f32 = 268.;
-const REVIEW_WIDTH: f32 = 500.;
-pub const TITLE_BAR_HEIGHT: f32 = 48.;
-const NEW_SESSION_KEY: &str = if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl+N" };
-const OPEN_PROJECT_KEY: &str = if cfg!(target_os = "macos") { "⌘O" } else { "Ctrl+O" };
+const RAIL_WIDTH: f32 = 56.;
+const SIDEBAR_WIDTH: f32 = 288.;
+const MIN_REVIEW_WIDTH: f32 = 360.;
+const MAX_PANES: usize = 3;
+/// Lines of command output kept in the terminal tab, per command.
+const TERMINAL_TAIL: usize = 400;
+const NEW_CHAT_KEY: &str = if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl+N" };
 
-actions!(peregrine, [Quit, NewSession, OpenProject, StopRun, ToggleReview]);
+actions!(
+    peregrine,
+    [
+        Quit,
+        NewChat,
+        OpenProject,
+        CloseTab,
+        SplitRight,
+        PreviousTab,
+        NextTab,
+        FocusPaneLeft,
+        FocusPaneRight,
+        ToggleSidebar,
+        ToggleReview,
+        ActivateTab1,
+        ActivateTab2,
+        ActivateTab3,
+        ActivateTab4,
+        ActivateTab5,
+        ActivateTab6,
+        ActivateTab7,
+        ActivateTab8,
+        ActivateTab9
+    ]
+);
 
 pub fn key_bindings() -> Vec<KeyBinding> {
     // Cmd on macOS, Ctrl elsewhere.
-    let [quit, new_session, open_project, toggle_review] = if cfg!(target_os = "macos") {
-        ["cmd-q", "cmd-n", "cmd-o", "cmd-b"]
-    } else {
-        ["ctrl-q", "ctrl-n", "ctrl-o", "ctrl-b"]
-    };
+    let key = |mac: &'static str, other: &'static str| if cfg!(target_os = "macos") { mac } else { other };
+    let workspace = Some(CONTEXT);
     vec![
-        KeyBinding::new(quit, Quit, None),
-        KeyBinding::new(new_session, NewSession, Some(CONTEXT)),
-        KeyBinding::new(open_project, OpenProject, Some(CONTEXT)),
-        KeyBinding::new(toggle_review, ToggleReview, Some(CONTEXT)),
-        KeyBinding::new("escape", StopRun, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-q", "ctrl-q"), Quit, None),
+        KeyBinding::new(key("cmd-n", "ctrl-n"), NewChat, workspace),
+        KeyBinding::new(key("cmd-t", "ctrl-t"), NewChat, workspace),
+        KeyBinding::new(key("cmd-o", "ctrl-o"), OpenProject, workspace),
+        KeyBinding::new(key("cmd-w", "ctrl-w"), CloseTab, workspace),
+        KeyBinding::new(key("cmd-d", "ctrl-d"), SplitRight, workspace),
+        KeyBinding::new(key("cmd-{", "ctrl-pageup"), PreviousTab, workspace),
+        KeyBinding::new(key("cmd-}", "ctrl-pagedown"), NextTab, workspace),
+        KeyBinding::new(key("alt-cmd-left", "ctrl-alt-left"), FocusPaneLeft, workspace),
+        KeyBinding::new(key("alt-cmd-right", "ctrl-alt-right"), FocusPaneRight, workspace),
+        KeyBinding::new(key("cmd-b", "ctrl-b"), ToggleSidebar, workspace),
+        KeyBinding::new(key("cmd-\\", "ctrl-\\"), ToggleReview, workspace),
+        KeyBinding::new(key("cmd-1", "ctrl-1"), ActivateTab1, workspace),
+        KeyBinding::new(key("cmd-2", "ctrl-2"), ActivateTab2, workspace),
+        KeyBinding::new(key("cmd-3", "ctrl-3"), ActivateTab3, workspace),
+        KeyBinding::new(key("cmd-4", "ctrl-4"), ActivateTab4, workspace),
+        KeyBinding::new(key("cmd-5", "ctrl-5"), ActivateTab5, workspace),
+        KeyBinding::new(key("cmd-6", "ctrl-6"), ActivateTab6, workspace),
+        KeyBinding::new(key("cmd-7", "ctrl-7"), ActivateTab7, workspace),
+        KeyBinding::new(key("cmd-8", "ctrl-8"), ActivateTab8, workspace),
+        KeyBinding::new(key("cmd-9", "ctrl-9"), ActivateTab9, workspace),
     ]
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewTab {
+    Changes,
+    Terminal,
+}
+
+/// The divider between pane `index - 1` and pane `index`, while dragged.
+#[derive(Clone, Copy)]
+struct DraggedDivider(usize);
+
+/// Lets closures without a workspace handle (menus, popovers) reach it.
+struct CurrentWorkspace(WeakEntity<Workspace>);
+
+impl Global for CurrentWorkspace {}
 
 pub struct Workspace {
     focus_handle: FocusHandle,
     /// Session files on disk, grouped by project, plus folders opened this run.
     projects: Vec<Project>,
-    /// Sessions with a timeline in memory: the visible one and any still running.
+    /// Sessions with a timeline in memory: every open tab, plus closed tabs still running.
     open_sessions: Vec<Entity<Session>>,
-    active: Option<Entity<Session>>,
-    /// The project a new conversation starts in.
-    current_project: Option<PathBuf>,
-    branch: Option<String>,
-    composer: Entity<TextareaState>,
+    panes: Vec<Entity<Pane>>,
+    /// Each pane's share of the width available to panes. They sum to 1.
+    pane_shares: Vec<f32>,
+    focused: usize,
+    /// The first pane's session started without a project and may move into the first one found.
+    initial_session: Option<Entity<Session>>,
+    sidebar_open: bool,
+    review_open: bool,
+    sidebar_reveal: Reveal,
+    review_reveal: Reveal,
+    /// When a conversation first showed up in the sidebar, for its row's entrance.
+    row_added: HashMap<EntityId, Instant>,
+    review_tab: ReviewTab,
     review: Entity<ReviewPanel>,
-    show_review: bool,
+    dragging_divider: Option<usize>,
+    /// A timer redraws elapsed times and expires dialogs while anything runs.
+    ticking: bool,
     session_subscriptions: HashMap<EntityId, Subscription>,
-    /// Redraws the window when the visible session changes.
-    _active_observer: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let composer = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(2, 8)
-                .submit_on_enter(true)
-                .placeholder("交代任务，Enter 发送，Shift+Enter 换行")
-        });
+        let handle = cx.entity().downgrade();
+        cx.set_global(CurrentWorkspace(handle));
         let review = cx.new(|_| ReviewPanel::new());
-
-        let composer_subscription = cx.subscribe_in(&composer, window, |this, _, event, window, cx| {
-            if let InputEvent::PressEnter { secondary, .. } = event {
-                this.submit(*secondary, window, cx);
-            }
-        });
         let review_subscription = cx.subscribe_in(&review, window, |_, _, event, window, cx| match event {
             ReviewEvent::Message(message) => window.push_notification(message.clone(), cx),
         });
 
-        // A folder passed on the command line becomes the current project.
-        let current_project = std::env::args_os().nth(1).map(PathBuf::from).and_then(|path| path.canonicalize().ok());
+        // A folder passed on the command line becomes the first project.
+        let argument = std::env::args_os().nth(1).map(PathBuf::from).and_then(|path| path.canonicalize().ok());
         let mut workspace = Workspace {
             focus_handle: cx.focus_handle(),
             projects: Vec::new(),
             open_sessions: Vec::new(),
-            active: None,
-            current_project: None,
-            branch: None,
-            composer,
+            panes: Vec::new(),
+            pane_shares: Vec::new(),
+            focused: 0,
+            initial_session: None,
+            sidebar_open: true,
+            review_open: false,
+            sidebar_reveal: Reveal::new(true),
+            review_reveal: Reveal::new(false),
+            row_added: HashMap::new(),
+            review_tab: ReviewTab::Changes,
             review,
-            show_review: true,
+            dragging_divider: None,
+            ticking: false,
             session_subscriptions: HashMap::new(),
-            _active_observer: None,
-            _subscriptions: vec![composer_subscription, review_subscription],
+            _subscriptions: vec![review_subscription],
         };
-        if let Some(cwd) = current_project {
+        let cwd = argument.clone().unwrap_or_else(store::home_dir);
+        if let Some(cwd) = &argument {
             workspace.add_project(cwd.clone());
-            workspace.new_session_in(cwd, window, cx);
         }
+        let session = cx.new(|cx| Session::new(cwd, cx));
+        if argument.is_none() {
+            workspace.initial_session = Some(session.clone());
+        }
+        let pane = workspace.make_pane(session, window, cx);
+        workspace.panes.push(pane);
+        workspace.pane_shares.push(1.);
         workspace.load_projects(cx);
         workspace.probe_pi(window, cx);
+        let first = workspace.panes[0].clone();
+        window.defer(cx, move |window, cx| first.update(cx, |pane, cx| pane.focus_input(window, cx)));
         workspace
+    }
+
+    /// Run `f` on the window's workspace once the current update has finished.
+    pub fn with_global(
+        window: &mut Window,
+        cx: &mut App,
+        f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) {
+        let Some(workspace) = cx.try_global::<CurrentWorkspace>().map(|current| current.0.clone()) else {
+            return;
+        };
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |workspace, cx| f(workspace, window, cx)).ok();
+        });
     }
 
     fn load_projects(&mut self, cx: &mut Context<Self>) {
@@ -124,6 +201,18 @@ impl Workspace {
                 this.projects = scanned;
                 for cwd in opened {
                     this.add_project(cwd);
+                }
+                // A first chat started without a folder moves into the most recent project.
+                let home = store::home_dir();
+                let recent = this.projects.iter().map(|project| project.cwd.clone()).find(|cwd| *cwd != home);
+                if let (Some(session), Some(cwd)) = (this.initial_session.take(), recent) {
+                    session.update(cx, |session, cx| {
+                        if session.items.is_empty() && session.file.is_none() {
+                            session.cwd = cwd;
+                            session.refresh_branch(cx);
+                            cx.notify();
+                        }
+                    });
                 }
                 cx.notify();
             })
@@ -155,13 +244,16 @@ impl Workspace {
                     Err(error) => log::error!("probing pi failed: {error}"),
                 }
                 let default_model = host.default_model.clone();
+                let default_thinking = host.default_thinking;
                 if default_model.is_none() {
                     window.push_notification("pi 还没有可用的模型。在终端运行 pi 并执行 /login，或配置 models.json。", cx);
                 }
                 for session in &this.open_sessions {
-                    session.update(cx, |session, _| {
+                    session.update(cx, |session, cx| {
                         if session.model.is_none() {
                             session.model = default_model.clone();
+                            session.thinking = default_thinking;
+                            cx.notify();
                         }
                     });
                 }
@@ -178,7 +270,155 @@ impl Workspace {
         }
     }
 
-    fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn project_dirs(&self) -> Vec<PathBuf> {
+        let home = store::home_dir();
+        self.projects.iter().map(|project| project.cwd.clone()).filter(|cwd| *cwd != home).collect()
+    }
+
+    pub fn can_split(&self) -> bool {
+        self.panes.len() < MAX_PANES
+    }
+
+    // -----------------------------------------------------------------------
+    // Sessions
+    // -----------------------------------------------------------------------
+
+    fn make_pane(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Pane> {
+        self.track(&session, window, cx);
+        let workspace = cx.entity().downgrade();
+        let review = self.review.clone();
+        cx.new(|cx| Pane::new(workspace, review, session, window, cx))
+    }
+
+    fn track(&mut self, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_sessions.contains(session) {
+            return;
+        }
+        let subscription = cx.subscribe_in(session, window, Self::on_session_event);
+        self.session_subscriptions.insert(session.entity_id(), subscription);
+        self.open_sessions.push(session.clone());
+    }
+
+    fn pane_index(&self, id: EntityId) -> Option<usize> {
+        self.panes.iter().position(|pane| pane.entity_id() == id)
+    }
+
+    fn pane_of(&self, session: &Entity<Session>, cx: &App) -> Option<usize> {
+        self.panes.iter().position(|pane| pane.read(cx).contains(session))
+    }
+
+    /// Shown as the active tab of some pane.
+    fn is_visible(&self, session: &Entity<Session>, cx: &App) -> bool {
+        self.panes.iter().any(|pane| pane.read(cx).active_session() == Some(session))
+    }
+
+    fn focused_session(&self, cx: &App) -> Option<Entity<Session>> {
+        self.panes.get(self.focused).and_then(|pane| pane.read(cx).active_session().cloned())
+    }
+
+    fn focus_pane(&mut self, index: usize, focus_input: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get(index).cloned() else {
+            return;
+        };
+        self.focused = index;
+        if focus_input {
+            pane.update(cx, |pane, cx| pane.focus_input(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn focus_pane_by_id(&mut self, id: EntityId, focus_input: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.pane_index(id) {
+            self.focus_pane(index, focus_input, window, cx);
+        }
+    }
+
+    /// Show `session`: focus its tab if it is open anywhere, otherwise open it next to the focused tab.
+    fn open_session(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
+        let index = match self.pane_of(&session, cx) {
+            Some(index) => index,
+            None => {
+                self.track(&session, window, cx);
+                self.focused.min(self.panes.len() - 1)
+            }
+        };
+        let pane = self.panes[index].clone();
+        // An untouched new chat gives its place to the conversation being opened.
+        let replaced = pane.read(cx).active_session().cloned().filter(|current| *current != session && pane.read(cx).is_untouched(cx));
+        pane.update(cx, |pane, cx| {
+            if pane.contains(&session) {
+                pane.activate_session(&session, window, cx);
+            } else {
+                pane.insert_tab(pane.active + 1, session.clone(), window, cx);
+            }
+            if let Some(replaced) = &replaced {
+                pane.remove_tab(replaced, window, cx);
+            }
+        });
+        if let Some(replaced) = replaced {
+            self.retire(&replaced, cx);
+        }
+        self.focus_pane(index, true, window, cx);
+    }
+
+    fn open_stored(&mut self, summary: &SessionSummary, window: &mut Window, cx: &mut Context<Self>) {
+        let existing = self.open_sessions.iter().find(|session| session.read(cx).file.as_ref() == Some(&summary.path)).cloned();
+        let session = existing.unwrap_or_else(|| cx.new(|cx| Session::open(summary, cx)));
+        self.open_session(session, window, cx);
+    }
+
+    /// A new chat in the pane, reusing its active tab when that is an untouched new chat.
+    pub fn new_tab_in(&mut self, pane_id: EntityId, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.pane_index(pane_id) else {
+            return;
+        };
+        let pane = self.panes[index].clone();
+        let current = pane.read(cx).active_session().cloned();
+        let cwd = cwd
+            .or_else(|| current.as_ref().map(|session| session.read(cx).cwd.clone()))
+            .or_else(|| self.project_dirs().into_iter().next())
+            .unwrap_or_else(store::home_dir);
+        match current.filter(|_| pane.read(cx).is_untouched(cx)) {
+            Some(session) => session.update(cx, |session, cx| {
+                if session.cwd != cwd {
+                    session.cwd = cwd;
+                    session.refresh_branch(cx);
+                }
+                cx.notify();
+            }),
+            None => {
+                let session = cx.new(|cx| Session::new(cwd, cx));
+                self.track(&session, window, cx);
+                pane.update(cx, |pane, cx| pane.insert_tab(pane.active + 1, session, window, cx));
+            }
+        }
+        self.focus_pane(index, true, window, cx);
+    }
+
+    fn new_chat(&mut self, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.panes.get(self.focused) {
+            let id = pane.entity_id();
+            self.new_tab_in(id, cwd, window, cx);
+        }
+    }
+
+    /// Called after a pane sent a prompt: the session now belongs in the sidebar.
+    pub fn session_started(&mut self, pane_id: EntityId, cx: &mut Context<Self>) {
+        if let Some(session) = self.pane_index(pane_id).and_then(|index| self.panes[index].read(cx).active_session().cloned()) {
+            let cwd = session.read(cx).cwd.clone();
+            if session.read(cx).turns() <= 1 {
+                self.row_added.insert(session.entity_id(), Instant::now());
+            }
+            self.add_project(cwd);
+            if self.initial_session.as_ref() == Some(&session) {
+                self.initial_session = None;
+            }
+        }
+        self.ensure_ticking(cx);
+        cx.notify();
+    }
+
+    fn open_project(&mut self, pane_id: Option<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -194,77 +434,274 @@ impl Workspace {
             };
             this.update_in(cx, |this, window, cx| {
                 this.add_project(cwd.clone());
-                this.new_session_in(cwd, window, cx);
+                match pane_id {
+                    Some(id) => this.new_tab_in(id, Some(cwd), window, cx),
+                    None => this.new_chat(Some(cwd), window, cx),
+                }
             })
             .ok();
         })
         .detach();
     }
 
-    fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let cwd = self.current_project.clone().or_else(|| self.projects.first().map(|project| project.cwd.clone()));
-        match cwd {
-            Some(cwd) => self.new_session_in(cwd, window, cx),
-            None => self.open_project(window, cx),
-        }
+    pub fn open_project_into(&mut self, pane_id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_project(Some(pane_id), window, cx);
     }
 
-    fn new_session_in(&mut self, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let session = cx.new(|cx| Session::new(cwd, cx));
-        self.activate(session, window, cx);
-    }
+    // -----------------------------------------------------------------------
+    // Tabs and panes
+    // -----------------------------------------------------------------------
 
-    fn open_stored(&mut self, summary: &SessionSummary, window: &mut Window, cx: &mut Context<Self>) {
-        let existing = self.open_sessions.iter().find(|session| session.read(cx).file.as_ref() == Some(&summary.path)).cloned();
-        let session = existing.unwrap_or_else(|| cx.new(|cx| Session::open(summary, cx)));
-        self.activate(session, window, cx);
-    }
-
-    fn activate(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active.as_ref() == Some(&session) {
+    pub fn close_tab(&mut self, pane_id: EntityId, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.pane_index(pane_id) else {
+            return;
+        };
+        let pane = self.panes[index].clone();
+        let (busy, title, cwd) = {
+            let session = session.read(cx);
+            (session.status() != Status::Idle, session.title.clone(), session.cwd.clone())
+        };
+        if !pane.update(cx, |pane, cx| pane.remove_tab(session, window, cx)) {
             return;
         }
-        if let Some(previous) = self.active.take() {
-            let draft = self.composer.read(cx).value().to_string();
-            previous.update(cx, |previous, cx| {
-                previous.draft = draft;
-                previous.release_if_idle(cx);
-            });
-            self.forget_if_idle(&previous, cx);
+        if busy {
+            window.push_notification(format!("「{title}」仍在后台运行，侧栏里随时能打开"), cx);
         }
-
-        if !self.open_sessions.contains(&session) {
-            let subscription = cx.subscribe_in(&session, window, Self::on_session_event);
-            self.session_subscriptions.insert(session.entity_id(), subscription);
-            self.open_sessions.push(session.clone());
+        if pane.read(cx).tabs.is_empty() {
+            if self.panes.len() > 1 {
+                self.remove_pane(index);
+            } else {
+                let fresh = cx.new(|cx| Session::new(cwd, cx));
+                self.track(&fresh, window, cx);
+                pane.update(cx, |pane, cx| pane.insert_tab(0, fresh, window, cx));
+            }
         }
+        self.retire(session, cx);
+        let focused = self.focused;
+        self.focus_pane(focused, true, window, cx);
+    }
 
-        let (cwd, draft) = {
-            let session = session.read(cx);
-            (session.cwd.clone(), session.draft.clone())
+    pub fn close_other_tabs(&mut self, pane_id: EntityId, keep: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.pane_index(pane_id) else {
+            return;
         };
-        self.composer.update(cx, |composer, cx| {
-            composer.set_value(draft, window, cx);
-            composer.focus(window, cx);
+        let others: Vec<Entity<Session>> = self.panes[index].read(cx).tabs.iter().filter(|tab| *tab != keep).cloned().collect();
+        for session in &others {
+            self.close_tab(pane_id, session, window, cx);
+        }
+        self.panes[index].clone().update(cx, |pane, cx| pane.activate_session(keep, window, cx));
+    }
+
+    fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get(self.focused).cloned() else {
+            return;
+        };
+        if let Some(session) = pane.read(cx).active_session().cloned() {
+            self.close_tab(pane.entity_id(), &session, window, cx);
+        }
+    }
+
+    fn remove_pane(&mut self, index: usize) {
+        self.panes.remove(index);
+        let share = self.pane_shares.remove(index);
+        // The neighbour on the left takes the space, or the one on the right for the first pane.
+        let heir = index.saturating_sub(1).min(self.pane_shares.len().saturating_sub(1));
+        if let Some(heir_share) = self.pane_shares.get_mut(heir) {
+            *heir_share += share;
+        }
+        if self.focused >= index && self.focused > 0 {
+            self.focused -= 1;
+        }
+        self.focused = self.focused.min(self.panes.len().saturating_sub(1));
+    }
+
+    /// Move `session` from pane `from` to pane `to` at `index`, where it becomes the active tab.
+    pub fn move_tab(&mut self, from: EntityId, to: EntityId, session: Entity<Session>, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(from_index), Some(to_index)) = (self.pane_index(from), self.pane_index(to)) else {
+            return;
+        };
+        let source = self.panes[from_index].clone();
+        let target = self.panes[to_index].clone();
+        let Some(at) = source.read(cx).tabs.iter().position(|tab| *tab == session) else {
+            return;
+        };
+        if from_index == to_index {
+            let index = if at < index { index - 1 } else { index };
+            source.update(cx, |pane, cx| {
+                if index != at {
+                    pane.remove_tab(&session, window, cx);
+                    pane.insert_tab(index, session.clone(), window, cx);
+                } else {
+                    pane.activate(at, window, cx);
+                }
+            });
+            self.focus_pane(to_index, true, window, cx);
+            return;
+        }
+        source.update(cx, |pane, cx| pane.remove_tab(&session, window, cx));
+        target.update(cx, |pane, cx| pane.insert_tab(index, session.clone(), window, cx));
+        let mut to_index = to_index;
+        if source.read(cx).tabs.is_empty() {
+            self.remove_pane(from_index);
+            if from_index < to_index {
+                to_index -= 1;
+            }
+        }
+        self.focus_pane(to_index, true, window, cx);
+    }
+
+    /// Open a new pane beside `pane_id`. The tab moves there, or a new chat
+    /// starts there when the tab is the only one in its pane.
+    pub fn split(&mut self, pane_id: EntityId, session: Entity<Session>, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_split() {
+            window.push_notification("最多并排 3 个窗格", cx);
+            return;
+        }
+        let Some(target) = self.pane_index(pane_id) else {
+            return;
+        };
+        let source = self.pane_of(&session, cx);
+        let source_tabs = source.map(|index| self.panes[index].read(cx).tabs.len()).unwrap_or(0);
+        let moving = source.is_some() && (source_tabs > 1 || source != Some(target));
+        let content = if moving {
+            if let Some(source) = source {
+                self.panes[source].clone().update(cx, |pane, cx| pane.remove_tab(&session, window, cx));
+            }
+            session
+        } else {
+            let cwd = session.read(cx).cwd.clone();
+            cx.new(|cx| Session::new(cwd, cx))
+        };
+        let pane = self.make_pane(content, window, cx);
+        let insert_at = if side == Side::Right { target + 1 } else { target };
+        let half = self.pane_shares[target] / 2.;
+        self.pane_shares[target] = half;
+        self.panes.insert(insert_at, pane);
+        self.pane_shares.insert(insert_at, half);
+
+        let mut new_index = insert_at;
+        if let Some(source) = source.map(|index| if index >= insert_at { index + 1 } else { index })
+            && self.panes[source].read(cx).tabs.is_empty()
+        {
+            self.remove_pane(source);
+            if source < new_index {
+                new_index -= 1;
+            }
+        }
+        self.focus_pane(new_index, true, window, cx);
+    }
+
+    pub fn move_to_other_pane(&mut self, pane_id: EntityId, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.pane_index(pane_id) else {
+            return;
+        };
+        if self.panes.len() == 1 {
+            self.split(pane_id, session, Side::Right, window, cx);
+            return;
+        }
+        let target = self.panes[(index + 1) % self.panes.len()].clone();
+        let end = target.read(cx).tabs.len();
+        self.move_tab(pane_id, target.entity_id(), session, end, window, cx);
+    }
+
+    fn split_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get(self.focused).cloned() else {
+            return;
+        };
+        if let Some(session) = pane.read(cx).active_session().cloned() {
+            self.split(pane.entity_id(), session, Side::Right, window, cx);
+        }
+    }
+
+    fn cycle_tab(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get(self.focused).cloned() else {
+            return;
+        };
+        pane.update(cx, |pane, cx| {
+            let count = pane.tabs.len() as isize;
+            let next = (pane.active as isize + delta).rem_euclid(count.max(1)) as usize;
+            pane.activate(next, window, cx);
+            pane.focus_input(window, cx);
         });
-        self.review.update(cx, |review, cx| review.set_cwd(Some(cwd.clone()), cx));
-        self.current_project = Some(cwd.clone());
-        self._active_observer = Some(cx.observe(&session, |_, _, cx| cx.notify()));
-        self.active = Some(session);
-        self.refresh_branch(cwd, cx);
         cx.notify();
     }
 
-    /// Drop an idle, out-of-view session from memory. It reloads from its file.
-    fn forget_if_idle(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) {
-        let (status, file, cwd, title, empty) = {
-            let session = session.read(cx);
-            (session.status(), session.file.clone(), session.cwd.clone(), session.title.to_string(), session.items.is_empty())
+    fn activate_tab_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get(self.focused).cloned() else {
+            return;
         };
-        if status != Status::Idle || session.read(cx).has_process() {
+        pane.update(cx, |pane, cx| {
+            if index < pane.tabs.len() {
+                pane.activate(index, window, cx);
+                pane.focus_input(window, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn focus_neighbour(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let next = (self.focused as isize + delta).clamp(0, self.panes.len() as isize - 1) as usize;
+        self.focus_pane(next, true, window, cx);
+    }
+
+    pub fn open_review(&mut self, terminal: bool, cx: &mut Context<Self>) {
+        self.review_open = true;
+        self.review_tab = if terminal { ReviewTab::Terminal } else { ReviewTab::Changes };
+        cx.notify();
+    }
+
+    /// Open the changes tab and scroll it to one file's diff.
+    pub fn jump_to_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.open_review(false, cx);
+        self.review.update(cx, |review, cx| review.jump_to(path, cx));
+    }
+
+    pub fn toggle_review(&mut self, cx: &mut Context<Self>) {
+        self.review_open = !self.review_open;
+        cx.notify();
+    }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        cx.notify();
+    }
+
+    fn on_divider_drag(&mut self, event: &DragMoveEvent<DraggedDivider>, cx: &mut Context<Self>) {
+        let DraggedDivider(index) = *event.drag(cx);
+        if index == 0 || index >= self.panes.len() {
             return;
         }
-        if let Some(path) = file {
+        let total = f32::from(event.bounds.size.width).max(1.);
+        let x = f32::from(event.event.position.x - event.bounds.left());
+        let start: f32 = self.pane_shares[..index - 1].iter().sum::<f32>() * total;
+        let pair = (self.pane_shares[index - 1] + self.pane_shares[index]) * total;
+        let left = (x - start).clamp(MIN_PANE_WIDTH.min(pair / 2.), (pair - MIN_PANE_WIDTH).max(pair / 2.));
+        self.pane_shares[index - 1] = left / total;
+        self.pane_shares[index] = (pair - left) / total;
+        self.dragging_divider = Some(index);
+        cx.notify();
+    }
+
+    /// Let go of a session nobody looks at: stop its idle process and drop it from memory.
+    fn retire(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) {
+        if self.pane_of(session, cx).is_some() {
+            return;
+        }
+        session.update(cx, |session, cx| session.release_if_idle(cx));
+        self.forget_if_idle(session, cx);
+    }
+
+    /// Drop an idle session without a tab from memory. It reloads from its file.
+    fn forget_if_idle(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) {
+        let (status, has_process, file, cwd, title, empty) = {
+            let session = session.read(cx);
+            (session.status(), session.has_process(), session.file.clone(), session.cwd.clone(), session.title.to_string(), session.items.is_empty())
+        };
+        if status != Status::Idle || has_process {
+            return;
+        }
+        // An untouched chat leaves no row behind, even though pi already picked its file name.
+        if let Some(path) = file.filter(|_| !empty) {
             let summary = SessionSummary { path, cwd: cwd.clone(), title, modified: SystemTime::now() };
             self.add_project(cwd.clone());
             if let Some(project) = self.projects.iter_mut().find(|project| project.cwd == cwd) {
@@ -277,585 +714,604 @@ impl Workspace {
         }
         self.open_sessions.retain(|open| open != session);
         self.session_subscriptions.remove(&session.entity_id());
-    }
-
-    fn refresh_branch(&mut self, cwd: PathBuf, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let branch = cx.background_spawn(async move { git::branch(&cwd) }).await;
-            this.update(cx, |this, cx| {
-                this.branch = branch;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        self.row_added.remove(&session.entity_id());
     }
 
     fn on_session_event(&mut self, session: &Entity<Session>, event: &SessionEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let is_active = self.active.as_ref() == Some(session);
         match event {
-            SessionEvent::FilesMayHaveChanged if is_active => self.review.update(cx, |review, cx| review.refresh(cx)),
-            SessionEvent::FilesMayHaveChanged => {}
-            SessionEvent::RestoreDraft(text) if is_active => {
-                let current = self.composer.read(cx).value().to_string();
-                let restored = join_drafts(text, &current);
-                self.composer.update(cx, |composer, cx| composer.set_value(restored, window, cx));
+            SessionEvent::FilesMayHaveChanged => {
+                let cwd = session.read(cx).cwd.clone();
+                if self.review.read(cx).cwd() == Some(cwd.as_path()) {
+                    self.review.update(cx, |review, cx| review.refresh(cx));
+                }
             }
-            SessionEvent::RestoreDraft(text) => session.update(cx, |session, _| session.draft = join_drafts(text, &session.draft)),
+            SessionEvent::RestoreDraft(text) => {
+                let showing = self.panes.iter().find(|pane| pane.read(cx).active_session() == Some(session)).cloned();
+                match showing {
+                    Some(pane) => pane.update(cx, |pane, cx| pane.restore_draft(text, window, cx)),
+                    None => session.update(cx, |session, _| {
+                        session.draft = if session.draft.trim().is_empty() { text.clone() } else { format!("{text}\n\n{}", session.draft) };
+                    }),
+                }
+            }
             SessionEvent::Notify(message) => window.push_notification(message.clone(), cx),
             SessionEvent::Updated => {
-                if !is_active {
-                    self.forget_if_idle(session, cx);
+                if session.read(cx).status() != Status::Idle {
+                    self.ensure_ticking(cx);
                 }
+                self.retire(session, cx);
+                cx.notify();
+            }
+            SessionEvent::Finished => {
+                if !self.is_visible(session, cx) {
+                    session.update(cx, |session, _| session.unread = true);
+                }
+                if self.pane_of(session, cx).is_none() {
+                    let title = session.read(cx).title.clone();
+                    window.push_notification(format!("「{title}」已完成，在侧栏里打开查看"), cx);
+                }
+                self.retire(session, cx);
                 cx.notify();
             }
         }
     }
 
-    fn submit(&mut self, follow_up: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() {
+    /// Redraw once a second while a session runs, so elapsed times advance and dialogs expire.
+    fn ensure_ticking(&mut self, cx: &mut Context<Self>) {
+        if self.ticking {
             return;
         }
-        if self.active.is_none() {
-            self.new_session(window, cx);
-        }
-        let Some(session) = self.active.clone() else {
-            return;
-        };
-        session.update(cx, |session, cx| session.submit(text, follow_up, cx));
-        self.composer.update(cx, |composer, cx| composer.set_value("", window, cx));
-    }
-
-    fn stop(&mut self, cx: &mut Context<Self>) {
-        if let Some(session) = &self.active {
-            session.update(cx, |session, cx| session.stop(cx));
-        }
+        self.ticking = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let busy = this
+                    .update(cx, |this, cx| {
+                        let mut busy = false;
+                        for session in this.open_sessions.clone() {
+                            session.update(cx, |session, cx| session.expire_dialogs(cx));
+                            busy |= session.read(cx).status() != Status::Idle;
+                        }
+                        this.ticking = busy;
+                        cx.notify();
+                        busy
+                    })
+                    .unwrap_or(false);
+                if !busy {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     // -----------------------------------------------------------------------
     // Rendering
     // -----------------------------------------------------------------------
 
-    /// One bar across the window, split to line up with the three columns below.
-    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let border = theme.border;
-        let mono = theme.mono_font_family.clone();
-        let sidebar_bg = theme.sidebar;
-        let sidebar_border = theme.sidebar_border;
-        let title = self.active.as_ref().map(|session| session.read(cx).title.clone());
-        let change_count = self.review.read(cx).file_count();
+    fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let waiting_elsewhere = self
+            .open_sessions
+            .iter()
+            .any(|session| session.read(cx).status() == Status::NeedsApproval && !self.is_visible(session, cx));
+        let rail_button = |id: &'static str, glyph: Lucide| {
+            h_flex()
+                .id(id)
+                .relative()
+                .size(px(36.))
+                .flex_none()
+                .justify_center()
+                .rounded(px(9.))
+                .text_color(color(theme::MUTED))
+                .cursor_pointer()
+                .hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT_2)))
+                .child(Icon::new(glyph).size(px(16.)))
+        };
+        let todo = |what: &'static str| {
+            move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| window.push_notification(format!("{what}还在做"), cx)
+        };
 
-        let brand = h_flex()
-            .w(px(SIDEBAR_WIDTH))
-            .flex_shrink_0()
+        v_flex()
+            .w(px(RAIL_WIDTH))
+            .flex_none()
             .h_full()
-            .pl(px(84.))
-            .gap_2()
-            .bg(sidebar_bg)
-            .border_r_1()
-            .border_color(sidebar_border)
-            .child(div().size(px(9.)).rounded_full().bg(color(theme::ACCENT)))
-            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child("Peregrine"));
-
-        let heading = h_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .px_5()
-            .gap_3()
-            .border_b_1()
-            .border_color(border)
-            .when_some(title, |this, title| {
-                this.child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-            })
-            .when_some(self.branch.clone(), |this, branch| {
-                this.child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .gap_1p5()
-                        .h(px(24.))
-                        .px_2()
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(border)
-                        .font_family(mono)
-                        .text_size(px(12.))
-                        .text_color(color(theme::STEEL))
-                        .child(Icon::new(Lucide::GitBranch).size_3p5())
-                        .child(branch),
-                )
-            })
-            .child(div().flex_1())
-            .when(self.active.is_some(), |this| {
-                this.child(
-                    Button::new("commit-title")
-                        .outline()
-                        .small()
-                        .icon(Icon::new(Lucide::GitCommitHorizontal))
-                        .label("提交")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.review.update(cx, |review, cx| review.open_commit_dialog(window, cx))
-                        })),
-                )
-            })
+            .items_center()
+            .gap(px(4.))
+            .bg(color(theme::SIDE))
+            .child(window_drag_area(div().id("rail-drag").w_full().h(px(48.)).flex_none()))
             .child(
-                Button::new("toggle-review")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(if self.show_review { Lucide::PanelRightClose } else { Lucide::PanelRight }))
-                    .tooltip("改动面板")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_review = !this.show_review;
-                        cx.notify();
-                    })),
-            );
-
-        let review_tab = h_flex()
-            .w(px(REVIEW_WIDTH))
-            .flex_shrink_0()
-            .h_full()
-            .px_5()
-            .border_l_1()
-            .border_b_1()
-            .border_color(border)
-            .child(
-                h_flex()
-                    .h_full()
-                    .gap_2()
-                    .border_b_2()
-                    .border_color(color(theme::ACCENT))
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("改动")
-                    .when(change_count > 0, |this| {
+                rail_button("rail-home", Lucide::House)
+                    .bg(color(theme::RAISED_2))
+                    .text_color(color(theme::TEXT))
+                    .when(waiting_elsewhere, |this| {
                         this.child(
                             div()
-                                .px_1p5()
-                                .rounded(px(5.))
-                                .bg(color(theme::SUBTLE))
-                                .text_size(px(11.))
-                                .text_color(muted)
-                                .child(change_count.to_string()),
+                                .absolute()
+                                .top(px(5.))
+                                .right(px(5.))
+                                .size(px(9.))
+                                .rounded_full()
+                                .border_2()
+                                .border_color(color(theme::SIDE))
+                                .bg(color(theme::ACCENT)),
                         )
-                    }),
-            );
-
-        TitleBar::new()
-            .h(px(TITLE_BAR_HEIGHT))
-            .pl_0()
-            .border_b_0()
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.sidebar_open = true;
+                        cx.notify();
+                    })),
+            )
+            .child(rail_button("rail-search", Lucide::Search).on_click(todo("搜索")))
+            .child(rail_button("rail-automation", Lucide::Clock).on_click(todo("自动化")))
+            .child(rail_button("rail-terminal", Lucide::SquareTerminal).on_click(cx.listener(|this, _, _, cx| this.open_review(true, cx))))
+            .child(div().flex_1())
+            .child(rail_button("rail-settings", Lucide::Cog).on_click(todo("设置")))
             .child(
-                h_flex()
-                    .size_full()
-                    .child(brand)
-                    .child(heading)
-                    .when(self.show_review && self.active.is_some(), |this| this.child(review_tab)),
+                div()
+                    .size(px(28.))
+                    .mt(px(6.))
+                    .mb(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(color(0x3a3a3f))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(theme::TEXT_2))
+                    .child("W"),
             )
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let sidebar_bg = theme.sidebar;
-        let sidebar_border = theme.sidebar_border;
-        let border = theme.border;
-        let mut rows: Vec<AnyElement> = Vec::new();
+    fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let home = store::home_dir();
+        let mut rows: Vec<AnyElement> = vec![section_label("项目")];
+        let mut recent: Vec<AnyElement> = Vec::new();
         for (project_index, project) in self.projects.iter().enumerate() {
-            let cwd = project.cwd.clone();
-            rows.push(
-                h_flex()
-                    .id(("project", project_index))
-                    .group("project")
-                    .h(px(30.))
-                    .mt_3()
-                    .px_2()
-                    .gap_2()
-                    .text_color(muted)
-                    .child(Icon::new(Lucide::Folder).size_3p5())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(12.5))
-                            .child(project.name()),
-                    )
-                    .child(
-                        div().invisible().group_hover("project", |style| style.visible()).child(
-                            Button::new(("new-in-project", project_index))
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(Lucide::Plus))
-                                .tooltip("在这个项目里新建对话")
-                                .on_click(cx.listener(move |this, _, window, cx| this.new_session_in(cwd.clone(), window, cx))),
-                        ),
-                    )
-                    .into_any_element(),
-            );
+            let flat = project.cwd == home;
+            if !flat {
+                let cwd = project.cwd.clone();
+                rows.push(
+                    h_flex()
+                        .id(("project", project_index))
+                        .group("project")
+                        .h(px(32.))
+                        .flex_none()
+                        .pl(px(10.))
+                        .pr(px(6.))
+                        .gap(px(10.))
+                        .rounded(px(9.))
+                        .text_size(px(14.))
+                        .text_color(color(theme::TEXT_2))
+                        .child(Icon::new(Lucide::Folder).size(px(16.)).text_color(color(theme::MUTED)))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(project.name()))
+                        .child(
+                            div().invisible().group_hover("project", |style| style.visible()).child(
+                                icon_button(("new-in-project", project_index), Lucide::Plus, 24.)
+                                    .on_click(cx.listener(move |this, _, window, cx| this.new_chat(Some(cwd.clone()), window, cx))),
+                            ),
+                        )
+                        .into_any_element(),
+                );
+            }
+            let target = if flat { &mut recent } else { &mut rows };
 
-            let open: Vec<&Entity<Session>> =
-                self.open_sessions.iter().filter(|session| session.read(cx).cwd == project.cwd).collect();
+            let open: Vec<&Entity<Session>> = self
+                .open_sessions
+                .iter()
+                .filter(|session| {
+                    let session = session.read(cx);
+                    session.cwd == project.cwd && (!session.items.is_empty() || session.file.is_some())
+                })
+                .collect();
             for session in &open {
-                rows.push(self.render_open_row(session, cx));
+                target.push(self.render_open_row(session, flat, window, cx));
             }
             let open_files: Vec<PathBuf> = open.iter().filter_map(|session| session.read(cx).file.clone()).collect();
             for summary in project.sessions.iter().filter(|summary| !open_files.contains(&summary.path)) {
-                rows.push(self.render_stored_row(summary, cx));
+                target.push(self.render_stored_row(summary, flat, cx));
             }
+        }
+        // Chats started outside any project.
+        let outside: Vec<Entity<Session>> = self
+            .open_sessions
+            .iter()
+            .filter(|session| {
+                let session = session.read(cx);
+                !self.projects.iter().any(|project| project.cwd == session.cwd) && (!session.items.is_empty() || session.file.is_some())
+            })
+            .cloned()
+            .collect();
+        for session in &outside {
+            recent.push(self.render_open_row(session, true, window, cx));
+        }
+        if !recent.is_empty() {
+            rows.push(section_label("最近"));
+            rows.extend(recent);
         }
 
         v_flex()
             .w(px(SIDEBAR_WIDTH))
-            .flex_shrink_0()
+            .flex_none()
             .h_full()
-            .bg(sidebar_bg)
-            .border_r_1()
-            .border_color(sidebar_border)
+            .pl(px(4.))
+            .pr(px(10.))
+            .pb(px(14.))
+            .bg(color(theme::SIDE))
+            .child(window_drag_area(div().id("sidebar-drag").w_full().h(px(48.)).flex_none()))
             .child(
-                v_flex()
-                    .px_3()
-                    .pt_3()
-                    .gap_1()
-                    .child(
-                        sidebar_action("new-session", Lucide::Plus, "新对话", NEW_SESSION_KEY, cx)
-                            .bg(color(theme::SUBTLE))
-                            .border_1()
-                            .border_color(border)
-                            .on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx))),
-                    )
-                    .child(
-                        sidebar_action("open-project", Lucide::FolderPlus, "打开项目…", OPEN_PROJECT_KEY, cx)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_project(window, cx))),
-                    ),
+                h_flex()
+                    .h(px(34.))
+                    .flex_none()
+                    .mb(px(8.))
+                    .pl(px(10.))
+                    .pr(px(6.))
+                    .gap(px(8.))
+                    .child(gpui_kit::svg().path(MARK).size(px(20.)).text_color(color(theme::ACCENT)))
+                    .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("Peregrine"))
+                    .child(div().flex_1())
+                    .child(icon_button("sidebar-filter", Lucide::ListFilter, 28.).on_click(|_, window, cx| window.push_notification("筛选还在做", cx)))
+                    .child(icon_button("sidebar-search", Lucide::Search, 28.).on_click(|_, window, cx| window.push_notification("搜索还在做", cx))),
+            )
+            .child(
+                h_flex()
+                    .id("sidebar-new-chat")
+                    .h(px(34.))
+                    .flex_none()
+                    .px(px(10.))
+                    .gap(px(10.))
+                    .rounded(px(9.))
+                    .text_size(px(14.))
+                    .text_color(color(theme::TEXT_2))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(color(theme::HOVER)))
+                    .child(Icon::new(Lucide::SquarePen).size(px(16.)).text_color(color(theme::MUTED)))
+                    .child(div().flex_1().child("新对话"))
+                    .child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child(NEW_CHAT_KEY))
+                    .on_click(cx.listener(|this, _, window, cx| this.new_chat(None, window, cx))),
             )
             .child(
                 v_flex()
                     .id("session-list")
                     .flex_1()
                     .min_h_0()
-                    .px_3()
-                    .pb_3()
                     .overflow_y_scroll()
+                    .children(rows)
                     .when(self.projects.is_empty(), |this| {
-                        this.child(div().p_2().mt_3().text_size(px(12.5)).text_color(muted).child("还没有对话。打开一个项目开始。"))
-                    })
-                    .children(rows),
+                        this.child(
+                            h_flex()
+                                .id("sidebar-open-project")
+                                .h(px(34.))
+                                .px(px(10.))
+                                .gap(px(10.))
+                                .rounded(px(9.))
+                                .text_size(px(13.5))
+                                .text_color(color(theme::MUTED))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(color(theme::HOVER)))
+                                .child(Icon::new(Lucide::FolderPlus).size(px(16.)))
+                                .child("打开项目…")
+                                .on_click(cx.listener(|this, _, window, cx| this.open_project(None, window, cx))),
+                        )
+                    }),
             )
     }
 
-    fn render_open_row(&self, session: &Entity<Session>, cx: &mut Context<Self>) -> AnyElement {
-        let active = self.active.as_ref() == Some(session);
-        let (title, status) = {
-            let session = session.read(cx);
-            (session.title.clone(), session.status())
+    fn render_open_row(&self, session: &Entity<Session>, flat: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // A new conversation slides in from the left with a brief accent wash.
+        let shown = entrance(self.row_added.get(&session.entity_id()).copied(), Duration::from_millis(450), window);
+        let focused = self.focused_session(cx).as_ref() == Some(session);
+        let visible = self.is_visible(session, cx);
+        let state = session.read(cx);
+        let status = state.status();
+        let meta: Option<AnyElement> = match status {
+            Status::Running => Some(spinner(13.)),
+            Status::NeedsApproval => {
+                let label = match state.pending() {
+                    Some(Pending::Dialog { request, .. }) => match request.method.as_str() {
+                        "select" => "待选择",
+                        "confirm" => "待确认",
+                        _ => "待填写",
+                    },
+                    _ => "待审批",
+                };
+                Some(
+                    div()
+                        .h(px(19.))
+                        .px(px(7.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(10.))
+                        .text_size(px(11.5))
+                        .text_color(color(theme::ACCENT_TEXT))
+                        .whitespace_nowrap()
+                        .child(label)
+                        // The pill breathes while it waits.
+                        .with_animation(
+                            ("wait-pill", session.entity_id().as_u64()),
+                            Animation::new(Duration::from_secs(2)).repeat().with_easing(gpui_kit::pulsating_between(0., 1.)),
+                            |pill, breath| pill.bg(alpha(theme::ACCENT, 0.13 + 0.11 * breath)),
+                        )
+                        .into_any_element(),
+                )
+            }
+            Status::Idle if state.unread => Some(div().size(px(7.)).mr(px(3.)).rounded_full().bg(color(theme::BLUE)).into_any_element()),
+            Status::Idle => {
+                let (added, removed) = timeline::line_counts(&state.items);
+                (added + removed > 0).then(|| timeline::line_counts_inline(added, removed, cx))
+            }
         };
+        let activity = state.activity().filter(|_| status != Status::Idle).map(|what| {
+            let elapsed = state.live.as_ref().map(|live| elapsed_text(live.started.elapsed())).unwrap_or_default();
+            (what, elapsed)
+        });
+        let title = state.title.clone();
         let target = session.clone();
-        session_row(("open-session", session.entity_id().as_u64()), title, active, status, None, cx)
-            .on_click(cx.listener(move |this, _, window, cx| this.activate(target.clone(), window, cx)))
+        session_row(("open-session", session.entity_id().as_u64()), title, flat, focused, visible && !focused)
+            .when_some(meta, |this, meta| this.child(meta))
+            .when_some(activity, |this, (what, elapsed)| {
+                let tint = if status == Status::NeedsApproval { alpha(theme::ACCENT_TEXT, 0.7) } else { color(theme::FAINT) };
+                this.h_auto()
+                    .min_h(px(48.))
+                    .py(px(7.))
+                    .flex_wrap()
+                    .gap_y(px(1.))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(8.))
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_size(px(11.5))
+                            .text_color(tint)
+                            .whitespace_nowrap()
+                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(what))
+                            .child(div().flex_none().child(elapsed)),
+                    )
+            })
+            .when(shown < 1., |this| {
+                let base = color(if focused { theme::RAISED_2 } else { theme::SIDE });
+                this.relative().left(px((shown - 1.) * 8.)).opacity(shown).bg(base.blend(alpha(theme::ACCENT, 0.14 * (1. - shown))))
+            })
+            .on_click(cx.listener(move |this, _, window, cx| this.open_session(target.clone(), window, cx)))
             .into_any_element()
     }
 
-    fn render_stored_row(&self, summary: &SessionSummary, cx: &mut Context<Self>) -> AnyElement {
+    fn render_stored_row(&self, summary: &SessionSummary, flat: bool, cx: &mut Context<Self>) -> AnyElement {
         let id = SharedString::from(summary.path.display().to_string());
         let target = summary.clone();
-        let age = relative_time(summary.modified);
-        session_row(id, summary.title.clone().into(), false, Status::Idle, Some(age), cx)
+        session_row(id, summary.title.clone().into(), flat, false, false)
+            .child(div().text_size(px(12.)).text_color(color(theme::FAINT)).whitespace_nowrap().child(relative_time(summary.modified)))
             .on_click(cx.listener(move |this, _, window, cx| this.open_stored(&target, window, cx)))
             .into_any_element()
     }
 
-    fn render_conversation(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let Some(session) = self.active.clone() else {
+    fn render_panes(&self, available: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.panes.len();
+        let mut children: Vec<AnyElement> = Vec::new();
+        let mut offsets: Vec<f32> = Vec::new();
+        let mut offset = 0.;
+        for (index, pane) in self.panes.iter().enumerate() {
+            let width = available * self.pane_shares[index];
+            let last = index + 1 == count;
+            if index > 0 {
+                offsets.push(offset);
+            }
+            offset += width;
+            children.push(
+                div()
+                    .h_full()
+                    .min_w(px(MIN_PANE_WIDTH))
+                    .when(index > 0, |this| this.border_l_1().border_color(color(theme::LINE_SOFT)))
+                    .when(last, |this| this.flex_1().min_w_0())
+                    .when(!last, |this| this.w(px(width)).flex_none())
+                    .child(pane.clone())
+                    .into_any_element(),
+            );
+        }
+        let dragging = self.dragging_divider.filter(|_| cx.has_active_drag());
+        let dividers = offsets.into_iter().enumerate().map(|(position, x)| {
+            let index = position + 1;
+            let lit = dragging == Some(index);
+            div()
+                .id(("divider", index))
+                .group("divider")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(x - 4.))
+                .w(px(9.))
+                .flex()
+                .justify_center()
+                .cursor_col_resize()
+                .child(
+                    div()
+                        .w(px(1.))
+                        .h_full()
+                        .when(lit, |this| this.bg(alpha(theme::ACCENT, 0.6)))
+                        .group_hover("divider", |style| style.bg(alpha(theme::ACCENT, 0.6))),
+                )
+                .on_drag(DraggedDivider(index), |_, _, _, cx| cx.new(|_| EmptyView))
+        });
+
+        h_flex()
+            .id("panes")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .bg(color(theme::MAIN))
+            .children(children)
+            .children(dividers)
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedDivider>, _, cx| this.on_divider_drag(event, cx)))
+    }
+
+    fn render_review(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let change_count = self.review.read(cx).file_count();
+        let body = match self.review_tab {
+            ReviewTab::Changes => div().flex_1().min_h_0().child(self.review.clone()).into_any_element(),
+            ReviewTab::Terminal => self.render_terminal(cx),
+        };
+        let tab = |id: &'static str, label: &'static str, which: ReviewTab, count: Option<usize>| {
+            let on = self.review_tab == which;
+            h_flex()
+                .id(id)
+                .h_full()
+                .gap(px(7.))
+                .text_size(px(14.))
+                .cursor_pointer()
+                .when(on, |this| this.text_color(color(theme::TEXT)).font_weight(FontWeight::MEDIUM).border_b_2().border_color(color(theme::ACCENT)))
+                .when(!on, |this| this.text_color(color(theme::MUTED)).hover(|style| style.text_color(color(theme::TEXT_2))))
+                .child(div().pt(px(if on { 2. } else { 0. })).child(label))
+                .when_some(count, |this, count| {
+                    this.child(
+                        div()
+                            .px(px(6.))
+                            .rounded(px(5.))
+                            .bg(color(theme::RAISED_2))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(color(theme::MUTED))
+                            .child(count.to_string()),
+                    )
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.review_tab = which;
+                    cx.notify();
+                }))
+        };
+
+        v_flex()
+            .w(px(width))
+            .flex_none()
+            .h_full()
+            .bg(color(theme::PANEL))
+            .border_l_1()
+            .border_color(color(theme::LINE))
+            .child(
+                h_flex()
+                    .h(px(52.))
+                    .flex_none()
+                    .gap(px(18.))
+                    .pl(px(18.))
+                    .pr(px(10.))
+                    .border_b_1()
+                    .border_color(color(theme::LINE_SOFT))
+                    .child(tab("review-tab-changes", "改动", ReviewTab::Changes, Some(change_count)))
+                    .child(tab("review-tab-terminal", "终端", ReviewTab::Terminal, None))
+                    .child(window_drag_area(div().id("review-drag").flex_1().h_full()))
+                    .child(icon_button("close-review", Lucide::X, 28.).on_click(cx.listener(|this, _, _, cx| this.toggle_review(cx)))),
+            )
+            .child(body)
+    }
+
+    /// Every command the focused conversation ran, with its output.
+    fn render_terminal(&self, cx: &mut Context<Self>) -> AnyElement {
+        let blocks: Vec<(String, String, bool)> = self
+            .focused_session(cx)
+            .map(|session| {
+                session
+                    .read(cx)
+                    .items
+                    .iter()
+                    .filter_map(|item| match &item.kind {
+                        ItemKind::Tool(tool) if step_kind(&tool.name) == StepKind::Run => {
+                            let lines: Vec<&str> = tool.output.lines().collect();
+                            let tail = lines[lines.len().saturating_sub(TERMINAL_TAIL)..].join("\n");
+                            let running = matches!(tool.state, crate::session::ToolState::Running | crate::session::ToolState::Pending);
+                            Some((command_of(tool), tail, running))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if blocks.is_empty() {
             return v_flex()
                 .flex_1()
                 .items_center()
                 .justify_center()
-                .gap_3()
-                .text_color(muted)
-                .child(div().text_size(px(15.)).child("打开一个项目，交代任务给 agent"))
-                .child(
-                    Button::new("open-project-empty")
-                        .primary()
-                        .icon(Icon::new(Lucide::FolderOpen))
-                        .label("打开项目…")
-                        .on_click(cx.listener(|this, _, window, cx| this.open_project(window, cx))),
-                )
+                .gap(px(10.))
+                .text_size(px(13.5))
+                .text_color(color(theme::MUTED))
+                .child(Icon::new(Lucide::SquareTerminal).size(px(28.)).text_color(color(theme::GREEN)))
+                .child("这个对话还没运行过命令")
                 .into_any_element();
-        };
-
-        let (empty, loading, project, scroller) = {
-            let session = session.read(cx);
-            (session.items.is_empty(), session.loading, store::project_name(&session.cwd), session.scroller.clone())
-        };
-        let timeline = if loading {
-            v_flex().flex_1().items_center().justify_center().child(Spinner::new().color(muted)).into_any_element()
-        } else if empty {
-            v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_1()
-                .child(div().text_size(px(18.)).font_weight(FontWeight::MEDIUM).child(project))
-                .child(div().text_size(px(13.)).text_color(muted).child("agent 会在这个项目里读代码、改文件、跑命令"))
-                .into_any_element()
-        } else {
-            let render_session = session.clone();
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    MessageScroller::new("timeline", scroller, move |index, window, cx| {
-                        div().w_full().max_w(px(820.)).mx_auto().px_6().py_2().child(render_item(&render_session, index, window, cx))
-                    })
-                    .with_jump_button_label("回到最新")
-                    .size_full(),
-                )
-                .into_any_element()
-        };
-
+        }
         v_flex()
+            .id("terminal")
             .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(timeline)
-            .child(self.render_composer(&session, cx))
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(18.))
+            .py(px(14.))
+            .gap(px(16.))
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_size(px(12.5))
+            .line_height(relative(1.75))
+            .text_color(color(theme::MUTED))
+            .children(blocks.into_iter().map(|(command, output, running)| {
+                v_flex()
+                    .child(h_flex().child(div().text_color(color(theme::ACCENT)).child("$ ")).child(div().text_color(color(theme::TEXT)).child(command)))
+                    .when(!output.is_empty(), |this| this.child(output))
+                    .when(running, |this| this.child(div().w(px(7.)).h(px(14.)).bg(color(theme::TEXT_2))))
+            }))
             .into_any_element()
     }
 
-    fn render_composer(&self, session: &Entity<Session>, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let border = theme.border;
-        let host = cx.global::<PiHost>();
-        let models = host.models.clone();
-        let probed = host.probed;
-        let state = session.read(cx);
-        let running = state.is_running();
-        let queued: Vec<String> = state.queue.steering.iter().chain(&state.queue.follow_up).cloned().collect();
-        let model_label: SharedString = match &state.model {
-            Some(model) if !model.name.is_empty() => model.name.clone().into(),
-            Some(model) => model.id.clone().into(),
-            None if probed => "未配置模型".into(),
-            None => "读取模型…".into(),
-        };
-        let current_model = state.model.as_ref().map(|model| (model.provider.clone(), model.id.clone()));
-        let thinking = state.thinking;
-        let approval = state.approval;
-        let context_percent = state.context_percent;
-
-        let model_session = session.clone();
-        let model_menu = Button::new("model-menu")
-            .outline()
-            .xsmall()
-            .label(model_label)
-            .disabled(models.is_empty())
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
-                for model in &models {
-                    let checked = current_model.as_ref() == Some(&(model.provider.clone(), model.id.clone()));
-                    let label = format!("{} · {}", model.provider, if model.name.is_empty() { &model.id } else { &model.name });
-                    let session = model_session.clone();
-                    let model = model.clone();
-                    menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(move |_, _, cx| {
-                        session.update(cx, |session, cx| session.set_model(model.clone(), cx));
-                    }));
-                }
-                menu.max_h(px(360.)).scrollable(true)
+    /// Push window-level layout facts down to the panes and point the review panel at the focused conversation.
+    fn sync_panes(&mut self, available: f32, show_sidebar: bool, cx: &mut Context<Self>) {
+        let count = self.panes.len();
+        self.focused = self.focused.min(count.saturating_sub(1));
+        for (index, pane) in self.panes.iter().enumerate() {
+            let width = available * self.pane_shares[index];
+            let focused = index == self.focused;
+            let (sidebar_hidden, review_open) = (!show_sidebar, self.review_open);
+            pane.update(cx, |pane, _| {
+                pane.is_first = index == 0;
+                pane.is_last = index + 1 == count;
+                pane.focused = focused;
+                pane.width = width;
+                pane.sidebar_hidden = sidebar_hidden;
+                pane.review_open = review_open;
             });
-
-        let thinking_session = session.clone();
-        let thinking_menu = Button::new("thinking-menu")
-            .outline()
-            .xsmall()
-            .icon(Icon::new(Lucide::Brain))
-            .label(thinking_label(thinking))
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
-                for level in ThinkingLevel::ALL {
-                    let session = thinking_session.clone();
-                    menu = menu.item(PopupMenuItem::new(thinking_label(level)).checked(level == thinking).on_click(move |_, _, cx| {
-                        session.update(cx, |session, cx| session.set_thinking(level, cx));
-                    }));
-                }
-                menu
-            });
-
-        let approval_session = session.clone();
-        let approval_menu = Button::new("approval-menu")
-            .outline()
-            .xsmall()
-            .icon(Icon::new(Lucide::ShieldCheck))
-            .label(approval.label())
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
-                for mode in ApprovalMode::ALL {
-                    let session = approval_session.clone();
-                    menu = menu.item(PopupMenuItem::new(mode.label()).checked(mode == approval).on_click(move |_, _, cx| {
-                        session.update(cx, |session, cx| session.set_approval(mode, cx));
-                    }));
-                }
-                menu
-            });
-
-        let send = if running {
-            Button::new("stop")
-                .outline()
-                .small()
-                .icon(Icon::new(Lucide::Square))
-                .tooltip("停止（Esc）")
-                .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-        } else {
-            Button::new("send")
-                .primary()
-                .small()
-                .icon(Icon::new(Lucide::ArrowUp))
-                .tooltip("发送（Enter）")
-                .on_click(cx.listener(|this, _, window, cx| this.submit(false, window, cx)))
-        };
-
-        v_flex()
-            .w_full()
-            .max_w(px(820.))
-            .mx_auto()
-            .px_6()
-            .pb_4()
-            .pt_2()
-            .gap_1()
-            .when(!queued.is_empty(), |this| {
-                this.children(queued.into_iter().enumerate().map(|(index, text)| {
-                    h_flex()
-                        .id(("queued", index))
-                        .gap_2()
-                        .px_3()
-                        .py_1()
-                        .rounded(px(6.))
-                        .bg(color(theme::SUBTLE))
-                        .text_size(px(12.))
-                        .text_color(muted)
-                        .child("排队中")
-                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(store::first_line(&text)))
-                }))
-            })
-            .child(
-                v_flex()
-                    .w_full()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(color(theme::CARD))
-                    .child(div().px_3().pt_3().child(Textarea::new(&self.composer).appearance(false)))
-                    .child(
-                        h_flex()
-                            .px_2()
-                            .py_2()
-                            .gap_1()
-                            .child(model_menu)
-                            .child(thinking_menu)
-                            .child(approval_menu)
-                            .child(div().flex_1())
-                            .when_some(context_percent, |this, percent| {
-                                this.child(
-                                    div()
-                                        .px_2()
-                                        .text_size(px(11.5))
-                                        .text_color(if percent >= 80. { color(theme::ACCENT) } else { muted })
-                                        .child(format!("上下文 {percent:.0}%")),
-                                )
-                            })
-                            .child(send),
-                    ),
-            )
-            .when(running, |this| {
-                this.child(div().px_1().text_size(px(11.5)).text_color(muted).child("运行中：Enter 插话引导，Cmd/Ctrl+Enter 排到这轮结束后"))
-            })
+        }
+        let cwd = self.focused_session(cx).map(|session| session.read(cx).cwd.clone());
+        if self.review.read(cx).cwd() != cwd.as_deref() {
+            self.review.update(cx, |review, cx| review.set_cwd(cwd, cx));
+        }
     }
 }
 
-/// A full-width sidebar button with a shortcut hint on the right.
-fn sidebar_action(
-    id: &'static str,
-    glyph: Lucide,
-    label: &'static str,
-    shortcut: &'static str,
-    cx: &Context<Workspace>,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let theme = cx.theme();
-    h_flex()
-        .id(id)
-        .h(px(34.))
-        .px_2p5()
-        .gap_2p5()
-        .rounded(px(8.))
-        .cursor_pointer()
-        .text_size(px(13.5))
-        .text_color(theme.sidebar_foreground)
-        .hover(|style| style.bg(color(0x26262a)))
-        .child(Icon::new(glyph).size_4().text_color(theme.muted_foreground))
-        .child(div().flex_1().child(label))
-        .child(
-            div()
-                .px_1()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(theme.border)
-                .text_size(px(10.5))
-                .text_color(theme.muted_foreground)
-                .child(shortcut),
-        )
+fn section_label(text: &'static str) -> AnyElement {
+    div().flex_none().pt(px(16.)).pb(px(6.)).px(px(10.)).text_size(px(12.5)).text_color(color(theme::MUTED)).child(text).into_any_element()
 }
 
-fn session_row(
-    id: impl Into<gpui_kit::ElementId>,
-    title: SharedString,
-    active: bool,
-    status: Status,
-    age: Option<String>,
-    cx: &Context<Workspace>,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
-    let (marker, trailing): (AnyElement, Option<(String, Hsla)>) = match status {
-        Status::Running => (
-            Spinner::new().xsmall().color(color(theme::STEEL)).into_any_element(),
-            Some(("运行中".to_string(), color(theme::STEEL))),
-        ),
-        Status::NeedsApproval => (
-            div().size(px(8.)).rounded_full().bg(color(theme::ACCENT)).into_any_element(),
-            Some(("待审批".to_string(), color(theme::ACCENT))),
-        ),
-        Status::Idle => (
-            div().size(px(5.)).rounded_full().bg(color(0x55555c)).into_any_element(),
-            age.map(|age| (age, muted)),
-        ),
-    };
+/// A sidebar conversation row. `on` marks the focused tab, `shown` a tab visible in another pane.
+fn session_row(id: impl Into<gpui_kit::ElementId>, title: SharedString, flat: bool, on: bool, shown: bool) -> gpui_kit::Stateful<gpui_kit::Div> {
     h_flex()
         .id(id)
         .w_full()
         .h(px(34.))
-        .px_2p5()
-        .gap_2p5()
-        .rounded(px(8.))
+        .flex_none()
+        .gap(px(8.))
+        .pl(px(if flat { 10. } else { 36. }))
+        .pr(px(10.))
+        .rounded(px(9.))
+        .text_size(px(14.))
         .cursor_pointer()
-        .text_size(px(13.5))
-        .when(active, |this| this.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
-        .when(!active, |this| this.text_color(theme.sidebar_foreground).hover(|style| style.bg(color(0x222225))))
-        .child(h_flex().w(px(12.)).flex_shrink_0().justify_center().child(marker))
-        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
-        .when_some(trailing, |this, (text, tint)| {
-            this.child(div().flex_shrink_0().text_size(px(11.5)).text_color(tint).child(text))
+        .when(on, |this| this.bg(color(theme::RAISED_2)).text_color(color(theme::TEXT)))
+        .when(!on, |this| {
+            this.text_color(color(theme::TEXT_2))
+                .when(shown, |this| this.bg(color(0x222225)))
+                .hover(|style| style.bg(color(theme::HOVER)))
         })
+        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
+}
+
+fn elapsed_text(elapsed: Duration) -> String {
+    let seconds = elapsed.as_secs();
+    if seconds < 60 { format!("{seconds} 秒") } else { format!("{} 分 {} 秒", seconds / 60, seconds % 60) }
 }
 
 fn relative_time(time: SystemTime) -> String {
@@ -864,74 +1320,87 @@ fn relative_time(time: SystemTime) -> String {
         0..60 => "刚刚".to_string(),
         60..3600 => format!("{} 分钟前", seconds / 60),
         3600..86400 => format!("{} 小时前", seconds / 3600),
-        86400..604800 => format!("{} 天前", seconds / 86400),
-        _ => format!("{} 周前", seconds / 604800),
+        86400..172800 => "昨天".to_string(),
+        172800..604800 => format!("{} 天前", seconds / 86400),
+        _ => "上周".to_string(),
     }
-}
-
-fn thinking_label(level: ThinkingLevel) -> &'static str {
-    match level {
-        ThinkingLevel::Off => "不思考",
-        ThinkingLevel::Minimal => "思考 最少",
-        ThinkingLevel::Low => "思考 低",
-        ThinkingLevel::Medium => "思考 中",
-        ThinkingLevel::High => "思考 高",
-        ThinkingLevel::Xhigh => "思考 很高",
-        ThinkingLevel::Max => "思考 最高",
-    }
-}
-
-fn join_drafts(restored: &str, current: &str) -> String {
-    if current.trim().is_empty() { restored.to_string() } else { format!("{restored}\n\n{current}") }
 }
 
 impl Focusable for Workspace {
-    fn focus_handle(&self, _: &gpui_kit::App) -> FocusHandle {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = f32::from(window.viewport_size().width);
+        let needed = self.panes.len() as f32 * MIN_PANE_WIDTH;
+        // When the panes do not fit, the review panel narrows first, then the sidebar steps aside.
+        let mut review_width = (viewport * 0.44).min(600.);
+        let mut show_sidebar = self.sidebar_open;
+        let room = |review: f32, sidebar: bool| {
+            viewport - RAIL_WIDTH - if sidebar { SIDEBAR_WIDTH } else { 0. } - if self.review_open { review } else { 0. }
+        };
+        if room(review_width, show_sidebar) < needed {
+            review_width = (review_width - (needed - room(review_width, show_sidebar))).max(MIN_REVIEW_WIDTH);
+        }
+        if room(review_width, show_sidebar) < needed {
+            show_sidebar = false;
+        }
+        // Both side panels slide: the panes get whatever width they leave.
+        let sidebar_width = SIDEBAR_WIDTH * self.sidebar_reveal.amount(show_sidebar, window);
+        let review_shown = self.review_reveal.amount(self.review_open, window);
+        let panes_width =
+            viewport - RAIL_WIDTH - sidebar_width - review_width * review_shown - (self.panes.len().saturating_sub(1)) as f32;
+        self.sync_panes(panes_width, sidebar_width > 0., cx);
+        if !cx.has_active_drag() {
+            self.dragging_divider = None;
+        }
+
+        h_flex()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
-            .on_action(cx.listener(|this, _: &OpenProject, window, cx| this.open_project(window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleReview, _, cx| {
-                this.show_review = !this.show_review;
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &StopRun, _, cx| {
-                if this.active.as_ref().is_some_and(|session| session.read(cx).is_running()) {
-                    this.stop(cx);
-                } else {
-                    cx.propagate();
-                }
-            }))
+            .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(None, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenProject, window, cx| this.open_project(None, window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_active_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &SplitRight, window, cx| this.split_focused(window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.cycle_tab(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(1, window, cx)))
+            .on_action(cx.listener(|this, _: &FocusPaneLeft, window, cx| this.focus_neighbour(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &FocusPaneRight, window, cx| this.focus_neighbour(1, window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &ToggleReview, _, cx| this.toggle_review(cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab1, window, cx| this.activate_tab_at(0, window, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab2, window, cx| this.activate_tab_at(1, window, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab3, window, cx| this.activate_tab_at(2, window, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab4, window, cx| this.activate_tab_at(3, window, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab5, window, cx| this.activate_tab_at(4, window, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab6, window, cx| this.activate_tab_at(5, window, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab7, window, cx| this.activate_tab_at(6, window, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab8, window, cx| this.activate_tab_at(7, window, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab9, window, cx| this.activate_tab_at(8, window, cx)))
+            .relative()
             .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
+            .bg(color(theme::MAIN))
+            .text_color(color(theme::TEXT))
             .font_family(cx.theme().font_family.clone())
-            .child(self.render_title_bar(cx))
+            .child(self.render_rail(cx))
+            .when(sidebar_width > 0., |this| {
+                this.child(div().flex_none().h_full().w(px(sidebar_width)).overflow_hidden().child(self.render_sidebar(window, cx)))
+            })
+            .child(self.render_panes(panes_width, cx))
+            .when(review_shown > 0., |this| {
+                this.child(
+                    div().flex_none().h_full().w(px(review_width * review_shown)).overflow_hidden().child(self.render_review(review_width, cx)),
+                )
+            })
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_start()
-                    .child(self.render_sidebar(cx))
-                    .child(self.render_conversation(cx))
-                    .when(self.show_review && self.active.is_some(), |this| {
-                        this.child(
-                            div()
-                                .w(px(REVIEW_WIDTH))
-                                .flex_shrink_0()
-                                .h_full()
-                                .border_l_1()
-                                .border_color(cx.theme().border)
-                                .child(self.review.clone()),
-                        )
-                    }),
+                div().absolute().top(px(11.)).left(px(86.)).child(
+                    icon_button("toggle-sidebar", Lucide::PanelLeft, 28.)
+                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("切换侧栏 ⌘B").build(window, cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                ),
             )
     }
 }

@@ -1,0 +1,224 @@
+//! Small building blocks shared by the window and its panes.
+
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{Icon, Selectable, Sizable as _, h_flex};
+use gpui_kit::{
+    AnyElement, App, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, RenderOnce,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+};
+
+use crate::theme::{self, color};
+
+/// A popover or menu trigger built from plain elements. `build` receives
+/// whether the popup is open so the trigger can stay highlighted.
+#[derive(IntoElement)]
+pub struct Trigger {
+    open: bool,
+    build: Box<dyn FnOnce(bool) -> AnyElement>,
+}
+
+impl Trigger {
+    pub fn new(build: impl FnOnce(bool) -> AnyElement + 'static) -> Self {
+        Trigger { open: false, build: Box::new(build) }
+    }
+}
+
+impl Selectable for Trigger {
+    fn selected(mut self, selected: bool) -> Self {
+        self.open = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.open
+    }
+}
+
+impl RenderOnce for Trigger {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        (self.build)(self.open)
+    }
+}
+
+
+/// A square icon button in the prototype's `.icon-btn` style.
+pub fn icon_button(id: impl Into<gpui_kit::ElementId>, glyph: Lucide, size: f32) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .flex_none()
+        .size(px(size))
+        .justify_center()
+        .rounded(px(7.))
+        .text_color(color(theme::MUTED))
+        .cursor_pointer()
+        .hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
+        .child(Icon::new(glyph).size(px(if size < 26. { 13. } else { 16. })))
+}
+
+/// The prototype's `.b` button: raised, bordered, 32px high.
+pub fn plain_button(id: impl Into<gpui_kit::ElementId>, label: impl Into<gpui_kit::SharedString>) -> Stateful<Div> {
+    button_base(id, label)
+        .bg(color(theme::RAISED))
+        .border_color(color(theme::LINE))
+        .text_color(color(theme::TEXT_2))
+        .hover(|style| style.bg(color(theme::RAISED_2)).border_color(color(0x3a3a40)))
+}
+
+/// Shape shared by the `.b` buttons. GPUI allows one hover style per element, so each variant adds its own.
+fn button_base(id: impl Into<gpui_kit::ElementId>, label: impl Into<gpui_kit::SharedString>) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .flex_none()
+        .h(px(32.))
+        .px(px(14.))
+        .gap(px(8.))
+        .rounded(px(9.))
+        .border_1()
+        .text_size(px(13.5))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .child(label.into())
+}
+
+pub fn primary_button(id: impl Into<gpui_kit::ElementId>, label: impl Into<gpui_kit::SharedString>) -> Stateful<Div> {
+    button_base(id, label)
+        .bg(color(theme::ACCENT))
+        .border_color(color(theme::ACCENT))
+        .text_color(color(theme::ACCENT_INK))
+        .hover(|style| style.bg(color(0xf6c058)).border_color(color(theme::ACCENT)))
+}
+
+pub fn ghost_button(id: impl Into<gpui_kit::ElementId>, label: impl Into<gpui_kit::SharedString>) -> Stateful<Div> {
+    button_base(id, label)
+        .bg(gpui_kit::transparent_black())
+        .border_color(gpui_kit::transparent_black())
+        .text_color(color(theme::MUTED))
+        .hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT_2)).border_color(gpui_kit::transparent_black()))
+}
+
+pub fn spinner(size: f32) -> AnyElement {
+    gpui_kit::component::spinner::Spinner::new()
+        .color(color(theme::SLATE))
+        .with_size(gpui_kit::component::Size::Size(px(size)))
+        .into_any_element()
+}
+
+thread_local! {
+    static WINDOW_MOVE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Let an empty strip of the window move it, like a native title bar.
+pub fn window_drag_area(element: Stateful<Div>) -> Stateful<Div> {
+    if cfg!(target_os = "windows") {
+        return element.window_control_area(gpui_kit::WindowControlArea::Drag);
+    }
+    element
+        .on_mouse_down(MouseButton::Left, |_, window, _| WINDOW_MOVE.set(!window.default_prevented()))
+        .on_mouse_up(MouseButton::Left, |_, _, _| WINDOW_MOVE.set(false))
+        .on_mouse_move(|event, window, _| {
+            if event.pressed_button != Some(MouseButton::Left) {
+                WINDOW_MOVE.set(false);
+            } else if WINDOW_MOVE.replace(false) {
+                window.start_window_move();
+            }
+        })
+        .on_click(|event, window, _| {
+            if event.click_count() != 2 {
+                return;
+            }
+            if cfg!(target_os = "macos") {
+                window.titlebar_double_click();
+            } else {
+                window.zoom_window();
+            }
+        })
+}
+
+/// Minimize, maximize and close for platforms where the app draws them.
+pub fn window_controls() -> Option<AnyElement> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    let control = |id: &'static str, glyph: Lucide, area: gpui_kit::WindowControlArea| {
+        let button = icon_button(id, glyph, 30.).window_control_area(area);
+        if cfg!(target_os = "linux") {
+            button.on_click(move |_, window, _| match area {
+                gpui_kit::WindowControlArea::Min => window.minimize_window(),
+                gpui_kit::WindowControlArea::Max => window.zoom_window(),
+                _ => window.remove_window(),
+            })
+        } else {
+            button
+        }
+    };
+    Some(
+        h_flex()
+            .gap(px(2.))
+            .ml(px(6.))
+            .child(control("window-min", Lucide::Minus, gpui_kit::WindowControlArea::Min))
+            .child(control("window-max", Lucide::Maximize, gpui_kit::WindowControlArea::Max))
+            .child(control("window-close", Lucide::X, gpui_kit::WindowControlArea::Close))
+            .into_any_element(),
+    )
+}
+
+/// A 30×18 toggle switch.
+pub fn switch(on: bool) -> Div {
+    div()
+        .relative()
+        .flex_none()
+        .w(px(30.))
+        .h(px(18.))
+        .rounded(px(9.))
+        .bg(color(if on { theme::ACCENT } else { 0x3a3a40 }))
+        .child(
+            div()
+                .absolute()
+                .top(px(2.))
+                .left(px(if on { 14. } else { 2. }))
+                .size(px(14.))
+                .rounded_full()
+                .bg(color(if on { 0xffffff } else { 0xd8d8dc })),
+        )
+}
+
+/// Slides a panel open or closed whenever the side it should be on flips.
+pub struct Reveal {
+    shown: bool,
+    changed: Option<Instant>,
+}
+
+impl Reveal {
+    pub fn new(shown: bool) -> Self {
+        Reveal { shown, changed: None }
+    }
+
+    /// How open the panel is, 0 to 1, now that `shown` is where it should end up.
+    pub fn amount(&mut self, shown: bool, window: &mut Window) -> f32 {
+        if shown != self.shown {
+            self.shown = shown;
+            self.changed = Some(Instant::now());
+        }
+        let progress = entrance(self.changed, Duration::from_millis(280), window);
+        if shown { progress } else { 1. - progress }
+    }
+}
+
+/// How far an animation that started at `started` has come, eased from 0 to 1.
+/// While it runs it asks for the next frame, so callers only draw with the value.
+/// `None` means nothing is animating.
+pub fn entrance(started: Option<Instant>, duration: Duration, window: &mut Window) -> f32 {
+    let Some(started) = started else {
+        return 1.;
+    };
+    let linear = started.elapsed().as_secs_f32() / duration.as_secs_f32();
+    if linear >= 1. {
+        return 1.;
+    }
+    window.request_animation_frame();
+    // Close to the design's cubic-bezier(.2, .8, .2, 1): fast start, long settle.
+    1. - (1. - linear).powi(4)
+}

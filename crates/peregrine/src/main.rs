@@ -1,11 +1,13 @@
 mod assets;
 mod git;
 mod host;
+mod pane;
 mod review;
 mod session;
 mod store;
 mod theme;
 mod timeline;
+mod widgets;
 mod workspace;
 
 use gpui_kit::component::TitleBar;
@@ -15,6 +17,8 @@ use crate::host::PiHost;
 use crate::workspace::Workspace;
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    disable_font_smoothing();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("peregrine=info,pi_rpc=info")).init();
 
     gpui_kit::application().with_assets(assets::Assets).run(|cx| {
@@ -23,6 +27,7 @@ fn main() {
         theme::apply(cx);
         cx.set_global(PiHost::new());
         cx.bind_keys(workspace::key_bindings());
+        cx.bind_keys(pane::key_bindings());
         cx.on_action(|_: &workspace::Quit, cx| cx.quit());
 
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
@@ -30,8 +35,8 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(900.), px(560.))),
             titlebar: Some(TitlebarOptions {
-                // Centered in Peregrine's taller title bar.
-                traffic_light_position: Some(point(px(18.), px(17.))),
+                // Over the icon rail, level with the sidebar toggle.
+                traffic_light_position: Some(point(px(18.), px(18.))),
                 ..TitleBar::title_bar_options()
             }),
             ..TitleBar::window_options()
@@ -40,4 +45,19 @@ fn main() {
             .expect("failed to open the Peregrine window");
         cx.activate(true);
     });
+}
+
+/// GPUI thickens light text on dark backgrounds when macOS font smoothing is on.
+/// The design is drawn with thin antialiased strokes, so Peregrine opts out for
+/// itself. GPUI reads this preference once, before the first glyph is drawn.
+#[cfg(target_os = "macos")]
+fn disable_font_smoothing() {
+    use core_foundation::base::TCFType as _;
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+    use core_foundation_sys::preferences::{CFPreferencesSetAppValue, kCFPreferencesCurrentApplication};
+
+    let key = CFString::new("AppleFontSmoothing");
+    let off = CFNumber::from(0i32);
+    unsafe { CFPreferencesSetAppValue(key.as_concrete_TypeRef(), off.as_CFTypeRef(), kCFPreferencesCurrentApplication) };
 }

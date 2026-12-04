@@ -92,7 +92,15 @@ pub enum Command {
     SetThinkingLevel {
         level: ThinkingLevel,
     },
-    Compact,
+    Compact {
+        #[serde(rename = "customInstructions", skip_serializing_if = "Option::is_none")]
+        custom_instructions: Option<String>,
+    },
+    SetAutoCompaction {
+        enabled: bool,
+    },
+    ExportHtml,
+    Clone,
     SwitchSession {
         #[serde(rename = "sessionPath")]
         session_path: String,
@@ -147,6 +155,22 @@ pub struct Model {
     pub reasoning: bool,
     #[serde(default)]
     pub context_window: u64,
+    /// US dollars per million tokens.
+    #[serde(default)]
+    pub cost: ModelCost,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCost {
+    #[serde(default)]
+    pub input: f64,
+    #[serde(default)]
+    pub output: f64,
+    #[serde(default)]
+    pub cache_read: f64,
+    #[serde(default)]
+    pub cache_write: f64,
 }
 
 impl Model {
@@ -172,6 +196,8 @@ pub struct SessionState {
     pub session_file: Option<String>,
     pub session_id: String,
     pub session_name: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_compaction_enabled: bool,
     #[serde(default)]
     pub message_count: u64,
     #[serde(default)]
@@ -187,9 +213,37 @@ pub struct ContextUsage {
     pub percent: Option<f64>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenTotals {
+    #[serde(default)]
+    pub input: u64,
+    #[serde(default)]
+    pub output: u64,
+    #[serde(default)]
+    pub cache_read: u64,
+    #[serde(default)]
+    pub cache_write: u64,
+    #[serde(default)]
+    pub total: u64,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionStats {
+    pub session_file: Option<String>,
+    #[serde(default)]
+    pub user_messages: u64,
+    #[serde(default)]
+    pub assistant_messages: u64,
+    #[serde(default)]
+    pub tool_calls: u64,
+    #[serde(default)]
+    pub tokens: TokenTotals,
     #[serde(default)]
     pub cost: f64,
     pub context_usage: Option<ContextUsage>,
@@ -283,6 +337,10 @@ pub struct Usage {
     #[serde(default)]
     pub output: u64,
     #[serde(default)]
+    pub cache_read: u64,
+    #[serde(default)]
+    pub cache_write: u64,
+    #[serde(default)]
     pub total_tokens: u64,
 }
 
@@ -294,13 +352,17 @@ pub struct AgentMessage {
     pub role: String,
     #[serde(default)]
     pub content: MessageContent,
+    /// Unix milliseconds.
+    pub timestamp: Option<u64>,
     // assistant
+    pub usage: Option<Usage>,
     pub stop_reason: Option<String>,
     pub error_message: Option<String>,
     // toolResult
     pub tool_call_id: Option<String>,
     #[serde(default)]
     pub is_error: bool,
+    pub duration_ms: Option<u64>,
     // bashExecution
     pub command: Option<String>,
     pub output: Option<String>,

@@ -11,3 +11,7 @@ log = "0.4.35"
 pi_rpc = { version = "0.1.0", path = "../pi_rpc" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-foundation-sys = "0.8"

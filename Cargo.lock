@@ -5041,6 +5041,8 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 name = "peregrine"
 version = "0.1.0"
 dependencies = [
+ "core-foundation 0.10.1",
+ "core-foundation-sys",
  "dirs 7.0.0",
  "env_logger",
  "gpui-kit",

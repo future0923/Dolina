@@ -6,15 +6,41 @@ use std::rc::Rc;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
 use gpui_kit::{App, Hsla, rgb};
 
+pub const MAIN: u32 = 0x161617;
+pub const SIDE: u32 = 0x1d1d1f;
+pub const RAISED: u32 = 0x232326;
+pub const RAISED_2: u32 = 0x2a2a2d;
+pub const HOVER: u32 = 0x252528;
+pub const LINE: u32 = 0x2e2e33;
+pub const LINE_SOFT: u32 = 0x242427;
+pub const TEXT: u32 = 0xececee;
+pub const TEXT_2: u32 = 0xc9c9ce;
+pub const MUTED: u32 = 0x8d8d95;
+pub const FAINT: u32 = 0x5d5d65;
 pub const ACCENT: u32 = 0xf2b33d;
-pub const STEEL: u32 = 0x8fa3bf;
-pub const ADDED: u32 = 0x4cc38a;
-pub const REMOVED: u32 = 0xe5534b;
-pub const ADDED_BG: u32 = 0x163322;
-pub const REMOVED_BG: u32 = 0x3a1b1b;
-pub const PANEL: u32 = 0x1b1b1c;
-pub const CARD: u32 = 0x19191a;
-pub const SUBTLE: u32 = 0x232325;
+pub const ACCENT_TEXT: u32 = 0xf6c869;
+pub const ACCENT_INK: u32 = 0x1b1405;
+pub const SLATE: u32 = 0x8fa3bf;
+pub const BLUE: u32 = 0x5b9cf5;
+pub const GREEN: u32 = 0x57c78b;
+pub const RED: u32 = 0xea6b63;
+pub const ORANGE: u32 = 0xf08a4b;
+pub const USER_BG: u32 = 0x3b2d12;
+pub const USER_TEXT: u32 = 0xfbe9c4;
+pub const FIELD: u32 = 0x121213;
+pub const MENU: u32 = 0x222225;
+pub const PANEL: u32 = 0x19191a;
+
+/// Old names kept for the review panel.
+pub const ADDED: u32 = GREEN;
+pub const REMOVED: u32 = RED;
+
+/// `hex` with an alpha in 0..=1.
+pub fn alpha(hex: u32, alpha: f32) -> Hsla {
+    let mut color: Hsla = rgb(hex).into();
+    color.a = alpha;
+    color
+}
 
 pub fn color(hex: u32) -> Hsla {
     rgb(hex).into()

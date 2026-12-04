@@ -7,13 +7,23 @@ use gpui_kit::{AssetSource, Result, SharedString};
 
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [Brain, FilePlus, FolderPlus, GitBranch, GitCommitHorizontal, Pencil, ShieldCheck, SquarePen, Terminal, Wrench]
+    [
+        AtSign, Brain, CircleQuestionMark, Cog, Clock, Columns2, Download, FilePlus, FolderPlus, Gauge, GitBranch, GitCommitHorizontal,
+        GitFork, House, ListFilter, Lock, Pencil, ShieldCheck, ShieldX, Sparkle, SquarePen, SquareSlash, SquareTerminal, Terminal, TextAlignStart, Wrench, X, Zap,
+        ChevronsDownUp
+    ]
 );
+
+/// Peregrine's brand mark, drawn in the current text color.
+pub const MARK: &str = "icons/peregrine-mark.svg";
 
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == MARK {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/peregrine-mark.svg"))));
+        }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));
         }

@@ -9,9 +9,9 @@
   "radius.lg": 12,
   "shadow": false,
   "colors": {
-    "background": "#141415",
-    "foreground": "#e7e7e9",
-    "border": "#2a2a2d",
+    "background": "#161617",
+    "foreground": "#ececee",
+    "border": "#2e2e33",
     "input.border": "#2f2f33",
     "ring": "#f2b33d",
     "caret": "#f2b33d",
@@ -20,7 +20,7 @@
     "window.border": "#2a2a2d",
 
     "muted.background": "#232325",
-    "muted.foreground": "#8b8b92",
+    "muted.foreground": "#8d8d95",
     "accent.background": "#26262a",
     "accent.foreground": "#f2f2f3",
 
@@ -50,10 +50,10 @@
     "button.danger.active.background": "#cc463f",
     "button.danger.foreground": "#ffffff",
 
-    "popover.background": "#1c1c1f",
+    "popover.background": "#222225",
     "popover.foreground": "#e7e7e9",
-    "list.background": "#1c1c1f",
-    "list.hover.background": "#26262a",
+    "list.background": "#222225",
+    "list.hover.background": "#2d2d31",
     "list.active.background": "#f2b33d24",
     "list.active.border": "#f2b33d00",
 
@@ -61,15 +61,15 @@
     "link.hover": "#b4c3d8",
     "link.active": "#b4c3d8",
 
-    "sidebar.background": "#19191b",
-    "sidebar.foreground": "#d4d4d8",
+    "sidebar.background": "#1d1d1f",
+    "sidebar.foreground": "#c9c9ce",
     "sidebar.border": "#242427",
     "sidebar.accent.background": "#26262a",
     "sidebar.accent.foreground": "#f4f4f5",
     "sidebar.primary.background": "#f2b33d",
     "sidebar.primary.foreground": "#1a1406",
 
-    "title_bar.background": "#141415",
+    "title_bar.background": "#161617",
     "title_bar.border": "#242427",
     "tab_bar.background": "#19191b",
     "tab.background": "#00000000",

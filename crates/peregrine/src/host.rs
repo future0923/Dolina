@@ -11,31 +11,39 @@ const EXTENSION_SOURCE: &str = include_str!("../assets/peregrine-extension.ts");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalMode {
-    /// Ask before edits and commands.
+    /// Read and search only. Every other tool is blocked.
+    Read,
+    /// Edit files freely, ask before commands and other tools.
     Ask,
-    /// Edit files freely, ask before commands.
-    AutoEdit,
     /// Never ask.
     Full,
 }
 
 impl ApprovalMode {
-    pub const ALL: [ApprovalMode; 3] = [ApprovalMode::Ask, ApprovalMode::AutoEdit, ApprovalMode::Full];
+    pub const ALL: [ApprovalMode; 3] = [ApprovalMode::Read, ApprovalMode::Ask, ApprovalMode::Full];
 
     /// The value the extension understands.
     pub fn as_arg(self) -> &'static str {
         match self {
+            ApprovalMode::Read => "read",
             ApprovalMode::Ask => "ask",
-            ApprovalMode::AutoEdit => "auto-edit",
             ApprovalMode::Full => "full",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            ApprovalMode::Ask => "改动和命令前询问",
-            ApprovalMode::AutoEdit => "自动改文件",
+            ApprovalMode::Read => "只读",
+            ApprovalMode::Ask => "执行命令前询问",
             ApprovalMode::Full => "完全访问",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            ApprovalMode::Read => "只读文件和搜索，不做任何改动",
+            ApprovalMode::Ask => "改文件直接进行，运行命令前问你",
+            ApprovalMode::Full => "不再询问，直接改文件和运行命令",
         }
     }
 }

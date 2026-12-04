@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::component::text::TextViewState;
@@ -39,14 +39,178 @@ pub enum ToolState {
 }
 
 pub struct ToolCard {
-    pub call_id: String,
     pub name: String,
     pub args: Value,
     pub output: String,
     pub state: ToolState,
     pub duration_ms: Option<u64>,
     pub expanded: bool,
+    /// How the user answered the approval request, once they did.
+    pub approval: Option<ApprovalOutcome>,
     approval_request: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalOutcome {
+    Allowed { always: bool, edited: Option<String> },
+    Denied { reason: String },
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DialogAnswer {
+    Answered(String),
+    Skipped,
+    Cancelled,
+    TimedOut,
+}
+
+/// The request the bottom panel shows in place of the composer.
+pub enum Pending<'a> {
+    Approval { item_id: u64, tool: &'a ToolCard },
+    Dialog { item_id: u64, request: &'a ExtensionUiRequest, deadline: Option<Instant> },
+}
+
+/// Timing of the turn in progress, measured by the client.
+pub struct LiveTurn {
+    pub started: Instant,
+    pub first_token: Option<Duration>,
+    /// Time spent receiving tokens in finished messages.
+    streamed: Duration,
+    stream_started: Option<Instant>,
+    /// Output tokens of finished messages in this turn.
+    output: u64,
+    /// Output tokens of the message being streamed.
+    message_output: u64,
+    message_chars: usize,
+    input: u64,
+    cache_read: u64,
+}
+
+impl LiveTurn {
+    fn new() -> Self {
+        LiveTurn {
+            started: Instant::now(),
+            first_token: None,
+            streamed: Duration::ZERO,
+            stream_started: None,
+            output: 0,
+            message_output: 0,
+            message_chars: 0,
+            input: 0,
+            cache_read: 0,
+        }
+    }
+
+    pub fn output_tokens(&self) -> u64 {
+        // Providers that report usage only at the end get a rough estimate while streaming.
+        let streaming = if self.message_output > 0 { self.message_output } else { (self.message_chars / 3) as u64 };
+        self.output + streaming
+    }
+
+    fn streaming_time(&self) -> Duration {
+        self.streamed + self.stream_started.map(|start| start.elapsed()).unwrap_or_default()
+    }
+
+    /// Output tokens per second, counting only time spent receiving tokens.
+    pub fn tokens_per_second(&self) -> Option<f64> {
+        let seconds = self.streaming_time().as_secs_f64();
+        let tokens = self.output_tokens();
+        (seconds > 0.3 && tokens > 0).then(|| tokens as f64 / seconds)
+    }
+
+    fn token_arrived(&mut self) {
+        if self.first_token.is_none() {
+            self.first_token = Some(self.started.elapsed());
+        }
+        if self.stream_started.is_none() {
+            self.stream_started = Some(Instant::now());
+        }
+    }
+
+    fn message_finished(&mut self, usage: Option<&pi_rpc::Usage>) {
+        if let Some(start) = self.stream_started.take() {
+            self.streamed += start.elapsed();
+        }
+        match usage {
+            Some(usage) => {
+                self.output += usage.output;
+                self.input += usage.input;
+                self.cache_read += usage.cache_read;
+            }
+            None => self.output += (self.message_chars / 3) as u64,
+        }
+        self.message_output = 0;
+        self.message_chars = 0;
+    }
+
+    fn summary(&self) -> TurnSummary {
+        let output = self.output_tokens();
+        let prompt = self.input + self.cache_read;
+        TurnSummary {
+            first_token: self.first_token,
+            total: self.started.elapsed(),
+            tokens_per_second: self.tokens_per_second(),
+            cache_hit: (prompt > 0).then(|| self.cache_read as f64 / prompt as f64 * 100.),
+            input: prompt,
+            output,
+        }
+    }
+}
+
+/// Token totals of one turn read back from the session file. Streaming timings are not stored there.
+#[derive(Default)]
+struct HistoryTurn {
+    started: Option<u64>,
+    ended: Option<u64>,
+    replies: usize,
+    input: u64,
+    cache_read: u64,
+    output: u64,
+}
+
+impl HistoryTurn {
+    fn add(&mut self, message: &AgentMessage) {
+        self.replies += 1;
+        // The timestamp marks when the reply started. pi also records how long it took.
+        self.ended = message.timestamp.map(|started| started + message.duration_ms.unwrap_or(0)).or(self.ended);
+        if let Some(usage) = &message.usage {
+            self.input += usage.input;
+            self.cache_read += usage.cache_read;
+            self.output += usage.output;
+        }
+    }
+
+    fn summary(&self) -> Option<TurnSummary> {
+        if self.replies == 0 {
+            return None;
+        }
+        let prompt = self.input + self.cache_read;
+        let total = match (self.started, self.ended) {
+            (Some(started), Some(ended)) => Duration::from_millis(ended.saturating_sub(started)),
+            _ => Duration::ZERO,
+        };
+        Some(TurnSummary {
+            first_token: None,
+            total,
+            tokens_per_second: None,
+            cache_hit: (prompt > 0).then(|| self.cache_read as f64 / prompt as f64 * 100.),
+            input: prompt,
+            output: self.output,
+        })
+    }
+}
+
+/// How the last finished turn went.
+#[derive(Debug, Clone, Copy)]
+pub struct TurnSummary {
+    pub first_token: Option<Duration>,
+    pub total: Duration,
+    pub tokens_per_second: Option<f64>,
+    pub cache_hit: Option<f64>,
+    /// Prompt tokens including cache reads.
+    pub input: u64,
+    pub output: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,12 +227,16 @@ pub enum ItemKind {
     Tool(ToolCard),
     Notice { text: SharedString, tone: Tone },
     /// A dialog from a pi extension other than Peregrine's approval gate.
-    Dialog { request: ExtensionUiRequest, answered: Option<String> },
+    Dialog { request: ExtensionUiRequest, answer: Option<DialogAnswer>, deadline: Option<Instant> },
 }
 
 pub struct Item {
     pub id: u64,
     pub kind: ItemKind,
+    /// When the item appeared during this run. Items read from history have none and do not animate in.
+    pub born: Option<Instant>,
+    /// When the item was last expanded or collapsed.
+    pub toggled: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +271,8 @@ pub enum SessionEvent {
     Notify(SharedString),
     /// Title, file, status, or model changed: the sidebar should redraw.
     Updated,
+    /// A run ended on its own (not stopped by the user).
+    Finished,
 }
 
 pub struct Session {
@@ -116,6 +286,13 @@ pub struct Session {
     pub thinking: ThinkingLevel,
     pub approval: ApprovalMode,
     pub context_percent: Option<f64>,
+    pub stats: Option<SessionStats>,
+    pub auto_compaction: bool,
+    pub branch: Option<String>,
+    /// Finished while the user was looking elsewhere.
+    pub unread: bool,
+    pub live: Option<LiveTurn>,
+    pub last_turn: Option<TurnSummary>,
     pub loading: bool,
     /// The composer text while another session is in view.
     pub draft: String,
@@ -156,6 +333,12 @@ impl Session {
             thinking,
             approval: ApprovalMode::Ask,
             context_percent: None,
+            stats: None,
+            auto_compaction: true,
+            branch: None,
+            unread: false,
+            live: None,
+            last_turn: None,
             loading: false,
             draft: String::new(),
             running: false,
@@ -171,6 +354,22 @@ impl Session {
             _subscriptions: Vec::new(),
             _io_task: None,
         }
+    }
+
+    /// Read the git branch of the session's folder in the background.
+    pub fn refresh_branch(&mut self, cx: &mut Context<Self>) {
+        let cwd = self.cwd.clone();
+        cx.spawn(async move |this, cx| {
+            let branch = cx.background_spawn(async move { crate::git::branch(&cwd) }).await;
+            this.update(cx, |this, cx| {
+                if this.branch != branch {
+                    this.branch = branch;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// An existing session file. History loads in the background.
@@ -199,17 +398,50 @@ impl Session {
     }
 
     pub fn status(&self) -> Status {
-        let awaiting = self.items.iter().any(|item| {
-            matches!(&item.kind, ItemKind::Tool(tool) if tool.state == ToolState::AwaitingApproval)
-                || matches!(&item.kind, ItemKind::Dialog { answered: None, .. })
-        });
-        if awaiting {
+        if self.pending().is_some() {
             Status::NeedsApproval
         } else if self.running || self.starting {
             Status::Running
         } else {
             Status::Idle
         }
+    }
+
+    /// The oldest request still waiting for the user.
+    pub fn pending(&self) -> Option<Pending<'_>> {
+        self.items.iter().find_map(|item| match &item.kind {
+            ItemKind::Tool(tool) if tool.state == ToolState::AwaitingApproval => {
+                Some(Pending::Approval { item_id: item.id, tool })
+            }
+            ItemKind::Dialog { request, answer: None, deadline } => {
+                Some(Pending::Dialog { item_id: item.id, request, deadline: *deadline })
+            }
+            _ => None,
+        })
+    }
+
+    /// Number of prompts the user has sent.
+    pub fn turns(&self) -> usize {
+        self.items.iter().filter(|item| matches!(item.kind, ItemKind::User(_))).count()
+    }
+
+    /// What the agent is doing right now, for the sidebar's second line.
+    pub fn activity(&self) -> Option<String> {
+        if let Some(pending) = self.pending() {
+            return Some(match pending {
+                Pending::Approval { tool, .. } => crate::timeline::tool_activity(tool),
+                Pending::Dialog { request, .. } => request.title.clone().unwrap_or_default(),
+            });
+        }
+        if !self.is_running() {
+            return None;
+        }
+        self.items.iter().rev().find_map(|item| match &item.kind {
+            ItemKind::Tool(tool) if matches!(tool.state, ToolState::Running | ToolState::Pending) => {
+                Some(crate::timeline::tool_activity(tool))
+            }
+            _ => None,
+        })
     }
 
     pub fn is_running(&self) -> bool {
@@ -246,6 +478,7 @@ impl Session {
         let setup = std::mem::take(&mut self.pending_setup);
         if streaming_behavior.is_none() {
             self.starting = true;
+            self.live = Some(LiveTurn::new());
         }
         cx.emit(SessionEvent::Updated);
         cx.notify();
@@ -288,8 +521,16 @@ impl Session {
             {
                 let _ = client.respond_ui(&ExtensionUiResponse { id: request, answer: UiAnswer::Cancelled { cancelled: true } });
                 tool.state = ToolState::Stopped;
+                tool.approval = Some(ApprovalOutcome::Cancelled);
+            }
+            if let ItemKind::Dialog { request, answer: answer @ None, .. } = &mut item.kind {
+                let _ = client.respond_ui(&ExtensionUiResponse { id: request.id.clone(), answer: UiAnswer::Cancelled { cancelled: true } });
+                *answer = Some(DialogAnswer::Cancelled);
             }
         }
+        self.changed_rows.extend(0..self.items.len());
+        self.finish_frame(cx);
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let queued: Option<QueueContents> = client.request_as(Command::ClearQueue).await.ok();
             if let Err(error) = client.request(Command::Abort).await {
@@ -303,8 +544,10 @@ impl Session {
         .detach();
     }
 
-    pub fn answer_approval(&mut self, call_id: &str, choice: ApprovalChoice, cx: &mut Context<Self>) {
-        let Some(&index) = self.tool_items.get(call_id) else {
+    /// Answer an approval request. `edited` replaces the command the agent
+    /// proposed. `reason` tells the agent why the user declined.
+    pub fn answer_approval(&mut self, item_id: u64, choice: ApprovalChoice, edited: Option<String>, reason: String, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(item_id) else {
             return;
         };
         let ItemKind::Tool(tool) = &mut self.items[index].kind else {
@@ -313,32 +556,122 @@ impl Session {
         let (Some(client), Some(request)) = (self.client.clone(), tool.approval_request.take()) else {
             return;
         };
-        let answer = UiAnswer::Value { value: choice.as_value().to_string() };
+        let reason = reason.trim().to_string();
+        let mut value = serde_json::json!({ "choice": choice.as_value() });
+        if let Some(command) = &edited {
+            value["command"] = Value::String(command.clone());
+            tool.args["command"] = Value::String(command.clone());
+        }
+        if choice == ApprovalChoice::Deny && !reason.is_empty() {
+            value["reason"] = Value::String(reason.clone());
+        }
+        let answer = UiAnswer::Value { value: value.to_string() };
         if let Err(error) = client.respond_ui(&ExtensionUiResponse { id: request, answer }) {
             log::warn!("approval response failed: {error}");
         }
         tool.state = if choice == ApprovalChoice::Deny { ToolState::Denied } else { ToolState::Running };
+        tool.approval = Some(match choice {
+            ApprovalChoice::Allow => ApprovalOutcome::Allowed { always: false, edited },
+            ApprovalChoice::AllowForSession => ApprovalOutcome::Allowed { always: true, edited },
+            ApprovalChoice::Deny => ApprovalOutcome::Denied { reason },
+        });
         self.changed_rows.insert(index);
         self.finish_frame(cx);
         cx.emit(SessionEvent::Updated);
         cx.notify();
     }
 
-    pub fn answer_dialog(&mut self, item_id: u64, answer: UiAnswer, label: String, cx: &mut Context<Self>) {
+    pub fn answer_dialog(&mut self, item_id: u64, response: UiAnswer, shown: DialogAnswer, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(item_id) else {
             return;
         };
-        let ItemKind::Dialog { request, answered } = &mut self.items[index].kind else {
+        let ItemKind::Dialog { request, answer, .. } = &mut self.items[index].kind else {
             return;
         };
-        if let Some(client) = &self.client {
-            let _ = client.respond_ui(&ExtensionUiResponse { id: request.id.clone(), answer });
+        if answer.is_some() {
+            return;
         }
-        *answered = Some(label);
+        if let Some(client) = &self.client {
+            let _ = client.respond_ui(&ExtensionUiResponse { id: request.id.clone(), answer: response });
+        }
+        *answer = Some(shown);
         self.changed_rows.insert(index);
         self.finish_frame(cx);
         cx.emit(SessionEvent::Updated);
         cx.notify();
+    }
+
+    /// pi resolves timed-out dialogs on its own. Mark them so the panel closes.
+    pub fn expire_dialogs(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let mut expired = false;
+        for (index, item) in self.items.iter_mut().enumerate() {
+            if let ItemKind::Dialog { answer: answer @ None, deadline: Some(deadline), .. } = &mut item.kind
+                && *deadline <= now
+            {
+                *answer = Some(DialogAnswer::TimedOut);
+                self.changed_rows.insert(index);
+                expired = true;
+            }
+        }
+        if expired {
+            self.finish_frame(cx);
+            cx.emit(SessionEvent::Updated);
+            cx.notify();
+        }
+    }
+
+    pub fn compact(&mut self, instructions: String, cx: &mut Context<Self>) {
+        let instructions = instructions.trim().to_string();
+        let command = Command::Compact { custom_instructions: (!instructions.is_empty()).then_some(instructions) };
+        self.run_command(command, "压缩上下文", cx);
+    }
+
+    pub fn set_auto_compaction(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.auto_compaction = enabled;
+        self.send_setting(Command::SetAutoCompaction { enabled }, cx);
+    }
+
+    /// Duplicate this conversation into a new session file and keep working in the copy.
+    pub fn clone_session(&mut self, cx: &mut Context<Self>) {
+        self.run_command(Command::Clone, "复制会话", cx);
+    }
+
+    pub fn export_html(&mut self, cx: &mut Context<Self>) {
+        self.run_command(Command::ExportHtml, "导出 HTML", cx);
+    }
+
+    /// Send a one-off command, starting pi if needed, and report the result.
+    fn run_command(&mut self, command: Command, what: &'static str, cx: &mut Context<Self>) {
+        let client = match self.ensure_client(cx) {
+            Ok(client) => client,
+            Err(error) => {
+                cx.emit(SessionEvent::Notify(error.into()));
+                return;
+            }
+        };
+        let is_clone = matches!(command, Command::Clone);
+        cx.spawn(async move |this, cx| {
+            let result = client.request(command).await;
+            this.update(cx, |this, cx| {
+                let message = match result {
+                    Ok(data) => match data.get("path").and_then(Value::as_str) {
+                        Some(path) => format!("已导出到 {path}"),
+                        None if is_clone => {
+                            this.title = format!("{} 副本", this.title).into();
+                            format!("已{what}，接下来在副本里继续")
+                        }
+                        None => format!("已{what}"),
+                    },
+                    Err(error) => format!("{what}失败：{error}"),
+                };
+                cx.emit(SessionEvent::Notify(message.into()));
+                cx.emit(SessionEvent::Updated);
+            })
+            .ok();
+            Self::refresh_state(&this, &client, cx).await;
+        })
+        .detach();
     }
 
     pub fn toggle_expanded(&mut self, item_id: u64, cx: &mut Context<Self>) {
@@ -350,6 +683,7 @@ impl Session {
             ItemKind::Thinking { expanded, .. } => *expanded = !*expanded,
             _ => return,
         }
+        self.items[index].toggled = Some(Instant::now());
         self.changed_rows.insert(index);
         self.finish_frame(cx);
         cx.notify();
@@ -457,9 +791,11 @@ impl Session {
                 }
                 this.model = state.model.filter(Model::is_configured).or(this.model.take());
                 this.thinking = state.thinking_level;
+                this.auto_compaction = state.auto_compaction_enabled;
             }
-            if let Some(usage) = stats.and_then(|stats| stats.context_usage) {
-                this.context_percent = usage.percent;
+            if let Some(stats) = stats {
+                this.context_percent = stats.context_usage.as_ref().and_then(|usage| usage.percent);
+                this.stats = Some(stats);
             }
             cx.emit(SessionEvent::Updated);
             cx.notify();
@@ -473,7 +809,12 @@ impl Session {
 
     fn handle_incoming(&mut self, message: Incoming, cx: &mut Context<Self>) {
         match message {
-            Incoming::Event(Event::MessageUpdate { event, .. }) => self.handle_stream(event, cx),
+            Incoming::Event(Event::MessageUpdate { event, usage }) => {
+                if let (Some(live), Some(usage)) = (&mut self.live, usage) {
+                    live.message_output = usage.output;
+                }
+                self.handle_stream(event, cx)
+            }
             Incoming::Event(event) => {
                 self.flush_text(cx);
                 self.handle_event(event, cx);
@@ -494,8 +835,15 @@ impl Session {
                 self.running = false;
                 self.starting = false;
                 self.settle_open_tools();
+                self.end_turn();
                 cx.emit(SessionEvent::Updated);
             }
+        }
+    }
+
+    fn end_turn(&mut self) {
+        if let Some(live) = self.live.take() {
+            self.last_turn = Some(live.summary());
         }
     }
 
@@ -504,14 +852,20 @@ impl Session {
             Event::AgentStart => {
                 self.running = true;
                 self.starting = false;
+                if self.live.is_none() {
+                    self.live = Some(LiveTurn::new());
+                }
                 cx.emit(SessionEvent::Updated);
             }
             Event::AgentSettled { aborted } => {
                 self.running = false;
                 self.streaming_blocks.clear();
                 self.settle_open_tools();
+                self.end_turn();
                 if aborted {
                     self.push_notice("已停止".to_string(), Tone::Info, cx);
+                } else {
+                    cx.emit(SessionEvent::Finished);
                 }
                 cx.emit(SessionEvent::FilesMayHaveChanged);
                 cx.emit(SessionEvent::Updated);
@@ -528,6 +882,9 @@ impl Session {
                 _ => {}
             },
             Event::MessageEnd { message } if message.role == "assistant" => {
+                if let Some(live) = &mut self.live {
+                    live.message_finished(message.usage.as_ref());
+                }
                 self.finish_assistant(&message, cx);
                 self.streaming_blocks.clear();
             }
@@ -580,6 +937,12 @@ impl Session {
             Event::CompactionEnd { error_message: Some(error), .. } => {
                 self.push_notice(format!("压缩上下文失败：{error}"), Tone::Error, cx)
             }
+            Event::CompactionEnd { aborted: false, .. } => {
+                self.push_notice("更早的对话已压缩为摘要".to_string(), Tone::Info, cx);
+                if let Some(client) = self.client.clone() {
+                    cx.spawn(async move |this, cx| Self::refresh_state(&this, &client, cx).await).detach();
+                }
+            }
             Event::AutoRetryStart { attempt, max_attempts, error_message } => self.push_notice(
                 format!("请求失败，正在重试（{attempt}/{max_attempts}）：{}", error_message.unwrap_or_default()),
                 Tone::Warning,
@@ -596,6 +959,16 @@ impl Session {
     }
 
     fn handle_stream(&mut self, event: AssistantMessageEvent, cx: &mut Context<Self>) {
+        if let Some(live) = &mut self.live {
+            match &event {
+                AssistantMessageEvent::TextDelta { delta, .. } | AssistantMessageEvent::ThinkingDelta { delta, .. } => {
+                    live.token_arrived();
+                    live.message_chars += delta.chars().count();
+                }
+                AssistantMessageEvent::ToolCallStart { .. } => live.token_arrived(),
+                _ => {}
+            }
+        }
         match event {
             AssistantMessageEvent::TextDelta { content_index, delta } => {
                 let index = self.stream_item(content_index, cx, |cx| ItemKind::Text(markdown("", cx)));
@@ -629,7 +1002,8 @@ impl Session {
         match request.method.as_str() {
             "notify" => cx.emit(SessionEvent::Notify(request.message.unwrap_or_default().into())),
             _ if request.expects_response() => {
-                self.push(ItemKind::Dialog { request, answered: None }, cx);
+                let deadline = request.timeout.map(|ms| Instant::now() + Duration::from_millis(ms));
+                self.push(ItemKind::Dialog { request, answer: None, deadline }, cx);
                 cx.emit(SessionEvent::Updated);
             }
             _ => {}
@@ -671,13 +1045,18 @@ impl Session {
     }
 
     fn show_history(&mut self, messages: Vec<AgentMessage>, cx: &mut Context<Self>) {
+        let first_new = self.items.len();
+        // Totals of the last turn, so the status line has numbers for a reopened conversation.
+        let mut turn = HistoryTurn::default();
         for message in messages {
             match message.role.as_str() {
                 "user" => {
                     let text = message.content.plain_text();
                     self.push(ItemKind::User(text.into()), cx);
+                    turn = HistoryTurn { started: message.timestamp, ..HistoryTurn::default() };
                 }
                 "assistant" => {
+                    turn.add(&message);
                     self.streaming_blocks.clear();
                     self.finish_assistant(&message, cx);
                     for &index in self.streaming_blocks.values() {
@@ -695,6 +1074,7 @@ impl Session {
                     {
                         tool.output = tail(message.content.plain_text());
                         tool.state = if message.is_error { ToolState::Failed } else { ToolState::Done };
+                        tool.duration_ms = message.duration_ms;
                     }
                 }
                 "bashExecution" => {
@@ -713,6 +1093,11 @@ impl Session {
             }
         }
         self.streaming_blocks.clear();
+        self.last_turn = turn.summary();
+        // History appears as a whole, without the entrance new items get.
+        for item in &mut self.items[first_new..] {
+            item.born = None;
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -733,7 +1118,7 @@ impl Session {
             });
             self._subscriptions.push(subscription);
         }
-        self.items.push(Item { id, kind });
+        self.items.push(Item { id, kind, born: Some(Instant::now()), toggled: None });
         self.appended_rows += 1;
         self.items.len() - 1
     }
@@ -767,16 +1152,22 @@ impl Session {
             return index;
         }
         let card = ToolCard {
-            call_id: call_id.to_string(),
             name: name.to_string(),
             args: Value::Null,
             output: String::new(),
             state: ToolState::Pending,
             duration_ms: None,
             expanded: false,
+            approval: None,
             approval_request: None,
         };
         let index = self.push(ItemKind::Tool(card), cx);
+        // Consecutive reads and edits are drawn as one step on the first row of the run.
+        if let Some(head) = crate::timeline::group_head(&self.items, index)
+            && head != index
+        {
+            self.changed_rows.insert(head);
+        }
         self.tool_items.insert(call_id.to_string(), index);
         index
     }
@@ -821,7 +1212,7 @@ impl Session {
         });
     }
 
-    fn index_of(&self, item_id: u64) -> Option<usize> {
+    pub fn index_of(&self, item_id: u64) -> Option<usize> {
         self.items.binary_search_by_key(&item_id, |item| item.id).ok()
     }
 }
