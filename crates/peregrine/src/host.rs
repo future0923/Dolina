@@ -127,8 +127,37 @@ impl AgentFix {
 struct Preferences {
     preferred_agent: Option<String>,
     disabled_agents: BTreeSet<String>,
+    concurrency: Concurrency,
     #[serde(flatten)]
     other: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Concurrency {
+    pub total: usize,
+    pub per_agent: usize,
+}
+
+impl Default for Concurrency {
+    fn default() -> Self { Self { total: 8, per_agent: 4 } }
+}
+
+impl Concurrency {
+    pub fn can_start(self, running: usize, same_agent: usize) -> bool {
+        running < self.total && same_agent < self.per_agent
+    }
+
+    pub fn adjust(mut self, total: bool, change: isize) -> Self {
+        if total {
+            self.total = self.total.saturating_add_signed(change).clamp(1, 16);
+            self.per_agent = self.per_agent.min(self.total);
+        } else {
+            self.per_agent = self.per_agent.saturating_add_signed(change).clamp(1, 16);
+            self.total = self.total.max(self.per_agent);
+        }
+        self
+    }
 }
 
 fn settings_file() -> PathBuf {
@@ -244,6 +273,18 @@ impl AgentHost {
     pub fn draft_agent(&self) -> AgentKind {
         self.default_agent().unwrap_or_else(|| self.preferred())
     }
+    pub fn concurrency(&self) -> Concurrency {
+        let mut limits = self.preferences.concurrency;
+        limits.total = limits.total.clamp(1, 16);
+        limits.per_agent = limits.per_agent.clamp(1, limits.total);
+        limits
+    }
+
+    pub fn adjust_concurrency(&mut self, total: bool, delta: isize) -> Result<(), String> {
+        let mut prefs = self.preferences.clone();
+        prefs.concurrency = self.concurrency().adjust(total, delta);
+        self.persist(prefs)
+    }
     fn persist(&mut self, prefs: Preferences) -> Result<(), String> {
         if let Some(error) = &self.preference_error {
             return Err(format!("无法读取原设置，未覆盖文件：{error}"));
@@ -336,7 +377,7 @@ mod tests {
     fn persists_agent_settings_without_discarding_unrelated_keys() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("settings.json");
-        std::fs::write(&path, r#"{"concurrency":{"total":5}}"#).unwrap();
+        std::fs::write(&path, r#"{"concurrency":{"total":5},"unrelated":true}"#).unwrap();
         let mut prefs = load(&path).unwrap();
         prefs.preferred_agent = Some("codex".into());
         prefs.disabled_agents.insert("pi".into());
@@ -344,6 +385,19 @@ mod tests {
         let loaded = load(&path).unwrap();
         assert_eq!(loaded.preferred_agent.as_deref(), Some("codex"));
         assert!(loaded.disabled_agents.contains("pi"));
-        assert_eq!(loaded.other["concurrency"]["total"], 5);
+        assert_eq!(loaded.concurrency.total, 5);
+        assert_eq!(loaded.other["unrelated"], true);
+    }
+
+    #[test]
+    fn limits_apply_independently_and_steppers_keep_the_range_valid() {
+        let limits = Concurrency { total: 4, per_agent: 2 };
+        assert!(limits.can_start(3, 1));
+        assert!(!limits.can_start(4, 0));
+        assert!(!limits.can_start(2, 2));
+        let one = limits.adjust(true, -10);
+        assert_eq!((one.total, one.per_agent), (1, 1));
+        let four = one.adjust(false, 3);
+        assert_eq!((four.total, four.per_agent), (4, 4));
     }
 }

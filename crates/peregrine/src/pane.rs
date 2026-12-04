@@ -502,6 +502,14 @@ impl Pane {
         }
     }
 
+    pub(crate) fn select_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| {
+            let length = composer.value().len();
+            composer.set_selected_range(0..length, cx);
+            composer.focus(window, cx);
+        });
+    }
+
     // -----------------------------------------------------------------------
     // Composer
     // -----------------------------------------------------------------------
@@ -643,8 +651,11 @@ impl Pane {
             return;
         }
         let key = session.read(cx).project().to_path_buf();
-        let project = self.workspace.upgrade().map_or_else(|| key.clone(), |workspace| workspace.read(cx).project_key(&key));
-        if !session.update(cx, |session, cx| session.submit(text, follow_up, project, cx)) {
+        let (project, queue) = self.workspace.upgrade().map_or_else(|| (key.clone(), false), |workspace| {
+            let workspace = workspace.read(cx);
+            (workspace.project_key(&key), workspace.should_schedule(&session, cx))
+        });
+        if !session.update(cx, |session, cx| session.submit(text, follow_up, project, queue, cx)) {
             return;
         }
         self.composer.update(cx, |composer, cx| composer.set_value("", window, cx));
@@ -1427,6 +1438,12 @@ impl Pane {
                     }
                 } else {
                     menu = menu.label(format!("这个对话由 {} 运行", setup.name));
+                    let source = session.clone();
+                    menu = menu.item(PopupMenuItem::new("交给其他 Agent…").icon(Icon::new(Lucide::ArrowRightLeft))
+                        .on_click(move |_, window, cx| {
+                            let source = source.clone();
+                            Workspace::with_global(window, cx, move |workspace, window, cx| workspace.open_handoff(source, window, cx));
+                        }));
                 }
                 menu.separator().item(PopupMenuItem::new("管理智能体…").icon(Icon::new(Lucide::Cog)).on_click(|_, window, cx|
                     Workspace::with_global(window, cx, |this, window, cx| this.open_agent_settings(window, cx))))
@@ -1867,8 +1884,9 @@ impl Pane {
         let state = session.read(cx);
         let queue = &state.state().queue;
         let cancelable = state.cancelable_follow_ups();
-        let queued: Vec<_> = queue.steering.iter().map(|text| (text, None))
-            .chain(queue.follow_up.iter().enumerate().map(|(index, text)| (text, cancelable.get(index).copied())))
+        let queued: Vec<_> = state.scheduled_text().map(|text| (text, None, true)).into_iter()
+            .chain(queue.steering.iter().map(|text| (text.as_str(), None, false)))
+            .chain(queue.follow_up.iter().enumerate().map(|(index, text)| (text.as_str(), cancelable.get(index).copied(), false)))
             .collect();
         if queued.is_empty() {
             return None;
@@ -1880,7 +1898,7 @@ impl Pane {
                 .mx_auto()
                 .mb(px(8.))
                 .gap(px(6.))
-                .children(queued.into_iter().enumerate().map(|(index, (text, cancel_id))| {
+                .children(queued.into_iter().enumerate().map(|(index, (text, cancel_id, global))| {
                     let session = session.clone();
                     let (body, files) = attachments::split(text);
                     let summary = if files.is_empty() { store::first_line(body) }
@@ -1900,7 +1918,7 @@ impl Pane {
                         .text_size(px(13.))
                         .text_color(color(theme::MUTED))
                         .child(Icon::new(Lucide::Clock).size(px(14.)))
-                        .child("排队中")
+                        .child(if global { "排队中 · 等待并发名额" } else { "排队中" })
                         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(color(theme::TEXT_2)).child(summary))
                         .when_some(cancel_id, |row, id| row.child(
                             icon_button(("cancel-queued", id), Lucide::X, 22.).test_support()
@@ -2494,6 +2512,7 @@ impl Render for Pane {
         };
         let compact = self.width <= COMPACT_WIDTH;
         let placeholder = match session.read(cx).status() {
+            _ if session.read(cx).scheduled_order().is_some() => "排队中，等待并发名额",
             _ if empty && compact => "描述任务，@ 引用文件，\n/ 调用命令",
             _ if empty => EMPTY_PLACEHOLDER,
             Status::Running if compact => "运行中，回车把消息\n加入队列",
@@ -2552,7 +2571,11 @@ impl Render for Pane {
                 .flex_1()
                 .min_h_0()
                 .child(space.flex_none())
-                .child(div().px(gutter).pb(px(if compact { 14. } else { 28. })).child(self.render_hero(&session, cx)))
+                .child(div().px(gutter).pb(px(if compact { 14. } else { 28. })).child(self.render_hero(&session, cx))
+                    .children(session.read(cx).fork_origin().filter(|origin| origin.from_message && origin.inherited_turns == 0)
+                        .map(|origin| h_flex().justify_center().gap(px(8.)).mt(px(14.)).text_size(px(12.5))
+                            .text_color(color(theme::MUTED)).child(Icon::new(Lucide::GitFork).size(px(14.)))
+                            .child(format!("从「{}」分叉，原对话保持不变", origin.title)))))
                 .child(composer_area)
                 .child(div().px(gutter).pt(px(if compact { 0. } else { 10. })).child(self.render_suggestions(cx)))
                 .child(div().flex_1())
@@ -2866,6 +2889,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
     let compact_pane = pane.clone();
     let auto_session = session.clone();
     let clone_session = session.clone();
+    let can_copy_session = session.read(cx).can_copy_session();
     let export_session = session.clone();
     let submit_pane = pane.clone();
 
@@ -2997,9 +3021,13 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
                                     })
                                 }),
                         )
-                        .child(plain_button("clone-session", "复制一份会话").h(px(30.)).px(px(11.)).text_size(px(12.5)).on_click(move |_, _, cx| {
-                            clone_session.update(cx, |session, cx| session.clone_session(cx));
-                        }))
+                        .child(plain_button("clone-session", "复制一份会话").h(px(30.)).px(px(11.)).text_size(px(12.5))
+                            .when(!can_copy_session, |button| button.opacity(0.45).tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new("只支持尚未交接的 Pi 会话").build(window, cx)
+                            }))
+                            .when(can_copy_session, |button| button.on_click(move |_, _, cx| {
+                                clone_session.update(cx, |session, cx| session.clone_session(cx));
+                            })))
                         .child(plain_button("export-html", "导出 HTML").h(px(30.)).px(px(11.)).text_size(px(12.5)).on_click(move |_, _, cx| {
                             export_session.update(cx, |session, cx| session.export_html(cx));
                         })),

@@ -4,7 +4,8 @@
 //! expand on click. Consecutive reads, and consecutive edits, share one step:
 //! the first row of the run draws the whole group and the others draw nothing.
 
-use std::time::{Duration, Instant};
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::shimmer::ShimmerText;
@@ -12,14 +13,17 @@ use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Entity, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
+    AnyElement, App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Element, ElementId, Entity,
+    FontWeight, GlobalElementId, HighlightStyle, Hsla, InspectorElementId, InteractiveElement as _, IntoElement,
+    LayoutId, ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Style, Styled as _,
+    Window, div, px, relative, size,
 };
 use serde_json::Value;
 
 use agent_core::{ApprovalOutcome, ItemKind, Level, QuestionAnswer, QuestionKind, Todo, TodoStatus, Tool, ToolStatus};
 
 use crate::session::{Item, Session};
+use crate::agents::{self, AgentKind};
 use crate::theme::{self, color};
 use crate::widgets::{entrance, icon_button};
 use crate::workspace::Workspace;
@@ -27,6 +31,7 @@ use crate::workspace::Workspace;
 /// Widest the conversation column gets.
 const ITEM_ENTRANCE: Duration = Duration::from_millis(320);
 const TOGGLE_DURATION: Duration = Duration::from_millis(200);
+pub(crate) const HANDOFF_EXPAND: Duration = Duration::from_millis(260);
 const LINE_FADE: Duration = Duration::from_millis(200);
 /// Lines of command output kept on screen.
 const OUTPUT_LINES: usize = 400;
@@ -134,12 +139,13 @@ fn format_ms(ms: u64) -> String {
 
 /// One row of the virtual list.
 pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, cx: &mut App) -> AnyElement {
-    let (hidden, fork_note) = {
+    let (hidden, fork_note, note_first) = {
         let conversation = session.read(cx);
         let hidden = group_head(&conversation.items, index).is_some_and(|head| head != index);
         let fork_note = conversation.fork_origin().filter(|_| conversation.fork_note_row() == Some(index))
-            .map(|origin| format!("复制自「{}」，之后两边互不影响", origin.title));
-        (hidden, fork_note)
+            .map(|origin| if origin.from_message { format!("从「{}」分叉，原对话保持不变", origin.title) }
+                else { format!("复制自「{}」，之后两边互不影响", origin.title) });
+        (hidden, fork_note, conversation.fork_origin().is_some_and(|origin| origin.inherited_turns == 0))
     };
     if hidden && fork_note.is_none() {
         return div().into_any_element();
@@ -151,17 +157,20 @@ pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, 
     // New items fade in and rise 8px.
     let shown = entrance(born, ITEM_ENTRANCE, window);
     // Rows sit 16px apart, like the prototype's column gap. The last row adds the column's bottom padding.
-    div()
+    let note = fork_note.map(|text| h_flex().gap(px(8.)).text_size(px(12.5)).text_color(color(theme::FAINT))
+        .child(Icon::new(Lucide::GitFork).size(px(16.))).child(text));
+    let mut row = div()
         .relative()
         .top(px((1. - shown) * 8.))
         .opacity(shown)
         .w_full()
-        .pb(px(if is_last { 20. } else { 16. }))
-        .when(!hidden, |row| row.child(render_item(session, index, window, cx)))
-        .when_some(fork_note, |row, text| row.child(
-            h_flex().when(!hidden, |note| note.mt(px(16.))).gap(px(8.)).text_size(px(12.5)).text_color(color(theme::FAINT))
-                .child(Icon::new(Lucide::GitFork).size(px(16.))).child(text)
-        ))
+        .pb(px(if is_last { 20. } else { 16. }));
+    let note = if note_first {
+        if let Some(note) = note { row = row.child(note.mb(px(if hidden { 0. } else { 16. }))); }
+        None
+    } else { note };
+    row.when(!hidden, |row| row.child(render_item(session, index, window, cx)))
+        .when_some(note, |row, note| row.child(note.mt(px(if hidden { 0. } else { 16. }))))
         .into_any_element()
 }
 
@@ -174,8 +183,12 @@ fn render_item(session: &Entity<Session>, index: usize, window: &mut Window, cx:
     let motion = entrance(item.toggled, TOGGLE_DURATION, window);
     let is_last = index + 1 == session_ref.items.len();
     let running = session_ref.is_running();
+    if let Some((number, handoff)) = session_ref.handoff_at(id) {
+        return handoff_row(session, item, number, handoff, window, cx);
+    }
     match &item.kind {
-        ItemKind::User { text } => user_message(id, text.clone().into(), &item.attachments, window, cx),
+        ItemKind::User { text } => user_message(id, text.clone().into(), item.attachments.clone(),
+            session, session_ref.has_forkable_row(id), window, cx),
         ItemKind::Assistant { .. } => match &item.markdown {
             Some(state) => div()
                 .w_full()
@@ -199,6 +212,139 @@ fn render_item(session: &Entity<Session>, index: usize, window: &mut Window, cx:
         ItemKind::Question(question) => dialog_line(question.title.clone(), question.kind, question.answer.as_ref()),
         ItemKind::Todos(todos) => plan_summary(session, item, todos, motion, session_ref.plan_stopped(id)),
     }
+}
+
+fn handoff_row(session: &Entity<Session>, item: &Item, number: usize, handoff: &agent_core::Handoff, window: &Window, cx: &App) -> AnyElement {
+    let id = item.id;
+    let who = |key: &str| {
+        let agent = AgentKind::from_id(key);
+        h_flex().gap(px(6.)).flex_none().text_color(color(theme::TEXT_2))
+            .children(agent.map(|agent| agents::mark(agent.setup(), 16.)))
+            .child(agent.map_or(key, |agent| agent.descriptor().label).to_owned())
+    };
+    let dash = || div().flex_1().h(px(1.)).border_t_1().border_dashed().border_color(color(theme::LINE));
+    let at = SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(handoff.at)).unwrap_or(SystemTime::UNIX_EPOCH);
+    let age = crate::workspace::relative_time(at);
+    let progress = |duration: Duration, curve| {
+        let time = item.toggled.map_or(1., |toggled| toggled.elapsed().as_secs_f32() / duration.as_secs_f32());
+        let progress = ease(time.clamp(0., 1.), curve);
+        if item.expanded { progress } else { 1. - progress }
+    };
+    let reduced = if item.expanded { 1. } else { 0. };
+    let height = if cx.reduce_motion() { reduced } else { progress(HANDOFF_EXPAND, [0.2, 0.8, 0.2, 1.]) };
+    let fade = if cx.reduce_motion() { reduced } else { progress(TOGGLE_DURATION, [0.25, 0.1, 0.25, 1.]) };
+    let turned = if cx.reduce_motion() { reduced } else { progress(TOGGLE_DURATION, [0.2, 0.8, 0.2, 1.]) };
+    let fields = Rc::new(handoff.note.lines().filter_map(|line| {
+        let (label, value) = line.split_once('：').unwrap_or(("", line));
+        (!value.trim().is_empty()).then(|| (label.to_owned(), SharedString::from(value.trim().to_owned())))
+    }).collect::<Vec<_>>());
+    let text_style = window.text_style();
+    let label_width = fields.iter().filter(|(label, _)| !label.is_empty()).map(|(label, _)| {
+        window.text_system().layout_line(label.clone(), px(13.), &[text_style.to_run(label.len())], None).width
+    }).fold(px(0.), |width, label| width.max(label)).min(px(140.));
+    let row_scope = format!("handoff-{}-{id}", session.entity_id().as_u64());
+    v_flex().py(px(6.)).gap(px(10.))
+        .child(h_flex().gap(px(8.)).text_size(px(12.5)).text_color(color(theme::FAINT)).whitespace_nowrap()
+            .child(dash().mr(px(4.)))
+            .child(who(&handoff.from))
+            .child(Icon::new(Lucide::ChevronRight).size(px(11.)))
+            .child(who(&handoff.to))
+            .child(div().child(format!("· 第 {} 段 · {age}", number + 1)))
+            .child(dash().ml(px(4.))))
+        .child(v_flex().px(px(12.)).border_1().border_color(color(theme::Tone::new(0x242427, 0xdcdce2)))
+            .rounded(px(12.)).bg(color(theme::Tone::new(0x1a1a1c, 0xffffff)))
+            .child(h_flex().id(("handoff-note", id)).gap(px(8.)).h(px(38.))
+                .role(Role::Button).tab_index(0).aria_label("交接说明").aria_expanded(item.expanded)
+                .cursor_pointer().focus_visible(|style| style.bg(color(theme::HOVER))).on_click(toggle(session, id))
+                .child(Icon::new(Lucide::FileText).size(px(14.)).text_color(color(theme::FAINT)))
+                .child(div().flex_1().text_size(px(13.)).text_color(color(theme::TEXT_2)).child("交接说明"))
+                .child(div().font_family(mono(cx)).text_size(px(11.5)).text_color(color(theme::FAINT))
+                    .child(format!("handoffs/{number}.md")))
+                .child(chevron(true, turned)))
+            .when(height > 0., |card| {
+                let rows = fields.clone();
+                let body = Rc::new(move || {
+                    v_flex().pl(px(24.)).pt(px(2.)).pb(px(12.)).gap(px(5.))
+                        .text_size(px(13.)).line_height(px(21.)).text_color(color(theme::TEXT_2))
+                        .children(rows.iter().enumerate().map(|(index, (label, value))| h_flex().items_start().gap(px(12.))
+                            .child(div().w(label_width).flex_none().text_color(color(theme::FAINT)).child(label.clone()))
+                            .child(div().min_w_0().flex_1().when(height >= 1., |value_box| value_box.child(
+                                gpui_kit::base::SelectableText::new(format!("{row_scope}-{index}"), value.clone())))
+                                .when(height < 1., |value_box| value_box.child(value.clone()))))).into_any_element()
+                });
+                if height >= 1. {
+                    card.child(body())
+                } else {
+                    card.child(div().opacity(fade).child(AnimatedHeight { body,
+                        fields: fields.clone(), label_width, progress: height }))
+                }
+            }))
+        .into_any_element()
+}
+
+struct AnimatedHeight {
+    body: Rc<dyn Fn() -> AnyElement>,
+    fields: Rc<Vec<(String, SharedString)>>,
+    label_width: Pixels,
+    progress: f32,
+}
+
+impl Element for AnimatedHeight {
+    type RequestLayoutState = ();
+    type PrepaintState = AnyElement;
+
+    fn id(&self) -> Option<ElementId> { None }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>,
+        window: &mut Window, _: &mut App) -> (LayoutId, ()) {
+        let fields = self.fields.clone();
+        let label_width = self.label_width;
+        let progress = self.progress;
+        let style = window.text_style();
+        (window.request_measured_layout(Style::default(), move |known, avail, window, _| {
+            let width = known.width.unwrap_or_else(|| match avail.width {
+                AvailableSpace::Definite(width) => width,
+                _ => px(500.),
+            });
+            let wrap = (width - px(36.) - label_width).max(px(1.));
+            let text_system = window.text_system();
+            let lines_at = |value: SharedString, width: Pixels| {
+                let run = style.to_run(value.len());
+                text_system.shape_text(value, px(13.), &[run], Some(width), None)
+                    .map_or(1, |lines| lines.iter().map(|line| 1 + line.wrap_boundaries.len()).sum())
+            };
+            let lines: usize = fields.iter().map(|(label, value)|
+                lines_at(value.clone(), wrap).max(if label.is_empty() { 0 } else { lines_at(label.clone().into(), label_width) })).sum();
+            let natural = 14. + lines as f32 * 21. + fields.len().saturating_sub(1) as f32 * 5.;
+            size(width, px(natural * progress))
+        }), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> AnyElement {
+        let mut body = (self.body)();
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            body.prepaint_as_root(bounds.origin, size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::MaxContent), window, cx);
+        });
+        body
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>, _: &mut (), body: &mut AnyElement, window: &mut Window, cx: &mut App) {
+        window.with_content_mask(Some(ContentMask { bounds }), |window| body.paint(window, cx));
+    }
+}
+
+pub(crate) fn ease(t: f32, [x1, y1, x2, y2]: [f32; 4]) -> f32 {
+    if t <= 0. || t >= 1. { return t; }
+    let bezier = |u: f32, a, b| 3. * (1. - u).powi(2) * u * a + 3. * (1. - u) * u.powi(2) * b + u.powi(3);
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..12 {
+        let u = (lo + hi) * 0.5;
+        if bezier(u, x1, x2) < t { lo = u; } else { hi = u; }
+    }
+    bezier((lo + hi) * 0.5, y1, y2)
 }
 
 pub fn todo_list(todos: &[Todo], changed: &[usize], motion: f32) -> gpui_kit::Div {
@@ -263,9 +409,26 @@ fn mono(cx: &App) -> SharedString {
     cx.theme().mono_font_family.clone()
 }
 
-fn user_message(id: u64, text: SharedString, files: &[crate::attachments::Attachment], window: &mut Window, cx: &App) -> AnyElement {
+fn user_message(id: u64, text: SharedString, files: Vec<crate::attachments::Attachment>, source: &Entity<Session>,
+    fork: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+    struct Tools { from: f32, over: bool, changed: Option<Instant> }
+    impl Tools {
+        fn opacity(&self) -> (f32, bool) {
+            let t = self.changed.map_or(1., |start| (start.elapsed().as_secs_f32() / 0.15).min(1.));
+            (self.from + ((if self.over { 1. } else { 0. }) - self.from) * ease(t, [0.25, 0.1, 0.25, 1.]), t < 1.)
+        }
+    }
+    let state = window.use_keyed_state(format!("message-tools-{}-{id}", source.entity_id().as_u64()), cx,
+        |_, _| Tools { from: 0., over: false, changed: None });
+    let (opacity, animating) = state.read(cx).opacity();
+    let opacity = if cx.reduce_motion() { if state.read(cx).over { 1. } else { 0. } } else {
+        if animating { window.request_animation_frame(); }
+        opacity
+    };
+    let keyboard = |button: gpui_kit::Stateful<gpui_kit::Div>, label| button.role(Role::Button).tab_index(0)
+        .aria_label(label).focus_visible(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)));
+    let fork_source = source.clone();
     let copied = text.clone();
-    let files = files.to_vec();
     let tiles = files.iter().enumerate().map(|(index, file)| {
         let preview = files.clone();
         crate::attachments::tile(file, index, true, false, None,
@@ -275,15 +438,32 @@ fn user_message(id: u64, text: SharedString, files: &[crate::attachments::Attach
     h_flex()
         .id(("user-row", id))
         .group("user-row")
+        .on_hover(move |over, _, cx| state.update(cx, |state, cx| {
+            if state.over != *over {
+                state.from = state.opacity().0;
+                state.over = *over;
+                state.changed = Some(Instant::now());
+                cx.notify();
+            }
+        }))
         .w_full()
         .justify_end()
         .items_center()
         .gap(px(6.))
         .child(
-            div().invisible().group_hover("user-row", |style| style.visible()).child(
-                icon_button(("copy-message", id), Lucide::Copy, 26.)
+            h_flex().id(("message-actions", id)).focusable().relative().left(px((1. - opacity) * 4.)).gap(px(2.)).opacity(opacity)
+                .in_focus(|style| style.opacity(1.).left(px(0.))).child(
+                keyboard(icon_button(("copy-message", id), Lucide::Copy, 26.), "复制")
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("复制").build(window, cx))
                     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()))),
-            ),
+            ).when(fork, |actions| actions.child(
+                keyboard(icon_button(("fork-message", id), Lucide::GitFork, 26.), "从这里分叉，原对话保持不变")
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("从这里分叉，原对话保持不变").build(window, cx))
+                    .on_click(move |_, window, cx| {
+                        let source = fork_source.clone();
+                        crate::workspace::Workspace::with_global(window, cx, move |workspace, window, cx| workspace.fork_at(source, id, window, cx));
+                    })
+            )),
         )
         .child(
             v_flex()

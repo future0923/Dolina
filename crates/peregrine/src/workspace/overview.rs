@@ -140,7 +140,8 @@ impl Workspace {
 
     pub(super) fn render_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let [waiting, running, done] = self.overview_cards(cx);
-        let summary = summary(waiting.len(), running.len(), done.len());
+        let running_count = running.iter().filter(|(session, _)| session.read(cx).scheduled_order().is_none()).count();
+        let summary = summary(waiting.len(), running_count, done.len());
         let narrow = f32::from(window.viewport_size().width) <= 1080.;
         let entered = settings::fade(self.overview.opened, window);
         let rail = self.render_rail(window, cx).into_any_element();
@@ -211,7 +212,8 @@ impl Workspace {
                     .child(dot(8., lane.color())).child(title)
                     .child(div().font_weight(FontWeight::NORMAL).text_color(color(theme::FAINT)).child(count.to_string()))
                     .child(div().flex_1())
-                    .child(div().text_size(px(12.)).font_weight(FontWeight::NORMAL).text_color(color(theme::FAINT)).child(hint)),
+                    .child(div().text_size(px(12.)).font_weight(FontWeight::NORMAL).text_color(color(theme::FAINT))
+                        .child(if lane == Lane::Running { format!("最多同时 {} 个", cx.global::<crate::host::AgentHost>().concurrency().total) } else { hint.to_owned() })),
             )
             .child(body).into_any_element()
     }
@@ -356,6 +358,7 @@ fn pending_approval(session: &Session, id: u64) -> Option<&str> {
 }
 
 fn activity(session: &Session) -> String {
+    if session.scheduled_order().is_some() { return "排队中 · 等待并发名额".into(); }
     session.activity().unwrap_or_else(|| {
         if session.items.last().is_some_and(|item| matches!(item.kind, ItemKind::Assistant { streaming: true, .. })) {
             "正在回复…".into()

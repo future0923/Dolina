@@ -458,13 +458,13 @@ fn agent_page(compact: bool, cx: &mut Context<Workspace>) -> AnyElement {
             ),
             setting_row(
                 "同时运行的对话",
-                "超出时新消息排队，按发送顺序开始 · 尚未接入",
-                stepper(8),
+                "超出时新消息排队，按发送顺序开始",
+                stepper(true, cx.global::<AgentHost>().concurrency().total, cx),
             ),
             setting_row(
                 "每个 Agent 最多",
-                "避免同一个账号并发太多被限流 · 尚未接入",
-                stepper(4),
+                "避免同一个账号并发太多被限流",
+                stepper(false, cx.global::<AgentHost>().concurrency().per_agent, cx),
             ),
         ]))
         .into_any_element()
@@ -810,19 +810,27 @@ fn setting_row(title: &'static str, description: &'static str, control: AnyEleme
         .into_any_element()
 }
 
-fn stepper(value: usize) -> AnyElement {
+fn stepper(total: bool, value: usize, cx: &mut Context<Workspace>) -> AnyElement {
+    let key = if total { "total-concurrency" } else { "agent-concurrency" };
+    let step = |direction: isize, icon, disabled: bool| h_flex().id((key, (direction + 1) as usize))
+        .size(px(28.)).flex_none().justify_center().rounded(px(8.)).text_color(color(theme::MUTED))
+        .role(Role::Button).aria_label(if direction < 0 { "减少并发上限" } else { "增加并发上限" })
+        .child(Icon::new(icon).size(px(14.)))
+        .when(disabled, |button| button.opacity(0.45))
+        .when(!disabled, |button| button.tab_index(0).cursor_pointer()
+            .hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
+            .focus_visible(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
+            .on_click(cx.listener(move |this, _, window, cx| this.adjust_concurrency(total, direction, window, cx))));
     h_flex()
         .h(px(30.))
         .rounded(px(9.))
         .bg(color(theme::RAISED))
         .border_1()
         .border_color(color(theme::LINE))
-        .opacity(0.45)
-        .text_size(px(13.))
-        .gap(px(6.))
-        .child(Icon::new(Lucide::Minus).size(px(15.)).mx(px(6.)))
-        .child(value.to_string())
-        .child(Icon::new(Lucide::Plus).size(px(15.)).mx(px(6.)))
+        .child(step(-1, Lucide::Minus, value == 1))
+        .child(div().min_w(px(26.)).text_center().font_family(cx.theme().mono_font_family.clone())
+            .text_size(px(13.)).text_color(color(theme::TEXT)).child(value.to_string()))
+        .child(step(1, Lucide::Plus, value == 16))
         .into_any_element()
 }
 

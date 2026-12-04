@@ -1,8 +1,9 @@
 //! Read and verify Pi's native JSONL without launching it.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{self, BufRead, BufReader};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::path::Path;
 
 use agent_core::NativeResume;
 use serde::Deserialize;
@@ -82,6 +83,73 @@ pub(crate) fn load(reference: &NativeResume) -> io::Result<Value> {
     Ok(json!({ "messages": branch }))
 }
 
+pub fn fork_before(reference: &NativeResume, prompts: &[String], destination: &Path, id: &str, timestamp: &str) -> io::Result<()> {
+    let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+    if prompts.is_empty() { return Err(invalid("没有选中的 Pi 消息")); }
+    open(reference)?;
+    let source = reference.path().ok_or_else(|| invalid("缺少 Pi 原生会话路径"))?;
+    let mut reader = BufReader::new(File::open(source)?);
+    let mut header_line = String::new();
+    reader.read_line(&mut header_line)?;
+    let mut header: Value = serde_json::from_str(&header_line)?;
+    if header["type"] != "session" || matches!(reference, NativeResume::Provider { id, .. } if header["id"] != id.as_str()) {
+        return Err(invalid("Pi 原生会话已变化"));
+    }
+    let mut entries = HashMap::new();
+    let mut leaf = None;
+    for line in reader.lines() {
+        let line = line?;
+        let entry: Value = serde_json::from_str(&line)?;
+        let Some(entry_id) = entry["id"].as_str().map(str::to_owned) else { return Err(invalid("Pi 会话包含无 ID 的记录")); };
+        leaf = Some(entry_id.clone());
+        if entries.insert(entry_id, entry).is_some() { return Err(invalid("Pi 会话记录 ID 重复")); }
+    }
+    let mut branch = Vec::new();
+    while let Some(entry_id) = leaf {
+        let entry = entries.remove(&entry_id).ok_or_else(|| invalid("Pi 会话的活动分支不完整"))?;
+        leaf = entry["parentId"].as_str().map(str::to_owned);
+        branch.push(entry);
+    }
+    branch.reverse();
+    let users = branch.iter().enumerate().filter(|(_, entry)| entry["type"] == "message" && entry["message"]["role"] == "user");
+    let mut cutoff = None;
+    for (index, expected) in users.zip(prompts) {
+        let content = &index.1["message"]["content"];
+        let text = content.as_str().map(str::to_owned).unwrap_or_else(|| {
+            content.as_array().into_iter().flatten().filter(|block| block["type"] == "text")
+                .filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n")
+        });
+        if text != *expected { return Err(invalid("Pi 的活动分支和窗口记录不一致，未创建副本")); }
+        cutoff = Some((index.0, expected));
+    }
+    let (cutoff, _) = cutoff.ok_or_else(|| invalid("Pi 尚未保存这条消息"))?;
+    let matched = branch[..=cutoff].iter().filter(|entry| entry["type"] == "message" && entry["message"]["role"] == "user").count();
+    if matched != prompts.len() { return Err(invalid("Pi 尚未保存这条消息")); }
+    header["id"] = json!(id);
+    header["timestamp"] = json!(timestamp);
+    header["parentSession"] = json!(source);
+    let parent = destination.parent().ok_or_else(|| invalid("副本路径无效"))?;
+    fs::create_dir_all(parent)?;
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let file = options.open(destination)?;
+    let result = (|| {
+        let mut output = BufWriter::new(file);
+        for entry in std::iter::once(&header).chain(&branch[..cutoff]) {
+            serde_json::to_writer(&mut output, entry)?;
+            output.write_all(b"\n")?;
+        }
+        output.flush()
+    })();
+    if result.is_err() { fs::remove_file(destination).ok(); }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,5 +175,29 @@ mod tests {
             resume_argument(&original).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn fork_copies_only_ancestors_before_the_selected_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.jsonl");
+        let file = concat!(
+            "{\"type\":\"session\",\"id\":\"original\",\"version\":3}\n",
+            "{\"type\":\"message\",\"id\":\"one\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"repeat\"}}\n",
+            "{\"type\":\"message\",\"id\":\"unused\",\"parentId\":\"one\",\"message\":{\"role\":\"assistant\",\"content\":\"discard me\"}}\n",
+            "{\"type\":\"message\",\"id\":\"reply\",\"parentId\":\"one\",\"message\":{\"role\":\"assistant\",\"content\":\"keep me\"}}\n",
+            "{\"type\":\"message\",\"id\":\"two\",\"parentId\":\"reply\",\"message\":{\"role\":\"user\",\"content\":\"repeat\"}}\n"
+        );
+        fs::write(&source, file).unwrap();
+        let reference = NativeResume::Provider { id: "original".into(), path: Some(source.clone()) };
+        let output = dir.path().join("fork.jsonl");
+        fork_before(&reference, &["repeat".into(), "repeat".into()], &output, "copy", "2026-01-01T00:00:00Z").unwrap();
+        let history = load(&NativeResume::Provider { id: "copy".into(), path: Some(output) }).unwrap();
+        assert_eq!(history["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(history["messages"][1]["content"], "keep me");
+        assert_eq!(fs::read_to_string(&source).unwrap(), file);
+        let invalid = dir.path().join("invalid.jsonl");
+        assert!(fork_before(&reference, &["repeat".into(), "different".into()], &invalid, "bad", "").is_err());
+        assert!(!invalid.exists());
     }
 }

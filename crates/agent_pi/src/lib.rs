@@ -8,4 +8,5 @@ mod protocol;
 
 pub use adapter::{DESCRIPTOR, PI, PiAdapter};
 pub use driver::PiDriver;
+pub use history::fork_before;
 pub use protocol::*;

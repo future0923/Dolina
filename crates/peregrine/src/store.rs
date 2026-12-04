@@ -180,6 +180,8 @@ fn import_pi_projects_at(root: &Path, index: &ConversationStore, configured: &[P
         let Some(resume) = row.resume.as_ref() else { continue };
         let import_id = resume.import_id(agent);
         if !seen.insert(import_id) { continue; }
+        if records.iter().any(|meta| meta.handoffs.iter().any(|stage| stage.from == agent
+            && stage.resume.as_ref().is_some_and(|reference| reference.same_session(resume)))) { continue; }
         let existing = records.iter_mut().find(|meta| meta.agent == agent
             && meta.resume.as_ref().is_some_and(|reference| reference.same_session(resume)));
         if let Some(meta) = existing {

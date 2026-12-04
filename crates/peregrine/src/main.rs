@@ -4,6 +4,7 @@ mod attachment_media;
 mod attachments;
 mod commit_dialog;
 mod git;
+mod handoff;
 mod host;
 mod mention;
 mod pane;

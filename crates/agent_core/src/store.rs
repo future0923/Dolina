@@ -60,6 +60,18 @@ pub struct ForkOrigin {
     pub source: Option<ConversationId>,
     pub title: String,
     pub inherited_turns: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_message: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handoff {
+    pub from: String,
+    pub to: String,
+    pub resume: Option<NativeResume>,
+    pub note: String,
+    pub at: u64,
+    pub mode: crate::PermissionMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +89,8 @@ pub struct ConversationMeta {
     pub resume: Option<NativeResume>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_origin: Option<ForkOrigin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handoffs: Vec<Handoff>,
     /// Unix milliseconds; reading the metadata does not change these.
     pub created_at: u64,
     pub updated_at: u64,
@@ -99,6 +113,7 @@ impl ConversationMeta {
             agent,
             resume: None,
             fork_origin: None,
+            handoffs: Vec::new(),
             created_at,
             updated_at: created_at,
         }
@@ -168,6 +183,15 @@ impl ConversationStore {
 
     pub fn stages(&self, id: ConversationId) -> PathBuf {
         self.root.join(id.to_string()).join("stages")
+    }
+
+    pub fn phase(&self, id: ConversationId, phase: usize) -> PathBuf {
+        if phase == 0 { return self.stages(id); }
+        self.root.join(id.to_string()).join("phases").join(phase.to_string())
+    }
+
+    pub fn handoff_file(&self, id: ConversationId, number: usize) -> PathBuf {
+        self.root.join(id.to_string()).join("handoffs").join(format!("{number}.md"))
     }
 
     pub fn load(&self, id: ConversationId) -> io::Result<ConversationMeta> {
@@ -293,7 +317,7 @@ mod tests {
         let original = sample(data.path());
         store.create(&original).unwrap();
         let mut copy = sample(data.path());
-        copy.fork_origin = Some(ForkOrigin { source: Some(original.id), title: original.title.clone(), inherited_turns: 3 });
+        copy.fork_origin = Some(ForkOrigin { source: Some(original.id), title: original.title.clone(), inherited_turns: 3, from_message: false });
         store.create(&copy).unwrap();
         let list = store.list().unwrap();
         assert_ne!(original.id, copy.id);
@@ -374,6 +398,32 @@ mod tests {
         assert_eq!(index.conversations, [meta]);
         assert_eq!(fs::read(path).unwrap(), before_browsing);
         assert!(!data.path().join("projects.json").exists());
+    }
+
+    #[test]
+    fn handoff_keeps_its_conversation_id_and_separates_phase_paths() {
+        let data = tempfile::tempdir().unwrap();
+        let store = ConversationStore::new(data.path());
+        let mut meta = sample(data.path());
+        let id = meta.id;
+        let resume = NativeResume::Provider { id: "previous-phase".into(), path: None };
+        meta.resume = Some(resume.clone());
+        store.create(&meta).unwrap();
+        let from = meta.agent.clone();
+        meta.handoffs.push(Handoff {
+            from, to: "pi".into(), note: "目标：继续验收".into(), resume: meta.resume.take(),
+            at: meta.updated_at + 1, mode: crate::PermissionMode::ReadOnly,
+        });
+        meta.agent = "pi".into();
+        store.update(&meta).unwrap();
+        let reopened = store.load(id).unwrap();
+        assert_eq!(reopened, meta);
+        assert_eq!(reopened.handoffs[0].resume, Some(resume));
+        assert_eq!(reopened.resume, None);
+        assert_eq!(store.phase(id, 0), store.stages(id));
+        assert!(store.phase(id, 1).ends_with("phases/1"));
+        assert!(store.handoff_file(id, 1).ends_with("handoffs/1.md"));
+        assert_eq!(store.list().unwrap().conversations.len(), 1);
     }
 
     #[test]

@@ -656,6 +656,91 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(crate) fn fork_at(&mut self, source: Entity<Session>, row: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let state = source.read(cx);
+        let (Some(prompts), Some(reference)) = (state.fork_prompt_prefix(row), state.fork_source()) else { return; };
+        let title = state.title().to_string();
+        let mut record = agent_core::ConversationMeta::new(title.clone(), state.project().to_path_buf(),
+            state.cwd.clone(), AgentKind::Pi.descriptor().id.to_owned(), agent_core::now_ms());
+        record.fork_origin = Some(agent_core::ForkOrigin {
+            source: state.summary().and_then(|summary| summary.id()), title,
+            inherited_turns: prompts.len() - 1, from_message: true,
+        });
+        let draft = prompts.last().cloned().unwrap_or_default();
+        let extra_dirs = state.extra_dirs.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_spawn(async move {
+                let store = store::conversation_store();
+                let id = record.id.to_string();
+                let path = store.stages(record.id).with_file_name("pi-fork.jsonl");
+                let timestamp = chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).to_rfc3339();
+                agent_pi::fork_before(&reference, &prompts, &path, &id, &timestamp)?;
+                record.resume = Some(agent_core::NativeResume::Provider { id, path: Some(path.clone()) });
+                if let Err(error) = store.create(&record) { std::fs::remove_file(path).ok(); return Err(error); }
+                Ok::<_, std::io::Error>(SessionSummary::from_record(record))
+            }).await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(summary) => {
+                    let (text, files) = crate::attachments::split(&draft);
+                    let session = cx.new(|cx| {
+                        let mut session = Session::open(&summary, AgentKind::Pi, extra_dirs, cx);
+                        session.draft = text.to_owned().into();
+                        session.draft_attachments = files;
+                        session
+                    });
+                    if let Some(index) = this.pane_of(&source, cx) { this.focused = index; }
+                    this.open_session(session.clone(), window, cx);
+                    this.remember_summary(&session, cx);
+                    if let Some(pane) = this.panes.get(this.focused) {
+                        pane.update(cx, |pane, cx| pane.select_draft(window, cx));
+                    }
+                    cx.notify();
+                }
+                Err(error) => window.push_notification(format!("无法分叉会话：{error}"), cx),
+            }).ok();
+        }).detach();
+    }
+
+    pub(crate) fn should_schedule(&self, session: &Entity<Session>, cx: &App) -> bool {
+        let target = session.read(cx);
+        if target.occupies_slot() || target.scheduled_order().is_some() { return false; }
+        self.open_sessions.iter().any(|session| session.read(cx).scheduled_order().is_some())
+            || !self.slot_available(target.agent, cx)
+    }
+
+    fn slot_available(&self, agent: AgentKind, cx: &App) -> bool {
+        let running = self.open_sessions.iter().map(|session| session.read(cx)).filter(|session| session.occupies_slot());
+        let (total, same) = running.fold((0, 0), |(total, same), session|
+            (total + 1, same + usize::from(session.agent == agent)));
+        cx.global::<AgentHost>().concurrency().can_start(total, same)
+    }
+
+    fn drain_schedule(&mut self, cx: &mut Context<Self>) {
+        loop {
+            let next = self.open_sessions.iter()
+                .filter_map(|session| Some((session.read(cx).scheduled_order()?, session.clone())))
+                .min_by_key(|(order, _)| *order);
+            let Some((_, session)) = next else { break; };
+            if !self.slot_available(session.read(cx).agent, cx) { break; }
+            session.update(cx, |session, cx| session.start_scheduled(cx));
+        }
+    }
+
+    pub(crate) fn adjust_concurrency(&mut self, total: bool, amount: isize, window: &mut Window, cx: &mut Context<Self>) {
+        match cx.global_mut::<AgentHost>().adjust_concurrency(total, amount) {
+            Ok(()) => { self.drain_schedule(cx); cx.notify(); }
+            Err(error) => window.push_notification(error, cx),
+        }
+    }
+
+    pub(crate) fn open_handoff(&mut self, source: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
+        if !source.read(cx).can_handoff() {
+            window.push_notification("当前对话还不能交接", cx);
+            return;
+        }
+        crate::handoff::open(source, window, cx);
+    }
+
     fn open_project(&mut self, pane_id: Option<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
         crate::project::open(None, self.visible_main_dirs(), pane_id, window, cx);
     }
@@ -1068,12 +1153,19 @@ impl Workspace {
                 match showing {
                     Some(pane) => pane.update(cx, |pane, cx| pane.restore_draft(text, window, cx)),
                     None => session.update(cx, |session, _| {
-                        session.draft = crate::mention::prepend_to_draft(text, session.draft.clone());
+                        let (text, files) = crate::attachments::restore(text);
+                        session.draft = crate::mention::prepend_to_draft(&text, session.draft.clone());
+                        session.draft_attachments.extend(files);
                     }),
                 }
             }
             SessionEvent::Notify(message) => window.push_notification(message.clone(), cx),
             SessionEvent::Cloned { source } => self.keep_clone_source_open(session, source, window, cx),
+            SessionEvent::HandedOff => {
+                if self.settings.is_none() && !self.overview.is_open() && self.focused_session(cx).as_ref() == Some(session) {
+                    self.focus_pane(self.focused, true, window, cx);
+                }
+            }
             SessionEvent::Updated => {
                 self.remember_summary(session, cx);
                 if session.read(cx).status() != Status::Idle {
@@ -1124,6 +1216,7 @@ impl Workspace {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let busy = this
                     .update(cx, |this, cx| {
+                        this.drain_schedule(cx);
                         let mut busy = false;
                         for session in this.open_sessions.clone() {
                             session.update(cx, |session, cx| session.expire_dialogs(cx));
@@ -2092,7 +2185,7 @@ fn elapsed_text(elapsed: Duration) -> String {
     if seconds < 60 { format!("{seconds} 秒") } else { format!("{} 分 {} 秒", seconds / 60, seconds % 60) }
 }
 
-fn relative_time(time: SystemTime) -> String {
+pub(crate) fn relative_time(time: SystemTime) -> String {
     let seconds = SystemTime::now().duration_since(time).map(|age| age.as_secs()).unwrap_or(0);
     match seconds {
         0..60 => "刚刚".to_string(),
