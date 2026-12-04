@@ -160,7 +160,7 @@ fn main() {
     let mut queued = options.get("queue").cloned();
     if recorder.driver.ready() {
         for (index, prompt) in prompts.iter().enumerate() {
-            let message = UserMessage { text: prompt.clone(), follow_up: false, references: vec![] };
+            let message = UserMessage { text: prompt.clone(), follow_up: false, references: vec![], images: Vec::new() };
             let frames = recorder.driver.send(&message).expect("send");
             recorder.write(frames);
             let sent = Instant::now();
@@ -172,9 +172,9 @@ fn main() {
                 if index == 0
                     && let Some(text) = queued.take()
                 {
-                    let message = UserMessage { text, follow_up: false, references: vec![] };
+                    let message = UserMessage { text, follow_up: false, references: vec![], images: Vec::new() };
                     assert!(r.driver.queues(&message));
-                    r.record(Record::Queue { at: now(), text: message.text, references: vec![] });
+                    r.record(Record::Queue { at: now(), text: message.text, references: vec![], images: Vec::new() });
                 }
                 if let Some(after) = cancel_after
                     && !cancelled

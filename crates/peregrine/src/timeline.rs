@@ -175,7 +175,7 @@ fn render_item(session: &Entity<Session>, index: usize, window: &mut Window, cx:
     let is_last = index + 1 == session_ref.items.len();
     let running = session_ref.is_running();
     match &item.kind {
-        ItemKind::User { text } => user_message(id, text.clone().into()),
+        ItemKind::User { text } => user_message(id, text.clone().into(), &item.attachments, window, cx),
         ItemKind::Assistant { .. } => match &item.markdown {
             Some(state) => div()
                 .w_full()
@@ -263,8 +263,15 @@ fn mono(cx: &App) -> SharedString {
     cx.theme().mono_font_family.clone()
 }
 
-fn user_message(id: u64, text: SharedString) -> AnyElement {
+fn user_message(id: u64, text: SharedString, files: &[crate::attachments::Attachment], window: &mut Window, cx: &App) -> AnyElement {
     let copied = text.clone();
+    let files = files.to_vec();
+    let tiles = files.iter().enumerate().map(|(index, file)| {
+        let preview = files.clone();
+        crate::attachments::tile(file, index, true, false, None,
+            move |origin, window, cx| crate::attachments::preview(preview.clone(), index, origin, window, cx),
+            None::<fn(&mut Window, &mut App)>, window, cx)
+    }).collect::<Vec<_>>();
     h_flex()
         .id(("user-row", id))
         .group("user-row")
@@ -279,16 +286,12 @@ fn user_message(id: u64, text: SharedString) -> AnyElement {
             ),
         )
         .child(
-            div()
+            v_flex()
                 .max_w(relative(0.78))
-                .px(px(16.))
-                .py(px(10.))
-                .rounded(px(18.))
-                .bg(color(theme::USER_BG))
-                .text_color(color(theme::USER_TEXT))
-                .text_size(px(14.))
-                .line_height(relative(1.6))
-                .child(text),
+                .items_end().gap(px(6.))
+                .when(!tiles.is_empty(), |body| body.child(h_flex().min_w_0().flex_wrap().justify_end().gap(px(6.)).children(tiles)))
+                .when(!text.is_empty(), |body| body.child(div().px(px(16.)).py(px(10.)).rounded(px(18.))
+                    .bg(color(theme::USER_BG)).text_color(color(theme::USER_TEXT)).text_size(px(14.)).line_height(relative(1.6)).child(text))),
         )
         .into_any_element()
 }

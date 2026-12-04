@@ -69,6 +69,8 @@ pub(crate) fn model(value: &Value) -> Option<ModelInfo> {
         name: value["displayName"].as_str().unwrap_or(&id).to_owned(),
         id,
         provider: "codex".into(),
+        input_modalities: value["inputModalities"].as_array().into_iter().flatten()
+            .filter_map(Value::as_str).map(str::to_owned).collect(),
         reasoning: value["supportedReasoningEfforts"]
             .as_array()
             .is_some_and(|a| !a.is_empty()),

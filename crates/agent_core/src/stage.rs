@@ -238,7 +238,7 @@ impl StageRunner {
     }
 
     fn queue(&mut self, message: &UserMessage) {
-        self.record(Record::Queue { at: now_ms(), text: message.text.clone(), references: message.references.clone() });
+        self.record(Record::Queue { at: now_ms(), text: message.text.clone(), references: message.references.clone(), images: message.images.clone() });
         self.pump();
     }
 

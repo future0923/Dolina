@@ -55,9 +55,9 @@ impl Stage {
     }
 
     pub fn send(&mut self, text: &str) -> Vec<Value> {
-        let message = UserMessage { text: text.into(), follow_up: false, references: vec![] };
+        let message = UserMessage { text: text.into(), follow_up: false, references: vec![], images: Vec::new() };
         if self.driver.queues(&message) {
-            self.record(Record::Queue { at: 10, text: text.into(), references: vec![] });
+            self.record(Record::Queue { at: 10, text: text.into(), references: vec![], images: Vec::new() });
             return self.pump();
         }
         let frames = self.driver.send(&message).expect("send");

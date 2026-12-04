@@ -8,16 +8,16 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, EventEmitter, Focusable as _, HighlightStyle, InteractiveElement as _, IntoElement,
+    AnyElement, AppContext as _, Context, EventEmitter, HighlightStyle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Task, Window,
-    div, point, px,
+    WeakEntity, div, point, px,
 };
 
 use crate::git::{self, Changes, FileDiff, FileStatus, LineKind};
+use crate::session::Session;
 use crate::theme::{self, color};
 use crate::widgets::entrance;
 
@@ -46,6 +46,7 @@ struct Jump {
 
 pub struct ReviewPanel {
     cwd: Option<PathBuf>,
+    session: Option<WeakEntity<Session>>,
     is_repository: bool,
     changes: Changes,
     loading: bool,
@@ -63,6 +64,7 @@ impl ReviewPanel {
     pub fn new() -> Self {
         ReviewPanel {
             cwd: None,
+            session: None,
             is_repository: false,
             changes: Changes::default(),
             loading: false,
@@ -85,6 +87,10 @@ impl ReviewPanel {
 
     pub fn cwd(&self) -> Option<&Path> {
         self.cwd.as_deref()
+    }
+
+    pub fn set_session(&mut self, session: Option<WeakEntity<Session>>) {
+        self.session = session;
     }
 
     pub fn set_cwd(&mut self, cwd: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -203,29 +209,9 @@ impl ReviewPanel {
             cx.emit(ReviewEvent::Message("没有可提交的改动".into()));
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("提交说明"));
-        input.focus_handle(cx).focus(window, cx);
-        let panel = cx.entity();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let input = input.clone();
-            let panel = panel.clone();
-            dialog.title("提交改动").child(Input::new(&input)).footer(
-                DialogFooter::new()
-                    .child(Button::new("cancel-commit").outline().label("取消").on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(Button::new("confirm-commit").primary().label("提交").on_click(move |_, window, cx| {
-                        let message = input.read(cx).value().trim().to_string();
-                        if message.is_empty() {
-                            return;
-                        }
-                        panel.update(cx, |panel, cx| panel.commit(message, cx));
-                        window.close_dialog(cx);
-                    })),
-            )
-        });
-    }
-
-    fn commit(&mut self, message: String, cx: &mut Context<Self>) {
-        self.run(cx, move |cwd| git::commit(cwd, &message).map(|hash| format!("已提交 {hash}")));
+        if let Some(cwd) = self.cwd.clone() {
+            crate::commit_dialog::open(cwd, self.session.as_ref().and_then(WeakEntity::upgrade), cx.entity().downgrade(), window, cx);
+        }
     }
 
     fn confirm_revert_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -187,7 +187,7 @@ fn without_session_directories_the_first_message_lists_them() {
 fn file_references_go_as_resource_links() {
     let stage = ready(PermissionMode::Ask, vec![], true);
     let message =
-        UserMessage { text: "看 @src/a b.rs".into(), follow_up: false, references: vec!["/work/repo/src/a b.rs".into()] };
+        UserMessage { text: "看 @src/a b.rs".into(), follow_up: false, references: vec!["/work/repo/src/a b.rs".into()], images: Vec::new() };
     let frame = stage.driver.send(&message).unwrap().remove(0);
     assert_eq!(frame["params"]["prompt"][1], json!({"type":"resource_link","uri":"file:///work/repo/src/a%20b.rs","name":"a b.rs"}));
 }

@@ -30,7 +30,7 @@ fn play(name: &str, resume: Option<&str>, mode: PermissionMode) -> (Stage, Vec<R
                     .filter_map(|block| block["text"].as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
-                expected.extend(driver.send(&UserMessage { text, follow_up: false, references: vec![] }).unwrap_or_default());
+                expected.extend(driver.send(&UserMessage { text, follow_up: false, references: vec![], images: Vec::new() }).unwrap_or_default());
             }
             assert!(expected.contains(frame), "{name}: the driver did not ask for {frame}\nit asked for {expected:#?}");
         }

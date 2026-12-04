@@ -27,6 +27,7 @@ use agent_core::{AgentCommand, ApprovalChoice, Effort, ItemKind, ModelInfo as Mo
 
 use crate::agents::{self, AgentKind};
 use crate::assets::MARK;
+use crate::attachments;
 use crate::host::{AgentFix, AgentHost, AgentStatus};
 use crate::mention;
 use crate::review::ReviewPanel;
@@ -638,7 +639,7 @@ impl Pane {
         let Some(session) = self.active_session().cloned() else {
             return;
         };
-        if text.is_empty() {
+        if text.is_empty() && session.read(cx).draft_attachments.is_empty() {
             return;
         }
         let key = session.read(cx).project().to_path_buf();
@@ -651,8 +652,91 @@ impl Pane {
     }
 
     pub fn restore_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let joined = mention::prepend_to_draft(text, self.composer.read(cx).content());
+        let (text, files) = attachments::restore(text);
+        if !files.is_empty() && let Some(session) = self.active_session() {
+            session.update(cx, |session, cx| { session.draft_attachments.extend(files); cx.notify(); });
+        }
+        let joined = mention::prepend_to_draft(&text, self.composer.read(cx).content());
         self.composer.update(cx, |composer, cx| composer.set_value(joined, window, cx));
+    }
+
+    fn pick_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.active_session().cloned() else { return; };
+        let selection = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true, directories: false, multiple: true, prompt: Some("添加图片或文件".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = selection.await else { return; };
+            let files = cx.background_spawn(async move {
+                paths.into_iter().map(|path| {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    attachments::load(path).map_err(|error| format!("{name}：{error}"))
+                }).collect::<Vec<_>>()
+            }).await;
+            this.update_in(cx, |this, window, cx| {
+                let mut rejected = Vec::new();
+                session.update(cx, |session, cx| {
+                    for file in files {
+                        match file {
+                            Ok(mut file) => {
+                                file.born = Some(Instant::now());
+                                session.draft_attachments.push(file);
+                            }
+                            Err(error) => rejected.push(error),
+                        }
+                    }
+                    session.draft_attachments.sort_by_key(attachments::Attachment::kind);
+                    cx.notify();
+                });
+                if !rejected.is_empty() { window.push_notification(format!("无法添加附件：{}", rejected.join("；")), cx); }
+                if this.active_session() == Some(&session) {
+                    this.composer.update(cx, |input, cx| input.focus(window, cx));
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
+    fn render_attachments(&self, session: &Entity<Session>, supported: bool, model_name: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let files = session.read(cx).draft_attachments.clone();
+        if files.is_empty() { return None; }
+        let blocked = files.iter().filter(|file| file.blocked(supported)).count();
+        let owner = cx.entity().downgrade();
+        let tiles = files.iter().enumerate().map(|(index, file)| {
+            let preview = files.clone();
+            let session = session.clone();
+            let owner = owner.clone();
+            attachments::tile(file, index, false, file.blocked(supported), None,
+                move |origin, window, cx| attachments::preview(preview.clone(), index, origin, window, cx),
+                Some(move |window: &mut Window, cx: &mut App| {
+                    session.update(cx, |session, cx| {
+                        if index < session.draft_attachments.len() { session.draft_attachments.remove(index); }
+                        cx.notify();
+                    });
+                    owner.update(cx, |this, cx| this.composer.update(cx, |input, cx| input.focus(window, cx))).ok();
+                }), window, cx)
+        }).collect::<Vec<_>>();
+        let convert = session.clone();
+        let drop = session.clone();
+        Some(v_flex().mb(px(8.)).ml(px(-10.)).mr(px(-6.))
+            .child(h_flex().id("draft-attachments").overflow_x_scroll().w_full()
+                .gap(px(8.)).pt(px(8.)).pb(px(2.)).pl(px(4.)).pr(px(8.)).children(tiles))
+            .when(blocked > 0, |tray| tray.child(h_flex().flex_wrap().gap(px(6.)).pt(px(6.)).pl(px(6.))
+                .child(div().text_size(px(12.)).text_color(color(theme::ORANGE))
+                    .child(format!("{model_name} 不能读取图片，标出的 {blocked} 张需要处理后才能发送")))
+                .child(Button::new("attach-as-path").ghost().xsmall().label("改为按路径发送")
+                    .on_click(move |_, _, cx| convert.update(cx, |session, cx| {
+                        for file in session.draft_attachments.iter_mut().filter(|file| file.blocked(supported)) { file.send_as_path(); }
+                        cx.notify();
+                    })))
+                .child(Button::new("attach-drop-blocked").ghost().xsmall().label("移除这些图片")
+                    .on_click(move |_, _, cx| drop.update(cx, |session, cx| {
+                        session.draft_attachments.retain(|file| !file.blocked(supported));
+                        cx.notify();
+                    })))
+                .child(Button::new("attach-change-model").ghost().xsmall().label("换模型")
+                    .on_click(cx.listener(|this, _, window, cx| this.set_model_picker_open(true, window, cx))))))
+            .into_any_element())
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
@@ -1350,7 +1434,7 @@ impl Pane {
             }).into_any_element()
     }
 
-    fn render_composer(&self, session: &Entity<Session>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_composer(&self, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let state = session.read(cx);
         let host = cx.global::<AgentHost>();
         let runtime = host.get(state.agent);
@@ -1375,7 +1459,9 @@ impl Pane {
         let approval_label = state.descriptor().mode(approval).map_or("", |entry| entry.label);
         let reading_state = state.reading_state;
         let context_percent = if reading_state { None } else { state.context_percent() };
-        let has_text = !self.composer.read(cx).value().trim().is_empty();
+        let supports = attachments::supports_images(state.agent, model.as_ref());
+        let can_send = can_send && !state.draft_attachments.iter().any(|file| file.blocked(supports));
+        let has_text = !self.composer.read(cx).value().trim().is_empty() || !state.draft_attachments.is_empty();
         let composer_focused = self.composer.read(cx).focus_handle(cx).contains_focused(window, cx);
         let narrow = self.width < 620.;
         let very_narrow = self.width < 480.;
@@ -1429,6 +1515,7 @@ impl Pane {
         let picker_pane = cx.entity();
         let open_pane = cx.entity().downgrade();
         let picker_width = (self.width - 32.).clamp(370., 660.);
+        let attachment_model = model_name.clone();
         let model_picker = if reading_state {
             h_flex()
                 .id("model-picker-reading")
@@ -1488,9 +1575,14 @@ impl Pane {
                 let pane = cx.entity_id();
                 let owner = cx.entity().downgrade();
                 move |menu, _, _| {
+                    let file_owner = owner.clone();
                     let mention_owner = owner.clone();
                     let slash_owner = owner.clone();
-                    menu.item(PopupMenuItem::new("引用文件").icon(Icon::new(Lucide::AtSign)).on_click(move |_, window, cx| {
+                    menu.item(PopupMenuItem::new("添加图片或文件").icon(Icon::new(Lucide::Image)).on_click(move |_, window, cx| {
+                        let owner = file_owner.clone();
+                        window.defer(cx, move |window, cx| { owner.update(cx, |pane, cx| pane.pick_attachments(window, cx)).ok(); });
+                    }))
+                    .item(PopupMenuItem::new("引用文件").icon(Icon::new(Lucide::AtSign)).on_click(move |_, window, cx| {
                         mention_owner.update(cx, |this, cx| {
                             this.composer.update(cx, |composer, cx| {
                                 let before = composer.value();
@@ -1633,6 +1725,7 @@ impl Pane {
                     inset: false,
                 }])
             })
+            .children(self.render_attachments(session, supports, attachment_model, window, cx))
             .child(Textarea::new(&self.composer).appearance(false).xsmall()
                 .text_size(px(14.5)).line_height(relative(1.6))
                 .token(|context, _, _| file_reference_label(context)))
@@ -1789,6 +1882,10 @@ impl Pane {
                 .gap(px(6.))
                 .children(queued.into_iter().enumerate().map(|(index, (text, cancel_id))| {
                     let session = session.clone();
+                    let (body, files) = attachments::split(text);
+                    let summary = if files.is_empty() { store::first_line(body) }
+                        else if body.trim().is_empty() { format!("{} 个附件", files.len()) }
+                        else { format!("{} · {} 个附件", store::first_line(body), files.len()) };
                     h_flex()
                         .id(("queued", index))
                         .gap(px(8.))
@@ -1804,7 +1901,7 @@ impl Pane {
                         .text_color(color(theme::MUTED))
                         .child(Icon::new(Lucide::Clock).size(px(14.)))
                         .child("排队中")
-                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(color(theme::TEXT_2)).child(store::first_line(text)))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(color(theme::TEXT_2)).child(summary))
                         .when_some(cancel_id, |row, id| row.child(
                             icon_button(("cancel-queued", id), Lucide::X, 22.).test_support()
                                 .role(Role::Button).aria_label("取消排队").tab_index(0)

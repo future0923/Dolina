@@ -1,5 +1,8 @@
 mod agents;
 mod assets;
+mod attachment_media;
+mod attachments;
+mod commit_dialog;
 mod git;
 mod host;
 mod mention;

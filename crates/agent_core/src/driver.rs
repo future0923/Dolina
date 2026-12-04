@@ -33,7 +33,8 @@ pub enum Record {
     /// Something Peregrine says in the conversation.
     Note { at: u64, level: Level, text: String },
     /// A message held by Peregrine until the running turn ends.
-    Queue { at: u64, text: String, #[serde(default, skip_serializing_if = "Vec::is_empty")] references: Vec<PathBuf> },
+    Queue { at: u64, text: String, #[serde(default, skip_serializing_if = "Vec::is_empty")] references: Vec<PathBuf>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] images: Vec<PromptImage> },
     CancelQueued { at: u64, id: u64 },
     /// The user switched an option.
     #[serde(rename = "option")]
@@ -98,6 +99,13 @@ pub struct UserMessage {
     /// Absolute paths of the files the text refers to with `@`. Agents that take
     /// structured prompts get them as resource links; the text keeps the references.
     pub references: Vec<PathBuf>,
+    pub images: Vec<PromptImage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PromptImage {
+    pub mime_type: String,
+    pub data: String,
 }
 
 /// Things the window reacts to once, rather than renders.

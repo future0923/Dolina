@@ -100,7 +100,11 @@ fn git(cwd: &Path) -> Command {
 }
 
 fn run(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    let output = git(cwd).args(args).output().map_err(|error| error.to_string())?;
+    output(&mut git(cwd).args(args))
+}
+
+fn output(command: &mut Command) -> Result<String, String> {
+    let output = command.output().map_err(|error| error.to_string())?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
@@ -358,19 +362,137 @@ pub fn revert_all(cwd: &Path, changes: &Changes) -> Result<(), String> {
     Ok(())
 }
 
-/// Commit staged changes. With nothing staged, stage everything first.
-pub fn commit(cwd: &Path, message: &str) -> Result<String, String> {
-    let staged = run(cwd, &["diff", "--cached", "--name-only"])?;
-    if staged.trim().is_empty() {
+pub struct CommitScope {
+    pub branch: String,
+    pub staged: bool,
+    pub files: usize,
+    pub blocks: usize,
+    pub additions: usize,
+    pub deletions: usize,
+    pub diff: String,
+    tree: String,
+    head: Option<String>,
+}
+
+pub fn commit_scope(cwd: &Path) -> Result<CommitScope, String> {
+    let reference = run(cwd, &["symbolic-ref", "--quiet", "HEAD"])
+        .map_err(|_| "当前不在分支上，无法确认提交目标".to_owned())?;
+    let branch = reference.trim().strip_prefix("refs/heads/").ok_or("当前不在本地分支上")?.to_owned();
+    let head = run(cwd, &["rev-parse", "--verify", "HEAD"]).ok().map(|head| head.trim().to_owned());
+    let staged = !run(cwd, &["diff", "--cached", "--name-only", "-z"])?.is_empty();
+    let temporary = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let index = temporary.path().join("index");
+    let command = || {
+        let mut command = git(cwd);
+        command.env("GIT_INDEX_FILE", &index);
+        command
+    };
+    let tree = if staged {
+        let tree = run(cwd, &["write-tree"])?.trim().to_owned();
+        output(command().args(["read-tree", &tree]))?;
+        tree
+    } else {
+        if head.is_some() {
+            output(command().args(["read-tree", "HEAD"]))?;
+        }
+        output(command().args(["add", "-A"]))?;
+        output(command().arg("write-tree"))?.trim().to_owned()
+    };
+    let files = output(command().args(["diff", "--cached", "--name-only", "-z"]))?
+        .split_terminator('\0').count();
+    if files == 0 {
+        return Err("没有可提交的改动".into());
+    }
+    let diff = output(command().args(["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-U3"]))?;
+    let parsed = parse_diff(&diff);
+    Ok(CommitScope {
+        branch, staged, files, tree, head,
+        blocks: parsed.iter().map(|file| file.hunks.len().max(1)).sum(),
+        additions: parsed.iter().map(|file| file.additions).sum(),
+        deletions: parsed.iter().map(|file| file.deletions).sum(),
+        diff,
+    })
+}
+
+pub fn commit_examples(cwd: &Path) -> String {
+    run(cwd, &["log", "-20", "--format=%s"]).unwrap_or_default()
+}
+
+pub fn commit_checked(cwd: &Path, scope: &CommitScope, message: &str) -> Result<String, String> {
+    let now = commit_scope(cwd)?;
+    if (now.branch, now.head, now.tree, now.staged) != (scope.branch.clone(), scope.head.clone(), scope.tree.clone(), scope.staged) {
+        return Err("分支或提交范围已变化，请重新打开提交弹窗核对".into());
+    }
+    if !scope.staged {
         stage_all(cwd)?;
     }
+    if run(cwd, &["write-tree"])?.trim() != scope.tree {
+        return Err("暂存区已变化，未提交".into());
+    }
     run(cwd, &["commit", "-m", message])?;
-    run(cwd, &["log", "-1", "--format=%h"]).map(|hash| hash.trim().to_string())
+    run(cwd, &["rev-parse", "HEAD"]).map(|hash| hash.trim().to_string())
+}
+
+pub fn push_commit(cwd: &Path, branch: &str, hash: &str) -> Result<(), String> {
+    output(git(cwd).env("GIT_TERMINAL_PROMPT", "0")
+        .args(["push", "origin", &format!("{hash}:refs/heads/{branch}")])).map(drop)
+}
+
+#[cfg(test)]
+fn commit(cwd: &Path, message: &str) -> Result<String, String> {
+    commit_checked(cwd, &commit_scope(cwd)?, message)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approved_commit_scope_excludes_unstaged_files_and_rejects_new_staging() {
+        let repo = tempfile::tempdir().unwrap();
+        let cwd = repo.path();
+        run(cwd, &["init", "-q", "-b", "fixture"]).unwrap();
+        run(cwd, &["config", "user.name", "Peregrine Test"]).unwrap();
+        run(cwd, &["config", "user.email", "test@example.invalid"]).unwrap();
+        let staged = cwd.join("staged.txt");
+        let other = cwd.join("other.txt");
+        std::fs::write(&staged, "base\n").unwrap();
+        commit(cwd, "initial").unwrap();
+        std::fs::write(&staged, "approved\n").unwrap();
+        std::fs::write(&other, "private extra change\n").unwrap();
+        run(cwd, &["add", "staged.txt"]).unwrap();
+        let scope = commit_scope(cwd).unwrap();
+        assert!(scope.staged);
+        assert_eq!((scope.files, scope.blocks, scope.additions, scope.deletions), (1, 1, 1, 1));
+        assert!(scope.diff.contains("+approved"));
+        assert!(!scope.diff.contains("private extra change"));
+        run(cwd, &["add", "other.txt"]).unwrap();
+        assert!(commit_checked(cwd, &scope, "approved scope").is_err());
+        run(cwd, &["reset", "HEAD", "--", "other.txt"]).unwrap();
+        let hash = commit_checked(cwd, &scope, "approved scope").unwrap();
+        assert_eq!(run(cwd, &["show", "HEAD:staged.txt"]).unwrap(), "approved\n");
+        assert!(run(cwd, &["show", "HEAD:other.txt"]).is_err());
+        assert!(push_commit(cwd, &scope.branch, &hash).is_err());
+        assert_eq!(run(cwd, &["rev-parse", "HEAD"]).unwrap().trim(), hash);
+        let remote = tempfile::tempdir().unwrap();
+        run(remote.path(), &["init", "--bare", "-q"]).unwrap();
+        run(cwd, &["remote", "add", "origin", remote.path().to_str().unwrap()]).unwrap();
+        push_commit(cwd, &scope.branch, &hash).unwrap();
+        assert_eq!(run(remote.path(), &["rev-parse", "refs/heads/fixture"]).unwrap().trim(), hash);
+    }
+
+    #[test]
+    fn previewing_all_changes_does_not_stage_anything() {
+        let repo = tempfile::tempdir().unwrap();
+        let cwd = repo.path();
+        run(cwd, &["init", "-q", "-b", "fixture"]).unwrap();
+        std::fs::write(cwd.join("new.txt"), "new file\n").unwrap();
+        let scope = commit_scope(cwd).unwrap();
+        assert!(!scope.staged);
+        assert!(scope.diff.contains("+new file"));
+        assert!(run(cwd, &["diff", "--cached", "--name-only"]).unwrap().is_empty());
+        assert!(run(cwd, &["ls-files"]).unwrap().is_empty());
+    }
 
     #[test]
     fn parses_hunks_and_numbers() {

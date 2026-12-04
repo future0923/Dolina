@@ -24,7 +24,7 @@ fn main() {
     let mut runner = StageRunner::new(PI.create_driver(options.clone()), Some(std::env::temp_dir().join("peregrine-smoke")));
     let launch = Launch { cwd, resume: None, mode: options.mode, extra_dirs: Vec::new() };
     let output = runner.start(&PI.command(&program, &launch)).expect("start pi");
-    runner.send(&UserMessage { text: prompt, follow_up: false, references: vec![] }).expect("send");
+    runner.send(&UserMessage { text: prompt, follow_up: false, references: vec![], images: Vec::new() }).expect("send");
 
     while let Ok(next) = output.recv_blocking() {
         let exited = matches!(next, Output::Exit(_));

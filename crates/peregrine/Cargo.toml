@@ -7,6 +7,9 @@ edition = "2024"
 ui-test = ["gpui-kit/test-support"]
 
 [dependencies]
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+smallvec = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 dirs = "7.0.0"
 env_logger = { version = "0.11.12", default-features = false, features = ["auto-color", "humantime"] }

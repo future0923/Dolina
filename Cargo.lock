@@ -5352,6 +5352,7 @@ dependencies = [
  "agent_codex",
  "agent_core",
  "agent_pi",
+ "base64 0.22.1",
  "chrono",
  "core-foundation 0.10.1",
  "core-foundation-sys",
@@ -5359,9 +5360,11 @@ dependencies = [
  "env_logger",
  "gpui-kit",
  "ignore",
+ "image",
  "log",
  "serde",
  "serde_json",
+ "smallvec",
  "tempfile",
 ]
 

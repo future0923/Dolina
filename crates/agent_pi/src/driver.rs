@@ -954,7 +954,10 @@ impl ChatDriver for PiDriver {
         } else {
             StreamingBehavior::Steer
         });
-        Ok(self.frames(vec![Command::Prompt { message: message.text.clone(), images: Vec::new(), streaming_behavior }]))
+        let images = message.images.iter().map(|image| crate::protocol::ImageContent {
+            data: image.data.clone(), mime_type: image.mime_type.clone(),
+        }).collect();
+        Ok(self.frames(vec![Command::Prompt { message: message.text.clone(), images, streaming_behavior }]))
     }
 
     fn respond(&self, request_id: &str, answer: &Answer) -> Result<Vec<Value>, Rejection> {
@@ -1153,7 +1156,7 @@ mod tests {
         }
 
         fn send(&mut self, text: &str) {
-            for frame in self.live.send(&UserMessage { text: text.into(), follow_up: false, references: vec![] }).unwrap() {
+            for frame in self.live.send(&UserMessage { text: text.into(), follow_up: false, references: vec![], images: Vec::new() }).unwrap() {
                 self.out(frame);
             }
         }
@@ -1532,7 +1535,7 @@ mod tests {
         assert_eq!(live.items()[1].kind, ItemKind::Notice { level: Level::Error, text: "pi 意外退出（退出码 Some(1)）".into() });
         assert_eq!(live.activity(), Activity::Idle);
         assert!(live.state().last_turn.is_some());
-        assert!(live.send(&UserMessage { text: "again".into(), follow_up: false, references: vec![] }).is_err());
+        assert!(live.send(&UserMessage { text: "again".into(), follow_up: false, references: vec![], images: Vec::new() }).is_err());
         stage.assert_replays();
     }
 

@@ -79,7 +79,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &UserMessage {
             text: prompt.into(),
             follow_up: false,
-            references: vec![],
+            references: vec![], images: Vec::new(),
         },
         stages_dir.clone(),
     )?;
@@ -193,7 +193,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "Reply with only the exact codeword from my first message. Do not call tools."
                         .into(),
                 follow_up: false,
-                references: vec![],
+                references: vec![], images: Vec::new(),
             },
             stages_dir,
         )?;

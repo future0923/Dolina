@@ -200,11 +200,14 @@ impl AgentAdapter for OpenCodeAdapter {
         if let Some(models) = config.iter().find(|option| option.category == "model") {
             for (value, name) in &models.options {
                 // Effort levels are reported for the current model only; others learn theirs in a session.
-                let model = if *value == models.current {
+                let mut model = if *value == models.current {
                     model_info(&OPENCODE_DIALECT, value, name, efforts.clone(), default_effort)
                 } else {
                     model_info(&OPENCODE_DIALECT, value, name, vec![], None)
                 };
+                if let Some(images) = probe.init["agentCapabilities"]["promptCapabilities"]["image"].as_bool() {
+                    model.input_modalities = if images { vec!["text".into(), "image".into()] } else { vec!["text".into()] };
+                }
                 if *value == models.current {
                     catalog.default_model = Some(model.clone());
                 }

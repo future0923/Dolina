@@ -42,6 +42,8 @@ pub struct ModelInfo {
     pub id: String,
     #[serde(default)]
     pub name: String,
+    #[serde(default, alias = "input", skip_serializing_if = "Vec::is_empty")]
+    pub input_modalities: Vec<String>,
     #[serde(default)]
     pub provider: String,
     #[serde(default)]

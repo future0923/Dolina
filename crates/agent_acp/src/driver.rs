@@ -199,6 +199,7 @@ struct QueuedPrompt {
     id: u64,
     text: String,
     references: Vec<PathBuf>,
+    images: Vec<agent_core::PromptImage>,
 }
 
 pub struct AcpDriver {
@@ -1054,12 +1055,12 @@ impl AcpDriver {
         if matches!(resolved, ApprovalOutcome::Denied { .. }) && !reason.is_empty() {
             // ACP has no field for it: the agent hears why once its turn is over.
             let text = format!("我拒绝了上一步操作，原因：{reason}");
-            self.push_queued(text, Vec::new());
+            self.push_queued(text, Vec::new(), Vec::new());
         }
         self.resolve(&key, resolved);
     }
 
-    fn prompt(&self, id: u64, text: &str, references: &[PathBuf]) -> Value {
+    fn prompt(&self, id: u64, text: &str, references: &[PathBuf], images: &[agent_core::PromptImage]) -> Value {
         let mut blocks = Vec::new();
         if !self.directories && !self.dirs_announced && !self.extra_dirs.is_empty() {
             let dirs = self.extra_dirs.iter().map(|dir| format!("- {}", dir.display())).collect::<Vec<_>>().join("\n");
@@ -1070,6 +1071,7 @@ impl AcpDriver {
             }));
         }
         blocks.push(json!({"type":"text","text":text}));
+        blocks.extend(images.iter().map(|image| json!({"type":"image","mimeType":image.mime_type,"data":image.data})));
         for path in references {
             let name = path.file_name().map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy());
             blocks.push(json!({"type":"resource_link","uri":file_uri(path),"name":name}));
@@ -1077,10 +1079,10 @@ impl AcpDriver {
         request(id, "session/prompt", json!({"sessionId":self.session,"prompt":blocks}))
     }
 
-    fn push_queued(&mut self, text: String, references: Vec<PathBuf>) {
+    fn push_queued(&mut self, text: String, references: Vec<PathBuf>, images: Vec<agent_core::PromptImage>) {
         self.next_queued_id += 1;
         self.state.queue.follow_up.push(text.clone());
-        self.queue.push(QueuedPrompt { id: self.next_queued_id, text, references });
+        self.queue.push(QueuedPrompt { id: self.next_queued_id, text, references, images });
     }
 
     fn apply_setting(&mut self, option: &ChatOption) {
@@ -1196,8 +1198,8 @@ impl ChatDriver for AcpDriver {
             Record::Out { at, frame } => self.sent(*at, frame),
             Record::Import { .. } => {}
             Record::Note { level, text, .. } => self.notice(*level, text),
-            Record::Queue { text, references, .. } => {
-                self.push_queued(text.clone(), references.clone());
+            Record::Queue { text, references, images, .. } => {
+                self.push_queued(text.clone(), references.clone(), images.clone());
             }
             Record::CancelQueued { id, .. } => {
                 if let Some(index) = self.queue.iter().position(|queued| queued.id == *id) {
@@ -1309,7 +1311,7 @@ impl ChatDriver for AcpDriver {
                     && !self.calls.values().any(|call| call.method == "session/prompt")
                     && let Some(queued) = self.queue.first()
                 {
-                    frames.push(self.prompt(self.next, &queued.text, &queued.references));
+                    frames.push(self.prompt(self.next, &queued.text, &queued.references, &queued.images));
                 }
                 frames
             }
@@ -1368,7 +1370,7 @@ impl ChatDriver for AcpDriver {
         if self.state.running {
             return Err(Rejection(format!("{} 正在回复，消息会在本轮结束后发送", self.dialect.name)));
         }
-        Ok(vec![self.prompt(self.next, &message.text, &message.references)])
+        Ok(vec![self.prompt(self.next, &message.text, &message.references, &message.images)])
     }
 
     fn queues(&self, _message: &UserMessage) -> bool {

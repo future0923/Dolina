@@ -1166,7 +1166,11 @@ impl ChatDriver for CodexDriver {
                         .unwrap_or_else(|| "Codex 正在连接，请稍候".into()),
                 )
             })?;
-        let input = text_input(&message.text);
+        let mut input = text_input(&message.text);
+        if let Some(items) = input.as_array_mut() {
+            items.extend(message.images.iter().map(|image|
+                json!({"type":"image","url":format!("data:{};base64,{}", image.mime_type, image.data)})));
+        }
         if self.state.running {
             if self.stop_requested || message.follow_up {
                 return Err(Rejection("当前 Codex 回合无法接收排队消息".into()));
@@ -1357,7 +1361,7 @@ mod tests {
         let frame = d
             .send(&UserMessage {
                 text: "Hello".into(),
-                follow_up: false, references: vec![],
+                follow_up: false, references: vec![], images: Vec::new(),
             })
             .unwrap()
             .remove(0);
@@ -1380,7 +1384,7 @@ mod tests {
         assert!(
             d.send(&UserMessage {
                 text: "must not send".into(),
-                follow_up: false, references: vec![]
+                follow_up: false, references: vec![], images: Vec::new()
             })
             .is_err()
         );
@@ -1517,7 +1521,7 @@ mod tests {
         let frame = live
             .send(&UserMessage {
                 text: "test".into(),
-                follow_up: false, references: vec![],
+                follow_up: false, references: vec![], images: Vec::new(),
             })
             .unwrap()
             .remove(0);

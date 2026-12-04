@@ -255,6 +255,7 @@ fn slash_menu_appends_without_replacing_the_draft(cx: &mut TestAppContext) {
         window.click("attach", cx);
         window.press("down", cx);
         window.press("down", cx);
+        window.press("down", cx);
         window.press("enter", cx);
     });
     window.run_until_parked();
@@ -298,7 +299,7 @@ fn open_code_queue_can_remove_a_middle_message_and_command_log_keeps_scroll_inte
         .collect();
     records.push(Record::Out { at: 1000, frame: json!({"id":999,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"检查日志"}]}}) });
     records.extend(["first", "middle", "last"].into_iter().map(|text|
-        Record::Queue { at: 1050, text: text.into(), references: Vec::new() }));
+        Record::Queue { at: 1050, text: text.into(), references: Vec::new(), images: Vec::new() }));
     let update = |at, update: Value| Record::In { at, frame: json!({"method":"session/update","params":{"sessionId":"ses_0001","update":update}}) };
     records.push(update(1100, json!({
         "sessionUpdate":"tool_call", "toolCallId":"terminal-test", "kind":"execute", "title":"fixture log",

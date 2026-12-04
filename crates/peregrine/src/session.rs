@@ -23,6 +23,7 @@ use gpui_kit::component::text::{TextViewMotion, TextViewState};
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
 use crate::agents::AgentKind;
+use crate::attachments::{self, Attachment};
 use crate::host::{AgentFix, AgentHost, stage_dir};
 use crate::store;
 
@@ -39,6 +40,7 @@ pub enum Pending<'a> {
 pub struct Item {
     pub id: u64,
     pub kind: ItemKind,
+    pub attachments: Vec<Attachment>,
     /// The rendered reply, for `Assistant` items.
     pub markdown: Option<Entity<TextViewState>>,
     pub expanded: bool,
@@ -117,6 +119,7 @@ pub struct Session {
     pub reading_state: bool,
     /// The composer text while another session is in view.
     pub draft: InputContent,
+    pub draft_attachments: Vec<Attachment>,
     record: Option<ConversationMeta>,
     resume: Option<NativeResume>,
     native_observed: bool,
@@ -137,6 +140,16 @@ pub struct Session {
 }
 
 impl EventEmitter<SessionEvent> for Session {}
+
+fn extract_attachments(kind: &mut ItemKind) -> Vec<Attachment> {
+    if let ItemKind::User { text } = kind {
+        let (body, attachments) = attachments::split(text);
+        if !attachments.is_empty() { *text = body.to_owned(); }
+        attachments
+    } else {
+        Vec::new()
+    }
+}
 
 impl Session {
     /// A new conversation in `cwd`. No file exists until the first prompt.
@@ -164,6 +177,7 @@ impl Session {
             loading: false,
             reading_state: false,
             draft: InputContent::new(""),
+            draft_attachments: Vec::new(),
             record: None,
             resume: None,
             native_observed: false,
@@ -310,7 +324,8 @@ impl Session {
     }
 
     pub fn title(&self) -> SharedString {
-        self.state().title.as_ref().or_else(|| self.record.as_ref().map(|record| &record.title))
+        self.state().title.as_ref().filter(|title| !attachments::is_bundle_title(title))
+            .or_else(|| self.record.as_ref().map(|record| &record.title))
             .map_or_else(|| "新对话".into(), |title| SharedString::from(title.clone()))
     }
 
@@ -447,8 +462,14 @@ impl Session {
             self.scroller.update(cx, |scroller, cx| scroller.splice(end..end + 1, 0, cx));
             cx.notify();
         }
+        let supports = attachments::supports_images(self.agent, self.model(cx).as_ref());
+        if self.draft_attachments.iter().any(|file| file.blocked(supports)) { return false; }
         let references = agent_core::text::file_references(&text).into_iter().map(|path| self.cwd.join(path)).filter(|path| path.exists()).collect();
-        let message = UserMessage { text, follow_up, references };
+        let (text, images) = match attachments::prepare(&text, &self.draft_attachments) {
+            Ok(prepared) => prepared,
+            Err(error) => { cx.emit(SessionEvent::Notify(format!("无法发送附件：{error}").into())); return false; }
+        };
+        let message = UserMessage { text, follow_up, references, images };
         let result = self.ensure_process(cx).and_then(|()| {
             if self.waiting_for_runtime() {
                 if let Some(error) = self.runner.driver().startup_error() { return Err(error.to_owned()); }
@@ -459,6 +480,7 @@ impl Session {
             self.commit_submission(message, project)
         });
         if let Err(error) = &result { self.runner.note(Level::Error, format!("发送失败：{error}")); }
+        if result.is_ok() { self.draft_attachments.clear(); }
         self.sync(cx);
         result.is_ok()
     }
@@ -520,7 +542,11 @@ impl Session {
         let index = store::conversation_store();
         let first = self.record.is_none();
         if first {
-            let title = if self.has_history() { self.title().to_string() } else { store::first_line(&message.text) };
+            let title = if self.has_history() { self.title().to_string() } else {
+                let (body, files) = attachments::split(&message.text);
+                if body.trim().is_empty() { files.first().map_or_else(|| "新对话".into(), |file| file.name().to_owned()) }
+                else { store::first_line(body) }
+            };
             let mut record = ConversationMeta::new(title, project, self.cwd.clone(), self.descriptor().id.to_string(), agent_core::now_ms());
             record.resume.clone_from(&self.resume);
             index.create(&record).map_err(|error| format!("无法登记会话：{error}"))?;
@@ -979,7 +1005,7 @@ impl Session {
             for todo in &mut todos {
                 if todo.status == TodoStatus::InProgress { todo.status = TodoStatus::Pending; }
             }
-            self.append_row(Item { id, kind: ItemKind::Todos(todos), markdown: None, expanded: false,
+            self.append_row(Item { id, kind: ItemKind::Todos(todos), attachments: Vec::new(), markdown: None, expanded: false,
                 fresh_lines: None, deadline: None, born, toggled: None });
         }
         if let Some(plan) = &mut self.plan && plan.leaving.is_none() {
@@ -1016,7 +1042,7 @@ impl Session {
     }
 
     fn add_row(&mut self, id: u64, born: Option<Instant>, cx: &mut Context<Self>) {
-        let Some(kind) = self.runner.driver().item(id).map(|item| item.kind.clone()) else {
+        let Some(mut kind) = self.runner.driver().item(id).map(|item| item.kind.clone()) else {
             return;
         };
         if let ItemKind::Todos(todos) = kind {
@@ -1047,7 +1073,8 @@ impl Session {
             _ => None,
         };
         let is_tool = matches!(kind, ItemKind::Tool(_));
-        self.append_row(Item { id, kind, markdown, expanded: false, fresh_lines: None, deadline, born, toggled: None });
+        let attachments = extract_attachments(&mut kind);
+        self.append_row(Item { id, kind, attachments, markdown, expanded: false, fresh_lines: None, deadline, born, toggled: None });
         if is_tool {
             self.mark_group_head(self.items.len() - 1);
         }
@@ -1080,6 +1107,9 @@ impl Session {
             _ => {}
         }
         item.kind = chat.kind.clone();
+        if matches!(item.kind, ItemKind::User { .. }) {
+            item.attachments = extract_attachments(&mut item.kind);
+        }
         self.changed_rows.insert(index);
         if matches!(item.kind, ItemKind::Tool(_)) {
             self.mark_group_head(index);

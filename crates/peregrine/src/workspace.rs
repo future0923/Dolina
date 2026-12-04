@@ -1876,6 +1876,7 @@ impl Workspace {
         if self.terminal_session != terminal_session {
             self.terminal_session = terminal_session;
             self.terminal_scroll = ScrollHandle::new();
+            self.review.update(cx, |review, _| review.set_session(focused.as_ref().map(Entity::downgrade)));
         }
         let cwd = focused.map(|session| session.read(cx).cwd.clone());
         if self.review.read(cx).cwd() != cwd.as_deref() {

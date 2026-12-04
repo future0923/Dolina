@@ -8,7 +8,7 @@ use gpui_kit::{AssetSource, Result, SharedString};
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
-        Archive, AtSign, Brain, CircleQuestionMark, Cog, Clock, Columns2, Download, FilePlus, FolderPlus, Gauge, GitBranch, GitCommitHorizontal,
+        Archive, AtSign, Brain, CircleQuestionMark, Cog, Clock, Columns2, Download, FilePlus, Film, FolderPlus, Gauge, GitBranch, GitCommitHorizontal, Image,
         GitFork, House, Keyboard, LayoutPanelLeft, ListFilter, Lock, Monitor, Pencil, ShieldCheck, ShieldX, SlidersHorizontal, Sparkle, Sparkles, SquarePen, SquareSlash, SquareTerminal, Terminal, TextAlignStart, Wrench,
         X, Zap, ChevronsDownUp
     ]

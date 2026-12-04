@@ -50,7 +50,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     switch (method) {
         case "initialize":
-            result(id, { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } },
+            result(id, { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: state() !== "attachments-text" }, sessionCapabilities: { resume: {} } },
                 authMethods: [{ id: "opencode-login", name: "OpenCode" }] });
             break;
         case "authenticate":
@@ -68,6 +68,16 @@ for await (const line of createInterface({ input: process.stdin })) {
             break;
         case "session/prompt":
             prompt = id;
+            if (params.prompt[0]?.text?.startsWith("Write a Git commit message")) {
+                if (state() === "commit-failure") {
+                    output({ id, error: { code: -32000, message: "Fixture generation failed" } });
+                    prompt = undefined;
+                    break;
+                }
+                timers.push(setTimeout(() => reply("Update the isolated review fixture"), 600));
+                timers.push(setTimeout(() => { reply("\n\n- Preserve the approved commit scope"); finish("end_turn"); }, 2000));
+                break;
+            }
             if (state() === "overview") {
                 const message = params.prompt[0]?.text || "";
                 if (message.includes("approval")) {

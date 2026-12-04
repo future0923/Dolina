@@ -1,0 +1,1306 @@
+use std::{
+    fs,
+    io::{Cursor, Read as _},
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use agent_core::{ModelInfo, PromptImage};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::A11yDisabledExt as _;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    dialog::DialogEntrance,
+    h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Bounds, Context, FocusHandle, Image, ImageFormat,
+    ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit, ParentElement as _,
+    Pixels, Render, RenderImage, Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Task, TestSupportExt as _, Window, div, img, px, relative,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    agents::AgentKind,
+    attachment_media::{self, Video},
+    theme::{self, alpha, color},
+    widgets::{entrance, icon_button},
+};
+
+const TEXT_LIMIT: usize = 256 * 1024;
+const IMAGE_LIMIT: u64 = 32 * 1024 * 1024;
+const MARKER: &str = "\n\n[Peregrine attachment bundle: ";
+const SUPPLEMENTS: &str = "]\n以下是用户随本条消息提供的附件数据：\n";
+
+pub fn is_bundle_title(title: &str) -> bool {
+    title.starts_with(MARKER.trim_start())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Kind {
+    Image,
+    Video,
+    Text,
+    File,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Metadata {
+    path: PathBuf,
+    name: String,
+    size: u64,
+    kind: Kind,
+    as_path: bool,
+    text: String,
+    duration: Option<f64>,
+    dimensions: Option<(u32, u32)>,
+}
+
+#[derive(Clone)]
+pub struct Attachment {
+    meta: Arc<Metadata>,
+    bytes: Option<Arc<Vec<u8>>>,
+    image: Option<Arc<Image>>,
+    cache: Option<PathBuf>,
+    pub born: Option<Instant>,
+}
+
+impl Attachment {
+    pub fn name(&self) -> &str {
+        &self.meta.name
+    }
+    pub fn kind(&self) -> Kind {
+        self.meta.kind
+    }
+    pub fn blocked(&self, supports: bool) -> bool {
+        !supports && self.meta.kind == Kind::Image && !self.meta.as_path
+    }
+    pub fn send_as_path(&mut self) {
+        Arc::make_mut(&mut self.meta).as_path = true;
+    }
+    fn source(&self) -> Option<ImageSource> {
+        self.image
+            .clone()
+            .map(ImageSource::Image)
+            .or_else(|| self.cache.clone().map(ImageSource::from))
+    }
+    fn size(&self) -> String {
+        if self.meta.size >= 1024 * 1024 {
+            format!("{:.1} MB", self.meta.size as f64 / 1048576.)
+        } else if self.meta.size >= 1024 {
+            format!("{:.0} KB", self.meta.size as f64 / 1024.)
+        } else {
+            format!("{} B", self.meta.size)
+        }
+    }
+    fn send_note(&self) -> &'static str {
+        match self.meta.kind {
+            Kind::Text => "全文随消息发送",
+            Kind::Image if !self.meta.as_path => "作为图片发送",
+            _ => "以文件路径发送",
+        }
+    }
+}
+
+pub fn supports_images(agent: AgentKind, model: Option<&ModelInfo>) -> bool {
+    model.is_some_and(|model| {
+        if !model.input_modalities.is_empty() {
+            model
+                .input_modalities
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case("image"))
+        } else {
+            agent == AgentKind::Codex
+        }
+    })
+}
+
+pub fn load(path: PathBuf) -> Result<Attachment, String> {
+    let path = path.canonicalize().map_err(|error| error.to_string())?;
+    let file = fs::File::open(&path).map_err(|error| error.to_string())?;
+    let info = file.metadata().map_err(|error| error.to_string())?;
+    if !info.is_file() {
+        return Err("只能添加普通文件".into());
+    }
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let ext = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let mut meta = Metadata {
+        path,
+        name,
+        size: info.len(),
+        kind: Kind::File,
+        as_path: false,
+        text: String::new(),
+        duration: None,
+        dimensions: None,
+    };
+    let mut preview = None;
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" => {
+            let mut input = Vec::new();
+            file.take(IMAGE_LIMIT + 1)
+                .read_to_end(&mut input)
+                .map_err(|error| error.to_string())?;
+            if input.len() as u64 > IMAGE_LIMIT {
+                return Err("图片超过 32 MB".into());
+            }
+            let mut reader = image::ImageReader::new(Cursor::new(input))
+                .with_guessed_format()
+                .map_err(|error| error.to_string())?;
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(16_384);
+            limits.max_image_height = Some(16_384);
+            limits.max_alloc = Some(128 * 1024 * 1024);
+            reader.limits(limits);
+            let pixels = reader.decode().map_err(|error| error.to_string())?;
+            meta.kind = Kind::Image;
+            meta.dimensions = Some((pixels.width(), pixels.height()));
+            let mut encoded = Cursor::new(Vec::new());
+            pixels
+                .thumbnail(2048, 2048)
+                .write_to(&mut encoded, image::ImageFormat::Png)
+                .map_err(|error| error.to_string())?;
+            preview = Some(encoded.into_inner());
+        }
+        "mov" | "mp4" | "m4v" | "webm" | "mkv" | "avi" => {
+            meta.kind = Kind::Video;
+            let temporary = tempfile::tempdir().map_err(|error| error.to_string())?;
+            let poster = temporary.path().join("poster.png");
+            meta.duration = attachment_media::poster(&meta.path, &poster);
+            preview = fs::read(poster).ok();
+        }
+        "txt" | "md" | "markdown" | "log" | "csv" | "tsv" | "json" | "jsonl" | "yaml" | "yml"
+        | "toml" | "xml" | "html" | "css" | "rs" | "js" | "ts" | "py" | "sh" | "java" | "c"
+        | "cpp" | "h" => {
+            let mut data = Vec::new();
+            file.take(TEXT_LIMIT as u64 + 1)
+                .read_to_end(&mut data)
+                .map_err(|error| error.to_string())?;
+            if data.len() > TEXT_LIMIT {
+                return Err("文本超过 256 KB，无法随消息发送全文".into());
+            }
+            meta.text = String::from_utf8(data).map_err(|_| "文本不是 UTF-8 编码".to_owned())?;
+            meta.kind = Kind::Text;
+        }
+        _ => {}
+    }
+    let image = preview
+        .as_ref()
+        .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.clone())));
+    Ok(Attachment {
+        meta: Arc::new(meta),
+        bytes: preview.map(Arc::new),
+        image,
+        cache: None,
+        born: None,
+    })
+}
+
+fn text_bundle(text: &str, files: &[Attachment], token: &str) -> Result<String, String> {
+    let mut supplements = Vec::new();
+    let mut characters = 0;
+    for file in files {
+        let entry = match file.meta.kind {
+            Kind::Text => serde_json::json!({"name": file.name(), "text": file.meta.text}),
+            Kind::Image if !file.meta.as_path => serde_json::json!({"image":file.name()}),
+            _ => serde_json::json!({"name":file.name(),"path":file.meta.path}),
+        };
+        characters += file.meta.text.len();
+        supplements.push(entry);
+    }
+    if characters > TEXT_LIMIT {
+        return Err("文本附件合计超过 256 KB，请分开发送".into());
+    }
+    Ok(format!(
+        "{text}{MARKER}{token}{SUPPLEMENTS}{}",
+        serde_json::Value::Array(supplements)
+    ))
+}
+
+pub fn prepare(text: &str, files: &[Attachment]) -> Result<(String, Vec<PromptImage>), String> {
+    prepare_at(&crate::host::data_dir().join("attachments"), text, files)
+}
+
+fn prepare_at(
+    root: &std::path::Path,
+    text: &str,
+    files: &[Attachment],
+) -> Result<(String, Vec<PromptImage>), String> {
+    if files.is_empty() {
+        return Ok((text.to_owned(), Vec::new()));
+    }
+    fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    let bundle = tempfile::Builder::new()
+        .prefix("bundle-")
+        .tempdir_in(root)
+        .map_err(|error| error.to_string())?;
+    let token = bundle
+        .path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("无法创建附件记录")?;
+    let prompt = text_bundle(text, files, token)?;
+    let mut images = Vec::new();
+    let mut total = 0;
+    for (index, file) in files.iter().enumerate() {
+        let preview = if let Some(bytes) = &file.bytes {
+            Some(bytes.to_vec())
+        } else {
+            file.cache
+                .as_ref()
+                .map(fs::read)
+                .transpose()
+                .map_err(|error| error.to_string())?
+        };
+        if let Some(bytes) = &preview {
+            fs::write(bundle.path().join(format!("{index}.png")), bytes)
+                .map_err(|error| error.to_string())?;
+        }
+        if file.meta.kind == Kind::Image && !file.meta.as_path {
+            let bytes = preview.ok_or("图片数据无法读取")?;
+            total += bytes.len();
+            if total > 16 * 1024 * 1024 {
+                return Err("图片发送大小合计超过 16 MB，请分开发送".into());
+            }
+            images.push(PromptImage {
+                mime_type: "image/png".into(),
+                data: STANDARD.encode(bytes),
+            });
+        }
+    }
+    let metadata = files
+        .iter()
+        .map(|file| file.meta.as_ref())
+        .collect::<Vec<_>>();
+    let manifest = fs::File::create(bundle.path().join("attachments.json"))
+        .map_err(|error| error.to_string())?;
+    serde_json::to_writer(manifest, &metadata).map_err(|error| error.to_string())?;
+    let _ = bundle.keep();
+    Ok((prompt, images))
+}
+
+pub fn split(text: &str) -> (&str, Vec<Attachment>) {
+    split_at(&crate::host::data_dir().join("attachments"), text)
+}
+
+pub fn restore(text: &str) -> (String, Vec<Attachment>) {
+    let mut rest = text;
+    let mut body = String::new();
+    let mut all_files = Vec::new();
+    while let Some((_, suffix)) = rest.split_once(MARKER) {
+        let Some((_, json)) = suffix.split_once(SUPPLEMENTS) else {
+            break;
+        };
+        let end = rest.len() - json.len() + json.find('\n').unwrap_or(json.len());
+        let (before, files) = split(&rest[..end]);
+        if files.is_empty() {
+            break;
+        }
+        body.push_str(before);
+        all_files.extend(files);
+        rest = &rest[end..];
+    }
+    body.push_str(rest);
+    (body.trim().to_owned(), all_files)
+}
+
+fn split_at<'a>(root: &std::path::Path, text: &'a str) -> (&'a str, Vec<Attachment>) {
+    let Some((body, suffix)) = text.rsplit_once(MARKER) else {
+        return (text, Vec::new());
+    };
+    let Some((token, _)) = suffix.split_once(SUPPLEMENTS) else {
+        return (text, Vec::new());
+    };
+    if !token.starts_with("bundle-")
+        || token.len() > 40
+        || !token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return (text, Vec::new());
+    }
+    let root = root.join(token);
+    let Ok(manifest) = fs::File::open(root.join("attachments.json")) else {
+        return (text, Vec::new());
+    };
+    let Ok(files) = serde_json::from_reader::<_, Vec<Metadata>>(manifest) else {
+        return (text, Vec::new());
+    };
+    let files = files
+        .into_iter()
+        .enumerate()
+        .map(|(index, meta)| {
+            let cache = root.join(format!("{index}.png"));
+            let cache = cache.is_file().then_some(cache);
+            Attachment {
+                meta: Arc::new(meta),
+                bytes: None,
+                image: None,
+                cache,
+                born: None,
+            }
+        })
+        .collect();
+    (body, files)
+}
+
+fn clock(seconds: f64) -> String {
+    let seconds = seconds.max(0.) as u64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn media(source: Option<ImageSource>, fit: ObjectFit) -> AnyElement {
+    source.map_or_else(
+        || {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(Lucide::Film).text_color(color(theme::MUTED)))
+                .into_any_element()
+        },
+        |source| img(source).size_full().object_fit(fit).into_any_element(),
+    )
+}
+
+pub fn tile(
+    file: &Attachment,
+    index: usize,
+    sent: bool,
+    blocked: bool,
+    focus: Option<FocusHandle>,
+    open: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static,
+    remove: Option<impl Fn(&mut Window, &mut App) + 'static>,
+    window: &mut Window,
+    cx: &App,
+) -> AnyElement {
+    let (width, height) = match (file.meta.kind, sent) {
+        (Kind::Image, false) => (64., 64.),
+        (Kind::Image, true) => (96., 96.),
+        (Kind::Video, false) => (114., 64.),
+        (Kind::Video, true) => (170., 96.),
+        (_, true) => (220., 64.),
+        (_, false) => (196., 64.),
+    };
+    let open = std::rc::Rc::new(open);
+    let remove = remove.map(std::rc::Rc::new);
+    let bounds = ScrollHandle::new();
+    let click_bounds = bounds.clone();
+    let key_bounds = bounds.clone();
+    let (keys, delete) = (open.clone(), remove.clone());
+    let previewable = file.meta.kind != Kind::File;
+    let mono = cx.theme().mono_font_family.clone();
+    let shown = entrance(file.born, Duration::from_millis(220), window);
+    let name = file.name().to_owned();
+    let label = if previewable {
+        format!("预览 {name}")
+    } else {
+        name.clone()
+    };
+    let badge = if blocked {
+        Some("⚠ 不支持")
+    } else if file.meta.kind == Kind::Image && file.meta.as_path {
+        Some("路径")
+    } else {
+        None
+    };
+    let content = match file.meta.kind {
+        Kind::Image | Kind::Video => div()
+            .size_full()
+            .rounded(px(9.))
+            .overflow_hidden()
+            .relative()
+            .bg(gpui_kit::rgb(0x0d0d0e))
+            .child(
+                div()
+                    .size_full()
+                    .opacity(if blocked { 0.35 } else { 1. })
+                    .child(media(file.source(), ObjectFit::Cover)),
+            )
+            .when(file.meta.kind == Kind::Video, |tile| {
+                tile.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .child(
+                            div()
+                                .size(px(26.))
+                                .rounded_full()
+                                .bg(alpha(0x000000, 0.62))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    Icon::new(Lucide::Play)
+                                        .size(px(12.))
+                                        .text_color(gpui_kit::white()),
+                                ),
+                        ),
+                )
+            })
+            .when_some(file.meta.duration, |tile, duration| {
+                tile.child(
+                    div()
+                        .absolute()
+                        .bottom(px(4.))
+                        .right(px(4.))
+                        .px(px(5.))
+                        .rounded(px(4.))
+                        .bg(alpha(0x000000, 0.62))
+                        .font_family(mono.clone())
+                        .text_size(px(10.5))
+                        .text_color(gpui_kit::white())
+                        .child(clock(duration)),
+                )
+            })
+            .when_some(badge, |tile, badge| {
+                tile.child(
+                    div()
+                        .absolute()
+                        .left(px(3.))
+                        .bottom(px(3.))
+                        .px(px(4.))
+                        .rounded(px(4.))
+                        .text_size(px(10.5))
+                        .bg(if blocked {
+                            color(theme::ORANGE)
+                        } else {
+                            alpha(0, 0.66)
+                        })
+                        .text_color(if blocked {
+                            color(theme::ACCENT_INK)
+                        } else {
+                            gpui_kit::white().into()
+                        })
+                        .child(badge),
+                )
+            }),
+        Kind::Text => v_flex()
+            .size_full()
+            .py(px(6.))
+            .px(px(9.))
+            .gap(px(3.))
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .child(
+                        Icon::new(Lucide::FileText)
+                            .size(px(13.))
+                            .text_color(color(theme::SLATE)),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(color(theme::FAINT))
+                            .child(file.size()),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .text_size(px(10.5))
+                    .line_height(px(14.))
+                    .font_family(mono.clone())
+                    .text_color(color(theme::MUTED))
+                    .children(
+                        file.meta
+                            .text
+                            .lines()
+                            .filter(|line| !line.trim().is_empty())
+                            .take(2)
+                            .map(|line| div().truncate().child(line.to_owned())),
+                    ),
+            ),
+        Kind::File => h_flex()
+            .size_full()
+            .px(px(10.))
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(36.))
+                    .h(px(40.))
+                    .rounded(px(7.))
+                    .bg(color(theme::HOVER))
+                    .border_1()
+                    .border_color(color(theme::LINE))
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .font_family(mono)
+                    .text_color(color(theme::SLATE))
+                    .text_size(px(9.5))
+                    .child(
+                        file.meta
+                            .path
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .unwrap_or("FILE")
+                            .chars()
+                            .take(5)
+                            .collect::<String>()
+                            .to_uppercase(),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .gap(px(3.))
+                    .text_size(px(12.))
+                    .child(div().truncate().child(name.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(color(theme::FAINT))
+                            .child(format!("{} · 以路径发送", file.size())),
+                    ),
+            ),
+    };
+    let tooltip = format!(
+        "{name} · {} · {}",
+        file.size(),
+        if blocked {
+            "当前模型不能读取图片"
+        } else {
+            file.send_note()
+        }
+    );
+    div()
+        .id(("attachment", index))
+        .test_support()
+        .group("attachment")
+        .role(if previewable {
+            Role::Button
+        } else {
+            Role::Group
+        })
+        .aria_label(label)
+        .tab_index(0)
+        .when_some(focus, |tile, focus| tile.track_focus(&focus))
+        .track_scroll(&bounds)
+        .relative()
+        .flex_none()
+        .w(px(width))
+        .h(px(height))
+        .opacity(shown)
+        .rounded(px(10.))
+        .border_1()
+        .border_color(color(if blocked { theme::ORANGE } else { theme::LINE }))
+        .bg(color(theme::REVIEW_FILE))
+        .hover(|tile| tile.border_color(color(theme::BORDER_HOVER)))
+        .focus_visible(|tile| tile.border_color(color(theme::ACCENT)))
+        .when(previewable, |tile| {
+            tile.cursor_pointer()
+                .on_click(move |_, window, cx| open(click_bounds.bounds(), window, cx))
+        })
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            match event.keystroke.key.as_str() {
+                "enter" | "space"
+                    if previewable
+                        && event.keystroke.modifiers == gpui_kit::Modifiers::default() =>
+                {
+                    keys(key_bounds.bounds(), window, cx)
+                }
+                "backspace" | "delete" if delete.is_some() => {
+                    if let Some(remove) = &delete {
+                        remove(window, cx);
+                    }
+                }
+                "left" => window.focus_prev(cx),
+                "right" => window.focus_next(cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+        })
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+        })
+        .child(content)
+        .when_some(remove, |tile, remove| {
+            tile.child(
+                div()
+                    .absolute()
+                    .right(px(-6.))
+                    .top(px(-6.))
+                    .invisible()
+                    .group_hover("attachment", |style| style.visible())
+                    .child(
+                        div()
+                            .id(("remove-attachment", index))
+                            .role(Role::Button)
+                            .aria_label(format!("移除 {name}"))
+                            .size(px(20.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(color(theme::LINE))
+                            .bg(color(theme::RAISED))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                remove(window, cx);
+                            })
+                            .child(Icon::new(Lucide::X).size(px(11.))),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
+pub fn preview(
+    files: Vec<Attachment>,
+    index: usize,
+    origin: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(file) = files.get(index) else {
+        return;
+    };
+    if file.meta.kind == Kind::Text {
+        let file = file.clone();
+        let focus = cx.focus_handle();
+        let panel = cx.new(|_| TextPreview {
+            file,
+            focus: focus.clone(),
+        });
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .centered()
+                .width(px(720.))
+                .entrance(DialogEntrance::Fade)
+                .close_button(false)
+                .keyboard(false)
+                .bg(color(theme::DIALOG))
+                .child(panel.clone())
+        });
+        focus.focus(window, cx);
+        return;
+    }
+    if !matches!(file.meta.kind, Kind::Image | Kind::Video) {
+        return;
+    }
+    let at = files[..index]
+        .iter()
+        .filter(|file| matches!(file.meta.kind, Kind::Image | Kind::Video))
+        .count();
+    let gallery = files
+        .into_iter()
+        .filter(|file| matches!(file.meta.kind, Kind::Image | Kind::Video))
+        .collect();
+    let view = cx.new(|cx| Gallery::new(gallery, at, origin, cx));
+    let focus = view.read(cx).focus.clone();
+    let close = view.downgrade();
+    window.open_dialog(cx, move |dialog, window, _| {
+        let close = close.clone();
+        dialog
+            .centered()
+            .width(window.viewport_size().width - px(24.))
+            .entrance(DialogEntrance::Fade)
+            .bg(alpha(0x08080a, 0.78))
+            .border_0()
+            .close_button(false)
+            .keyboard(false)
+            .on_close(move |_, window, cx| {
+                close
+                    .update(cx, |view, cx| {
+                        view.release(cx);
+                        for image in view.retired.drain(..) {
+                            window.drop_image(image).ok();
+                        }
+                    })
+                    .ok();
+            })
+            .child(view.clone())
+    });
+    focus.focus(window, cx);
+}
+
+struct TextPreview {
+    file: Attachment,
+    focus: FocusHandle,
+}
+
+impl Render for TextPreview {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lines = self.file.meta.text.lines().count();
+        let rows = self
+            .file
+            .meta
+            .text
+            .lines()
+            .enumerate()
+            .map(|(index, line)| {
+                h_flex()
+                    .gap(px(14.))
+                    .child(
+                        div()
+                            .w(px(30.))
+                            .flex_none()
+                            .text_right()
+                            .text_color(color(theme::FAINT))
+                            .child((index + 1).to_string()),
+                    )
+                    .child(line.to_owned())
+            })
+            .collect::<Vec<_>>();
+        v_flex()
+            .id("text-attachment-dialog")
+            .track_focus(&self.focus)
+            .on_key_down(|event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    window.close_dialog(cx);
+                }
+            })
+            .child(
+                h_flex()
+                    .h(px(38.))
+                    .gap(px(8.))
+                    .border_b_1()
+                    .border_color(color(theme::LINE_SOFT))
+                    .child(
+                        Icon::new(Lucide::FileText)
+                            .size(px(14.))
+                            .text_color(color(theme::SLATE)),
+                    )
+                    .child(div().text_size(px(13.5)).child(self.file.name().to_owned()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .text_color(color(theme::MUTED))
+                            .child(format!("{} · {lines} 行", self.file.size())),
+                    )
+                    .child(
+                        Button::new("close-text-preview")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(Lucide::X))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("text-attachment-preview")
+                    .max_h(window.viewport_size().height * 0.56)
+                    .overflow_y_scroll()
+                    .py(px(12.))
+                    .text_size(px(12.5))
+                    .line_height(px(20.5))
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .pt(px(10.))
+                    .border_t_1()
+                    .border_color(color(theme::LINE_SOFT))
+                    .text_size(px(12.))
+                    .text_color(color(theme::MUTED))
+                    .child("全文会随消息一起发送给 Agent"),
+            )
+    }
+}
+
+struct Gallery {
+    files: Vec<Attachment>,
+    at: usize,
+    focus: FocusHandle,
+    video: Option<Video>,
+    playing: bool,
+    position: f64,
+    frame: Option<Arc<RenderImage>>,
+    retired: Vec<Arc<RenderImage>>,
+    motion: Instant,
+    direction: f32,
+    tick: Option<Task<()>>,
+    origin: Bounds<Pixels>,
+    first: usize,
+    stage: ScrollHandle,
+    seek_bar: ScrollHandle,
+    scrubbing: bool,
+    closing: Option<Instant>,
+}
+
+impl Gallery {
+    fn new(
+        files: Vec<Attachment>,
+        at: usize,
+        origin: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            files,
+            at,
+            focus: cx.focus_handle(),
+            video: None,
+            playing: false,
+            position: 0.,
+            frame: None,
+            retired: Vec::new(),
+            motion: Instant::now(),
+            direction: 0.,
+            tick: None,
+            origin,
+            first: at,
+            stage: ScrollHandle::new(),
+            seek_bar: ScrollHandle::new(),
+            scrubbing: false,
+            closing: None,
+        }
+    }
+    fn release(&mut self, cx: &mut Context<Self>) {
+        self.video.take();
+        self.tick.take();
+        self.playing = false;
+        self.scrubbing = false;
+        self.position = 0.;
+        self.retired.extend(self.frame.take());
+        cx.notify();
+    }
+    fn go(&mut self, direction: isize, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .at
+            .checked_add_signed(direction)
+            .filter(|index| *index < self.files.len())
+        {
+            self.release(cx);
+            self.at = index;
+            self.motion = Instant::now();
+            self.direction = direction as f32;
+            cx.notify();
+        }
+    }
+    fn start_video(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.video.is_some() {
+            return true;
+        }
+        self.video = Video::open(&self.files[self.at].meta.path);
+        if self.video.is_none() {
+            return false;
+        }
+        self.tick = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
+                if this
+                    .update(cx, |this, cx| {
+                        let Some(video) = &this.video else {
+                            return;
+                        };
+                        let previous = this.position;
+                        this.position = video.position();
+                        if this.position + 0.05
+                            >= this.files[this.at].meta.duration.unwrap_or(f64::MAX)
+                            && this.playing
+                        {
+                            video.play(false);
+                            this.playing = false;
+                            cx.notify();
+                        }
+                        if let Some(frame) = video.frame() {
+                            this.retired.extend(this.frame.replace(frame));
+                            cx.notify();
+                        } else if previous != this.position {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        true
+    }
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        let Some(duration) = self.files[self.at].meta.duration else {
+            return;
+        };
+        if !self.start_video(cx) {
+            return;
+        }
+        let Some(video) = &self.video else {
+            return;
+        };
+        if self.position + 0.05 >= duration && !self.playing {
+            video.seek(0.);
+        }
+        self.playing = !self.playing;
+        video.play(self.playing);
+        cx.notify();
+    }
+
+    fn seek(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let Some(duration) = self.files[self.at].meta.duration else {
+            return;
+        };
+        let bounds = self.seek_bar.bounds();
+        let percent =
+            (f32::from(x - bounds.origin.x) / f32::from(bounds.size.width).max(1.)).clamp(0., 1.);
+        if self.start_video(cx)
+            && let Some(video) = &self.video
+        {
+            self.position = duration * f64::from(percent);
+            video.seek(self.position);
+            cx.notify();
+        }
+    }
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing.is_some() {
+            return;
+        }
+        if self.at == self.first && self.origin.size.width > px(0.) {
+            self.closing = Some(Instant::now());
+            if let Some(video) = &self.video {
+                video.play(false);
+            }
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(170))
+                    .await;
+                this.update_in(cx, |this, window, cx| this.finish_close(window, cx))
+                    .ok();
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
+        self.finish_close(window, cx);
+    }
+    fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release(cx);
+        for image in self.retired.drain(..) {
+            window.drop_image(image).ok();
+        }
+        window.close_dialog(cx);
+    }
+}
+
+impl Render for Gallery {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for image in self.retired.drain(..) {
+            window.drop_image(image).ok();
+        }
+        let file = &self.files[self.at];
+        let video = file.meta.kind == Kind::Video;
+        let duration = file.meta.duration;
+        let fit = entrance(
+            Some(self.motion),
+            Duration::from_millis(if self.direction == 0. { 240 } else { 180 }),
+            window,
+        );
+        let travel = if self.at != self.first || self.origin.size.width <= px(0.) {
+            1.
+        } else if self.closing.is_some() {
+            1. - entrance(self.closing, Duration::from_millis(170), window)
+        } else if self.direction == 0. {
+            fit
+        } else {
+            1.
+        };
+        let stage = self.stage.bounds();
+        let media_view = media(
+            self.frame
+                .clone()
+                .map(ImageSource::Render)
+                .or_else(|| file.source()),
+            ObjectFit::Contain,
+        );
+        let media_view = if travel < 1. && stage.size.width > px(0.) {
+            let interpolate = |start, end| start + (end - start) * travel;
+            div()
+                .absolute()
+                .left(interpolate(self.origin.origin.x - stage.origin.x, px(0.)))
+                .top(interpolate(self.origin.origin.y - stage.origin.y, px(0.)))
+                .w(interpolate(self.origin.size.width, stage.size.width))
+                .h(interpolate(self.origin.size.height, stage.size.height))
+                .opacity(0.5 + travel * 0.5)
+                .child(media_view)
+                .into_any_element()
+        } else {
+            media_view
+        };
+        let dimensions = file
+            .meta
+            .dimensions
+            .map(|(w, h)| format!(" · {w}×{h}"))
+            .unwrap_or_default();
+        let count = format!("{} / {}", self.at + 1, self.files.len());
+        let panel = window.viewport_size().height - px(88.);
+        let fixed = gpui_kit::rgb(0xc9c9ce);
+        let width = f32::from(window.viewport_size().width - px(184.)).max(240.);
+        v_flex()
+            .id("attachment-lightbox")
+            .track_focus(&self.focus)
+            .text_color(fixed)
+            .h(panel)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => this.close(window, cx),
+                    "left" => this.go(-1, cx),
+                    "right" => this.go(1, cx),
+                    "space" if this.focus.is_focused(window) => this.toggle(cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .child(
+                h_flex()
+                    .h(px(36.))
+                    .gap(px(8.))
+                    .child(
+                        Icon::new(if video { Lucide::Film } else { Lucide::Image }).size(px(14.)),
+                    )
+                    .child(
+                        div()
+                            .max_w(relative(0.35))
+                            .truncate()
+                            .text_size(px(13.))
+                            .child(file.name().to_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .child(format!(
+                                "{}{} · {}",
+                                file.size(),
+                                dimensions,
+                                file.send_note()
+                            )),
+                    )
+                    .child(div().text_size(px(12.)).child(count))
+                    .child(
+                        icon_button("close-attachment-preview", Lucide::X, 28.)
+                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .justify_between()
+                    .gap(px(16.))
+                    .child(
+                        icon_button("previous-attachment", Lucide::ChevronLeft, 40.)
+                            .opacity(if self.files.len() == 1 {
+                                0.
+                            } else if self.at == 0 {
+                                0.2
+                            } else {
+                                1.
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.go(-1, cx)))
+                            .a11y_disabled(self.at == 0),
+                    )
+                    .child(
+                        div()
+                            .id("attachment-stage")
+                            .track_scroll(&self.stage)
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .left(px(self.direction * (1. - fit) * 14.))
+                            .opacity(if self.direction == 0. && stage.size.width > px(0.) {
+                                1.
+                            } else {
+                                fit
+                            })
+                            .child(media_view)
+                            .when(video && !self.playing && duration.is_some(), |stage| {
+                                stage.child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .flex()
+                                        .justify_center()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .id("play-video")
+                                                .size(px(58.))
+                                                .rounded_full()
+                                                .bg(alpha(0, 0.62))
+                                                .flex()
+                                                .justify_center()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .on_click(
+                                                    cx.listener(|this, _, _, cx| this.toggle(cx)),
+                                                )
+                                                .child(
+                                                    Icon::new(Lucide::Play)
+                                                        .size(px(22.))
+                                                        .text_color(gpui_kit::white()),
+                                                ),
+                                        ),
+                                )
+                            }),
+                    )
+                    .child(
+                        icon_button("next-attachment", Lucide::ChevronRight, 40.)
+                            .opacity(if self.files.len() == 1 {
+                                0.
+                            } else if self.at + 1 == self.files.len() {
+                                0.2
+                            } else {
+                                1.
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.go(1, cx)))
+                            .a11y_disabled(self.at + 1 == self.files.len()),
+                    ),
+            )
+            .when(video, |view| {
+                view.child(if let Some(duration) = duration {
+                    h_flex()
+                        .h(px(34.))
+                        .w(px(width))
+                        .mx_auto()
+                        .gap(px(10.))
+                        .rounded(px(9.))
+                        .bg(gpui_kit::rgb(0x202025))
+                        .px(px(8.))
+                        .child(
+                            icon_button(
+                                "toggle-video",
+                                if self.playing {
+                                    Lucide::Pause
+                                } else {
+                                    Lucide::Play
+                                },
+                                26.,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
+                        )
+                        .child(
+                            div()
+                                .id("seek-video")
+                                .flex_1()
+                                .track_scroll(&self.seek_bar)
+                                .py(px(10.))
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui_kit::MouseButton::Left,
+                                    cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                                        this.scrubbing = true;
+                                        this.seek(event.position.x, cx);
+                                    }),
+                                )
+                                .on_mouse_move(cx.listener(
+                                    |this, event: &gpui_kit::MouseMoveEvent, _, cx| {
+                                        if this.scrubbing && event.dragging() {
+                                            this.seek(event.position.x, cx);
+                                        } else {
+                                            this.scrubbing = false;
+                                        }
+                                    },
+                                ))
+                                .on_mouse_up(
+                                    gpui_kit::MouseButton::Left,
+                                    cx.listener(|this, _, _, _| this.scrubbing = false),
+                                )
+                                .child(
+                                    div()
+                                        .h(px(4.))
+                                        .w_full()
+                                        .rounded(px(2.))
+                                        .bg(gpui_kit::rgb(0x444448))
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(
+                                                    (self.position / duration).clamp(0., 1.) as f32,
+                                                ))
+                                                .bg(color(theme::ACCENT)),
+                                        ),
+                                ),
+                        )
+                        .child(div().text_size(px(11.5)).child(format!(
+                            "{} / {}",
+                            clock(self.position),
+                            clock(duration)
+                        )))
+                } else {
+                    h_flex()
+                        .justify_center()
+                        .h(px(34.))
+                        .text_size(px(12.))
+                        .child("此视频无法预览，仍可按路径发送")
+                })
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_bundle_keeps_text_and_pixels_but_leaves_other_files_as_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let note = fixture.path().join("notes.md");
+        let image = fixture.path().join("layout.png");
+        let archive = fixture.path().join("stuff.zip");
+        fs::write(&note, "# Fixture\nsecond line\nthird line").unwrap();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([32, 64, 128, 255]))
+            .save(&image)
+            .unwrap();
+        fs::write(&archive, b"fixture").unwrap();
+        let files = [&note, &image, &archive].map(|path| load(path.clone()).unwrap());
+        assert_eq!(
+            files.each_ref().map(|file| file.kind()),
+            [Kind::Text, Kind::Image, Kind::File]
+        );
+        let cache = fixture.path().join("cache");
+        let (prompt, images) = prepare_at(&cache, "check layout", &files).unwrap();
+        assert!(prompt.contains("third line"));
+        assert!(prompt.contains("stuff.zip"));
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].mime_type, "image/png");
+        assert!(
+            STANDARD
+                .decode(&images[0].data)
+                .unwrap()
+                .starts_with(b"\x89PNG")
+        );
+        let (body, restored) = split_at(&cache, &prompt);
+        assert_eq!(body, "check layout");
+        assert_eq!(restored.len(), files.len());
+        assert!(restored[1].cache.as_ref().unwrap().is_file());
+        let mut blocked = restored[1].clone();
+        assert!(blocked.blocked(false));
+        blocked.send_as_path();
+        assert!(!blocked.blocked(false));
+        let (prompt, images) = prepare_at(&cache, "", &[blocked]).unwrap();
+        assert!(images.is_empty());
+        assert!(prompt.contains("layout.png"));
+        assert!(is_bundle_title(prompt.trim_start()));
+    }
+}
