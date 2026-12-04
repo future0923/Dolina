@@ -1046,7 +1046,7 @@ impl ChatDriver for CodexDriver {
             Record::Note { level, text, .. } => self.notice(*level, text),
             Record::Setting { option, .. } => self.apply_setting(option),
             Record::Answer { .. } => {}
-            Record::Queue { .. } => {}
+            Record::Queue { .. } | Record::CancelQueued { .. } => {}
             Record::Interrupt { .. } => {
                 if self.state.running {
                     self.stop_requested = true;

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
-use agent_core::{ItemKind, QuestionKind, ToolStatus};
+use agent_core::{ItemKind, QuestionKind, ToolKind, ToolStatus};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
@@ -15,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, Animation, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, ClipboardItem, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight,
     Bounds, ElementId, Global, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels,
-    Point, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TextRun, WeakEntity, Window, actions, div, point, px, relative,
+    Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TextRun, WeakEntity, Window, actions, div, point, px, relative,
 };
 
 use crate::agents::{self, AgentKind};
@@ -29,6 +29,9 @@ use crate::store::{self, Project, SessionSummary};
 use crate::theme::{self, alpha, color};
 use crate::timeline::{self, StepKind, command_of, step_kind};
 use crate::widgets::{Reveal, Trigger, entrance, icon_button, spinner, window_drag_area};
+
+mod overview;
+mod palette;
 
 const CONTEXT: &str = "Workspace";
 const RAIL_WIDTH: f32 = 56.;
@@ -50,6 +53,9 @@ actions!(
         Quit,
         OpenSettings,
         CloseSettings,
+        OpenOverview,
+        CloseOverview,
+        OpenPalette,
         NewChat,
         OpenProject,
         ProjectMenuUp,
@@ -101,10 +107,13 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     // Cmd on macOS, Ctrl elsewhere.
     let key = |mac: &'static str, other: &'static str| if cfg!(target_os = "macos") { mac } else { other };
     let workspace = Some(CONTEXT);
-    vec![
+    let mut bindings = vec![
         KeyBinding::new(key("cmd-q", "ctrl-q"), Quit, None),
+        KeyBinding::new(key("cmd-k", "ctrl-k"), OpenPalette, None),
         KeyBinding::new(key("cmd-,", "ctrl-,"), OpenSettings, workspace),
         KeyBinding::new("escape", CloseSettings, Some("PeregrineSettings")),
+        KeyBinding::new(key("cmd-shift-o", "ctrl-shift-o"), OpenOverview, workspace),
+        KeyBinding::new("escape", CloseOverview, Some("PeregrineOverview")),
         KeyBinding::new(key("cmd-n", "ctrl-n"), NewChat, workspace),
         KeyBinding::new(key("cmd-t", "ctrl-t"), NewChat, workspace),
         KeyBinding::new(key("cmd-o", "ctrl-o"), OpenProject, workspace),
@@ -129,7 +138,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(key("cmd-7", "ctrl-7"), ActivateTab7, workspace),
         KeyBinding::new(key("cmd-8", "ctrl-8"), ActivateTab8, workspace),
         KeyBinding::new(key("cmd-9", "ctrl-9"), ActivateTab9, workspace),
-    ]
+    ];
+    bindings.extend(palette::key_bindings());
+    bindings
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +186,8 @@ pub struct Workspace {
     settings: Option<SettingsTab>,
     settings_focus: FocusHandle,
     settings_entered: Option<Instant>,
+    overview: overview::Overview,
+    palette: Option<palette::Palette>,
     /// Session files on disk, grouped by project, plus folders opened this run.
     projects: Vec<Project>,
     collapsed_projects: HashSet<PathBuf>,
@@ -204,6 +217,8 @@ pub struct Workspace {
     row_added: HashMap<EntityId, Instant>,
     review_tab: ReviewTab,
     review: Entity<ReviewPanel>,
+    terminal_session: Option<EntityId>,
+    terminal_scroll: ScrollHandle,
     dragging_divider: Option<usize>,
     /// A timer redraws elapsed times and expires dialogs while anything runs.
     ticking: bool,
@@ -237,6 +252,8 @@ impl Workspace {
             settings: None,
             settings_focus: cx.focus_handle(),
             settings_entered: None,
+            overview: overview::Overview::new(cx.focus_handle()),
+            palette: None,
             projects: fixture.unwrap_or_else(|| store::load_projects_at(&Self::project_file()).unwrap_or_else(|error| {
                 window.push_notification(format!("无法读取项目配置：{error}"), cx);
                 Vec::new()
@@ -264,6 +281,8 @@ impl Workspace {
             row_added: HashMap::new(),
             review_tab: ReviewTab::Changes,
             review,
+            terminal_session: None,
+            terminal_scroll: ScrollHandle::new(),
             dragging_divider: None,
             ticking: false,
             session_subscriptions: HashMap::new(),
@@ -388,6 +407,7 @@ impl Workspace {
     }
 
     pub fn show_settings(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.overview.hide();
         if self.settings.is_none() { self.settings_entered = Some(Instant::now()); }
         self.settings = Some(tab);
         if let Some(pane) = self.panes.get(self.focused) { pane.update(cx, |p, _| p.focused = false); }
@@ -399,6 +419,7 @@ impl Workspace {
 
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.take().is_some() {
+            self.read_visible_sessions(cx);
             self.focus_pane(self.focused, true, window, cx);
             cx.notify();
         }
@@ -521,6 +542,10 @@ impl Workspace {
 
     /// Show `session`: focus its tab if it is open anywhere, otherwise open it next to the focused tab.
     fn open_session(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
+        let was_settings = self.settings.take().is_some();
+        if self.overview.is_open() || was_settings {
+            self.overview.hide();
+        }
         let index = match self.pane_of(&session, cx) {
             Some(index) => index,
             None => {
@@ -544,7 +569,17 @@ impl Workspace {
         if let Some(replaced) = replaced {
             self.retire(&replaced, cx);
         }
+        self.read_visible_sessions(cx);
         self.focus_pane(index, true, window, cx);
+    }
+
+    fn read_visible_sessions(&self, cx: &mut Context<Self>) {
+        for pane in &self.panes {
+            let session = pane.read(cx).active_session().filter(|session| session.read(cx).unread).cloned();
+            if let Some(session) = session {
+                session.update(cx, |session, cx| { session.unread = false; cx.notify(); });
+            }
+        }
     }
 
     fn open_stored(&mut self, summary: &SessionSummary, window: &mut Window, cx: &mut Context<Self>) {
@@ -1008,10 +1043,10 @@ impl Workspace {
         }
     }
 
-    /// Drop an idle session without a tab from memory. It reloads via the index.
+    /// Drop a read, idle session without a tab from memory. It reloads via the index.
     fn forget_if_idle(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) {
         let state = session.read(cx);
-        if state.status() != Status::Idle || state.has_process() {
+        if state.status() != Status::Idle || state.has_process() || state.unread {
             return;
         }
         self.remember_summary(session, cx);
@@ -1038,6 +1073,7 @@ impl Workspace {
                 }
             }
             SessionEvent::Notify(message) => window.push_notification(message.clone(), cx),
+            SessionEvent::Cloned { source } => self.keep_clone_source_open(session, source, window, cx),
             SessionEvent::Updated => {
                 self.remember_summary(session, cx);
                 if session.read(cx).status() != Status::Idle {
@@ -1047,17 +1083,34 @@ impl Workspace {
                 cx.notify();
             }
             SessionEvent::Finished => {
-                if !self.is_visible(session, cx) {
+                if self.overview.is_open() || self.settings.is_some() || !self.is_visible(session, cx) {
                     session.update(cx, |session, _| session.unread = true);
-                }
-                if self.pane_of(session, cx).is_none() {
                     let title = session.read(cx).title();
-                    window.push_notification(format!("「{title}」已完成，在侧栏里打开查看"), cx);
+                    self.notify_session(session, format!("「{title}」已完成"), Lucide::CircleCheck, window, cx);
                 }
                 self.retire(session, cx);
                 cx.notify();
             }
         }
+    }
+
+    fn keep_clone_source_open(&mut self, copy: &Entity<Session>, source: &SessionSummary, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.pane_of(copy, cx) else { return; };
+        if self.open_sessions.iter().any(|session| session != copy && session.read(cx).matches(source)) { return; }
+        let Some(agent) = AgentKind::from_id(source.agent()) else { return; };
+        let project = source.record.as_ref().map_or(source.cwd.as_path(), |record| record.project.as_path());
+        let original = cx.new(|cx| Session::open(source, agent, self.extra_dirs_for(project, &source.cwd), cx));
+        self.track(&original, window, cx);
+        let pane = self.panes[index].clone();
+        pane.update(cx, |pane, cx| {
+            let Some(position) = pane.tabs.iter().position(|session| session == copy) else { return; };
+            let active = pane.active_session().cloned();
+            pane.insert_tab(position, original, window, cx);
+            if let Some(active) = active {
+                pane.activate_session(&active, window, cx);
+            }
+        });
+        cx.notify();
     }
 
     /// Redraw once a second while a session runs, so elapsed times advance and dialogs expire.
@@ -1094,10 +1147,12 @@ impl Workspace {
     // -----------------------------------------------------------------------
 
     fn render_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::TestSupportExt as _;
         let waiting_elsewhere = self
             .open_sessions
             .iter()
-            .any(|session| session.read(cx).status() == Status::NeedsApproval && !self.is_visible(session, cx));
+            .any(|session| session.read(cx).status() == Status::NeedsApproval &&
+                (self.overview.is_open() || self.settings.is_some() || !self.is_visible(session, cx)));
         let badge = self.overview_badge_reveal.amount(waiting_elsewhere, window);
         let rail_button = |id: &'static str, glyph: Lucide| {
             h_flex()
@@ -1127,10 +1182,11 @@ impl Workspace {
             .child(window_drag_area(div().id("rail-drag").w_full().h(px(48.)).flex_none()))
             .child(
                 rail_button("rail-home", Lucide::House)
-                    .when(self.settings.is_none(), |b| b.bg(color(theme::RAISED_2)).text_color(color(theme::TEXT)))
+                    .when(self.settings.is_none() && !self.overview.is_open(), |b| b.bg(color(theme::RAISED_2)).text_color(color(theme::TEXT)))
                     .role(Role::Button).aria_label("返回对话")
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.settings.is_some() { this.close_settings(window, cx); return; }
+                        if this.overview.is_open() { this.close_overview(window, cx); return; }
                         this.sidebar_open = true;
                         this.sidebar_peek = true;
                         cx.notify();
@@ -1139,7 +1195,8 @@ impl Workspace {
             .child(
                 rail_button("rail-overview", Lucide::LayoutGrid)
                     .role(Role::Button).aria_label("总览")
-                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("总览").build(window, cx))
+                    .when(self.overview.is_open(), |b| b.bg(color(theme::RAISED_2)).text_color(color(theme::TEXT)))
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("总览 ⌘⇧O").build(window, cx))
                     .when(badge > 0., |button| {
                         let size = 7. * badge;
                         let edge = 6. + (7. - size) / 2.;
@@ -1148,11 +1205,22 @@ impl Workspace {
                             .shadow(vec![BoxShadow { color: color(theme::SIDE), offset: point(px(0.), px(0.)),
                                 blur_radius: px(0.), spread_radius: px(2. * badge), inset: false }]))
                     })
-                    .on_click(todo("总览")),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.overview.is_open() { this.close_overview(window, cx); }
+                        else { this.show_overview(window, cx); }
+                    })),
             )
-            .child(rail_button("rail-search", Lucide::Search).on_click(todo("搜索")))
+            .child(rail_button("rail-search", Lucide::Search)
+                .test_support()
+                .role(Role::Button).aria_label("搜索")
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(palette::SEARCH_HINT).build(window, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.show_palette(window, cx))))
             .child(rail_button("rail-automation", Lucide::Clock).on_click(todo("自动化")))
-            .child(rail_button("rail-terminal", Lucide::SquareTerminal).on_click(cx.listener(|this, _, _, cx| this.open_review(true, cx))))
+            .child(rail_button("rail-terminal", Lucide::SquareTerminal).on_click(cx.listener(|this, _, window, cx| {
+                this.close_overview(window, cx);
+                this.close_settings(window, cx);
+                this.open_review(true, cx);
+            })))
             .child(div().flex_1())
             .child({
                 let (glyph, label) = if theme::is_dark() { (Lucide::Sun, "换成浅色") } else { (Lucide::Moon, "换成深色") };
@@ -1188,6 +1256,7 @@ impl Workspace {
     }
 
     fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::TestSupportExt as _;
         let home = store::home_dir();
         let mut rows: Vec<AnyElement> = vec![h_flex().flex_none().h(px(40.)).pl(px(10.)).pr(px(6.)).pt(px(16.)).pb(px(6.))
             .child(div().flex_1().text_size(px(12.5)).line_height(px(18.)).text_color(color(theme::MUTED)).child("项目"))
@@ -1360,7 +1429,11 @@ impl Workspace {
                     .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("Peregrine"))
                     .child(div().flex_1())
                     .child(icon_button("sidebar-filter", Lucide::ListFilter, 28.).on_click(|_, window, cx| window.push_notification("筛选还在做", cx)))
-                    .child(icon_button("sidebar-search", Lucide::Search, 28.).on_click(|_, window, cx| window.push_notification("搜索还在做", cx))),
+                    .child(icon_button("sidebar-search", Lucide::Search, 28.)
+                        .test_support()
+                        .role(Role::Button).aria_label("搜索")
+                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(palette::SEARCH_HINT).build(window, cx))
+                        .on_click(cx.listener(|this, _, window, cx| this.show_palette(window, cx)))),
             )
             .child(
                 h_flex()
@@ -1552,7 +1625,8 @@ impl Workspace {
         let title = state.title();
         let target = session.clone();
         session_row(("open-session", session.entity_id().as_u64()), title,
-            SidebarRow { flat, on: focused, shown: visible && !focused, meta, activity, agent:Some(state.agent) }, window, cx)
+            SidebarRow { flat, on: focused, shown: visible && !focused, meta, activity, agent:Some(state.agent),
+                forked: state.fork_origin().is_some() }, window, cx)
             .when(shown < 1., |this| {
                 let base = color(if focused { theme::RAISED_2 } else { theme::SIDE });
                 this.relative().left(px((shown - 1.) * 8.)).opacity(shown).bg(base.blend(alpha(theme::ACCENT, 0.14 * (1. - shown))))
@@ -1567,6 +1641,7 @@ impl Workspace {
         ));
         let target = summary.clone();
         session_row(id, summary.title.clone().into(), SidebarRow {
+            forked: summary.record.as_ref().is_some_and(|record| record.fork_origin.is_some()),
             flat, agent:AgentKind::from_id(summary.agent()), meta: Some(session_time(summary.modified)), ..SidebarRow::default()
         }, window, cx)
             .on_click(cx.listener(move |this, _, window, cx| this.open_stored(&target, window, cx)))
@@ -1716,7 +1791,9 @@ impl Workspace {
 
     /// Every command the focused conversation ran, with its output.
     fn render_terminal(&self, cx: &mut Context<Self>) -> AnyElement {
-        let blocks: Vec<(String, String, bool)> = self
+        use gpui_kit::TestSupportExt as _;
+
+        let blocks: Vec<(u64, String, String, bool)> = self
             .focused_session(cx)
             .map(|session| {
                 session
@@ -1724,11 +1801,12 @@ impl Workspace {
                     .items
                     .iter()
                     .filter_map(|item| match &item.kind {
-                        ItemKind::Tool(tool) if step_kind(&tool.name) == StepKind::Run => {
+                        ItemKind::Tool(tool) if step_kind(&tool.name) == StepKind::Run || tool.kind == Some(ToolKind::Execute) => {
                             let lines: Vec<&str> = tool.output.lines().collect();
                             let tail = lines[lines.len().saturating_sub(TERMINAL_TAIL)..].join("\n");
                             let running = matches!(tool.status, ToolStatus::Running | ToolStatus::Pending);
-                            Some((command_of(tool), tail, running))
+                            let command = command_of(tool);
+                            Some((item.id, if command.is_empty() { tool.name.clone() } else { command }, tail, running))
                         }
                         _ => None,
                     })
@@ -1747,11 +1825,16 @@ impl Workspace {
                 .child("这个对话还没运行过命令")
                 .into_any_element();
         }
+        if self.terminal_scroll.max_offset().y + self.terminal_scroll.offset().y <= px(2.) {
+            self.terminal_scroll.scroll_to_bottom();
+        }
         v_flex()
             .id("terminal")
+            .test_support()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.terminal_scroll)
             .px(px(18.))
             .py(px(14.))
             .gap(px(16.))
@@ -1759,11 +1842,15 @@ impl Workspace {
             .text_size(px(12.5))
             .line_height(relative(1.75))
             .text_color(color(theme::MUTED))
-            .children(blocks.into_iter().map(|(command, output, running)| {
+            .children(blocks.into_iter().map(|(id, command, output, running)| {
                 v_flex()
                     .child(h_flex().child(div().text_color(color(theme::ACCENT)).child("$ ")).child(div().text_color(color(theme::TEXT)).child(command)))
                     .when(!output.is_empty(), |this| this.child(output))
-                    .when(running, |this| this.child(div().w(px(7.)).h(px(14.)).bg(color(theme::TEXT_2))))
+                    .when(running, |this| this.child(div().ml(px(2.)).w(px(7.)).h(px(15.)).rounded(px(1.))
+                        .bg(color(theme::ACCENT)).with_animation(("terminal-caret", id),
+                            Animation::new(Duration::from_millis(900)).repeat(), |caret, progress| {
+                                caret.opacity(if progress < 0.5 { 1. } else { 0. })
+                            })))
             }))
             .into_any_element()
     }
@@ -1773,7 +1860,7 @@ impl Workspace {
         let count = self.panes.len();
         self.focused = self.focused.min(count.saturating_sub(1));
         for (index, (pane, &width)) in self.panes.iter().zip(widths).enumerate() {
-            let focused = index == self.focused;
+            let focused = index == self.focused && !self.palette.as_ref().is_some_and(palette::Palette::is_open);
             let (sidebar_hidden, review_open) = (!show_sidebar, self.review_open);
             pane.update(cx, |pane, _| {
                 pane.is_first = index == 0;
@@ -1784,7 +1871,13 @@ impl Workspace {
                 pane.review_open = review_open;
             });
         }
-        let cwd = self.focused_session(cx).map(|session| session.read(cx).cwd.clone());
+        let focused = self.focused_session(cx);
+        let terminal_session = focused.as_ref().map(Entity::entity_id);
+        if self.terminal_session != terminal_session {
+            self.terminal_session = terminal_session;
+            self.terminal_scroll = ScrollHandle::new();
+        }
+        let cwd = focused.map(|session| session.read(cx).cwd.clone());
         if self.review.read(cx).cwd() != cwd.as_deref() {
             self.review.update(cx, |review, cx| review.set_cwd(cwd, cx));
         }
@@ -1910,6 +2003,7 @@ struct TitleHover {
 #[derive(Default)]
 struct SidebarRow {
     agent: Option<AgentKind>,
+    forked: bool,
     flat: bool,
     on: bool,
     shown: bool,
@@ -1922,7 +2016,7 @@ struct SidebarRow {
 fn session_row(
     id: impl Into<ElementId>, title: SharedString, row: SidebarRow, window: &mut Window, cx: &mut App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let SidebarRow { agent, flat, on, shown, meta, activity } = row;
+    let SidebarRow { agent, forked, flat, on, shown, meta, activity } = row;
     let id = id.into();
     let state = window.use_keyed_state(id.clone(), cx, |_, _| TitleHover::default());
     let hover = state.read(cx);
@@ -1981,6 +2075,7 @@ fn session_row(
         .when(!flat, |row| row.child(badge().absolute().left(px(12.)).top(px(9.))))
         .child(h_flex().w_full().h(px(20.)).flex_none().gap(px(8.))
             .when(flat, |line| line.child(badge().ml(px(-2.))))
+            .when(forked, |line| line.child(Icon::new(Lucide::GitFork).size(px(12.)).text_color(color(theme::SLATE))))
             .child(text)
             .when_some(meta, |line, meta| line.child(div().flex_none().child(meta))))
         .children(activity)
@@ -2016,14 +2111,30 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.render_palette(window, cx);
+        div().relative().size_full()
+            .font_family(cx.theme().font_family.clone())
+            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.show_palette(window, cx)))
+            .child(self.render_page(window, cx))
+            .children(palette)
+    }
+}
+
+impl Workspace {
+    fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.overview.is_open() {
+            return self.render_overview(window, cx);
+        }
         if let Some(tab) = self.settings {
             let entered = settings::fade(self.settings_entered, window);
             let width = f32::from(window.viewport_size().width) - RAIL_WIDTH;
-            return qa_resize_root(h_flex()).id("settings-workspace").key_context(CONTEXT).size_full().bg(color(theme::MAIN))
+            return qa_resize_root(h_flex()).id("settings-workspace").key_context(CONTEXT).relative().size_full().bg(color(theme::MAIN))
                 .text_color(color(theme::TEXT)).font_family(cx.theme().font_family.clone())
                 .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_agent_settings(window, cx)))
+                .on_action(cx.listener(|this, _: &OpenOverview, window, cx| this.show_overview(window, cx)))
                 .child(self.render_rail(window, cx))
                 .child(settings::render(tab, &self.settings_focus.clone(), width, entered, cx))
+                .children(self.render_session_toasts(window, cx))
                 .into_any_element();
         }
         let viewport = f32::from(window.viewport_size().width);
@@ -2069,6 +2180,7 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_agent_settings(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenOverview, window, cx| this.show_overview(window, cx)))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(None, window, cx)))
             .on_action(cx.listener(|this, _: &OpenProject, window, cx| this.open_project(None, window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_active_tab(window, cx)))
@@ -2119,6 +2231,7 @@ impl Render for Workspace {
                 ),
             )
             .children(project_card.map(|(_, card)| card))
+            .children(self.render_session_toasts(window, cx))
             .into_any_element()
     }
 }

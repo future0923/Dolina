@@ -213,6 +213,32 @@ fn one_turn_at_a_time_and_a_stop_returns_what_waited() {
 }
 
 #[test]
+fn cancel_queued_message_by_identity_preserves_identical_neighbors_and_replays() {
+    let mut stage = ready(PermissionMode::Ask, vec![], true);
+    let first = stage.send("active");
+    for text in ["same", "second", "same", "last"] {
+        assert!(stage.send(text).is_empty());
+    }
+    let ids = stage.driver.cancelable_follow_ups();
+    assert_eq!(ids.len(), 4);
+    stage.record(Record::CancelQueued { at: 11, id: ids[2] });
+    stage.record(Record::CancelQueued { at: 12, id: ids[2] });
+    assert_eq!(stage.driver.cancelable_follow_ups(), [ids[0], ids[1], ids[3]]);
+    assert_eq!(stage.driver.state().queue.follow_up, ["same", "second", "last"]);
+    let mut prompt = first;
+    for expected in ["same", "second", "last"] {
+        stage.input(result(&prompt_id(&prompt), json!({"stopReason":"end_turn"})));
+        prompt = stage.pump();
+        assert_eq!(prompt[0]["params"]["prompt"][0]["text"], expected);
+    }
+    stage.input(result(&prompt_id(&prompt), json!({"stopReason":"end_turn"})));
+    assert!(stage.pump().is_empty());
+    let replay = stage.replay(&OPENCODE_DIALECT, None, PermissionMode::Ask);
+    assert_eq!(replay.items(), stage.driver.items());
+    assert_eq!(replay.state().queue, stage.driver.state().queue);
+}
+
+#[test]
 fn a_stop_cancels_waiting_requests_first_and_survives_a_kill() {
     let mut stage = ready(PermissionMode::Ask, vec![], true);
     let prompt = stage.send("run it");

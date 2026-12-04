@@ -195,6 +195,12 @@ enum Ending {
     Failed,
 }
 
+struct QueuedPrompt {
+    id: u64,
+    text: String,
+    references: Vec<PathBuf>,
+}
+
 pub struct AcpDriver {
     dialect: &'static AcpDialect,
     state: ChatState,
@@ -233,7 +239,8 @@ pub struct AcpDriver {
     owed: BTreeMap<String, Value>,
     /// Why the user declined, by request.
     reasons: BTreeMap<String, String>,
-    queue: Vec<(String, Vec<PathBuf>)>,
+    queue: Vec<QueuedPrompt>,
+    next_queued_id: u64,
     turn: u64,
     /// The kind and row key of the last text chunk without a message id.
     last_chunk: Option<(&'static str, String)>,
@@ -281,6 +288,7 @@ impl AcpDriver {
             owed: BTreeMap::new(),
             reasons: BTreeMap::new(),
             queue: vec![],
+            next_queued_id: 0,
             turn: 0,
             last_chunk: None,
             stop_requested: false,
@@ -1006,7 +1014,7 @@ impl AcpDriver {
             .filter_map(|block| block["text"].as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        if self.queue.first().is_some_and(|(queued, _)| *queued == text) {
+        if self.queue.first().is_some_and(|queued| queued.text == text) {
             self.queue.remove(0);
             if !self.state.queue.follow_up.is_empty() {
                 self.state.queue.follow_up.remove(0);
@@ -1046,8 +1054,7 @@ impl AcpDriver {
         if matches!(resolved, ApprovalOutcome::Denied { .. }) && !reason.is_empty() {
             // ACP has no field for it: the agent hears why once its turn is over.
             let text = format!("我拒绝了上一步操作，原因：{reason}");
-            self.state.queue.follow_up.push(text.clone());
-            self.queue.push((text, vec![]));
+            self.push_queued(text, Vec::new());
         }
         self.resolve(&key, resolved);
     }
@@ -1068,6 +1075,12 @@ impl AcpDriver {
             blocks.push(json!({"type":"resource_link","uri":file_uri(path),"name":name}));
         }
         request(id, "session/prompt", json!({"sessionId":self.session,"prompt":blocks}))
+    }
+
+    fn push_queued(&mut self, text: String, references: Vec<PathBuf>) {
+        self.next_queued_id += 1;
+        self.state.queue.follow_up.push(text.clone());
+        self.queue.push(QueuedPrompt { id: self.next_queued_id, text, references });
     }
 
     fn apply_setting(&mut self, option: &ChatOption) {
@@ -1184,8 +1197,13 @@ impl ChatDriver for AcpDriver {
             Record::Import { .. } => {}
             Record::Note { level, text, .. } => self.notice(*level, text),
             Record::Queue { text, references, .. } => {
-                self.queue.push((text.clone(), references.clone()));
-                self.state.queue.follow_up.push(text.clone());
+                self.push_queued(text.clone(), references.clone());
+            }
+            Record::CancelQueued { id, .. } => {
+                if let Some(index) = self.queue.iter().position(|queued| queued.id == *id) {
+                    self.queue.remove(index);
+                    self.state.queue.follow_up.remove(index);
+                }
             }
             Record::Setting { option, .. } => self.apply_setting(option),
             Record::Answer { request_id, answer, .. } => {
@@ -1198,7 +1216,7 @@ impl ChatDriver for AcpDriver {
                     self.stop_requested = true;
                 }
                 if !self.queue.is_empty() {
-                    let text = self.queue.drain(..).map(|(text, _)| text).collect::<Vec<_>>().join("\n\n");
+                    let text = self.queue.drain(..).map(|queued| queued.text).collect::<Vec<_>>().join("\n\n");
                     self.state.queue.follow_up.clear();
                     self.signals.push(Signal::RestoreDraft(text));
                 }
@@ -1225,7 +1243,7 @@ impl ChatDriver for AcpDriver {
                     self.bootstrap = Bootstrap::Offline;
                 }
                 if !self.queue.is_empty() {
-                    let text = self.queue.drain(..).map(|(text, _)| text).collect::<Vec<_>>().join("\n\n");
+                    let text = self.queue.drain(..).map(|queued| queued.text).collect::<Vec<_>>().join("\n\n");
                     self.state.queue.follow_up.clear();
                     self.signals.push(Signal::RestoreDraft(text));
                 }
@@ -1289,9 +1307,9 @@ impl ChatDriver for AcpDriver {
                     && frames.is_empty()
                     && !self.state.running
                     && !self.calls.values().any(|call| call.method == "session/prompt")
-                    && let Some((text, references)) = self.queue.first()
+                    && let Some(queued) = self.queue.first()
                 {
-                    frames.push(self.prompt(self.next, text, references));
+                    frames.push(self.prompt(self.next, &queued.text, &queued.references));
                 }
                 frames
             }
@@ -1355,6 +1373,10 @@ impl ChatDriver for AcpDriver {
 
     fn queues(&self, _message: &UserMessage) -> bool {
         self.ready_to_prompt() && (self.state.running || !self.queue.is_empty())
+    }
+
+    fn cancelable_follow_ups(&self) -> Vec<u64> {
+        self.queue.iter().map(|queued| queued.id).collect()
     }
 
     fn respond(&self, request_id: &str, answer: &Answer) -> Result<Vec<Value>, Rejection> {

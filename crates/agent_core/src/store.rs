@@ -56,6 +56,13 @@ impl NativeResume {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkOrigin {
+    pub source: Option<ConversationId>,
+    pub title: String,
+    pub inherited_turns: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationMeta {
     version: u32,
     pub id: ConversationId,
@@ -68,6 +75,8 @@ pub struct ConversationMeta {
     pub agent: String,
     /// A new conversation may be registered before the agent has saved a session.
     pub resume: Option<NativeResume>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_origin: Option<ForkOrigin>,
     /// Unix milliseconds; reading the metadata does not change these.
     pub created_at: u64,
     pub updated_at: u64,
@@ -89,6 +98,7 @@ impl ConversationMeta {
             cwd,
             agent,
             resume: None,
+            fork_origin: None,
             created_at,
             updated_at: created_at,
         }
@@ -274,6 +284,21 @@ mod tests {
             "pi".into(),
             123,
         )
+    }
+
+    #[test]
+    fn copy_preserves_its_source_identity_without_replacing_the_original() {
+        let data = tempfile::tempdir().unwrap();
+        let store = ConversationStore::new(data.path());
+        let original = sample(data.path());
+        store.create(&original).unwrap();
+        let mut copy = sample(data.path());
+        copy.fork_origin = Some(ForkOrigin { source: Some(original.id), title: original.title.clone(), inherited_turns: 3 });
+        store.create(&copy).unwrap();
+        let list = store.list().unwrap();
+        assert_ne!(original.id, copy.id);
+        assert!(list.conversations.contains(&original));
+        assert!(list.conversations.contains(&copy));
     }
 
     #[test]

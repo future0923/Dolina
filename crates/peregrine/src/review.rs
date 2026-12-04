@@ -12,8 +12,8 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    AnyElement, AppContext as _, Context, EventEmitter, Focusable as _, HighlightStyle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Task, Window,
     div, point, px,
 };
 
@@ -30,6 +30,7 @@ const JUMP_DELAY: Duration = Duration::from_millis(320);
 const JUMP_SCROLL: Duration = Duration::from_millis(420);
 /// The header of the file jumped to glows in the accent color, then fades.
 const FLASH: Duration = Duration::from_millis(1400);
+const FILE_HEADER_HEIGHT: f32 = 38.;
 
 pub enum ReviewEvent {
     Message(SharedString),
@@ -130,6 +131,14 @@ impl ReviewPanel {
         self.run(cx, |cwd| git::stage_all(cwd).map(|_| String::new()));
     }
 
+    fn toggle_stage_all(&mut self, cx: &mut Context<Self>) {
+        if self.changes.unstaged_blocks() == 0 {
+            self.run(cx, |cwd| git::unstage_all(cwd).map(|_| String::new()));
+        } else {
+            self.stage_all(cx);
+        }
+    }
+
     /// Expand `path`, scroll its diff into view and flash its header.
     pub fn jump_to(&mut self, path: &str, cx: &mut Context<Self>) {
         // Tool calls may name a file by an absolute or cwd-relative path, git by a repository-relative one.
@@ -221,7 +230,7 @@ impl ReviewPanel {
 
     fn confirm_revert_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = cx.entity();
-        let count = self.changes.files.len();
+        let count = self.changes.files.iter().filter(|file| file.has_unstaged).count();
         window.open_dialog(cx, move |dialog, _, _| {
             let panel = panel.clone();
             dialog
@@ -289,7 +298,7 @@ impl ReviewPanel {
         self.expanded.get(&file.path).copied().unwrap_or(changed <= AUTO_EXPAND_LINES)
     }
 
-    fn render_file(&self, file_index: usize, file: &FileDiff, flash: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_file_header(&self, file_index: usize, file: &FileDiff, flash: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let mono = theme.mono_font_family.clone();
         let muted = theme.muted_foreground;
@@ -302,10 +311,10 @@ impl ReviewPanel {
             FileStatus::Modified => None,
         };
 
-        let header = h_flex()
+        h_flex()
             .id(("file", file_index))
             .relative()
-            .h(px(38.))
+            .h(px(FILE_HEADER_HEIGHT))
             .px(px(18.))
             .gap_2()
             .bg(color(theme::REVIEW_FILE))
@@ -344,10 +353,16 @@ impl ReviewPanel {
                 let current = this.changes.files.iter().find(|file| file.path == path).map(|file| this.is_expanded(file));
                 this.expanded.insert(path.clone(), !current.unwrap_or(true));
                 cx.notify();
-            }));
+            }))
+            .into_any_element()
+    }
 
+    fn render_file(&self, file_index: usize, file: &FileDiff, flash: f32, cx: &mut Context<Self>) -> AnyElement {
+        let mono = cx.theme().mono_font_family.clone();
+        let muted = cx.theme().muted_foreground;
+        let header = self.render_file_header(file_index, file, flash, cx);
         let mut body: Vec<AnyElement> = Vec::new();
-        if expanded {
+        if self.is_expanded(file) {
             if file.binary {
                 body.push(div().px_3().py_2().text_size(px(12.)).text_color(muted).child("二进制文件").into_any_element());
             }
@@ -358,8 +373,9 @@ impl ReviewPanel {
                     break;
                 }
                 body.push(
-                    div()
+                    h_flex()
                         .pl(px(98.))
+                        .pr(px(16.))
                         .h(px(23.))
                         .flex()
                         .items_center()
@@ -369,11 +385,20 @@ impl ReviewPanel {
                         .text_color(color(theme::SLATE))
                         .whitespace_nowrap()
                         .overflow_hidden()
-                        .child(hunk.header.clone())
+                        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(hunk.header.clone()))
+                        .when(hunk.staged, |row| row.child(
+                            h_flex().flex_none().gap(px(4.)).text_size(px(11.)).text_color(color(theme::GREEN))
+                                .child(Icon::new(Lucide::Check).size(px(12.))).child("已暂存")
+                        ))
                         .into_any_element(),
                 );
-                for line in hunk.lines.iter().take(MAX_FILE_LINES - drawn) {
-                    body.push(diff_row(line, mono.clone()));
+                let shown = hunk.lines.len().min(MAX_FILE_LINES - drawn);
+                for line in hunk.lines.iter().take(shown) {
+                    body.push(diff_row(line, hunk.staged, mono.clone()));
+                }
+                if shown < hunk.lines.len() {
+                    body.push(div().px_3().py_2().text_size(px(12.)).text_color(muted)
+                        .child(format!("… 还有 {} 行", hunk.lines.len() - shown)).into_any_element());
                 }
                 drawn += hunk.lines.len();
                 body.push(
@@ -383,7 +408,7 @@ impl ReviewPanel {
                         .px(px(16.))
                         .pt(px(8.))
                         .pb(px(14.))
-                        .child(
+                        .when(!hunk.staged, |row| row.child(
                             Button::new(("revert-hunk", file_index * 1000 + hunk_index))
                                 .outline()
                                 .xsmall()
@@ -391,40 +416,44 @@ impl ReviewPanel {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.hunk_operation(file_index, hunk_index, cx, git::revert_hunk)
                                 })),
-                        )
+                        ))
                         .child(
                             Button::new(("stage-hunk", file_index * 1000 + hunk_index))
                                 .outline()
                                 .xsmall()
-                                .label("暂存这块")
+                                .label(if hunk.staged { "取消暂存" } else { "暂存这块" })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.hunk_operation(file_index, hunk_index, cx, git::stage_hunk)
+                                    this.hunk_operation(file_index, hunk_index, cx, git::toggle_stage_hunk)
                                 })),
                         )
                         .into_any_element(),
                 );
             }
-            if file.hunks.is_empty() {
+            if file.unstaged_without_hunks() || file.staged_without_hunks() {
                 body.push(
                     h_flex()
                         .justify_end()
                         .gap_2()
                         .px_3()
                         .py_1p5()
-                        .child(
+                        .when(file.unstaged_without_hunks(), |row| row.child(
                             Button::new(("revert-file", file_index))
                                 .outline()
                                 .xsmall()
                                 .label("撤销")
                                 .on_click(cx.listener(move |this, _, _, cx| this.file_operation(file_index, cx, git::revert_file))),
-                        )
-                        .child(
+                        ))
+                        .when(file.unstaged_without_hunks(), |row| row.child(
                             Button::new(("stage-file", file_index))
                                 .outline()
                                 .xsmall()
                                 .label("暂存")
                                 .on_click(cx.listener(move |this, _, _, cx| this.file_operation(file_index, cx, git::stage_file))),
-                        )
+                        ))
+                        .when(file.staged_without_hunks(), |row| row.child(
+                            Button::new(("unstage-file", file_index)).outline().xsmall().label("取消暂存")
+                                .on_click(cx.listener(move |this, _, _, cx| this.file_operation(file_index, cx, git::unstage_file))),
+                        ))
                         .into_any_element(),
                 );
             }
@@ -438,7 +467,7 @@ impl ReviewPanel {
     }
 }
 
-fn diff_row(line: &git::DiffLine, mono: SharedString) -> AnyElement {
+fn diff_row(line: &git::DiffLine, staged: bool, mono: SharedString) -> AnyElement {
     let (sign, background, foreground) = match line.kind {
         LineKind::Added => ("+", Some(theme::alpha(theme::GREEN, 0.11)), Some(color(theme::GREEN))),
         LineKind::Removed => ("-", Some(theme::alpha(theme::RED, 0.11)), Some(color(theme::RED))),
@@ -447,6 +476,7 @@ fn diff_row(line: &git::DiffLine, mono: SharedString) -> AnyElement {
     let number = |value: Option<u32>| value.map(|n| n.to_string()).unwrap_or_default();
     h_flex()
         .w_full()
+        .opacity(if staged { 0.5 } else { 1. })
         .when_some(background, |this, background| this.bg(background))
         .font_family(mono)
         .text_size(px(12.5))
@@ -455,8 +485,59 @@ fn diff_row(line: &git::DiffLine, mono: SharedString) -> AnyElement {
         .child(div().w(px(42.)).flex_shrink_0().pr(px(10.)).text_right().text_color(color(theme::FAINT)).child(number(line.old_number)))
         .child(div().w(px(42.)).flex_shrink_0().pr(px(10.)).text_right().text_color(color(theme::FAINT)).child(number(line.new_number)))
         .child(div().w(px(18.)).flex_shrink_0().when_some(foreground, |this, color| this.text_color(color)).child(sign))
-        .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().child(line.text.clone()))
+        .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden()
+            .child(StyledText::new(line.text.clone()).with_highlights(diff_colors(&line.text))))
         .into_any_element()
+}
+
+fn diff_colors(line: &str) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let bytes = line.as_bytes();
+    let mut offset = 0;
+    let mut colors = Vec::new();
+    while offset < bytes.len() {
+        let start = offset;
+        let byte = bytes[offset];
+        offset += 1;
+        let tone = if byte == b'/' && bytes.get(offset) == Some(&b'/') {
+            offset = bytes.len();
+            Some(theme::Tone::new(0x6b6b74, 0x8b8b93))
+        } else if byte == b'"' {
+            let mut escaped = false;
+            let mut closed = false;
+            while let Some(&part) = bytes.get(offset) {
+                offset += 1;
+                if part == b'"' && !escaped {
+                    closed = true;
+                    break;
+                }
+                escaped = part == b'\\' && !escaped;
+            }
+            closed.then_some(theme::Tone::new(0x98c379, 0x3f8a2a))
+        } else if byte.is_ascii_alphabetic() || byte == b'_' {
+            while bytes.get(offset).is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_') {
+                offset += 1;
+            }
+            let word = &line[start..offset];
+            if matches!(word, "let" | "fn" | "pub" | "self" | "Self" | "impl" | "use" | "struct" | "mut" | "return"
+                | "if" | "else" | "match" | "for" | "in" | "mod" | "const" | "async" | "await" | "move" | "where" | "enum"
+                | "true" | "false" | "Some" | "None" | "Ok" | "Err" | "import" | "export" | "test" | "throw" | "new" | "while")
+            {
+                Some(theme::Tone::new(0xc79bf2, 0x8a3fd1))
+            } else if byte.is_ascii_uppercase() {
+                Some(theme::Tone::new(0xe5c07b, 0x9a6a00))
+            } else if line[offset..].trim_start().starts_with(['(', '!']) {
+                Some(theme::Tone::new(0x8ab4f8, 0x2b62c9))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(tone) = tone {
+            colors.push((start..offset, HighlightStyle { color: Some(color(tone)), ..Default::default() }));
+        }
+    }
+    colors
 }
 
 impl Render for ReviewPanel {
@@ -465,6 +546,8 @@ impl Render for ReviewPanel {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let file_count = self.changes.files.len();
+        let staged_blocks = self.changes.staged_blocks();
+        let unstaged_blocks = self.changes.unstaged_blocks();
 
         let summary = h_flex()
             .px(px(18.))
@@ -475,9 +558,9 @@ impl Render for ReviewPanel {
             .child(div().text_color(muted).child(format!("{file_count} 个文件")))
             .child(line_counts(self.changes.additions(), self.changes.deletions()))
             .child(div().flex_1())
-            .when(self.changes.staged_files > 0, |this| {
-                this.child(div().text_color(muted).text_size(px(12.)).child(format!("已暂存 {} 个", self.changes.staged_files)))
-            })
+            .when(file_count > 0, |this| this.child(div().text_size(px(12.))
+                .text_color(if staged_blocks > 0 { color(theme::GREEN) } else { muted })
+                .child(if staged_blocks > 0 { format!("{staged_blocks} / {} 块已暂存", staged_blocks + unstaged_blocks) } else { "未暂存".into() })))
             .child(
                 Button::new("refresh-review")
                     .ghost()
@@ -493,7 +576,7 @@ impl Render for ReviewPanel {
         } else if !self.is_repository && !self.loading {
             Some("这个项目不是 git 仓库")
         } else if file_count == 0 && !self.loading {
-            Some("没有未暂存的改动")
+            Some("工作区是干净的")
         } else {
             None
         };
@@ -505,6 +588,18 @@ impl Render for ReviewPanel {
                 self.render_file(index, &file, flash, cx)
             })
             .collect();
+        let viewport = self.scroll_handle.bounds();
+        let sticky_file = self.changes.files.iter().enumerate().find_map(|(index, file)| {
+            let bounds = self.scroll_handle.bounds_for_item(index)?;
+            if self.is_expanded(file) && bounds.top() < viewport.top() && bounds.bottom() > viewport.top() {
+                let top = (bounds.bottom() - viewport.top() - px(FILE_HEADER_HEIGHT)).min(px(0.));
+                let flash = self.flash_alpha(&file.path, window);
+                Some(div().id("sticky-review-file").absolute().left_0().right_0().top(top).occlude()
+                    .child(self.render_file_header(index, file, flash, cx)))
+            } else {
+                None
+            }
+        });
 
         let footer = h_flex()
             .h(px(60.))
@@ -519,7 +614,7 @@ impl Render for ReviewPanel {
                     .small()
                     .icon(Icon::new(Lucide::Undo2))
                     .label("撤销全部")
-                    .disabled(file_count == 0)
+                    .disabled(unstaged_blocks == 0)
                     .on_click(cx.listener(|this, _, window, cx| this.confirm_revert_all(window, cx))),
             )
             .child(div().flex_1())
@@ -527,9 +622,9 @@ impl Render for ReviewPanel {
                 Button::new("stage-all")
                     .outline()
                     .small()
-                    .label("暂存全部")
+                    .label(if unstaged_blocks == 0 && staged_blocks > 0 { "取消全部暂存" } else { "暂存全部" })
                     .disabled(file_count == 0)
-                    .on_click(cx.listener(|this, _, _, cx| this.stage_all(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_stage_all(cx))),
             )
             .child(
                 Button::new("commit")
@@ -547,9 +642,9 @@ impl Render for ReviewPanel {
                 this.child(div().px_4().py_2().text_size(px(12.)).text_color(color(theme::REMOVED)).child(error))
             })
             .child(
-                v_flex()
+                div().relative().flex_1().min_h_0().overflow_hidden().child(v_flex()
                     .id("review-files")
-                    .flex_1()
+                    .size_full()
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
@@ -566,7 +661,8 @@ impl Render for ReviewPanel {
                                 .child(text),
                         )
                     })
-                    .children(files),
+                    .children(files))
+                    .children(sticky_file),
             )
             .when(self.is_repository, |this| this.child(footer))
     }

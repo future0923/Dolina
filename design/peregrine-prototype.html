@@ -608,6 +608,116 @@
   .dialog .box.bad { border-color: rgba(234,107,99,.55); }
   .dialog .hint { color: var(--faint); font-size: 12px; margin-top: 6px; }
   .dialog .hint.bad { color: var(--red); }
+  /* Attachments: images and videos as thumbnails, text as a peek card, everything else as a file card. */
+  .draft-attachments { margin: -6px -6px 8px -10px; }
+  .draft-attachments[hidden] { display: none; }
+  .att-tray { display: flex; gap: 8px; overflow-x: auto; padding: 8px 8px 2px 4px; scrollbar-width: thin; }
+  .att { position: relative; flex: none; height: 64px; border-radius: 10px; border: 1px solid var(--line); background: var(--raised-2); cursor: zoom-in; outline: none; color: var(--text-2); transition: border-color .15s, box-shadow .15s, opacity .15s; }
+  .att.fresh { animation: attIn .22s var(--ease) both; }
+  @keyframes attIn { from { opacity: 0; transform: scale(.92); } }
+  .att.leaving { animation: attOut .16s ease forwards; pointer-events: none; }
+  @keyframes attOut { to { opacity: 0; transform: scale(.92); } }
+  .att:hover { border-color: var(--bd-hover); }
+  .att:focus-visible { box-shadow: 0 0 0 2px var(--main), 0 0 0 4px var(--accent); }
+  .att.img { width: 64px; }
+  .att.vid { width: 114px; }
+  .att.doc, .att.bin { width: 196px; cursor: pointer; }
+  .att.bin { cursor: default; }
+  .att .media { position: absolute; inset: 0; border-radius: 9px; overflow: hidden; background: #0d0d0e; }
+  .att .media img { width: 100%; height: 100%; object-fit: cover; display: block; transition: opacity .15s; }
+  .att .play { position: absolute; left: 50%; top: 50%; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; background: rgba(0,0,0,.58); color: #fff; display: grid; place-items: center; backdrop-filter: blur(4px); transition: transform .15s var(--ease); }
+  .att .play .i { width: 11px; height: 11px; fill: currentColor; stroke: none; margin-left: 2px; }
+  .att.vid:hover .play { transform: scale(1.1); }
+  .att .dur { position: absolute; right: 5px; bottom: 5px; padding: 0 5px; height: 16px; line-height: 16px; border-radius: 4px; background: rgba(0,0,0,.62); color: #fff; font: 500 10.5px "Plex Mono", monospace; }
+  .att .rm { position: absolute; top: -7px; right: -7px; z-index: 1; width: 20px; height: 20px; border-radius: 50%; background: var(--raised); border: 1px solid var(--line); color: var(--text-2); display: grid; place-items: center; opacity: 0; transform: scale(.8); transition: opacity .12s, transform .12s var(--ease), background .12s; }
+  .att .rm .i { width: 11px; height: 11px; stroke-width: 2.2; }
+  .att:hover .rm, .att:focus-visible .rm { opacity: 1; transform: none; }
+  .att .rm:hover { background: var(--hover); color: var(--text); }
+  .att.doc { padding: 7px 10px; display: flex; flex-direction: column; gap: 3px; }
+  .att .head { display: flex; align-items: center; gap: 6px; min-width: 0; height: 16px; font-size: 12px; color: var(--text); }
+  .att .head .i { width: 13px; height: 13px; color: var(--slate); }
+  .att .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .att .sz { flex: none; color: var(--faint); font-size: 11px; }
+  .att .peek { font: 10.5px/1.4 "Plex Mono", monospace; color: var(--muted); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+  .att.bin { padding: 0 10px 0 12px; display: flex; align-items: center; gap: 10px; }
+  .att .ext { flex: none; width: 36px; height: 40px; border-radius: 7px; background: var(--hover); border: 1px solid var(--line); display: grid; place-items: center; color: var(--slate); font: 600 9.5px "Plex Mono", monospace; letter-spacing: .02em; }
+  .att .bin-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--text); }
+  .att .bin-t .sub { color: var(--faint); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .att .tag { position: absolute; left: 4px; bottom: 4px; height: 16px; padding: 0 5px; border-radius: 4px; display: inline-flex; align-items: center; gap: 3px; font-size: 10.5px; background: rgba(0,0,0,.62); color: #ececee; }
+  .att .tag .i { width: 10px; height: 10px; }
+  .att.off { border-color: rgba(240,138,75,.6); border-style: dashed; }
+  .att.off .media img { opacity: .35; }
+  .att.off .tag { background: var(--orange); color: #1b1005; }
+  .att-hint { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 6px 4px 0 6px; font-size: 12px; color: var(--orange); }
+  .att-hint .i { width: 13px; height: 13px; }
+  .att-hint .msg { display: inline-flex; align-items: center; gap: 6px; }
+  .att-hint .acts { display: inline-flex; gap: 2px; }
+  .att-hint button { height: 22px; padding: 0 7px; border-radius: 6px; color: var(--text-2); font-size: 12px; transition: background .12s, color .12s; }
+  .att-hint button:hover, .att-hint button:focus-visible { background: var(--hover); color: var(--text); outline: none; }
+  .user-col { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: 78%; min-width: 0; }
+  .user-col .user { max-width: 100%; }
+  .sent-atts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+  .sent-atts .att.img { width: 96px; height: 96px; }
+  .sent-atts .att.vid { width: 170px; height: 96px; }
+  .sent-atts .att.doc, .sent-atts .att.bin { width: 220px; }
+  .overlay.lb, [data-theme="light"] .overlay.lb { display: block; background: rgba(8,8,10,.88); }
+  .lb:focus { outline: none; }
+  .lb-top { position: absolute; top: 0; left: 0; right: 0; height: 52px; display: flex; align-items: center; gap: 10px; padding: 0 12px 0 20px; color: #ececee; font-size: 13px; }
+  .lb-top .i { color: #8d8d95; }
+  .lb-top .nm { max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lb-top .meta { color: #8d8d95; font-size: 12px; white-space: nowrap; }
+  .lb-top .count { margin-left: auto; color: #8d8d95; font: 12px "Plex Mono", monospace; }
+  .lb .icon-btn { color: #c9c9ce; }
+  .lb .icon-btn:hover, .lb .icon-btn:focus-visible { background: rgba(255,255,255,.1); color: #fff; outline: none; }
+  .lb-stage { position: absolute; inset: 52px 76px 44px; display: grid; place-items: center; }
+  .lb-frame { position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: 100%; max-height: 100%; transform-origin: 0 0; }
+  .lb-frame.swap { animation: lbSwap .18s var(--ease); }
+  .lb-frame.swap.back { animation-name: lbSwapBack; }
+  @keyframes lbSwap { from { opacity: 0; transform: translateX(14px); } }
+  @keyframes lbSwapBack { from { opacity: 0; transform: translateX(-14px); } }
+  .lb-frame img { display: block; max-width: calc(100vw - 152px); max-height: calc(100vh - 96px); border-radius: 8px; box-shadow: 0 24px 70px rgba(0,0,0,.55); }
+  .lb-frame.video img { max-height: calc(100vh - 150px); }
+  .lb-nav { position: absolute; top: 50%; width: 40px; height: 40px; margin-top: -20px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.08); color: #ececee; transition: background .15s, opacity .15s; }
+  .lb-nav:hover { background: rgba(255,255,255,.16); }
+  .lb-nav:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .lb-nav:disabled { opacity: .2; pointer-events: none; }
+  .lb-nav.prev { left: 18px; }
+  .lb-nav.next { right: 18px; }
+  .lb-big-play { position: absolute; left: 50%; top: calc(50% - 22px); width: 58px; height: 58px; margin: -29px 0 0 -29px; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; display: grid; place-items: center; backdrop-filter: blur(6px); transition: transform .18s var(--ease), opacity .18s; }
+  .lb-big-play .i { width: 22px; height: 22px; fill: currentColor; stroke: none; margin-left: 3px; }
+  .lb-big-play:hover { transform: scale(1.06); }
+  .lb-frame.playing .lb-big-play { opacity: 0; transform: scale(.85); pointer-events: none; }
+  .lb-ctrl { align-self: stretch; height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 4px; border-radius: 9px; background: rgba(255,255,255,.06); color: #c9c9ce; }
+  .lb-ctrl .icon-btn .i { fill: currentColor; stroke: none; width: 13px; height: 13px; }
+  .lb-track { flex: 1; height: 4px; border-radius: 2px; background: rgba(255,255,255,.16); cursor: pointer; position: relative; }
+  .lb-track span { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: var(--accent); }
+  .lb-ctrl .t { font: 11.5px "Plex Mono", monospace; color: #8d8d95; white-space: nowrap; }
+  .dialog.textview { width: min(720px, calc(100vw - 48px)); padding: 0; overflow: hidden; }
+  .dialog.textview:focus { outline: none; }
+  .textview .tv-head { height: 48px; display: flex; align-items: center; gap: 8px; padding: 0 10px 0 16px; border-bottom: 1px solid var(--line-soft); font-size: 13.5px; color: var(--text); }
+  .textview .tv-head .i { color: var(--slate); }
+  .textview .tv-head .meta { color: var(--faint); font-size: 12px; margin-right: auto; }
+  .textview pre { max-height: min(60vh, 520px); overflow: auto; padding: 12px 0; font: 12.5px/1.65 "Plex Mono", monospace; color: var(--text-2); user-select: text; counter-reset: ln; }
+  .textview pre span { display: block; padding: 0 16px 0 0; white-space: pre; }
+  .textview pre span::before { counter-increment: ln; content: counter(ln); display: inline-block; width: 44px; padding-right: 14px; text-align: right; color: var(--faint); user-select: none; }
+  .textview .tv-foot { height: 36px; display: flex; align-items: center; padding: 0 16px; border-top: 1px solid var(--line-soft); color: var(--faint); font-size: 12px; }
+  .dialog .cm-box { margin-top: 14px; border-radius: 10px; background: #151516; border: 1px solid var(--line); transition: border-color .15s; }
+  .dialog .cm-box:focus-within { border-color: #45454c; }
+  .dialog .cm-box textarea { display: block; margin-top: 0; height: 132px; border: 0; background: transparent; resize: none; }
+  .dialog .cm-box.gen { border-color: rgba(242,179,61,.45); }
+  .dialog .cm-box.gen textarea { color: var(--text-2); }
+  .dialog .cm-tools { height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 5px 0 12px; border-top: 1px solid var(--line-soft); }
+  .dialog .cm-state { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; }
+  .dialog .cm-state .spin { width: 11px; height: 11px; border-width: 1.6px; border-top-color: var(--accent); }
+  .dialog .cm-state.bad { color: var(--red); }
+  .dialog .cm-state.ok { color: var(--muted); }
+  .dialog .cm-state button { color: var(--accent-text); font-size: 12px; }
+  .dialog .cm-state button:hover, .dialog .cm-state button:focus-visible { text-decoration: underline; outline: none; }
+  .dialog .b.sm { height: 26px; padding: 0 9px; gap: 5px; font-size: 12px; }
+  .dialog .b.sm .i { width: 13px; height: 13px; }
+  .dialog .b.gen-btn { color: var(--accent-text); }
+  .dialog .b.gen-btn:hover { background: rgba(242,179,61,.1); color: var(--accent-text); }
+  .dialog .b.gen-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
   .dialog.pj { width: 520px; }
   .dialog.pj:focus { outline: none; }
   .dialog .dirs { border: 1px solid var(--line); border-radius: 10px; background: #151516; overflow: hidden; }
@@ -935,6 +1045,10 @@
   [data-theme="light"] .overlay { background: rgba(20, 20, 30, .22); }
   [data-theme="light"] .dialog, [data-theme="light"] .palette { background: #fff; border-color: var(--line); box-shadow: 0 24px 60px rgba(0,0,0,.16); }
   [data-theme="light"] .dialog textarea, [data-theme="light"] .dialog .box, [data-theme="light"] .dialog .dirs, [data-theme="light"] .ao { background: #f6f6f8; }
+  [data-theme="light"] .dialog .cm-box { background: #f6f6f8; }
+  [data-theme="light"] .dialog .cm-box textarea { background: transparent; }
+  [data-theme="light"] .att { background: #f6f6f8; }
+  [data-theme="light"] .att .ext { background: #fff; }
   [data-theme="light"] .checkbox:not(.on), [data-theme="light"] .ao:not(.on) .radio { border-color: #b8b8c1; }
   [data-theme="light"] .palette .q { border-bottom-color: var(--line-soft); }
   [data-theme="light"] .toast { background: #fff; border-color: var(--line); box-shadow: 0 12px 30px rgba(0,0,0,.12); }
@@ -1011,6 +1125,12 @@
   <symbol id="at" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></symbol>
   <symbol id="slash" viewBox="0 0 24 24"><path d="M16 4 8 20"/></symbol>
   <symbol id="image" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></symbol>
+  <symbol id="film" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M17 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/></symbol>
+  <symbol id="file-text" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 13h8"/><path d="M8 17h5"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></symbol>
+  <symbol id="warn" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+  <symbol id="link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
   <symbol id="copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
   <symbol id="archive" viewBox="0 0 24 24"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></symbol>
   <symbol id="rename" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
@@ -2094,12 +2214,14 @@ function renderAskLine(it) {
 
 function renderItem(it, s) {
   if (it.type === "user") {
+    const files = it.files?.length ? `<div class="sent-atts">${it.files.map((file, index) => attTile(file, { scope: it.id, index })).join("")}</div>` : "";
+    const bubble = it.text ? `<div class="user">${esc(it.text)}</div>` : "";
     return `<div class="it user-row" data-item="${it.id}">
       <div class="msg-tools">
         <button class="icon-btn" data-act="copy-msg" data-id="${it.id}" title="复制">${icon("copy", "s")}</button>
         <button class="icon-btn" data-act="fork" data-id="${it.id}" title="从这里分叉，原对话保持不变">${icon("fork", "s")}</button>
       </div>
-      <div class="user">${esc(it.text)}</div>
+      ${files ? `<div class="user-col">${files}${bubble}</div>` : bubble}
     </div>`;
   }
   if (it.type === "say") return `<p class="it say" data-item="${it.id}">${fmt(it.text)}${it.streaming ? '<span class="caret"></span>' : ""}</p>`;
@@ -2366,7 +2488,7 @@ function renderComposer(s) {
     send.innerHTML = `<span class="sq"></span>`;
   } else {
     send.className = "send";
-    send.disabled = q("textarea.input").value.trim().length === 0;
+    send.disabled = q("textarea.input").value.trim().length === 0 && !s.attachments?.length;
     send.title = "发送 ⏎";
     send.innerHTML = `<svg class="i" style="stroke-width:2.2"><use href="#up"/></svg>`;
   }
@@ -2376,10 +2498,232 @@ function renderComposer(s) {
   if (state.recording && p.id === state.focus) placeholder = "正在听…";
   q("textarea.input").placeholder = placeholder;
   q(".queue").innerHTML = (s.queue || []).map((text, i) => `<div class="queued">${icon("clock", "s")}<span>排队中</span><span class="t">${esc(text)}</span><button class="icon-btn" style="width:22px;height:22px" data-act="unqueue" data-index="${i}" title="移出队列">${icon("x", "xs")}</button></div>`).join("");
+  const attachments = q(".draft-attachments");
+  renderAttachments(s, attachments);
+  if (!isBusy(s) && blockedAttachments(s).length) send.disabled = true;
   renderPlanBar(s);
   renderHint(s);
   renderDock(s);
 }
+
+/* ---------- attachments ---------- */
+function mockShot(kind) {
+  const bars = (n, x, y, gap, widths, h, fill) => Array.from({ length: n }, (_, i) => `<rect x="${x}" y="${y + i * gap}" width="${widths[i % widths.length]}" height="${h}" rx="${h / 2}" fill="${fill}"/>`).join("");
+  const svg = {
+    layout: `<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900"><rect width="1440" height="900" fill="#161617"/><rect width="288" height="900" fill="#1d1d1f"/>${bars(9, 28, 96, 46, [190, 150, 210, 170], 14, "#3a3a3f")}<rect x="16" y="130" width="256" height="40" rx="9" fill="#2a2a2d"/><rect x="760" y="90" width="520" height="62" rx="26" fill="#3b2d12"/>${bars(5, 420, 200, 34, [760, 690, 820, 560, 700], 14, "#5d5d65")}<rect x="420" y="390" width="760" height="120" rx="14" fill="#232326" stroke="#2e2e33" stroke-width="2"/>${bars(3, 450, 420, 30, [420, 520, 300], 12, "#3a3a3f")}<rect x="420" y="740" width="860" height="110" rx="24" fill="#232326" stroke="#3e3e45" stroke-width="2"/><circle cx="1240" cy="818" r="18" fill="#f2b33d"/></svg>`,
+    error: `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800"><rect width="1280" height="800" fill="#f6f6f8"/><rect width="1280" height="64" fill="#ffffff"/><rect x="40" y="24" width="140" height="16" rx="8" fill="#c8c8d0"/><rect x="240" y="120" width="800" height="72" rx="12" fill="#fde8e6" stroke="#ea6b63" stroke-width="2"/><circle cx="282" cy="156" r="14" fill="#ea6b63"/><rect x="314" y="146" width="420" height="20" rx="10" fill="#e39a94"/>${bars(3, 240, 240, 96, [800], 56, "#ffffff")}${bars(3, 264, 262, 96, [260, 340, 200], 12, "#d5d5dc")}<rect x="240" y="540" width="180" height="48" rx="10" fill="#2b62c9"/></svg>`,
+    video: `<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1f2a3a"/><stop offset="1" stop-color="#121213"/></linearGradient></defs><rect width="1920" height="1080" fill="url(#g)"/><rect x="260" y="150" width="1400" height="780" rx="18" fill="#161617" stroke="#2e2e33" stroke-width="3"/><circle cx="310" cy="196" r="10" fill="#ea6b63"/><circle cx="342" cy="196" r="10" fill="#f2b33d"/><circle cx="374" cy="196" r="10" fill="#57c78b"/>${bars(8, 320, 270, 70, [900, 620, 1080, 760, 540, 980, 700, 420], 22, "#3a3a3f")}<rect x="320" y="270" width="60" height="22" rx="11" fill="#57c78b"/><rect x="320" y="550" width="60" height="22" rx="11" fill="#ea6b63"/></svg>`,
+    shot: `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760"><rect width="1200" height="760" fill="#1d1d1f"/><rect x="60" y="60" width="300" height="20" rx="10" fill="#5d5d65"/>${[220, 340, 280, 460, 390, 520, 300].map((h, i) => `<rect x="${90 + i * 150}" y="${680 - h}" width="96" height="${h}" rx="10" fill="${i === 5 ? "#f2b33d" : "#3a3a3f"}"/>`).join("")}</svg>`,
+  }[kind];
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+const ATT_SAMPLES = {
+  layout: { kind: "image", name: "layout.png", size: "312 KB", dims: "1440×900", src: mockShot("layout") },
+  error: { kind: "image", name: "error-state.png", size: "188 KB", dims: "1280×800", src: mockShot("error") },
+  video: { kind: "video", name: "repro.mov", size: "8.4 MB", dims: "1920×1080", dur: 42, src: mockShot("video") },
+  notes: { kind: "text", name: "notes.md", size: "2 KB", lines: ["# 对话页布局核对", "", "- 输入框最大宽度 760，左右留白 24", "- 用户消息右对齐，圆角 18，最大宽度 78%", "- 工具步骤默认收起，失败时自动展开", "- 窄窗（< 900）隐藏侧栏，标签页可横向滚动", "", "## 待确认", "", "- 错误横幅是否需要「重试」按钮", "- 审批卡片在分屏时的最小宽度"] },
+  zip: { kind: "file", name: "design-assets.zip", size: "2.4 MB", ext: "ZIP", label: "压缩包" },
+  shot: { kind: "image", name: "screenshot.png", size: "96 KB", dims: "1200×760", src: mockShot("shot") },
+};
+const attClone = key => ({ ...ATT_SAMPLES[key], id: uid() });
+const fmtDur = sec => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+const attSendNote = file => file.kind === "text" ? "全文随消息发送" : file.kind === "image" && !file.asPath ? "作为图片发送" : "以文件路径发送";
+const readsImages = s => !/deepseek/i.test(sessionModel(s));
+const blockedAttachments = s => !readsImages(s) ? (s.attachments || []).filter(f => f.kind === "image" && !f.asPath) : [];
+
+function attTile(file, { scope, index, removable = false, off = false, fresh = false }) {
+  const where = `data-scope="${scope}" data-index="${index}" tabindex="0"`;
+  const open = `data-act="att-open" role="button" aria-label="预览 ${esc(file.name)}"`;
+  const title = esc([file.name, file.dims, file.size, off ? "当前模型不能读取图片" : attSendNote(file)].filter(Boolean).join(" · "));
+  const rm = removable ? `<button class="rm" data-act="att-remove" data-index="${index}" tabindex="-1" aria-label="移除 ${esc(file.name)}">${icon("x")}</button>` : "";
+  const cls = `att ${fresh ? "fresh" : ""} ${off ? "off" : ""}`;
+  if (file.kind === "image") {
+    const tag = off ? `<span class="tag">${icon("warn")}不支持</span>` : file.asPath ? `<span class="tag">${icon("link")}路径</span>` : "";
+    return `<div class="${cls} img" ${where} ${open} title="${title}"><div class="media"><img src="${file.src}" alt=""></div>${tag}${rm}</div>`;
+  }
+  if (file.kind === "video") {
+    return `<div class="${cls} vid" ${where} ${open} title="${title}"><div class="media"><img src="${file.src}" alt=""></div><span class="play">${icon("play")}</span><span class="dur">${fmtDur(file.dur)}</span>${rm}</div>`;
+  }
+  if (file.kind === "text") {
+    const peek = file.lines.filter(line => line.trim()).slice(0, 2).map(esc).join("\n");
+    return `<div class="${cls} doc" ${where} ${open} title="${title}"><div class="head">${icon("file-text")}<span class="nm">${esc(file.name)}</span><span class="sz">${file.size}</span></div><div class="peek">${peek}</div>${rm}</div>`;
+  }
+  return `<div class="${cls} bin" ${where} role="group" aria-label="${esc(file.name)}" title="${title}"><span class="ext">${esc(file.ext)}</span><span class="bin-t"><span class="nm">${esc(file.name)}</span><span class="sub">${file.size} · 以路径发送</span></span>${rm}</div>`;
+}
+
+function renderAttachments(s, el) {
+  const files = s.attachments || [];
+  el.hidden = !files.length;
+  const blocked = blockedAttachments(s);
+  const sig = JSON.stringify([files.map(f => [f.id, !!f.asPath]), blocked.length, pickedName(picked(s))]);
+  if (el.dataset.sig === sig) return;
+  const known = new Set((el.dataset.ids || "").split(","));
+  el.dataset.sig = sig;
+  el.dataset.ids = files.map(f => f.id).join(",");
+  if (!files.length) { el.innerHTML = ""; return; }
+  const tiles = files.map((f, i) => attTile(f, { scope: "draft", index: i, removable: true, off: blocked.includes(f), fresh: !known.has(f.id) })).join("");
+  const hint = blocked.length
+    ? `<div class="att-hint"><span class="msg">${icon("warn")}${esc(pickedName(picked(s)))} 不能读取图片，标出的 ${blocked.length} 张需要处理后才能发送</span><span class="acts"><button data-act="att-as-path">改为按路径发送</button><button data-act="att-drop-blocked">移除这些图片</button><button data-act="att-model">换模型</button></span></div>`
+    : "";
+  el.innerHTML = `<div class="att-tray">${tiles}</div>${hint}`;
+}
+
+function attFiles(scope) {
+  const s = current();
+  if (scope === "draft") return s.attachments || [];
+  return s.items.find(x => x.id === scope)?.files || [];
+}
+
+function removeAttachment(index, tile) {
+  const s = current();
+  const hadFocus = !!tile && tile.contains(document.activeElement);
+  const finish = () => {
+    s.attachments.splice(index, 1);
+    renderComposer(s);
+    const tiles = focusedEl(".draft-attachments").querySelectorAll(".att");
+    const next = hadFocus ? tiles[Math.min(index, tiles.length - 1)] : null;
+    (next || focusedEl("textarea.input")).focus();
+  };
+  if (!tile) return finish();
+  tile.classList.add("leaving");
+  setTimeout(finish, 150);
+}
+
+function textPreview(file) {
+  const { el, close } = overlay(`<div class="dialog textview" tabindex="-1" role="dialog" aria-label="${esc(file.name)}">
+    <div class="tv-head">${icon("file-text")}<span>${esc(file.name)}</span><span class="meta">${file.size} · ${file.lines.length} 行</span><button class="icon-btn" data-x="close" title="关闭 Esc" aria-label="关闭">${icon("x")}</button></div>
+    <pre>${file.lines.map(line => `<span>${esc(line) || " "}</span>`).join("")}</pre>
+    <div class="tv-foot">全文会随消息一起发送给 Agent</div>
+  </div>`);
+  el.querySelector(".dialog").focus();
+  el.querySelector('[data-x="close"]').addEventListener("click", close);
+}
+
+// Images and videos of one message (or the draft) form a gallery. The picture grows out of its
+// thumbnail and shrinks back into it on close, so it is clear which attachment is being viewed.
+function lightbox(scope, startIndex) {
+  const gallery = attFiles(scope).map((file, index) => ({ file, index })).filter(g => g.file.kind === "image" || g.file.kind === "video");
+  let at = gallery.findIndex(g => g.index === startIndex);
+  if (at < 0) return;
+  let timer = null, pos = 0;
+  const { el, close: fadeOut } = overlay(`<div class="lb-top"></div><div class="lb-stage"></div>
+    <button class="lb-nav prev" data-x="prev" aria-label="上一个 ←">${icon("left")}</button>
+    <button class="lb-nav next" data-x="next" aria-label="下一个 →">${icon("right")}</button>`, "lb");
+  el.tabIndex = -1;
+  el.setAttribute("role", "dialog");
+  el.setAttribute("aria-label", "预览附件");
+  const top = el.querySelector(".lb-top"), stage = el.querySelector(".lb-stage");
+  const tileOf = () => document.querySelector(`.att[data-scope="${scope}"][data-index="${gallery[at].index}"]`);
+  const fly = (img, reverse) => {
+    const tile = tileOf();
+    if (!tile || !img) return null;
+    const a = tile.getBoundingClientRect(), b = img.getBoundingClientRect();
+    if (!b.width || a.bottom < 0 || a.top > innerHeight) return null;
+    const from = `translate(${a.left - b.left}px, ${a.top - b.top}px) scale(${a.width / b.width}, ${a.height / b.height})`;
+    img.style.transformOrigin = "0 0";
+    const frames = [{ transform: from, opacity: .5 }, { transform: "none", opacity: 1 }];
+    return img.animate(reverse ? frames.reverse() : frames, reverse
+      ? { duration: 170, easing: "cubic-bezier(.4,0,.2,1)", fill: "forwards" }
+      : { duration: 240, easing: "cubic-bezier(.2,.8,.2,1)" });
+  };
+  const stop = () => { clearInterval(timer); timer = null; };
+  const paint = () => {
+    const file = gallery[at].file;
+    const frame = stage.querySelector(".lb-frame");
+    if (file.kind !== "video" || !frame) return;
+    frame.classList.toggle("playing", !!timer);
+    frame.querySelector(".lb-track span").style.width = `${(pos / file.dur) * 100}%`;
+    frame.querySelector(".t").textContent = `${fmtDur(pos)} / ${fmtDur(file.dur)}`;
+    const button = frame.querySelector('.lb-ctrl [data-x="play"]');
+    button.innerHTML = icon(timer ? "pause" : "play");
+    button.setAttribute("aria-label", timer ? "暂停 空格" : "播放 空格");
+  };
+  const toggle = () => {
+    const file = gallery[at].file;
+    if (file.kind !== "video") return;
+    if (timer) { stop(); paint(); return; }
+    if (pos >= file.dur) pos = 0;
+    timer = setInterval(() => {
+      pos = Math.min(file.dur, pos + .1);
+      if (pos >= file.dur) stop();
+      paint();
+    }, 100);
+    paint();
+  };
+  const render = dir => {
+    stop();
+    pos = 0;
+    const file = gallery[at].file;
+    const meta = [file.dims, file.kind === "video" ? fmtDur(file.dur) : null, file.size, attSendNote(file)].filter(Boolean).join(" · ");
+    top.innerHTML = `${icon(file.kind === "video" ? "film" : "image")}<span class="nm">${esc(file.name)}</span><span class="meta">${meta}</span><span class="count">${gallery.length > 1 ? `${at + 1} / ${gallery.length}` : ""}</span><button class="icon-btn" data-x="close" title="关闭 Esc" aria-label="关闭">${icon("x")}</button>`;
+    stage.innerHTML = file.kind === "video"
+      ? `<div class="lb-frame video"><img src="${file.src}" alt="${esc(file.name)}"><button class="lb-big-play" data-x="play" aria-label="播放">${icon("play")}</button><div class="lb-ctrl"><button class="icon-btn" data-x="play" aria-label="播放 空格">${icon("play")}</button><div class="lb-track" data-x="seek"><span></span></div><span class="t"></span></div></div>`
+      : `<div class="lb-frame"><img src="${file.src}" alt="${esc(file.name)}"></div>`;
+    const frame = stage.querySelector(".lb-frame");
+    if (dir) frame.classList.add("swap", ...(dir < 0 ? ["back"] : []));
+    el.querySelectorAll(".lb-nav").forEach(nav => { nav.hidden = gallery.length < 2; });
+    el.querySelector(".lb-nav.prev").disabled = at === 0;
+    el.querySelector(".lb-nav.next").disabled = at === gallery.length - 1;
+    paint();
+  };
+  const go = dir => {
+    const next = at + dir;
+    if (next < 0 || next >= gallery.length) return;
+    at = next;
+    render(dir);
+  };
+  const close = () => {
+    stop();
+    window.removeEventListener("keydown", onKey, true);
+    fly(stage.querySelector("img"), true);
+    fadeOut();
+  };
+  const onKey = ev => {
+    if (ev.key === "Escape") close();
+    else if (ev.key === "ArrowLeft") go(-1);
+    else if (ev.key === "ArrowRight") go(1);
+    else if (ev.key === " " && gallery[at].file.kind === "video" && !ev.target.closest?.("button")) toggle();
+    else return;
+    ev.preventDefault();
+    ev.stopPropagation();
+  };
+  window.addEventListener("keydown", onKey, true);
+  el.addEventListener("mousedown", ev => {
+    if (ev.target === el || ev.target === stage) { ev.stopImmediatePropagation(); close(); }
+  }, true);
+  el.addEventListener("click", ev => {
+    const x = ev.target.closest("[data-x]")?.dataset.x;
+    if (x === "close") close();
+    else if (x === "prev") go(-1);
+    else if (x === "next") go(1);
+    else if (x === "play") toggle();
+    else if (x === "seek") {
+      const r = ev.target.closest(".lb-track").getBoundingClientRect();
+      pos = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)) * gallery[at].file.dur;
+      paint();
+    }
+  });
+  render(0);
+  el.focus();
+  requestAnimationFrame(() => fly(stage.querySelector("img"), false));
+}
+
+document.addEventListener("keydown", ev => {
+  const tile = ev.target.closest?.(".att");
+  if (!tile || ev.target !== tile) return;
+  const sibling = dir => {
+    const tiles = [...tile.parentElement.querySelectorAll(".att")];
+    tiles[tiles.indexOf(tile) + dir]?.focus();
+  };
+  if ((ev.key === "Enter" || ev.key === " ") && tile.dataset.act) tile.click();
+  else if ((ev.key === "Backspace" || ev.key === "Delete") && tile.dataset.scope === "draft") removeAttachment(Number(tile.dataset.index), tile);
+  else if (ev.key === "ArrowRight") sibling(1);
+  else if (ev.key === "ArrowLeft") sibling(-1);
+  else return;
+  ev.preventDefault();
+  ev.stopPropagation();
+}, true);
 
 /* ---------- status line under the composer ---------- */
 const statValue = (label, value, cls = "") => `<span class="metric ${cls}"><span>${label}</span><b>${value}</b></span>`;
@@ -3177,6 +3521,7 @@ function paneHtml(p) {
       <div class="queue"></div>
       <div class="dock"></div>
       <div class="composer">
+        <div class="draft-attachments" hidden></div>
         <div class="draft-input">
           <div class="ref-mirror" aria-hidden="true" hidden></div>
           <textarea class="input" rows="1" placeholder="让 Peregrine 做点什么"></textarea>
@@ -3379,7 +3724,9 @@ function newChat(projectName) {
 
 function sendMessage(s, text) {
   text = text.trim();
-  if (!text) return;
+  const files = s.attachments?.length ? s.attachments : null;
+  if (!text && !files) return;
+  if (blockedAttachments(s).length) return false;
   const fix = !s.draft && AGENTS[agentKey(s)].enabled ? agentFix(agentKey(s)) : null;
   if (fix) {
     const last = s.items.at(-1);
@@ -3389,28 +3736,31 @@ function sendMessage(s, text) {
   }
   if (s.draft) {
     s.draft = false;
-    s.title = text.length > 20 ? text.slice(0, 20) + "…" : text;
+    const name = text || files[0].name;
+    s.title = name.length > 20 ? name.slice(0, 20) + "…" : name;
     s.justAdded = true;
     drafts.splice(drafts.indexOf(s), 1);
     sessions.unshift(s);
   }
   if (isBusy(s)) {
     s.queue = s.queue || [];
-    s.queue.push(text);
+    s.queue.push(files ? `${text}${text ? " · " : ""}${files.length} 个附件` : text);
+    s.attachments = [];
     renderComposer(current());
     return;
   }
   if (s.tokens != null) { s.ctx = s.tokens / 2000; delete s.tokens; }
   s.ctx = Math.min(96, (s.ctx || 4) + 7 + Math.floor(Math.random() * 5));
   s.ctxEstimated = false;
-  push(s, { id: uid(), type: "user", text });
-  agentTurn(s, text);
+  s.attachments = [];
+  push(s, files ? { id: uid(), type: "user", text, files } : { id: uid(), type: "user", text });
+  agentTurn(s, text || "看看这些附件");
 }
 
 function submitComposer() {
   const input = focusedEl("textarea.input");
-  if (!input.value.trim()) return;
   const s = current();
+  if (!input.value.trim() && !s.attachments?.length) return;
   if (sendMessage(s, readRefs(input, s)) === false) return;
   input.value = "";
   s.text = "";
@@ -4391,7 +4741,14 @@ function overlay(html, cls = "") {
   return { el, close };
 }
 
-function commitDialog() {
+// Commit only what the review panel shows as the commit scope. The message starts empty; the AI
+// draft reads the same diff, follows the repo's recent commit style, and never writes into the chat.
+const COMMIT_DRAFTS = {
+  scroll: "Lay out only visible rows when scrolling the result grid\n\n- Cache laid-out rows by index in LayoutCache\n- Prefetch one viewport ahead in scroll_by\n- 100k-row scroll: 21.4 ms → 1.9 ms per frame",
+  csv: "Stream CSV export rows instead of buffering them\n\n- Write rows through a 64 KB buffered writer\n- Drop the intermediate Vec<Row> in export_csv\n- Peak memory for 2M rows: 3.1 GB → 180 MB",
+};
+
+function commitDialog(preset = "") {
   const s = current();
   if (!s.files.length) return;
   const stagedHunks = s.files.flatMap(f => f.hunks).filter(h => h.staged);
@@ -4400,23 +4757,95 @@ function commitDialog() {
     ? stagedHunks.reduce((sum, h) => ({ add: sum.add + h.add, del: sum.del + h.del }), { add: 0, del: 0 })
     : totals(s.files);
   const scope = staged ? `${staged} 块已暂存的改动` : `全部 ${s.files.length} 个文件`;
-  let pushAfter = true;
-  const { el, close } = overlay(`<div class="dialog">
+  const model = pickedName(picked(s));
+  let pushAfter = false, gen = null, before = "";
+  const { el, close } = overlay(`<div class="dialog" tabindex="-1" role="dialog" aria-label="提交">
     <h3>${icon("commit")}提交到 <span class="branch mono">${icon("branch", "s")}${esc(s.branch)}</span></h3>
     <div class="sub">${scope} · ${diffNums(t.add, t.del)}</div>
-    <textarea id="commitMsg">${esc(s.title)}\n\n由 Peregrine 生成，测试已通过。</textarea>
-    <div class="opts"><button class="checkbox on" id="pushBox">${icon("check", "xs")}</button>提交后推送到 origin</div>
+    <div class="cm-box">
+      <textarea id="commitMsg" placeholder="填写提交说明，或让 AI 根据这次的改动生成"></textarea>
+      <div class="cm-tools"><span class="cm-state"></span><button class="b ghost sm gen-btn" data-x="gen"></button></div>
+    </div>
+    <div class="opts"><button class="checkbox" id="pushBox" role="checkbox" aria-checked="false" aria-label="提交后推送"></button>提交后推送到 origin/${esc(s.branch)}</div>
+    <div class="hint">默认只在本地提交。开启推送后，提交成功也会单独显示推送结果。</div>
     <div class="foot"><button class="b ghost" data-x="cancel">取消</button><button class="b primary" data-x="ok">提交 <span class="k">⌘⏎</span></button></div>
   </div>`);
   const msg = el.querySelector("#commitMsg");
+  const box = el.querySelector(".cm-box");
+  const status = el.querySelector(".cm-state");
+  const genButton = el.querySelector('[data-x="gen"]');
+  const confirmButton = el.querySelector('[data-x="ok"]');
+  const setState = (html, cls = "") => { status.className = `cm-state ${cls}`; status.innerHTML = html; };
+  const idleNote = () => setState(`${icon("sparkle", "xs")}AI 只读这次要提交的改动，用 ${esc(model)} 生成`);
+  const sync = () => {
+    const busy = !!gen;
+    box.classList.toggle("gen", busy);
+    msg.readOnly = busy;
+    confirmButton.disabled = busy || !msg.value.trim();
+    const label = status.classList.contains("bad") ? "重试" : msg.value.trim() ? "重新生成" : "AI 生成";
+    genButton.innerHTML = busy ? `${icon("x", "s")}停止` : `${icon(label === "重试" ? "refresh" : "sparkle", "s")}${label}`;
+    genButton.setAttribute("aria-label", busy ? "停止生成，保留原说明" : "用 AI 根据这次的改动生成提交说明");
+  };
+  const finish = (outcome, reason) => {
+    clearInterval(gen?.timer);
+    gen = null;
+    if (outcome === "done") {
+      setState(before.trim() ? `已替换原说明，可以直接修改 · <button data-x="undo">撤销</button>` : "已生成，可以直接修改", "ok");
+    } else {
+      msg.value = before;
+      if (outcome === "failed") setState(`${icon("warn", "xs")}${reason}，说明没有改动`, "bad");
+      else setState("已停止，说明没有改动", "ok");
+    }
+    sync();
+    msg.focus();
+    msg.setSelectionRange(msg.value.length, msg.value.length);
+  };
+  const generate = (fail = false) => {
+    if (gen) { finish("stopped"); return; }
+    before = msg.value;
+    const text = COMMIT_DRAFTS[s.id] || `Update ${s.files.map(f => f.path.split("/").pop()).slice(0, 3).join(", ")}\n\n- ${s.title}`;
+    let shown = 0;
+    msg.value = "";
+    setState(`<span class="spin"></span>正在读取 ${staged || s.files.length} ${staged ? "块改动" : "个文件"}，参考最近 20 条提交的写法…`);
+    gen = { timer: setInterval(() => {
+      if (fail && shown === 0 && (gen.ticks = (gen.ticks || 0) + 1) > 14) { finish("failed", "生成失败：模型 30 秒内没有响应"); return; }
+      if (fail) return;
+      if (shown === 0) setState(`<span class="spin"></span>正在生成… <span style="color:var(--faint)">Esc 停止</span>`);
+      shown = Math.min(text.length, shown + 3);
+      msg.value = text.slice(0, shown);
+      msg.scrollTop = msg.scrollHeight;
+      if (shown >= text.length) finish("done");
+    }, 40) };
+    sync();
+  };
+  idleNote();
+  sync();
   msg.focus();
-  msg.setSelectionRange(0, s.title.length);
+  msg.addEventListener("input", () => {
+    if (status.classList.contains("ok") || status.classList.contains("bad")) idleNote();
+    sync();
+  });
+  el.addEventListener("click", ev => {
+    const x = ev.target.closest("[data-x]")?.dataset.x;
+    if (x === "gen") generate(preset === "failed" && !status.classList.contains("bad"));
+    if (x === "undo") { msg.value = before; idleNote(); sync(); msg.focus(); }
+  });
+  const onKey = ev => {
+    if (ev.key !== "Escape" || !gen) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    finish("stopped");
+  };
+  window.addEventListener("keydown", onKey, true);
   el.querySelector("#pushBox").addEventListener("click", ev => {
     pushAfter = !pushAfter;
     ev.currentTarget.classList.toggle("on", pushAfter);
+    ev.currentTarget.setAttribute("aria-checked", pushAfter);
     ev.currentTarget.innerHTML = pushAfter ? icon("check", "xs") : "";
   });
+  const done = () => { clearInterval(gen?.timer); window.removeEventListener("keydown", onKey, true); close(); };
   const confirm = () => {
+    if (gen || !msg.value.trim()) return;
     const hash = Math.random().toString(16).slice(2, 9);
     if (staged) {
       s.files.forEach(f => { f.hunks = f.hunks.filter(h => !h.staged); });
@@ -4425,14 +4854,39 @@ function commitDialog() {
       s.files = [];
     }
     s.committed = hash;
-    close();
+    done();
     renderStatus();
     renderReview();
-    toast(`已提交 <span class="mono">${hash}</span>${pushAfter ? "，并推送到 origin" : ""}`, { icon: "commit" });
+    toast(`已提交 <span class="mono">${hash}</span>`, { icon: "commit" });
+    if (pushAfter) setTimeout(() => toast(`已推送到 origin/${esc(s.branch)}`, { icon: "up" }), 900);
   };
-  el.querySelector('[data-x="cancel"]').addEventListener("click", close);
-  el.querySelector('[data-x="ok"]').addEventListener("click", confirm);
+  el.querySelector('[data-x="cancel"]').addEventListener("click", done);
+  el.addEventListener("mousedown", ev => { if (ev.target === el) { clearInterval(gen?.timer); window.removeEventListener("keydown", onKey, true); } });
+  confirmButton.addEventListener("click", confirm);
   msg.addEventListener("keydown", ev => { if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) confirm(); });
+  if (preset === "generating") generate();
+}
+
+function reviewVoice(state = "permission") {
+  const panels = {
+    permission: ["语音输入", "仅在此设备上转写，不上传音频。转写会插到当前草稿，不会自动发送。首次使用需要麦克风和语音识别权限。", "继续", "recording"],
+    recording: ["录音中", "点击「完成」后转写到当前光标；按 Esc 或点「取消」不会改动草稿。", "完成", "transcribing"],
+    transcribing: ["正在转写…", "内容留在此设备上。可以取消并保留原草稿。", "预览失败状态", "failed"],
+    denied: ["无法使用麦克风", "请在系统设置中开启 Peregrine 的麦克风和语音识别权限，回来后再重试。", "打开系统设置", null],
+    failed: ["未能完成转写", "原草稿没有变化。如果此语言不支持设备端识别，不会自动改用云端。", "重试", "recording"],
+  };
+  const [title, body, action, next] = panels[state];
+  const { el, close } = overlay(`<div class="dialog" tabindex="-1" role="dialog" aria-label="${title}">
+    <h3>${icon("mic")}${title}</h3><div class="sub">${body}</div>
+    <div class="foot"><button class="b ghost" data-x="cancel">取消</button><button class="b primary" data-x="action">${action}</button></div>
+  </div>`);
+  el.querySelector(".dialog").focus();
+  el.querySelector('[data-x="cancel"]').addEventListener("click", close);
+  el.querySelector('[data-x="action"]').addEventListener("click", () => {
+    close();
+    if (next) reviewVoice(next);
+    else toast("原型不打开系统设置", { icon: "mic" });
+  });
 }
 
 function confirmDiscardAll() {
@@ -4543,6 +4997,27 @@ function stepTab(delta) {
 
 /* ---------- event wiring ---------- */
 const ACTIONS = {
+  "att-open": d => {
+    const file = attFiles(d.scope)[Number(d.index)];
+    if (!file) return;
+    if (file.kind === "text") textPreview(file);
+    else if (file.kind === "image" || file.kind === "video") lightbox(d.scope, Number(d.index));
+  },
+  "att-remove": (d, target) => removeAttachment(Number(d.index), target.closest(".att")),
+  "att-as-path": () => {
+    const s = current();
+    blockedAttachments(s).forEach(file => { file.asPath = true; });
+    renderComposer(s);
+    focusedEl("textarea.input").focus();
+  },
+  "att-drop-blocked": () => {
+    const s = current();
+    const blocked = blockedAttachments(s);
+    s.attachments = s.attachments.filter(file => !blocked.includes(file));
+    renderComposer(s);
+    focusedEl("textarea.input").focus();
+  },
+  "att-model": () => ACTIONS["model-menu"]({}, focusedEl(".model-btn")),
   "open": d => openSession(d.id),
   "new-chat": d => newChat(d.project),
   "add-project": () => addProject(),
@@ -4686,8 +5161,14 @@ const ACTIONS = {
     { label: "引用文件", icon: "at", kbd: "@", value: "@" },
     { label: "斜杠命令", icon: "slash", kbd: "/", value: "/" },
   ], e => {
-    if (e.value === "file") { toast("已附加 screenshot.png", { icon: "image" }); return; }
     const input = focusedEl("textarea.input");
+    if (e.value === "file") {
+      const s = current();
+      s.attachments = [...(s.attachments || []), attClone("shot")];
+      renderComposer(s);
+      input.focus();
+      return;
+    }
     input.value += e.value;
     input.focus();
     renderComposer(current());
@@ -4713,7 +5194,7 @@ const ACTIONS = {
     else if (e.copy) toast('已复制 <span class="mono">~/.pi/agent/sessions/kestrel-db/2026-12-03.jsonl</span>', { icon: "copy" });
     else toast(`原型里还没做「${e.label}」`, { kind: "warn", icon: e.icon });
   }),
-  "mic": startDictation,
+  "mic": () => location.hash.startsWith("#voice-") ? reviewVoice() : startDictation(),
   "ctx-menu": (d, target) => contextPanel(target),
   "cp-auto": () => {
     const s = current();
@@ -4748,7 +5229,7 @@ const ACTIONS = {
   "stage-hunk": d => stageHunk(d.id),
   "stage-all": toggleStageAll,
   "discard-all": confirmDiscardAll,
-  "commit": commitDialog,
+  "commit": () => commitDialog(),
 };
 
 document.addEventListener("click", ev => {
@@ -5172,6 +5653,27 @@ if (["#mention-inline", "#mention-inline-dupe"].includes(location.hash)) setTime
 if (location.hash === "#sidebar-scroll") setTimeout(() => scrollTitle(document.querySelector('.session[data-id="ime"]')), 300);
 continuePool(sessions.find(s => s.id === "pool"));
 if (location.hash === "#review") toggleReview();
+if (location.hash.startsWith("#attachments-")) {
+  newChat("Peregrine");
+  if (state.review) toggleReview();
+  const s = current();
+  s.attachments = ["layout", "error", "video", "notes", "zip"].map(attClone);
+  if (location.hash === "#attachments-unsupported") s.model = "workbuddy/deepseek-v4-pro";
+  const sent = location.hash === "#attachments-sent";
+  typeInto("根据附件核对对话页的布局，错误态照录屏复现", sent);
+  const open = { "#attachments-preview": 0, "#attachments-video": 2, "#attachments-text": 3 }[location.hash];
+  if (open != null) setTimeout(() => focusedEl(`.draft-attachments .att[data-index="${open}"]`)?.click(), 700);
+}
+if (location.hash.startsWith("#voice-")) {
+  const voiceState = location.hash.slice("#voice-".length);
+  if (["permission", "recording", "denied", "failed"].includes(voiceState)) reviewVoice(voiceState);
+}
+if (location.hash === "#commit-safety-review" || location.hash.startsWith("#commit-ai")) {
+  if (!current().files.length) openSession("csv");
+  if (!state.review) toggleReview();
+  commitDialog({ "#commit-ai": "generating", "#commit-ai-failed": "failed" }[location.hash] || "");
+  if (location.hash === "#commit-ai-failed") setTimeout(() => document.querySelector('.dialog [data-x="gen"]')?.click(), 300);
+}
 </script>
 </body>
 </html>

@@ -242,6 +242,14 @@ impl StageRunner {
         self.pump();
     }
 
+    pub fn cancel_queued(&mut self, id: u64) -> bool {
+        if !self.driver.cancelable_follow_ups().contains(&id) {
+            return false;
+        }
+        self.record(Record::CancelQueued { at: now_ms(), id });
+        true
+    }
+
     pub fn respond(&mut self, request_id: &str, answer: Answer) -> Result<(), Rejection> {
         let frames = self.driver.respond(request_id, &answer)?;
         self.record(Record::Answer { at: now_ms(), request_id: request_id.to_string(), answer });

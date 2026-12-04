@@ -34,6 +34,7 @@ pub enum Record {
     Note { at: u64, level: Level, text: String },
     /// A message held by Peregrine until the running turn ends.
     Queue { at: u64, text: String, #[serde(default, skip_serializing_if = "Vec::is_empty")] references: Vec<PathBuf> },
+    CancelQueued { at: u64, id: u64 },
     /// The user switched an option.
     #[serde(rename = "option")]
     Setting { at: u64, option: ChatOption },
@@ -54,6 +55,7 @@ impl Record {
             | Record::Import { at, .. }
             | Record::Note { at, .. }
             | Record::Queue { at, .. }
+            | Record::CancelQueued { at, .. }
             | Record::Setting { at, .. }
             | Record::Answer { at, .. }
             | Record::Exit { at, .. } => *at,
@@ -152,6 +154,7 @@ pub trait ChatDriver: Send {
     fn queues(&self, _message: &UserMessage) -> bool {
         false
     }
+    fn cancelable_follow_ups(&self) -> Vec<u64> { Vec::new() }
     fn respond(&self, request_id: &str, answer: &Answer) -> Result<Vec<Value>, Rejection>;
     /// Stop the turn, cancelling what waits for the user.
     fn interrupt(&self) -> Vec<Value>;

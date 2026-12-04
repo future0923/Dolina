@@ -35,7 +35,7 @@ use crate::store;
 use crate::theme::{self, alpha, color};
 use crate::timeline;
 use crate::widgets::{Trigger, entrance, ghost_button, icon_button, plain_button, primary_button, spinner, switch, window_drag_area};
-use crate::workspace::{CloseTab, Workspace};
+use crate::workspace::{CloseTab, SplitRight, Workspace};
 
 const PANE_CONTEXT: &str = "Pane";
 const DOCK_CONTEXT: &str = "PeregrineDock";
@@ -1002,15 +1002,16 @@ impl Pane {
         // A new tab fades in and drops 4px into place.
         let shown = entrance(self.tab_added.get(&session.entity_id()).copied(), Duration::from_millis(300), window);
         let is_active = index == self.active;
-        let (title, status, unread, agent) = {
+        let (title, status, unread, agent, forked) = {
             let session = session.read(cx);
             let title: SharedString = session.title();
-            (title, session.status(), session.unread, session.descriptor().label)
+            (title, session.status(), session.unread, session.descriptor().label, session.fork_origin().is_some())
         };
         let mark: Option<AnyElement> = match status {
             Status::Running => Some(spinner(11.)),
             Status::NeedsApproval => Some(pulse_dot(("tab-wait", session.entity_id().as_u64()))),
             Status::Idle if unread => Some(div().size(px(7.)).rounded_full().bg(color(theme::BLUE)).into_any_element()),
+            Status::Idle if forked => Some(Icon::new(Lucide::GitFork).size(px(13.)).text_color(color(theme::SLATE)).into_any_element()),
             Status::Idle => None,
         };
         let (background, foreground) = match (is_active, self.focused) {
@@ -1112,28 +1113,32 @@ impl Pane {
 
     fn render_more_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self.active_session().cloned();
-        let pane = cx.entity();
+        let pane = cx.entity_id();
+        let has_others = self.tabs.len() > 1;
         Button::new("session-more")
             .custom(picker_variant(color(theme::MUTED), cx))
             .size(px(30.))
             .rounded(px(7.))
             .icon(Icon::new(Lucide::Ellipsis))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 let Some(session) = session.clone() else {
                     return menu;
                 };
-                let clone_target = session.clone();
-                let export_target = session.clone();
-                let compact_pane = pane.clone();
-                menu.item(PopupMenuItem::new("复制一份会话").icon(Icon::new(Lucide::Copy)).on_click(move |_, _, cx| {
-                    clone_target.update(cx, |session, cx| session.clone_session(cx));
+                let split_target = session.clone();
+                let keep = session.clone();
+                let has_file = session.read(cx).file().is_some_and(|path| path.is_file());
+                menu.item(PopupMenuItem::new("向右拆分").icon(Icon::new(Lucide::Columns2)).action(Box::new(SplitRight)).on_click(move |_, window, cx| {
+                    TabMenuItem::SplitRight.run(pane, split_target.clone(), window, cx);
                 }))
-                .item(PopupMenuItem::new("导出 HTML").icon(Icon::new(Lucide::Download)).on_click(move |_, _, cx| {
-                    export_target.update(cx, |session, cx| session.export_html(cx));
+                .item(PopupMenuItem::new("关闭其他标签").icon(Icon::new(Lucide::X)).disabled(!has_others).on_click(move |_, window, cx| {
+                    TabMenuItem::CloseOthers.run(pane, keep.clone(), window, cx);
                 }))
-                .item(PopupMenuItem::new("压缩上下文").icon(Icon::new(Lucide::ChevronsDownUp)).on_click(move |_, window, cx| {
-                    compact_pane.update(cx, |pane, cx| pane.compact(window, cx));
+                .separator()
+                .item(PopupMenuItem::new("重命名").icon(Icon::new(Lucide::Pencil)).disabled(true))
+                .item(PopupMenuItem::new("复制会话文件路径").icon(Icon::new(Lucide::Copy)).disabled(!has_file).on_click(move |_, window, cx| {
+                    copy_session_path(&session, window, cx);
                 }))
+                .item(PopupMenuItem::new("归档").icon(Icon::new(Lucide::Archive)).disabled(true))
             })
     }
 
@@ -1481,13 +1486,12 @@ impl Pane {
             .icon(Icon::new(Lucide::Plus))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, {
                 let pane = cx.entity_id();
-                let composer = self.composer.clone();
                 let owner = cx.entity().downgrade();
                 move |menu, _, _| {
-                    let owner = owner.clone();
-                    let command = composer.clone();
+                    let mention_owner = owner.clone();
+                    let slash_owner = owner.clone();
                     menu.item(PopupMenuItem::new("引用文件").icon(Icon::new(Lucide::AtSign)).on_click(move |_, window, cx| {
-                        owner.update(cx, |this, cx| {
+                        mention_owner.update(cx, |this, cx| {
                             this.composer.update(cx, |composer, cx| {
                                 let before = composer.value();
                                 let prefix = if before[..composer.cursor()].ends_with(char::is_whitespace) || composer.cursor() == 0 { "@" } else { " @" };
@@ -1497,10 +1501,18 @@ impl Pane {
                             this.update_mention(window, cx);
                         }).ok();
                     }))
-                    .item(PopupMenuItem::new("调用命令").icon(Icon::new(Lucide::SquareSlash)).on_click(move |_, window, cx| {
-                        command.update(cx, |composer, cx| {
-                            if composer.value().is_empty() { composer.set_value("/", window, cx); }
-                            composer.focus(window, cx);
+                    .item(PopupMenuItem::new("斜杠命令").icon(Icon::new(Lucide::SquareSlash)).on_click(move |_, window, cx| {
+                        let owner = slash_owner.clone();
+                        window.defer(cx, move |window, cx| {
+                            owner.update(cx, |pane, cx| {
+                                pane.composer.update(cx, |composer, cx| {
+                                    let end = composer.value().len();
+                                    composer.set_selected_range(end..end, cx);
+                                    composer.insert("/", window, cx);
+                                    composer.focus(window, cx);
+                                });
+                                pane.update_suggestions(window, cx);
+                            }).ok();
                         });
                     }))
                     .separator()
@@ -1757,9 +1769,14 @@ impl Pane {
     }
 
     fn render_queue(&self, session: &Entity<Session>, cx: &App) -> Option<AnyElement> {
+        use gpui_kit::TestSupportExt as _;
+
         let state = session.read(cx);
         let queue = &state.state().queue;
-        let queued: Vec<String> = queue.steering.iter().chain(&queue.follow_up).cloned().collect();
+        let cancelable = state.cancelable_follow_ups();
+        let queued: Vec<_> = queue.steering.iter().map(|text| (text, None))
+            .chain(queue.follow_up.iter().enumerate().map(|(index, text)| (text, cancelable.get(index).copied())))
+            .collect();
         if queued.is_empty() {
             return None;
         }
@@ -1770,7 +1787,8 @@ impl Pane {
                 .mx_auto()
                 .mb(px(8.))
                 .gap(px(6.))
-                .children(queued.into_iter().enumerate().map(|(index, text)| {
+                .children(queued.into_iter().enumerate().map(|(index, (text, cancel_id))| {
+                    let session = session.clone();
                     h_flex()
                         .id(("queued", index))
                         .gap(px(8.))
@@ -1786,7 +1804,14 @@ impl Pane {
                         .text_color(color(theme::MUTED))
                         .child(Icon::new(Lucide::Clock).size(px(14.)))
                         .child("排队中")
-                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(color(theme::TEXT_2)).child(store::first_line(&text)))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(color(theme::TEXT_2)).child(store::first_line(text)))
+                        .when_some(cancel_id, |row, id| row.child(
+                            icon_button(("cancel-queued", id), Lucide::X, 22.).test_support()
+                                .role(Role::Button).aria_label("取消排队").tab_index(0)
+                                .focus_visible(|style| style.bg(color(theme::MENU_HOVER)).text_color(color(theme::TEXT)))
+                                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("取消排队").build(window, cx))
+                                .on_click(move |_, _, cx| session.update(cx, |session, cx| session.cancel_queued(id, cx))),
+                        ))
                 }))
                 .into_any_element(),
         )
@@ -2819,7 +2844,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
                 ))
                 .when_some(file, |this, file| {
                     let shown = file.file_name().map(|name| format!("…/{}", name.to_string_lossy())).unwrap_or_default();
-                    let full = file.display().to_string();
+                    let session = session.clone();
                     this.child(
                         h_flex()
                             .mt(px(1.))
@@ -2834,8 +2859,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
                             .text_color(color(theme::MUTED))
                             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown))
                             .child(icon_button("copy-session-path", Lucide::Copy, 22.).on_click(move |_, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
-                                window.push_notification("已复制会话文件路径", cx);
+                                copy_session_path(&session, window, cx);
                             })),
                     )
                 }),
@@ -3109,6 +3133,15 @@ fn picker_row_index(visible: &[Model], position: usize, with_captions: bool) -> 
     }
     let captions = (0..=position).filter(|&index| index == 0 || model_group(&visible[index]) != model_group(&visible[index - 1])).count();
     position + captions
+}
+
+fn copy_session_path(session: &Entity<Session>, window: &mut Window, cx: &mut App) {
+    if let Some(file) = session.read(cx).file().filter(|path| path.is_file()) {
+        cx.write_to_clipboard(ClipboardItem::new_string(file.display().to_string()));
+        window.push_notification("已复制会话文件路径", cx);
+    } else {
+        window.push_notification("会话文件不存在或尚未生成", cx);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

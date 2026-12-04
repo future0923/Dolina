@@ -389,6 +389,8 @@ impl PiDriver {
                 };
                 let message = if !response.success {
                     format!("{what}失败：{failure}")
+                } else if request == Request::Fork && response.data["cancelled"].as_bool() == Some(true) {
+                    "已取消复制会话".into()
                 } else if let Some(path) = response.data.get("path").and_then(Value::as_str) {
                     format!("已导出到 {path}")
                 } else if request == Request::Fork {
@@ -875,7 +877,7 @@ impl ChatDriver for PiDriver {
 
     fn apply(&mut self, record: &Record) {
         match record {
-            Record::Launch { .. } | Record::Interrupt { .. } | Record::Queue { .. } => {}
+            Record::Launch { .. } | Record::Interrupt { .. } | Record::Queue { .. } | Record::CancelQueued { .. } => {}
             Record::Start { .. } => {
                 self.connected = true;
                 self.state.native_confirmed = false;

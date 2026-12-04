@@ -134,11 +134,14 @@ fn format_ms(ms: u64) -> String {
 
 /// One row of the virtual list.
 pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, cx: &mut App) -> AnyElement {
-    let hidden = {
-        let items = &session.read(cx).items;
-        group_head(items, index).is_some_and(|head| head != index)
+    let (hidden, fork_note) = {
+        let conversation = session.read(cx);
+        let hidden = group_head(&conversation.items, index).is_some_and(|head| head != index);
+        let fork_note = conversation.fork_origin().filter(|_| conversation.fork_note_row() == Some(index))
+            .map(|origin| format!("复制自「{}」，之后两边互不影响", origin.title));
+        (hidden, fork_note)
     };
-    if hidden {
+    if hidden && fork_note.is_none() {
         return div().into_any_element();
     }
     let (is_last, born) = {
@@ -154,7 +157,11 @@ pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, 
         .opacity(shown)
         .w_full()
         .pb(px(if is_last { 20. } else { 16. }))
-        .child(render_item(session, index, window, cx))
+        .when(!hidden, |row| row.child(render_item(session, index, window, cx)))
+        .when_some(fork_note, |row, text| row.child(
+            h_flex().when(!hidden, |note| note.mt(px(16.))).gap(px(8.)).text_size(px(12.5)).text_color(color(theme::FAINT))
+                .child(Icon::new(Lucide::GitFork).size(px(16.))).child(text)
+        ))
         .into_any_element()
 }
 

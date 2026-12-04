@@ -10,7 +10,7 @@ if (process.argv.includes("--version")) {
 }
 if (!process.argv.includes("acp")) process.exit(2);
 
-const sessionId = "ses_peregrine_ui";
+const sessionId = state() === "overview" ? `ses_peregrine_ui_${process.pid}` : "ses_peregrine_ui";
 let mode = "peregrine-auto";
 let prompt;
 let timers = [];
@@ -41,7 +41,13 @@ const finish = stopReason => {
     prompt = undefined;
 };
 for await (const line of createInterface({ input: process.stdin })) {
-    const { id, method, params } = JSON.parse(line);
+    const { id, method, params, result: response } = JSON.parse(line);
+    if (id === "overview-approval" && !method && prompt !== undefined) {
+        const allowed = response?.outcome?.optionId === "once";
+        reply(allowed ? "已收到允许；夹具未执行任何命令。" : "已收到拒绝；夹具未执行任何命令。");
+        timers.push(setTimeout(() => finish(allowed ? "end_turn" : "cancelled"), 2500));
+        continue;
+    }
     switch (method) {
         case "initialize":
             result(id, { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } },
@@ -62,6 +68,31 @@ for await (const line of createInterface({ input: process.stdin })) {
             break;
         case "session/prompt":
             prompt = id;
+            if (state() === "overview") {
+                const message = params.prompt[0]?.text || "";
+                if (message.includes("approval")) {
+                    output({ id: "overview-approval", method: "session/request_permission", params: {
+                        sessionId,
+                        toolCall: { toolCallId: "overview-tool", title: "echo overview-fixture", name: "shell", kind: "execute",
+                            status: "pending", rawInput: { command: "echo overview-fixture" } },
+                        options: [{ kind: "allow_once", name: "Allow once", optionId: "once" },
+                            { kind: "reject_once", name: "Reject", optionId: "reject" }],
+                    }});
+                } else if (message.includes("terminal-check")) {
+                    update({ sessionUpdate: "tool_call", toolCallId: "terminal-fixture", title: "fixture log", name: "shell",
+                        kind: "execute", status: "in_progress", rawInput: { command: "fixture log (not executed)" } });
+                    const logs = count => update({ sessionUpdate: "tool_call_update", toolCallId: "terminal-fixture", status: "in_progress",
+                        content: [{ type: "content", content: { type: "text", text: Array.from({ length: count }, (_, line) => `fixture line ${line + 1}`).join("\n") } }] });
+                    for (const [index, count] of [70, 120, 180, 240].entries()) {
+                        timers.push(setTimeout(() => logs(count), 300 + index * 5000));
+                    }
+                    timers.push(setTimeout(() => finish("end_turn"), 20000));
+                } else {
+                    reply("正在检查总览的会话状态；这是隔离的模拟回复。");
+                    timers.push(setTimeout(() => { reply("\n\n已完成检查。"); finish("end_turn"); }, message.includes("slow") ? 120000 : 3500));
+                }
+                break;
+            }
             plan(0);
             timers.push(setTimeout(() => { plan(1); reply("已读完加载逻辑。"); }, 1500));
             timers.push(setTimeout(() => { plan(2); reply("\n\n正在运行测试。"); }, 3500));

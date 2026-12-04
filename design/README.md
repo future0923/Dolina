@@ -11,5 +11,8 @@
 | OpenCode 第四阶段（已审核） | [需要登录（对话）](./peregrine-prototype.html#opencode-login) · [需要登录（设置）](./peregrine-prototype.html#agents-login) · [版本过旧（对话）](./peregrine-prototype.html#opencode-outdated) · [版本过旧（设置）](./peregrine-prototype.html#agents-outdated) · [斜杠命令列表](./peregrine-prototype.html#slash-commands) · [计划进度条](./peregrine-prototype.html#plan-bar) |
 | 总览与主题 | [总览](./peregrine-prototype.html#overview) · [亮色总览](./peregrine-prototype.html?theme=light#overview) |
 | 对话分屏、模型和用量 | [分屏](./peregrine-prototype.html#split) · [模型选择](./peregrine-prototype.html#model-picker) · [固定底栏与上下文详情](./peregrine-prototype.html#status-aligned) |
+| 语音输入（已审核） | [权限说明](./peregrine-prototype.html#voice-permission) · [录音](./peregrine-prototype.html#voice-recording) · [权限拒绝](./peregrine-prototype.html#voice-denied) · [失败](./peregrine-prototype.html#voice-failed) |
+| 附件分类展示（待审核） | [输入框里的附件](./peregrine-prototype.html#attachments-review) · [图片放大](./peregrine-prototype.html#attachments-preview) · [视频预览](./peregrine-prototype.html#attachments-video) · [文本预览](./peregrine-prototype.html#attachments-text) · [已发送的消息](./peregrine-prototype.html#attachments-sent) · [模型不读图片](./peregrine-prototype.html#attachments-unsupported) |
+| 提交（安全规则已审核，AI 生成说明待审核） | [默认只在本地提交](./peregrine-prototype.html#commit-safety-review) · [AI 生成说明](./peregrine-prototype.html#commit-ai) · [生成失败](./peregrine-prototype.html#commit-ai-failed) |
 
 此 HTML 是唯一设计稿。也可以在原型里点击对话输入框底部的模型按钮打开选择器。原型只用于设计和验收，应用继续使用 Rust + GPUI。

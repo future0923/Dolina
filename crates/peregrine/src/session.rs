@@ -81,6 +81,7 @@ pub enum SessionEvent {
     Updated,
     /// A run ended on its own (not stopped by the user).
     Finished,
+    Cloned { source: store::SessionSummary },
 }
 
 /// What the sidebar shows of a session, to tell when it needs redrawing.
@@ -101,6 +102,7 @@ pub struct Session {
     pub agent: AgentKind,
     pub items: Vec<Item>,
     rows: HashMap<u64, usize>,
+    fork_note_row: Option<usize>,
     pub plan: Option<PlanBar>,
     pending_plan: Option<u64>,
     pub gate: bool,
@@ -151,6 +153,7 @@ impl Session {
             agent,
             items: Vec::new(),
             rows: HashMap::new(),
+            fork_note_row: None,
             plan: None,
             pending_plan: None,
             gate: false,
@@ -315,6 +318,14 @@ impl Session {
         self.resume.as_ref().and_then(NativeResume::path).map(Path::to_path_buf)
     }
 
+    pub fn fork_origin(&self) -> Option<&agent_core::ForkOrigin> {
+        self.record.as_ref().and_then(|record| record.fork_origin.as_ref())
+    }
+
+    pub fn fork_note_row(&self) -> Option<usize> {
+        self.fork_note_row
+    }
+
     pub fn project(&self) -> &Path {
         self.record.as_ref().map_or(&self.cwd, |record| &record.project)
     }
@@ -470,6 +481,16 @@ impl Session {
         }
     }
 
+    pub fn cancelable_follow_ups(&self) -> Vec<u64> {
+        self.runner.driver().cancelable_follow_ups()
+    }
+
+    pub fn cancel_queued(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.runner.cancel_queued(id) {
+            self.sync(cx);
+        }
+    }
+
     pub fn toggle_plan_bar(&mut self, cx: &mut Context<Self>) {
         if let Some(plan) = &mut self.plan && plan.leaving.is_none() {
             plan.opened = !plan.opened;
@@ -584,19 +605,21 @@ impl Session {
 
     /// Answer an approval request. `edited` replaces the command the agent
     /// proposed. `reason` tells the agent why the user declined.
-    pub fn answer_approval(&mut self, item_id: u64, choice: ApprovalChoice, edited: Option<String>, reason: String, cx: &mut Context<Self>) {
+    pub fn answer_approval(&mut self, item_id: u64, choice: ApprovalChoice, edited: Option<String>, reason: String, cx: &mut Context<Self>) -> bool {
         let request = self.row(item_id).and_then(|item| match &item.kind {
-            ItemKind::Tool(tool) => tool.approval_request.clone(),
+            ItemKind::Tool(tool) if tool.status == ToolStatus::AwaitingApproval
+                && tool.approval_prompt.as_ref().is_none_or(|prompt| prompt.choices.contains(&choice)) => tool.approval_request.clone(),
             _ => None,
         });
         let Some(request) = request else {
-            return;
+            return false;
         };
         let answer = Answer::Approval { choice, edited, reason: reason.trim().to_string() };
-        if let Err(rejection) = self.runner.respond(&request, answer) {
+        let accepted = self.runner.respond(&request, answer).map_err(|rejection| {
             log::warn!("approval response failed: {rejection}");
-        }
+        }).is_ok();
         self.sync(cx);
+        accepted
     }
 
     pub fn answer_dialog(&mut self, item_id: u64, answer: QuestionAnswer, cx: &mut Context<Self>) {
@@ -846,9 +869,15 @@ impl Session {
             if self.awaiting_fork && switched {
                 if self.agent.adapter().resume_argument(&incoming).is_err() { return; }
                 let at = SystemTime::now();
+                let source = self.summary();
                 let mut fork = ConversationMeta::new(self.title().to_string(), self.project().to_path_buf(),
                     self.cwd.clone(), self.descriptor().id.into(), store::unix_ms(at));
                 fork.resume = Some(incoming.clone());
+                fork.fork_origin = Some(agent_core::ForkOrigin {
+                    source: source.as_ref().and_then(store::SessionSummary::id),
+                    title: source.as_ref().map_or_else(|| self.title().to_string(), |summary| summary.title.clone()),
+                    inherited_turns: self.turns(),
+                });
                 match store::conversation_store().create(&fork) {
                     Ok(()) => {
                         self.record = Some(fork);
@@ -858,6 +887,9 @@ impl Session {
                         self.awaiting_fork = false;
                         self.wrote_conversation = false;
                         self.runner.use_log_directory(stage_dir());
+                        if let Some(source) = source {
+                            cx.emit(SessionEvent::Cloned { source });
+                        }
                     }
                     Err(error) => {
                         self.awaiting_fork = false;
@@ -925,6 +957,15 @@ impl Session {
         }
         if !self.is_running() {
             self.archive_plan(born);
+        }
+        let note_row = self.fork_origin().and_then(|origin| {
+            self.items.iter().enumerate().filter(|(_, item)| matches!(item.kind, ItemKind::User { .. }))
+                .nth(origin.inherited_turns).map_or(self.items.len(), |(index, _)| index).checked_sub(1)
+        });
+        if note_row != self.fork_note_row {
+            self.changed_rows.extend(self.fork_note_row);
+            self.changed_rows.extend(note_row);
+            self.fork_note_row = note_row;
         }
         self.finish_frame(cx);
     }

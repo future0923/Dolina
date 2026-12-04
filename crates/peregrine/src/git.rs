@@ -26,6 +26,7 @@ pub struct DiffLine {
 pub struct Hunk {
     pub header: String,
     pub lines: Vec<DiffLine>,
+    pub staged: bool,
     /// The hunk exactly as git printed it, used to build single-hunk patches.
     raw: String,
 }
@@ -47,8 +48,20 @@ pub struct FileDiff {
     pub additions: usize,
     pub deletions: usize,
     pub binary: bool,
+    pub has_unstaged: bool,
     /// `diff --git` through `+++` lines.
     header: String,
+    staged_header: Option<String>,
+}
+
+impl FileDiff {
+    pub fn staged_without_hunks(&self) -> bool {
+        self.staged_header.is_some() && !self.hunks.iter().any(|hunk| hunk.staged)
+    }
+
+    pub fn unstaged_without_hunks(&self) -> bool {
+        self.has_unstaged && !self.hunks.iter().any(|hunk| !hunk.staged)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -64,6 +77,16 @@ impl Changes {
 
     pub fn deletions(&self) -> usize {
         self.files.iter().map(|file| file.deletions).sum()
+    }
+
+    pub fn staged_blocks(&self) -> usize {
+        self.files.iter().map(|file| file.hunks.iter().filter(|hunk| hunk.staged).count()
+            + usize::from(file.staged_without_hunks())).sum()
+    }
+
+    pub fn unstaged_blocks(&self) -> usize {
+        self.files.iter().map(|file| file.hunks.iter().filter(|hunk| !hunk.staged).count()
+            + usize::from(file.unstaged_without_hunks())).sum()
     }
 }
 
@@ -120,7 +143,6 @@ pub fn branch(cwd: &Path) -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
-/// Unstaged changes plus untracked files.
 pub fn changes(cwd: &Path) -> Result<Changes, String> {
     let diff = run(cwd, &["diff", "--no-ext-diff", "--no-color", "-U3"])?;
     let mut files = parse_diff(&diff);
@@ -130,8 +152,25 @@ pub fn changes(cwd: &Path) -> Result<Changes, String> {
         files.push(untracked_file(cwd, path));
     }
 
-    let staged = run(cwd, &["diff", "--cached", "--name-only", "-z"])?;
-    let staged_files = staged.split('\0').filter(|path| !path.is_empty()).count();
+    let staged = run(cwd, &["diff", "--cached", "--no-ext-diff", "--no-color", "-U3"])?;
+    let staged = parse_diff(&staged);
+    let staged_files = staged.len();
+    for mut cached in staged {
+        for hunk in &mut cached.hunks { hunk.staged = true; }
+        if let Some(working) = files.iter_mut().find(|file| file.path == cached.path) {
+            working.staged_header = Some(cached.header);
+            working.additions += cached.additions;
+            working.deletions += cached.deletions;
+            working.binary |= cached.binary;
+            cached.hunks.append(&mut working.hunks);
+            working.hunks = cached.hunks;
+        } else {
+            cached.has_unstaged = false;
+            cached.staged_header = Some(std::mem::take(&mut cached.header));
+            files.push(cached);
+        }
+    }
+    files.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(Changes { files, staged_files })
 }
 
@@ -156,7 +195,7 @@ fn untracked_file(cwd: &Path, path: &str) -> FileDiff {
     let hunks = if lines.is_empty() {
         Vec::new()
     } else {
-        vec![Hunk { header: format!("@@ -0,0 +1,{additions} @@"), lines, raw: String::new() }]
+        vec![Hunk { header: format!("@@ -0,0 +1,{additions} @@"), lines, staged: false, raw: String::new() }]
     };
     FileDiff {
         path: path.to_string(),
@@ -165,7 +204,9 @@ fn untracked_file(cwd: &Path, path: &str) -> FileDiff {
         additions,
         deletions: 0,
         binary: text.is_none() && small,
+        has_unstaged: true,
         header: String::new(),
+        staged_header: None,
     }
 }
 
@@ -184,7 +225,9 @@ pub fn parse_diff(diff: &str) -> Vec<FileDiff> {
                 additions: 0,
                 deletions: 0,
                 binary: false,
+                has_unstaged: true,
                 header: String::new(),
+                staged_header: None,
             });
         }
         let Some(file) = files.last_mut() else {
@@ -192,7 +235,7 @@ pub fn parse_diff(diff: &str) -> Vec<FileDiff> {
         };
         if content.starts_with("@@") {
             (old_line, new_line) = parse_hunk_start(content);
-            file.hunks.push(Hunk { header: content.to_string(), lines: Vec::new(), raw: line.to_string() });
+            file.hunks.push(Hunk { header: content.to_string(), lines: Vec::new(), staged: false, raw: line.to_string() });
             continue;
         }
         let Some(hunk) = file.hunks.last_mut() else {
@@ -256,7 +299,11 @@ fn hunk_patch(file: &FileDiff, hunk: &Hunk) -> String {
     format!("{}{}", file.header, hunk.raw)
 }
 
-pub fn stage_hunk(cwd: &Path, file: &FileDiff, hunk: &Hunk) -> Result<(), String> {
+pub fn toggle_stage_hunk(cwd: &Path, file: &FileDiff, hunk: &Hunk) -> Result<(), String> {
+    if hunk.staged {
+        let header = file.staged_header.as_deref().ok_or("没有此改动块的暂存记录")?;
+        return apply(cwd, &["--cached", "-R"], &format!("{header}{}", hunk.raw));
+    }
     if file.status == FileStatus::Untracked {
         return stage_file(cwd, file);
     }
@@ -264,6 +311,7 @@ pub fn stage_hunk(cwd: &Path, file: &FileDiff, hunk: &Hunk) -> Result<(), String
 }
 
 pub fn revert_hunk(cwd: &Path, file: &FileDiff, hunk: &Hunk) -> Result<(), String> {
+    if hunk.staged { return Err("撤销已暂存的改动前，请先取消暂存".into()); }
     if file.status == FileStatus::Untracked {
         return revert_file(cwd, file);
     }
@@ -276,6 +324,7 @@ pub fn stage_file(cwd: &Path, file: &FileDiff) -> Result<(), String> {
 
 /// Discard the working-tree change. Untracked files are deleted.
 pub fn revert_file(cwd: &Path, file: &FileDiff) -> Result<(), String> {
+    if !file.has_unstaged { return Ok(()); }
     if file.status == FileStatus::Untracked {
         return std::fs::remove_file(cwd.join(&file.path)).map_err(|error| error.to_string());
     }
@@ -284,6 +333,22 @@ pub fn revert_file(cwd: &Path, file: &FileDiff) -> Result<(), String> {
 
 pub fn stage_all(cwd: &Path) -> Result<(), String> {
     run(cwd, &["add", "-A"]).map(drop)
+}
+
+pub fn unstage_file(cwd: &Path, file: &FileDiff) -> Result<(), String> {
+    let mut args = vec!["diff", "--cached", "--binary", "--no-ext-diff", "--no-color", "--", &file.path];
+    if let Some(old) = file.staged_header.as_ref().and_then(|header| header.lines().find_map(|line| line.strip_prefix("rename from "))) {
+        args.push(old);
+    }
+    let patch = run(cwd, &args)?;
+    if patch.is_empty() { return Ok(()); }
+    apply(cwd, &["--cached", "-R"], &patch)
+}
+
+pub fn unstage_all(cwd: &Path) -> Result<(), String> {
+    let patch = run(cwd, &["diff", "--cached", "--binary", "--no-ext-diff", "--no-color"])?;
+    if patch.is_empty() { return Ok(()); }
+    apply(cwd, &["--cached", "-R"], &patch)
 }
 
 pub fn revert_all(cwd: &Path, changes: &Changes) -> Result<(), String> {
@@ -321,5 +386,36 @@ mod tests {
         assert_eq!(lines[2].new_number, Some(4));
         assert_eq!(lines[4].new_number, Some(6));
         assert!(hunk_patch(file, &file.hunks[0]).starts_with("diff --git a/src/a.rs b/src/a.rs\nindex"));
+    }
+
+    #[test]
+    fn staging_and_unstaging_patch_blocks_never_changes_the_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let file = cwd.join("sample.txt");
+        run(cwd, &["init", "-q"]).unwrap();
+        run(cwd, &["config", "user.name", "Peregrine Test"]).unwrap();
+        run(cwd, &["config", "user.email", "test@example.invalid"]).unwrap();
+        let base = (1..=32).map(|line| format!("line {line:02}\n")).collect::<String>();
+        std::fs::write(&file, &base).unwrap();
+        commit(cwd, "initial").unwrap();
+        let changed = base.replace("line 04", "first edit").replace("line 28", "last edit");
+        std::fs::write(&file, &changed).unwrap();
+        let initial = changes(cwd).unwrap();
+        assert_eq!((initial.staged_blocks(), initial.unstaged_blocks()), (0, 2));
+        toggle_stage_hunk(cwd, &initial.files[0], &initial.files[0].hunks[0]).unwrap();
+        let partial = changes(cwd).unwrap();
+        assert_eq!((partial.staged_blocks(), partial.unstaged_blocks()), (1, 1));
+        assert!(partial.files[0].hunks[0].staged);
+        toggle_stage_hunk(cwd, &partial.files[0], &partial.files[0].hunks[1]).unwrap();
+        let all = changes(cwd).unwrap();
+        assert_eq!((all.staged_blocks(), all.unstaged_blocks()), (2, 0));
+        toggle_stage_hunk(cwd, &all.files[0], &all.files[0].hunks[0]).unwrap();
+        let patch = run(cwd, &["diff", "--cached"]).unwrap();
+        assert!(patch.contains("last edit") && !patch.contains("first edit"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), changed);
+        unstage_all(cwd).unwrap();
+        assert_eq!(changes(cwd).unwrap().staged_blocks(), 0);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), changed);
     }
 }
