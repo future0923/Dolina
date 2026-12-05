@@ -120,6 +120,8 @@ pub enum Signal {
     Finished,
     /// The agent switched to a native copy. The host must give it a different ID.
     Forked,
+    ModelConfirmed,
+    Compacted { before: Option<u64>, after: Option<u64> },
 }
 
 /// Why the stage cannot take an action now, in words for the user.

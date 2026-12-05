@@ -5366,6 +5366,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "tempfile",
+ "unicode-linebreak",
 ]
 
 [[package]]

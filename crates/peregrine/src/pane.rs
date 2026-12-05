@@ -31,7 +31,7 @@ use crate::attachments;
 use crate::host::{AgentFix, AgentHost, AgentStatus};
 use crate::mention;
 use crate::review::ReviewPanel;
-use crate::session::{Pending, Session, Status};
+use crate::session::{Pending, Session, Status, Submission};
 use crate::store;
 use crate::theme::{self, alpha, color};
 use crate::timeline;
@@ -225,6 +225,7 @@ pub struct Pane {
     tab_menu_selection: Option<usize>,
     model_search: Entity<InputState>,
     model_picker_open: bool,
+    model_picker_effort: Option<Effort>,
     /// The group shown in the model picker, or every group when `None`.
     model_group_filter: Option<String>,
     /// The picker row that ↑↓ move and Enter picks, as (provider, id).
@@ -264,11 +265,19 @@ impl Pane {
 
         let subscriptions = vec![
             cx.subscribe_in(&composer, window, |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { secondary, .. } => {
+                InputEvent::PressEnter { secondary, shift: false } => {
                     if *secondary || !this.pick_suggestion(None, window, cx) {
-                        this.submit(*secondary, window, cx);
+                        let action = this.active_session().map_or(Submission::Send, |session| {
+                            let session = session.read(cx);
+                            if !session.occupies_slot() { Submission::Send }
+                            else if !*secondary { Submission::FollowUp }
+                            else if session.descriptor().capabilities.steer { Submission::Steer }
+                            else { Submission::FollowUp }
+                        });
+                        this.submit(action, window, cx);
                     }
                 }
+                InputEvent::PressEnter { shift: true, .. } => {}
                 InputEvent::Change => this.update_suggestions(window, cx),
                 InputEvent::Blur => { this.mention = None; this.slash = None; cx.notify(); }
                 InputEvent::Focus => {
@@ -332,6 +341,7 @@ impl Pane {
             tab_menu_selection: None,
             model_search,
             model_picker_open: false,
+            model_picker_effort: None,
             model_group_filter: None,
             model_highlight: None,
             model_rows_scroll: ScrollHandle::new(),
@@ -458,6 +468,9 @@ impl Pane {
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model_picker_open {
+            self.set_model_picker_open(false, window, cx);
+        }
         self.active = index;
         self.mention = None;
         self.slash = None;
@@ -642,7 +655,7 @@ impl Pane {
         }
     }
 
-    fn submit(&mut self, follow_up: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, action: Submission, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
         let Some(session) = self.active_session().cloned() else {
             return;
@@ -655,7 +668,7 @@ impl Pane {
             let workspace = workspace.read(cx);
             (workspace.project_key(&key), workspace.should_schedule(&session, cx))
         });
-        if !session.update(cx, |session, cx| session.submit(text, follow_up, project, queue, cx)) {
+        if !session.update(cx, |session, cx| session.submit(text, action, project, queue, cx)) {
             return;
         }
         self.composer.update(cx, |composer, cx| composer.set_value("", window, cx));
@@ -667,7 +680,10 @@ impl Pane {
         if !files.is_empty() && let Some(session) = self.active_session() {
             session.update(cx, |session, cx| { session.draft_attachments.extend(files); cx.notify(); });
         }
-        let joined = mention::prepend_to_draft(&text, self.composer.read(cx).content());
+        let prefix = if let Some(session) = self.active_session() {
+            mention::restore_references(text.into(), &session.read(cx).cwd, &self.mention_files)
+        } else { text.into() };
+        let joined = mention::prepend_to_draft(prefix, self.composer.read(cx).content());
         self.composer.update(cx, |composer, cx| composer.set_value(joined, window, cx));
     }
 
@@ -767,6 +783,12 @@ impl Pane {
     }
 
     fn set_model_picker_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if open != self.model_picker_open {
+            self.model_picker_effort = None;
+            if let Some(session) = self.active_session() {
+                session.update(cx, |session, cx| session.model_picker_active(open, cx));
+            }
+        }
         self.model_picker_open = open;
         if open {
             let current = self.active_session().and_then(|session| session.read(cx).model(cx));
@@ -783,8 +805,19 @@ impl Pane {
 
     fn choose_model(&mut self, model: Model, cx: &mut Context<Self>) {
         if let Some(session) = self.active_session() {
-            session.update(cx, |session, cx| session.set_model(model, cx));
+            session.update(cx, |session, cx| {
+                let effort = self.model_picker_effort.filter(|effort| {
+                    model.supported_efforts.contains(effort)
+                        || session.agent == AgentKind::Pi && model.supported_efforts.is_empty()
+                });
+                if session.model(cx).is_none_or(|current| model_key(&current) != model_key(&model)) {
+                    session.set_model(model, cx);
+                    if let Some(effort) = effort { session.set_thinking(effort, cx); }
+                }
+                session.model_picker_active(false, cx);
+            });
         }
+        self.model_picker_effort = None;
         self.model_picker_open = false;
         cx.notify();
     }
@@ -928,19 +961,7 @@ impl Pane {
             Some(Pending::Approval { tool, .. }) if tool.approval_prompt.is_some() => {
                 let prompt = tool.approval_prompt.as_ref().unwrap();
                 let Some(choice) = selected.and_then(|i| prompt.choices.get(i)).copied() else { return; };
-                self.dock.leaving = Some(Instant::now());
-                cx.notify();
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_millis(180)).await;
-                    session.update(cx, |s, cx| s.answer_approval(item_id, choice, None, String::new(), cx));
-                    this.update(cx, |pane, cx| {
-                        if pane.active_session() == Some(&session) && pane.dock.item_id == Some(item_id) {
-                            pane.dock.leaving = None;
-                            pane.dock.selected = None;
-                        }
-                        cx.notify();
-                    }).ok();
-                }).detach();
+                self.leave_dock(session, item_id, cx, move |s, cx| s.answer_approval(item_id, choice, None, String::new(), cx));
                 return;
             }
             Some(Pending::Approval { .. }) => (None, Vec::new()),
@@ -963,7 +984,7 @@ impl Pane {
             };
             let reason = self.dock_reason.read(cx).value().to_string();
             let edited = if choice == ApprovalChoice::Deny { None } else { edited };
-            session.update(cx, |session, cx| session.answer_approval(item_id, choice, edited, reason, cx));
+            self.leave_dock(session, item_id, cx, move |s, cx| s.answer_approval(item_id, choice, edited, reason, cx));
             return;
         };
         let answer = match kind {
@@ -979,16 +1000,36 @@ impl Pane {
             },
             QuestionKind::Input | QuestionKind::Editor => QuestionAnswer::Entered(self.dock_field.read(cx).value().to_string()),
         };
-        session.update(cx, |session, cx| session.answer_dialog(item_id, answer, cx));
+        self.leave_dock(session, item_id, cx, move |s, cx| s.answer_dialog(item_id, answer, cx));
+    }
+
+    fn leave_dock<R: 'static>(&mut self, session: Entity<Session>, item_id: u64, cx: &mut Context<Self>,
+        answer: impl FnOnce(&mut Session, &mut Context<Session>) -> R + 'static) {
+        if self.dock.leaving.is_some() { return; }
+        if cx.reduce_motion() {
+            session.update(cx, answer);
+            return;
+        }
+        self.dock.leaving = Some(Instant::now());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(200)).await;
+            session.update(cx, answer);
+            this.update(cx, |pane, cx| {
+                if pane.active_session() == Some(&session) && pane.dock.item_id == Some(item_id) {
+                    pane.dock.leaving = None;
+                    pane.dock.selected = None;
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
     }
 
     fn dock_skip(&mut self, cx: &mut Context<Self>) {
         let (Some(session), Some(item_id)) = (self.active_session().cloned(), self.dock.item_id) else {
             return;
         };
-        session.update(cx, |session, cx| {
-            session.answer_dialog(item_id, QuestionAnswer::Skipped, cx)
-        });
+        self.leave_dock(session, item_id, cx, move |s, cx| s.answer_dialog(item_id, QuestionAnswer::Skipped, cx));
     }
 
     fn on_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1452,6 +1493,8 @@ impl Pane {
     }
 
     fn render_composer(&self, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_kit::TestSupportExt as _;
+
         let state = session.read(cx);
         let host = cx.global::<AgentHost>();
         let runtime = host.get(state.agent);
@@ -1631,9 +1674,9 @@ impl Pane {
                 }
             });
 
-        let send: AnyElement = if busy {
+        let send: AnyElement = if busy && (!has_text || state.scheduled_text().is_some()) {
             div()
-                .id("stop").role(Role::Button).aria_label("停止")
+                .id("stop").test_support().role(Role::Button).aria_label("停止")
                 .flex_none()
                 .size(px(32.))
                 .ml(px(2.))
@@ -1648,7 +1691,7 @@ impl Pane {
                 .into_any_element()
         } else {
             div()
-                .id("send").role(Role::Button).aria_label("发送")
+                .id("send").test_support().role(Role::Button).aria_label(if busy { "加入队列" } else { "发送" })
                 .flex_none()
                 .size(px(32.))
                 .ml(px(2.))
@@ -1660,7 +1703,11 @@ impl Pane {
                 .text_color(color(if has_text && can_send { theme::ACCENT_INK } else { theme::SEND_DISABLED_ICON }))
                 .when(has_text && can_send, |this| this.cursor_pointer())
                 .child(Icon::new(Lucide::ArrowUp).size(px(16.)))
-                .on_click(cx.listener(|this, _, window, cx| this.submit(false, window, cx)))
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(if busy { "加入队列 ⏎" } else { "发送 ⏎" }).build(window, cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.submit(if busy { Submission::FollowUp } else { Submission::Send }, window, cx);
+                    this.focus_input(window, cx);
+                }))
                 .into_any_element()
         };
 
@@ -1878,58 +1925,123 @@ impl Pane {
             .into_any_element())
     }
 
-    fn render_queue(&self, session: &Entity<Session>, cx: &App) -> Option<AnyElement> {
+    fn render_queue(&self, session: &Entity<Session>, tuck: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         use gpui_kit::TestSupportExt as _;
 
         let state = session.read(cx);
         let queue = &state.state().queue;
         let cancelable = state.cancelable_follow_ups();
-        let queued: Vec<_> = state.scheduled_text().map(|text| (text, None, true)).into_iter()
-            .chain(queue.steering.iter().map(|text| (text.as_str(), None, false)))
-            .chain(queue.follow_up.iter().enumerate().map(|(index, text)| (text.as_str(), cancelable.get(index).copied(), false)))
+        let paused = state.follow_ups_paused();
+        let can_steer = state.can_steer();
+        let can_edit = self.composer.read(cx).value().trim().is_empty() && state.draft_attachments.is_empty();
+        let owned_head = state.follow_ups().next().map(|(id, _)| id);
+        let queued: Vec<_> = state.scheduled_text().map(|text| (text, None, false, false, true)).into_iter()
+            .chain(queue.steering.iter().map(|text| (text.as_str(), None, false, true, false)))
+            .chain(queue.follow_up.iter().enumerate().map(|(index, text)| (text.as_str(), cancelable.get(index).copied(), false, false, false)))
+            .chain(state.follow_ups().map(|(id, text)| (text, Some(id), true, false, false)))
             .collect();
-        if queued.is_empty() {
-            return None;
-        }
-        Some(
-            v_flex()
-                .w_full()
-                .max_w(px(CHAT_WIDTH))
-                .mx_auto()
-                .mb(px(8.))
-                .gap(px(6.))
-                .children(queued.into_iter().enumerate().map(|(index, (text, cancel_id, global))| {
-                    let session = session.clone();
+        if queued.is_empty() { return None; }
+        let owner = cx.entity().downgrade();
+        let reduce_motion = cx.reduce_motion();
+        Some(div().w_full().max_w(px(CHAT_WIDTH)).mx_auto().px(px(14.)).mb(px(if tuck { -14. } else { 8. }))
+            .child(v_flex().id("queue-tray").test_support()
+                .px(px(6.)).pt(px(4.)).pb(px(if tuck { 18. } else { 4. }))
+                .rounded_t(px(16.)).when(!tuck, |tray| tray.rounded_b(px(12.)))
+                .border_1().when(tuck, |tray| tray.border_b_0()).border_color(color(theme::LINE))
+                .bg(color(theme::QUEUE_TRAY))
+                .when(paused, |tray| tray.child(h_flex().h(px(26.)).px(px(8.)).gap(px(6.))
+                    .text_size(px(12.)).text_color(color(theme::FAINT))
+                    .child(Icon::new(Lucide::Pause).size(px(12.)))
+                    .child("已暂停排队 · 这一轮结束后不会自动发送")))
+                .children(queued.into_iter().enumerate().map(|(index, (text, cancel_id, owned, steer, global))| {
+                    let cancel_session = session.clone();
+                    let steer_session = session.clone();
+                    let owner = owner.clone();
+                    let menu_session = session.clone();
                     let (body, files) = attachments::split(text);
-                    let summary = if files.is_empty() { store::first_line(body) }
-                        else if body.trim().is_empty() { format!("{} 个附件", files.len()) }
-                        else { format!("{} · {} 个附件", store::first_line(body), files.len()) };
-                    h_flex()
-                        .id(("queued", index))
-                        .gap(px(8.))
-                        .py(px(6.))
-                        .pl(px(12.))
-                        .pr(px(8.))
-                        .rounded(px(11.))
-                        .bg(color(theme::QUEUE))
-                        .border_1()
-                        .border_dashed()
-                        .border_color(color(theme::LINE))
-                        .text_size(px(13.))
-                        .text_color(color(theme::MUTED))
-                        .child(Icon::new(Lucide::Clock).size(px(14.)))
-                        .child(if global { "排队中 · 等待并发名额" } else { "排队中" })
-                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(color(theme::TEXT_2)).child(summary))
-                        .when_some(cancel_id, |row, id| row.child(
-                            icon_button(("cancel-queued", id), Lucide::X, 22.).test_support()
-                                .role(Role::Button).aria_label("取消排队").tab_index(0)
+                    let has_files = !files.is_empty();
+                    let row_id = (if owned { "own-queued" } else { "driver-queued" }, cancel_id.unwrap_or(index as u64) as usize);
+                    let row = h_flex().id(row_id).test_support().min_h(px(34.)).gap(px(8.)).pl(px(8.)).pr(px(2.))
+                        .when(has_files, |row| row.py(px(5.)))
+                        .when(index > 0, |row| row.border_t_1().border_color(color(theme::LINE)))
+                        .text_size(px(13.)).text_color(color(theme::MUTED))
+                        .child(Icon::new(if steer { Lucide::Zap } else if global { Lucide::Clock } else { Lucide::ListEnd })
+                            .size(px(14.)).flex_none().text_color(color(theme::FAINT)))
+                        .when(global || steer, |row| row.child(if global { "等待并发名额" } else { "引导中" }))
+                        .child(v_flex().flex_1().min_w_0().gap(px(4.))
+                            .text_color(color(if paused && owned { theme::MUTED } else { theme::TEXT }))
+                            .when(!body.trim().is_empty(), |column| column.child(
+                                crate::message_refs::body(body, &state.cwd, &self.mention_files, true)))
+                            .when(has_files, |column| column.child(attachments::queue_tiles(files))))
+                        .when_some(cancel_id.filter(|_| owned && can_steer), |row, id| row.child(
+                            h_flex().id(("queue-steer", id)).test_support().h(px(26.)).px(px(8.)).gap(px(5.)).rounded(px(7.)).flex_none()
+                                .role(Role::Button).aria_label("引导").tab_index(0).cursor_pointer()
+                                .hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
                                 .focus_visible(|style| style.bg(color(theme::MENU_HOVER)).text_color(color(theme::TEXT)))
-                                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("取消排队").build(window, cx))
-                                .on_click(move |_, _, cx| session.update(cx, |session, cx| session.cancel_queued(id, cx))),
+                                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("立即发给正在运行的 Agent").build(window, cx))
+                                .child(Icon::new(Lucide::CornerDownRight).size(px(14.))).child("引导")
+                                .on_click(move |_, _, cx| steer_session.update(cx, |state, cx| state.steer_follow_up(id, cx))),
                         ))
-                }))
-                .into_any_element(),
-        )
+                        .when_some(cancel_id, |row, id| row.child(
+                            icon_button((if owned { "cancel-follow-up" } else { "cancel-queued" }, id), if owned { Lucide::Trash } else { Lucide::X }, 26.)
+                                .test_support().role(Role::Button).aria_label(if owned { "删除排队消息" } else { "取消排队" }).tab_index(0)
+                                .focus_visible(|style| style.bg(color(theme::MENU_HOVER)).text_color(color(theme::TEXT)))
+                                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(if owned { "删除" } else { "取消排队" }).build(window, cx))
+                                .on_click(move |_, _, cx| cancel_session.update(cx, |state, cx| {
+                                    if owned { state.cancel_follow_up(id, cx); } else { state.cancel_queued(id, cx); }
+                                })),
+                        ))
+                        .when_some(cancel_id.filter(|_| owned), |row, id| row.child(
+                            div().id(("queue-more", id)).test_support().flex_none().child(
+                            Button::new(("queue-menu-trigger", id)).ghost().size(px(26.)).rounded(px(7.))
+                                .icon(Icon::new(Lucide::Ellipsis)).tooltip("更多操作")
+                                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                    let edit_owner = owner.clone();
+                                    let edit_session = menu_session.clone();
+                                    let priority_session = menu_session.clone();
+                                    let pause_session = menu_session.clone();
+                                    let edit_item = if can_edit { PopupMenuItem::new("编辑消息") }
+                                        else { queue_menu_item("编辑消息", "先发送或清空输入框") };
+                                    let mut menu = menu.min_w(px(220.)).item(edit_item
+                                        .icon(Icon::new(Lucide::Pencil)).disabled(!can_edit).on_click(move |_, window, cx| {
+                                            let owner = edit_owner.clone();
+                                            let session = edit_session.clone();
+                                            window.defer(cx, move |window, cx| {
+                                                owner.update(cx, |pane, cx| {
+                                                    if pane.active_session() != Some(&session) || !pane.composer.read(cx).value().trim().is_empty()
+                                                        || !session.read(cx).draft_attachments.is_empty() { return; }
+                                                    if let Some(text) = session.update(cx, |state, cx| state.take_follow_up(id, cx)) {
+                                                        pane.restore_draft(&text, window, cx);
+                                                        pane.composer.update(cx, |composer, cx| {
+                                                            let value = composer.value();
+                                                            let line = value.bytes().filter(|byte| *byte == b'\n').count() as u32;
+                                                            let column = value.rsplit('\n').next().unwrap_or("").encode_utf16().count() as u32;
+                                                            composer.set_cursor_position(Position::new(line, column), window, cx);
+                                                        });
+                                                        pane.focus_input(window, cx);
+                                                    }
+                                                }).ok();
+                                            });
+                                        }));
+                                    if owned_head != Some(id) {
+                                        menu = menu.item(PopupMenuItem::new("移到最前").icon(Icon::new(Lucide::ArrowUpToLine))
+                                            .on_click(move |_, _, cx| priority_session.update(cx, |state, cx| state.prioritize_follow_up(id, cx))));
+                                    }
+                                    let pause = if paused { queue_menu_item("恢复排队", "按队列顺序继续发送") }
+                                        else { queue_menu_item("暂停排队", "这一轮结束后先不发送") };
+                                    menu.separator().item(pause
+                                        .icon(Icon::new(if paused { Lucide::ListEnd } else { Lucide::Pause }))
+                                        .on_click(move |_, _, cx| pause_session.update(cx, |state, cx| state.set_follow_ups_paused(!paused, cx))))
+                                })),
+                        ));
+                    if owned && !reduce_motion {
+                        row.with_animation(("queued-enter", row_id.1), gpui_kit::Animation::new(Duration::from_millis(250)), |row, t| {
+                            let shown = 1. - (1. - t).powi(4);
+                            row.relative().top(px(8. * (1. - shown))).opacity(shown)
+                        }).into_any_element()
+                    } else { row.into_any_element() }
+                })))
+            .into_any_element())
     }
 
     fn render_dock(&self, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2512,7 +2624,7 @@ impl Render for Pane {
         };
         let compact = self.width <= COMPACT_WIDTH;
         let placeholder = match session.read(cx).status() {
-            _ if session.read(cx).scheduled_order().is_some() => "排队中，等待并发名额",
+            _ if session.read(cx).scheduled_text().is_some() => "排队中，等待并发名额",
             _ if empty && compact => "描述任务，@ 引用文件，\n/ 调用命令",
             _ if empty => EMPTY_PLACEHOLDER,
             Status::Running if compact => "运行中，回车把消息\n加入队列",
@@ -2547,7 +2659,7 @@ impl Render for Pane {
             .px(gutter)
             .pb(px(if empty && compact { 10. } else { 16. }))
             .children(self.render_plan_bar(&session, window, cx))
-            .children(self.render_queue(&session, cx))
+            .children(self.render_queue(&session, dock.is_none() && !asking, cx))
             .children(dock.map(|dock| {
                 // The panel rises 10px into the composer's place.
                 let shown = entrance(self.dock.shown, Duration::from_millis(340), window);
@@ -2775,6 +2887,9 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
     let used = usage.tokens;
     let percent = usage.percent;
     let auto = state.state().auto_compaction;
+    let compact_supported = state.descriptor().capabilities.compact;
+    let compact_with_note = state.agent == AgentKind::Pi;
+    let auto_supported = state.descriptor().capabilities.auto_compaction;
     let file = state.file();
     let compact_open = pane.read(cx).compact_open;
     let compact_input = pane.read(cx).compact_input.clone();
@@ -2828,7 +2943,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
         }
         _ => "发出第一条消息后显示".to_string(),
     };
-    let reserve_fraction = if window_size > 0 { RESERVE_TOKENS as f32 / window_size as f32 } else { 0. };
+    let reserve_fraction = if auto_supported && window_size > 0 { RESERVE_TOKENS as f32 / window_size as f32 } else { 0. };
     let fill = percent.unwrap_or(0.) as f32 / 100.;
 
     let tokens = &stats.tokens;
@@ -2887,6 +3002,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
     }));
 
     let compact_pane = pane.clone();
+    let compact_session = session.clone();
     let auto_session = session.clone();
     let clone_session = session.clone();
     let can_copy_session = session.read(cx).can_copy_session();
@@ -2932,7 +3048,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
         )
         .child(
             section()
-                .child(
+                .when(auto_supported, |section| section.child(
                     h_flex()
                         .mb(px(10.))
                         .text_size(px(12.))
@@ -2943,7 +3059,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
                             || "–".into(),
                             |_| format!("合计 · {} token", format_usage_tokens(tokens.total.max(total))),
                         ))),
-                )
+                ))
                 .child(stack)
                 .child(legend)
                 .child(div().mt(px(10.)).child(kv("缓存命中率", value(labels.hit)))),
@@ -3006,13 +3122,17 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
                         .gap(px(6.))
                         .flex_wrap()
                         .child(
-                            plain_button("compact-open", "压缩上下文…")
+                            plain_button("compact-open", if compact_with_note { "压缩上下文…" } else { "压缩上下文" })
                                 .h(px(30.))
                                 .px(px(11.))
                                 .text_size(px(12.5))
-                                .when(busy, |this| this.opacity(0.45))
-                                .when(!busy, |this| {
+                                .when(busy || !compact_supported, |this| this.opacity(0.45))
+                                .when(!busy && compact_supported, |this| {
                                     this.on_click(move |_, window, cx| {
+                                        if !compact_with_note {
+                                            compact_session.update(cx, |session, cx| session.compact(String::new(), cx));
+                                            return;
+                                        }
                                         compact_pane.update(cx, |pane, cx| {
                                             pane.compact_open = !pane.compact_open;
                                             pane.compact_input.update(cx, |input, cx| input.focus(window, cx));
@@ -3032,7 +3152,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
                             export_session.update(cx, |session, cx| session.export_html(cx));
                         })),
                 )
-                .when(compact_open, |this| {
+                .when(compact_open && compact_with_note, |this| {
                     this.child(
                         h_flex()
                             .mt(px(10.))
@@ -3147,6 +3267,13 @@ pub fn pulse_dot(id: (&'static str, u64)) -> AnyElement {
         .into_any_element()
 }
 
+fn queue_menu_item(label: &'static str, description: &'static str) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, _| v_flex().gap(px(2.))
+        .child(div().text_size(px(13.)).child(label))
+        .child(div().text_size(px(11.)).text_color(color(theme::FAINT)).child(description)))
+        .accessibility_label(format!("{label}，{description}"))
+}
+
 fn picker_variant(foreground: Hsla, cx: &App) -> ButtonCustomVariant {
     ButtonCustomVariant::new(cx)
         .color(gpui_kit::transparent_black())
@@ -3165,7 +3292,7 @@ fn model_group(model: &Model) -> String {
 }
 
 /// Gateway names read `Hy4 flash (FREE) · WorkBuddy`: the model, then where it comes from.
-fn model_display_name(model: &Model) -> String {
+pub(crate) fn model_display_name(model: &Model) -> String {
     if model.name.is_empty() {
         return model.id.clone();
     }
@@ -3173,7 +3300,7 @@ fn model_display_name(model: &Model) -> String {
     name.replace(" (FREE)", "").replace("(FREE)", "").trim().to_string()
 }
 
-fn model_source(model: &Model) -> String {
+pub(crate) fn model_source(model: &Model) -> String {
     if model_group(model) == "auto" {
         return "自动路由".into();
     }
@@ -3593,7 +3720,7 @@ fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32
     };
     let effort_buttons = efforts.into_iter().map(|level| {
         let selected = level == thinking;
-        let session = session.clone();
+        let pane = pane.clone();
         div()
             .id(SharedString::from(format!("model-effort-{}", effort_label(level))))
             .h(px(24.))
@@ -3607,7 +3734,12 @@ fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32
             .when(!selected, |this| this.hover(|style| style.bg(color(theme::HOVER))))
             .cursor_pointer()
             .child(effort_label(level))
-            .on_click(move |_, _, cx| session.update(cx, |session, cx| session.set_thinking(level, cx)))
+            .on_click(move |_, _, cx| pane.update(cx, |pane, cx| {
+                pane.model_picker_effort = Some(level);
+                if let Some(session) = pane.active_session() {
+                    session.update(cx, |session, cx| session.set_thinking(level, cx));
+                }
+            }))
     });
 
     let up_pane = pane.clone();

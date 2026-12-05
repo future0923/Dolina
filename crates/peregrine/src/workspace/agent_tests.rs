@@ -131,6 +131,271 @@ fn fixture_window(cx: &TestAppContext, cwd: &Path) -> (VisualTestContext, Entity
     (context, view)
 }
 
+fn wait_loopback(window: &mut VisualTestContext, name: &str, mut ready: impl FnMut(&mut VisualTestContext) -> bool) {
+    let until = Instant::now() + Duration::from_secs(90);
+    loop {
+        window.executor().advance_clock(Duration::from_millis(25));
+        window.run_until_parked();
+        if ready(window) { return; }
+        assert!(Instant::now() < until, "fixture did not reach {name}");
+        std::thread::sleep(Duration::from_millis(12));
+    }
+}
+
+#[gpui_kit::test]
+#[ignore = "requires isolated Pi and Codex CLI homes with configured model providers"]
+fn native_pi_and_codex_steer_queue_and_handoff(cx: &mut TestAppContext) {
+    use agent_core::{ItemKind, Record, StageLog};
+    cx.executor().allow_parking();
+    let cwd = PathBuf::from(std::env::var_os("PEREGRINE_STEER_QA").unwrap()).canonicalize().unwrap();
+    assert!(cwd.starts_with(std::env::temp_dir().canonicalize().unwrap()) || cwd.starts_with("/private/tmp"));
+    for key in ["PEREGRINE_DATA_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"] {
+        assert!(PathBuf::from(std::env::var_os(key).unwrap()).canonicalize().unwrap().starts_with(cwd.parent().unwrap()));
+    }
+    let index = store::conversation_store();
+    assert!(index.list().unwrap().conversations.is_empty());
+    palette_host(cx);
+    cx.update(|cx| for agent in [AgentKind::Pi, AgentKind::Codex] {
+        let runtime = AgentRuntime::probe(agent);
+        assert_eq!(runtime.status, AgentStatus::Ready, "{}: {:?}", agent.setup().name, runtime.error);
+        cx.global_mut::<AgentHost>().replace(agent, runtime);
+    });
+    let (mut window, workspace) = fixture_window(cx, &cwd);
+    let session = window.update(|_, cx| workspace.read(cx).focused_session(cx).unwrap());
+    let live_model = std::env::var_os("PEREGRINE_STEER_LIVE").is_some();
+    let reference = cwd.join("layout.rs");
+    let attachment = cwd.join("layout-notes.md");
+    std::fs::write(&reference, "pub struct Layout;").unwrap();
+    std::fs::write(&attachment, "Fixture layout notes").unwrap();
+    for (phase, agent) in [AgentKind::Pi, AgentKind::Codex].into_iter().enumerate() {
+        let initial = if live_model {
+            format!("PEREGRINE_FIRST_{phase}. This is a UI streaming test. Please write 24 very short numbered sentences about counting. Do not use tools or access files.")
+        } else { format!("[qa:slow] PEREGRINE_FIRST_{phase}. Reply without using tools.") };
+        let steer = format!("[qa:reply] @layout.rs PEREGRINE_STEER_{phase}. Reply with only STEER_OK; do not use any tools.");
+        let first = format!("[qa:reply] PEREGRINE_QUEUE_FIRST_{phase}. Reply with only FIRST_OK. Do not use any tools.");
+        let drop = format!("[qa:reply] PEREGRINE_QUEUE_REMOVE_{phase}. Do not use any tools.");
+        let last = format!("[qa:reply] PEREGRINE_QUEUE_LAST_{phase}. Reply with only LAST_OK. Do not use any tools.");
+        window.update(|window, cx| {
+            session.update(cx, |s, cx| s.set_approval(PermissionMode::ReadOnly, cx));
+            assert_eq!(session.read(cx).agent, agent);
+            window.input(&initial, cx);
+            window.press("enter", cx);
+        });
+        wait_loopback(&mut window, "a live, steerable turn", |window| window.update(|_, cx| {
+            let s = session.read(cx);
+            s.can_steer() && s.items.iter().any(|item| matches!(item.kind, ItemKind::Assistant { streaming: true, .. }))
+        }));
+        let messages = if agent == AgentKind::Pi { vec![&first, &drop, &last, &steer] } else { vec![&first, &drop, &last] };
+        for (position, message) in messages.iter().enumerate() {
+            window.update(|window, cx| {
+                let pane = {
+                    let w = workspace.read(cx);
+                    w.panes[w.focused].clone()
+                };
+                pane.update(cx, |p, cx| p.focus_input(window, cx));
+                window.render_frame(cx);
+                window.input(message, cx);
+                if *message == &steer {
+                    session.update(cx, |session, cx| {
+                        session.draft_attachments.push(crate::attachments::load(attachment.clone()).unwrap());
+                        cx.notify();
+                    });
+                }
+            });
+            window.run_until_parked();
+            window.update(|window, cx| {
+                window.render_frame(cx);
+                if position == 0 { window.click("send", cx); } else { window.press("enter", cx); }
+            });
+            wait_loopback(&mut window, "one more pending follow-up", |window| window.update(|_, cx| {
+                session.read(cx).follow_ups().count() == position + 1
+            }));
+        }
+        let ids = window.update(|window, cx| {
+            let queued = session.read(cx).follow_ups().collect::<Vec<_>>();
+            assert_eq!(queued.iter().map(|(_, text)| crate::attachments::split(text).0).collect::<Vec<_>>(),
+                messages.iter().map(|text| text.as_str()).collect::<Vec<_>>());
+            let ids = queued.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+            window.render_frame(cx);
+            window.click(("cancel-follow-up", ids[1]), cx);
+            let workspace = workspace.read(cx);
+            let pane = workspace.panes[workspace.focused].clone();
+            pane.update(cx, |pane, cx| pane.focus_input(window, cx));
+            window.render_frame(cx);
+            window.input(if agent == AgentKind::Pi { "保留我的草稿" } else { &steer }, cx);
+            if agent == AgentKind::Codex {
+                session.update(cx, |session, cx| {
+                    session.draft_attachments.push(crate::attachments::load(attachment.clone()).unwrap());
+                    cx.notify();
+                });
+            }
+            ids
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            if agent == AgentKind::Pi {
+                assert!(window.find("queue-tray").visible());
+                assert!(window.find(("queue-steer", ids[3])).visible());
+                assert!(window.find(("message-file-reference", 0usize)).visible());
+                assert!(window.find(("queued-attachment", 0usize)).visible());
+                window.click(("queue-steer", ids[3]), cx);
+                let workspace = workspace.read(cx);
+                assert_eq!(workspace.panes[workspace.focused].read(cx).draft_text_for_test(cx), "保留我的草稿");
+            } else {
+                window.press("cmd-enter", cx);
+            }
+            assert_eq!(session.read(cx).follow_ups().count(), 2);
+        });
+        wait_loopback(&mut window, "both uncancelled messages and turn completion", |window| window.update(|_, cx| {
+            let s = session.read(cx);
+            s.status() == Status::Idle && s.items.iter().any(|item| matches!(&item.kind, ItemKind::User { text } if text == &last))
+        }));
+        let stable = window.update(|_, cx| {
+            let s = session.read(cx);
+            assert!(!s.items.iter().any(|item| matches!(&item.kind, ItemKind::User { text } if text == &drop)));
+            let shown = s.items.iter().find(|item| matches!(&item.kind, ItemKind::User { text } if text == &steer)).unwrap();
+            assert_eq!(shown.attachments[0].name(), "layout-notes.md");
+            s.summary().and_then(|summary| summary.id()).unwrap()
+        });
+        let outgoing = StageLog::read_stages(&index.phase(stable, phase)).into_iter().flatten()
+            .filter_map(|record| match record { Record::Out { frame, .. } => Some(frame), _ => None }).collect::<Vec<_>>();
+        let find = |marker: &str| outgoing.iter().position(|frame| frame.to_string().contains(marker)).unwrap_or_else(|| panic!("no outgoing {marker}"));
+        let first_at = find(&first);
+        let last_at = find(&last);
+        let steer_at = find(&steer);
+        assert!(steer_at < first_at && first_at < last_at);
+        assert!(outgoing.iter().all(|frame| !frame.to_string().contains(&drop)));
+        if agent == AgentKind::Codex {
+            assert_eq!(outgoing[steer_at]["method"], "turn/steer");
+            assert_eq!(outgoing[first_at]["method"], "turn/start");
+            assert_eq!(outgoing[last_at]["method"], "turn/start");
+            assert_eq!(find(&initial), outgoing.iter().position(|frame| frame["method"] == "turn/start").unwrap());
+        } else {
+            assert_eq!(outgoing[steer_at]["streamingBehavior"], "steer");
+            assert!(outgoing[first_at]["streamingBehavior"].is_null());
+            assert!(outgoing[last_at]["streamingBehavior"].is_null());
+        }
+
+        if std::env::var_os("PEREGRINE_STEER_CHECK_COMPACTION").is_some() {
+            let measured_count = |session: &Session| session.items.iter().filter(|item| matches!(&item.kind,
+                ItemKind::Notice { text, .. } if text.starts_with("已压缩上下文 "))).count();
+            let before = window.update(|_, cx| measured_count(session.read(cx)));
+            window.update(|_, cx| session.update(cx, |s, cx| s.compact(String::new(), cx)));
+            wait_loopback(&mut window, "a confirmed context compaction", |window| window.update(|_, cx| {
+                let s = session.read(cx);
+                assert!(!s.items.iter().any(|item| matches!(&item.kind,
+                    ItemKind::Notice { level: agent_core::Level::Error, text } if text.contains("compact") || text.contains("压缩"))),
+                    "{agent:?} compaction failed: {:?}", s.items.iter().filter_map(|item| match &item.kind {
+                        ItemKind::Notice { level: agent_core::Level::Error, text } => Some(text.as_str()), _ => None,
+                    }).collect::<Vec<_>>());
+                s.status() == Status::Idle && measured_count(s) > before
+            }));
+            window.update(|_, cx| assert_eq!(measured_count(session.read(cx)), before + 1));
+        }
+
+        let target = if agent == AgentKind::Pi { AgentKind::Codex } else { AgentKind::Pi };
+        window.update(|window, cx| {
+            let pane = {
+                let workspace = workspace.read(cx);
+                workspace.panes[workspace.focused].clone()
+            };
+            pane.update(cx, |pane, cx| pane.focus_input(window, cx));
+            window.render_frame(cx);
+            window.press("cmd-a", cx);
+            window.input("保留交接前的草稿", cx);
+            let path = index.handoff_file(stable, phase + 1);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "existing-fixture-do-not-overwrite").unwrap();
+            assert!(session.update(cx, |s, cx| s.request_handoff(target, "目标：不能覆盖".into(), cx)).is_err());
+            assert_eq!(index.load(stable).unwrap().agent, agent.descriptor().id);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "existing-fixture-do-not-overwrite");
+            std::fs::remove_file(path).unwrap();
+            session.update(cx, |s, cx| s.request_handoff(target, format!("目标：PEREGRINE_HANDOFF_{phase}"), cx)).unwrap();
+            let record = index.load(stable).unwrap();
+            assert_eq!(record.id, stable);
+            assert_eq!(record.agent, target.descriptor().id);
+            assert_eq!(record.handoffs.len(), phase + 1);
+            let w = workspace.read(cx);
+            assert_eq!(w.panes[w.focused].read(cx).draft_text_for_test(cx), "保留交接前的草稿");
+            window.press("cmd-a", cx);
+            window.press("backspace", cx);
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn shift_enter_keeps_the_composer_multiline_without_submitting(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, dir.path());
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.input("第一行", cx);
+        window.press("shift-enter", cx);
+        window.input("第二行", cx);
+    });
+    window.run_until_parked();
+    window.update(|_, cx| {
+        let w = workspace.read(cx);
+        assert_eq!(w.panes[0].read(cx).draft_text_for_test(cx), "第一行\n第二行");
+        assert!(w.focused_session(cx).unwrap().read(cx).items.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn approvals_keep_the_global_slot_and_a_failed_queued_launch_returns_its_draft(cx: &mut TestAppContext) {
+    use agent_core::Record;
+    use serde_json::json;
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    cx.update(|cx| {
+        let host = cx.global_mut::<AgentHost>();
+        host.set_fixture_concurrency(1, 1);
+        for agent in [AgentKind::Pi, AgentKind::Codex] {
+            host.replace(agent, AgentRuntime {
+                status: AgentStatus::Ready, binary: Some(cwd.path().join("nonexistent-agent")),
+                ..Default::default()
+            });
+        }
+    });
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    let (waiting, queued) = window.update(|window, cx| {
+        let waiting = workspace.read(cx).focused_session(cx).unwrap();
+        waiting.update(cx, |state, cx| state.apply_records_for_test(&[
+            Record::In { at: 1, frame: json!({"type":"extension_ui_request","id":"wait-slot",
+                "method":"select","title":"等待人工处理","options":["继续"]}) },
+        ], false, cx));
+        assert_eq!(waiting.read(cx).status(), Status::NeedsApproval);
+        assert!(!workspace.read(cx).slot_available(AgentKind::Codex, cx));
+        cx.global_mut::<AgentHost>().set_fixture_concurrency(2, 1);
+        assert!(!workspace.read(cx).slot_available(AgentKind::Pi, cx));
+        assert!(workspace.read(cx).slot_available(AgentKind::Codex, cx));
+        cx.global_mut::<AgentHost>().set_fixture_concurrency(1, 1);
+        workspace.update(cx, |w, cx| w.new_chat(Some(cwd.path().into()), window, cx));
+        let queued = workspace.read(cx).focused_session(cx).unwrap();
+        assert_ne!(queued, waiting);
+        queued.update(cx, |state, cx| state.pick_agent(AgentKind::Codex, cx)).unwrap();
+        let should_queue = workspace.read(cx).should_schedule(&queued, cx);
+        assert!(should_queue);
+        assert!(queued.update(cx, |state, cx| state.submit("等待时输入的草稿".into(), crate::session::Submission::Send,
+            cwd.path().into(), should_queue, cx)));
+        workspace.update(cx, |w, cx| w.drain_schedule(cx));
+        assert_eq!(queued.read(cx).scheduled_text(), Some("等待时输入的草稿"));
+        (waiting, queued)
+    });
+    window.update(|_, cx| {
+        waiting.update(cx, |state, cx| state.apply_records_for_test(&[Record::Exit { at: 2, code: Some(0), stderr: String::new() }], false, cx));
+        workspace.update(cx, |w, cx| w.drain_schedule(cx));
+    });
+    window.run_until_parked();
+    window.update(|_, cx| {
+        assert!(queued.read(cx).scheduled_text().is_none());
+        let w = workspace.read(cx);
+        assert_eq!(w.panes[w.focused].read(cx).draft_text_for_test(cx), "等待时输入的草稿");
+    });
+}
+
 fn palette_host(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -283,6 +548,98 @@ fn session_more_splits_only_after_a_menu_choice(cx: &mut TestAppContext) {
     });
     window.run_until_parked();
     window.update(|_, cx| assert_eq!(workspace.read(cx).panes.len(), 2));
+}
+
+#[gpui_kit::test]
+fn closing_other_tabs_in_one_split_keeps_the_other_split_intact(cx: &mut TestAppContext) {
+    palette_host(cx);
+    let cwd = tempfile::tempdir().unwrap();
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("session-more", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        let (left, right) = {
+            let w = workspace.read(cx);
+            assert_eq!(w.panes.len(), 2);
+            (w.panes[0].clone(), w.panes[1].clone())
+        };
+        let first_tab_on_right = right.read(cx).active_session().unwrap().clone();
+        let left_draft = cx.new(|cx| Session::new(cwd.path().into(), cx));
+        let right_draft = cx.new(|cx| Session::new(cwd.path().into(), cx));
+        left.update(cx, |pane, cx| pane.insert_tab(1, left_draft.clone(), window, cx));
+        right.update(cx, |pane, cx| pane.insert_tab(1, right_draft.clone(), window, cx));
+        let previous = left.read(cx).tabs.clone();
+        workspace.update(cx, |w, cx| w.close_other_tabs(right.entity_id(), &first_tab_on_right, window, cx));
+        assert_eq!(left.read(cx).tabs, previous);
+        assert_eq!(right.read(cx).tabs, [first_tab_on_right]);
+        assert_eq!(workspace.read(cx).panes.len(), 2);
+    });
+}
+
+#[gpui_kit::test]
+fn tool_folds_can_be_opened_and_closed_without_replacing_the_row(cx: &mut TestAppContext) {
+    use agent_core::Record;
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    let (session, row) = window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        session.update(cx, |s, cx| s.apply_records_for_test(&[
+            Record::In { at: 1, frame: serde_json::json!({"type":"tool_execution_start","toolCallId":"fold",
+                "toolName":"bash","args":{"command":"shown only, not executed"}}) },
+            Record::In { at: 2, frame: serde_json::json!({"type":"tool_execution_end","toolCallId":"fold",
+                "toolName":"bash","isError":false,"result":{"content":[{"type":"text","text":"first numbered line\nlast numbered line"}]}}) },
+        ], false, cx));
+        let row = session.read(cx).items.iter().find(|item| matches!(item.kind, ItemKind::Tool(_))).unwrap().id;
+        window.render_frame(cx);
+        window.click(("step", row), cx);
+        (session, row)
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        let s = session.read(cx);
+        assert!(s.items[s.index_of(row).unwrap()].expanded);
+        window.render_frame(cx);
+        window.click(("step", row), cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        let s = session.read(cx);
+        assert!(!s.items[s.index_of(row).unwrap()].expanded);
+        window.render_frame(cx);
+        assert!(window.find(("step", row)).visible());
+    });
+}
+
+#[gpui_kit::test]
+fn large_diff_keeps_its_omission_notice_and_does_not_change_the_worktree(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let cwd = tempfile::tempdir().unwrap();
+    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(cwd.path()).status().unwrap().success());
+    let file = cwd.path().join("big.txt");
+    let original = "line of the isolated diff\n".repeat(2003);
+    std::fs::write(&file, &original).unwrap();
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.simulate_resize(gpui_kit::size(px(1440.), px(900.)));
+    let review = window.update(|_, cx| {
+        workspace.update(cx, |workspace, cx| workspace.open_review(false, cx));
+        workspace.read(cx).review.clone()
+    });
+    wait_loopback(&mut window, "the large local Git diff", |window| window.update(|_, cx| {
+        review.read(cx).changes().files.iter().any(|file| file.path == "big.txt")
+    }));
+    window.update(|window, cx| {
+        review.update(cx, |review, cx| review.jump_to("big.txt", cx));
+        window.render_frame(cx);
+        assert!(window.try_find(("review-truncated", 0_usize)).is_some());
+    });
+    assert_eq!(std::fs::read_to_string(file).unwrap(), original);
 }
 
 #[gpui_kit::test]
@@ -584,6 +941,12 @@ fn pi_question_requires_selection_and_accepts_the_ninth_number_key(cx: &mut Test
         window.press("enter", cx);
         assert!(session.read(cx).pending().is_some());
         window.press("9", cx);
+        assert!(session.read(cx).pending().is_some());
+    });
+    window.run_until_parked();
+    window.executor().advance_clock(Duration::from_millis(210));
+    window.run_until_parked();
+    window.update(|_, cx| {
         assert!(session.read(cx).items.iter().any(|item| matches!(&item.kind,
             ItemKind::Question(question) if question.answer == Some(QuestionAnswer::Chosen("option 9".into())))));
     });

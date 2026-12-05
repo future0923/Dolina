@@ -62,6 +62,7 @@ pub const SEND_DISABLED_ICON: Tone = Tone::new(0x6a6a72, 0xa5a5ad);
 pub const TAB_CLOSE_HOVER: Tone = Tone::new(0x38383e, 0xe3e3e8);
 pub const OTHER_SESSION: Tone = Tone::new(0x222225, 0xefeff2);
 pub const QUEUE: Tone = Tone::new(0x1c1c1e, 0xf7f7f9);
+pub const QUEUE_TRAY: Tone = Tone::new(0x2a2a2d, 0xf4f4f6);
 pub const SWITCH_OFF: Tone = Tone::new(0x3a3a40, 0xd4d4db);
 pub const SWITCH_KNOB: Tone = Tone::new(0xd8d8dc, 0xffffff);
 pub const BADGE_TILE: Tone = Tone::new(0x2c2c31, 0xececf0);

@@ -1,5 +1,7 @@
 //! Small text helpers shared by drivers and the window.
 
+use std::ops::Range;
+
 /// Tool output kept for display. Older output is dropped from the front.
 pub const MAX_TOOL_OUTPUT: usize = 64 * 1024;
 
@@ -27,10 +29,15 @@ pub fn tail(mut text: String) -> String {
 
 /// The paths a message refers to with `@path` or `@"quoted path"`, as written.
 pub fn file_references(text: &str) -> Vec<String> {
+    file_reference_ranges(text).into_iter().map(|(_, path)| path).collect()
+}
+
+pub fn file_reference_ranges(text: &str) -> Vec<(Range<usize>, String)> {
     let mut found = Vec::new();
     let mut rest = text;
     let mut at_start = true;
     while let Some(index) = rest.find('@') {
+        let start = text.len() - rest.len() + index;
         let before = &rest[..index];
         let boundary = if before.is_empty() { at_start } else { before.ends_with(char::is_whitespace) };
         let after = &rest[index + 1..];
@@ -44,7 +51,7 @@ pub fn file_references(text: &str) -> Vec<String> {
             if let Some(Ok(path)) = stream.next() {
                 let used = stream.byte_offset();
                 if !path.is_empty() {
-                    found.push(path);
+                    found.push((start..start + 1 + used, path));
                 }
                 rest = &after[used..];
                 continue;
@@ -54,16 +61,21 @@ pub fn file_references(text: &str) -> Vec<String> {
         }
         let end = after.find(char::is_whitespace).unwrap_or(after.len());
         if end > 0 {
-            found.push(after[..end].to_string());
+            found.push((start..start + 1 + end, after[..end].to_string()));
         }
         rest = &after[end..];
     }
     found
 }
 
+pub fn is_context_feedback(text: &str) -> bool {
+    text.starts_with("之后使用 ") || text.starts_with("已压缩上下文 ")
+        || text.starts_with("模型：") || text.starts_with("思考强度：")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::file_references;
+    use super::{file_reference_ranges, file_references};
 
     #[test]
     fn references_are_read_as_the_composer_writes_them() {
@@ -72,5 +84,15 @@ mod tests {
             vec!["src/main.rs".to_string(), "docs/验 收.md".to_string()]
         );
         assert_eq!(file_references("@/abs/x.txt"), vec!["/abs/x.txt".to_string()]);
+    }
+
+    #[test]
+    fn reference_spans_keep_unicode_byte_offsets_and_leave_adjacent_text() {
+        let text = "看 @src/main.rs 和 @\"docs/验 收.md\"，不要改 a@b.c";
+        let refs = file_reference_ranges(text);
+        assert_eq!(refs.len(), 2);
+        assert_eq!(&text[refs[0].0.clone()], "@src/main.rs");
+        assert_eq!(&text[refs[1].0.clone()], "@\"docs/验 收.md\"");
+        assert_eq!(refs[1].1, "docs/验 收.md");
     }
 }

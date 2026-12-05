@@ -7,6 +7,7 @@ mod git;
 mod handoff;
 mod host;
 mod mention;
+mod message_refs;
 mod pane;
 mod project;
 mod review;

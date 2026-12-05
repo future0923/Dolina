@@ -93,17 +93,18 @@ impl File {
 }
 
 /// Restoring a queued message must not flatten the references already in a draft.
-pub fn prepend_to_draft(prefix: &str, draft: InputContent) -> InputContent {
-    if prefix.is_empty() {
+pub fn prepend_to_draft(prefix: InputContent, draft: InputContent) -> InputContent {
+    if prefix.text().is_empty() {
         return draft;
     }
     if draft.text().trim().is_empty() {
-        return prefix.into();
+        return prefix;
     }
-    let text = format!("{prefix}\n\n{}", draft.text());
-    let offset = prefix.len() + 2;
+    let text = format!("{}\n\n{}", prefix.text(), draft.text());
+    let offset = prefix.text().len() + 2;
     let mut content = InputContent::new(text.clone());
-    for span in draft.tokens() {
+    for (span, offset) in prefix.tokens().iter().map(|span| (span, 0))
+        .chain(draft.tokens().iter().map(|span| (span, offset))) {
         let range = span.range();
         let Ok(next) = content.with_token(
             range.start + offset..range.end + offset,
@@ -113,6 +114,63 @@ pub fn prepend_to_draft(prefix: &str, draft: InputContent) -> InputContent {
             return InputContent::new(text);
         };
         content = next;
+    }
+    content
+}
+
+pub struct Reference {
+    pub span: Range<usize>,
+    pub path: PathBuf,
+    pub name: String,
+    pub source: String,
+}
+
+pub fn references(text: &str, cwd: &Path, indexed: &[File]) -> Vec<Reference> {
+    let mut refs: Vec<_> = agent_core::text::file_reference_ranges(text)
+        .into_iter()
+        .filter_map(|(span, path)| {
+            let path = cwd.join(path);
+            let name = path.file_name()?.to_str()?.to_owned();
+            if !text[span.clone()].contains('/') && path.extension().is_none() && !path.is_file() {
+                return None;
+            }
+            let source = indexed.iter()
+                .find(|file| path.strip_prefix(&file.root).ok() == Some(&file.relative))
+                .map(|file| file.label(indexed))
+                .and_then(|label| label.strip_prefix(&name).map(str::to_owned))
+                .unwrap_or_default();
+            Some(Reference { span, path, name, source })
+        })
+        .collect();
+    for index in 0..refs.len() {
+        if refs[index].source.is_empty()
+            && refs.iter().any(|other| other.name == refs[index].name && other.path != refs[index].path)
+        {
+            let parent = refs[index].path.parent().unwrap_or(cwd);
+            let label = parent.strip_prefix(cwd).ok().filter(|path| !path.as_os_str().is_empty())
+                .map_or_else(|| project_name(parent), |path| path.display().to_string());
+            refs[index].source = format!(" · {label}");
+        }
+    }
+    refs
+}
+
+pub fn restore_references(content: InputContent, cwd: &Path, indexed: &[File]) -> InputContent {
+    let refs = references(content.text(), cwd, indexed);
+    let mut content = content;
+    for reference in refs {
+        let mut span = reference.span;
+        if content.text()[span.end..].starts_with(' ') {
+            span.end += 1;
+        }
+        if content.tokens().iter().any(|token| span.start < token.range().end && span.end > token.range().start) {
+            continue;
+        }
+        let token = InlineToken::new(reference.path.to_string_lossy().into_owned(), content.text()[span.clone()].to_owned())
+            .with_label(reference.name + &reference.source);
+        if let Ok(next) = content.clone().with_token(span, token) {
+            content = next;
+        }
     }
     content
 }
@@ -279,10 +337,25 @@ mod tests {
         let draft = InputContent::new(token.text().clone())
             .with_token(range.clone(), token.clone())
             .unwrap();
-        let restored = prepend_to_draft("先看看", draft);
+        let restored = prepend_to_draft("先看看".into(), draft);
         let shifted = "先看看\n\n".len();
         assert_eq!(restored.text().as_ref(), "先看看\n\n@README.md ");
         assert_eq!(restored.tokens()[0].range(), shifted..shifted + range.len());
         assert_eq!(restored.tokens()[0].token(), &token);
+    }
+
+    #[test]
+    fn restores_quoted_paths_and_distinguishes_same_names_without_flattening_draft() {
+        let cwd = Path::new("/fixture");
+        let text = "看 @\"ui/验 收.rs\" 和 @\"api/验 收.rs\"\n别动 a@b.c 和 @someone";
+        let prefix = restore_references(text.into(), cwd, &[]);
+        let restored = prepend_to_draft(prefix, "现有草稿".into());
+        assert_eq!(restored.text().as_ref(), format!("{text}\n\n现有草稿"));
+        let tokens = restored.tokens();
+        assert_eq!(tokens.len(), 2);
+        assert_eq!(tokens[0].token().id().as_ref(), "/fixture/ui/验 收.rs");
+        assert_eq!(tokens[0].token().label().as_ref(), "验 收.rs · ui");
+        assert_eq!(tokens[1].token().label().as_ref(), "验 收.rs · api");
+        assert_eq!(&restored.text()[tokens[0].range()], "@\"ui/验 收.rs\" ");
     }
 }

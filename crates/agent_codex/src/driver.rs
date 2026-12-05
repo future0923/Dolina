@@ -155,6 +155,15 @@ pub(crate) struct CodexDriver {
     stopping: bool,
     steer_requests: BTreeMap<u64, String>,
     starting_text: Option<String>,
+    settings_revision: u64,
+    started_settings_revision: u64,
+    compaction: Option<Compaction>,
+}
+
+struct Compaction {
+    before: Option<u64>,
+    manual: bool,
+    completed: bool,
 }
 
 impl CodexDriver {
@@ -185,6 +194,9 @@ impl CodexDriver {
             stopping: false,
             steer_requests: BTreeMap::new(),
             starting_text: None,
+            settings_revision: 0,
+            started_settings_revision: 0,
+            compaction: None,
         }
     }
 
@@ -257,6 +269,18 @@ impl CodexDriver {
         };
         let item_type = item["type"].as_str().unwrap_or("");
         match item_type {
+            "contextCompaction" if self.state.running => {
+                if self.compaction.is_none() {
+                    self.begin_compaction(false);
+                }
+                if done && let Some(compaction) = &mut self.compaction
+                    && !compaction.completed
+                {
+                    compaction.completed = true;
+                    self.state.compacting = compaction.manual;
+                    if let Some(stats) = &mut self.state.stats { stats.context_usage = None; }
+                }
+            }
             "userMessage" => {
                 let text = input_text(&item["content"]);
                 if text.is_empty() {
@@ -639,6 +663,13 @@ impl CodexDriver {
         self.starting_text = None;
         self.optimistic_user = None;
         self.state.running = false;
+        self.state.compacting = false;
+        if let Some(compaction) = self.compaction.take()
+            && compaction.completed && status == "completed"
+        {
+            let after = compaction.manual.then(|| self.context_tokens()).flatten();
+            self.signals.push(Signal::Compacted { before: compaction.before, after });
+        }
         self.signals.push(Signal::FilesChanged);
         if status == "completed" && !self.stop_requested {
             self.signals.push(Signal::Finished);
@@ -713,6 +744,7 @@ impl CodexDriver {
                     }
                     self.finish_turn(at, "failed");
                 }
+                "thread/compact/start" => self.finish_turn(at, "failed"),
                 "turn/steer" => {
                     if let Some(text) = self.steer_requests.remove(&id) {
                         self.signals.push(Signal::RestoreDraft(text));
@@ -739,6 +771,9 @@ impl CodexDriver {
                 }
                 // The server accepted the message; the native user item follows.
                 self.starting_text = None;
+                if self.started_settings_revision == self.settings_revision {
+                    self.signals.push(Signal::ModelConfirmed);
+                }
             }
             "turn/steer" => {
                 self.steer_requests.remove(&id);
@@ -854,6 +889,16 @@ impl CodexDriver {
         });
     }
 
+    fn context_tokens(&self) -> Option<u64> {
+        self.state.stats.as_ref()?.context_usage.as_ref()?.tokens
+    }
+
+    fn begin_compaction(&mut self, manual: bool) {
+        self.compaction = Some(Compaction { before: self.context_tokens(), manual, completed: false });
+        self.state.compacting = true;
+        self.notice(Level::Info, "正在压缩上下文…");
+    }
+
     fn sent(&mut self, at: u64, frame: &Value) {
         let Some(method) = frame["method"].as_str() else {
             let key = frame["id"].to_string();
@@ -894,6 +939,7 @@ impl CodexDriver {
             "initialize" | "thread/start" | "thread/resume" => self.bootstrap = Bootstrap::Waiting,
             "initialized" => self.bootstrap = Bootstrap::Open,
             "turn/start" => {
+                self.started_settings_revision = self.settings_revision;
                 self.thread = params["threadId"].as_str().map(str::to_owned);
                 let text = input_text(&params["input"]);
                 if self.state.title.is_none() {
@@ -923,6 +969,10 @@ impl CodexDriver {
                 if let Some(id) = frame["id"].as_u64() {
                     self.steer_requests.insert(id, input_text(&params["input"]));
                 }
+            }
+            "thread/compact/start" => {
+                self.begin_compaction(true);
+                self.state.running = true;
             }
             "turn/interrupt" => {
                 self.stop_requested = true;
@@ -975,11 +1025,15 @@ impl CodexDriver {
         match option {
             ChatOption::Mode(mode) => self.state.mode = *mode,
             ChatOption::Model(model) => {
+                self.settings_revision += 1;
                 // Effort belongs to the new model, not the model we just left.
                 self.state.effort = model.default_effort;
                 self.state.model = Some(model.clone());
             }
-            ChatOption::Effort(effort) => self.state.effort = Some(*effort),
+            ChatOption::Effort(effort) => {
+                self.settings_revision += 1;
+                self.state.effort = Some(*effort);
+            }
             ChatOption::AutoCompaction(_) => {}
         }
     }
@@ -1249,8 +1303,17 @@ impl ChatDriver for CodexDriver {
         }
     }
 
-    fn command(&self, _: &SessionCommand) -> Result<Vec<Value>, Rejection> {
-        Err(Rejection("此操作尚未接入 Codex".into()))
+    fn command(&self, action: &SessionCommand) -> Result<Vec<Value>, Rejection> {
+        match action {
+            SessionCommand::Compact { instructions: None } => {
+                if self.state.running { return Err(Rejection("当前对话仍在运行，结束这轮后再压缩".into())); }
+                let thread = self.thread.as_deref().filter(|_| self.ready())
+                    .ok_or_else(|| Rejection("Codex 正在连接，请稍候".into()))?;
+                Ok(vec![request(self.next, "thread/compact/start", json!({"threadId": thread}))])
+            }
+            SessionCommand::Compact { .. } => Err(Rejection("Codex 不支持为压缩添加说明".into())),
+            _ => Err(Rejection("此操作尚未接入 Codex".into())),
+        }
     }
 
     fn logged(&self, frame: &Value) -> Option<Value> {
@@ -1357,6 +1420,33 @@ mod tests {
         open.clone()
     }
 
+    #[test]
+    fn manual_compaction_waits_for_native_completion_and_does_not_reuse_stale_usage() {
+        let mut d = driver(None);
+        start(&mut d, THREAD);
+        let usage = |tokens| json!({"threadId":THREAD,
+            "tokenUsage":{"last":{"totalTokens":tokens},"modelContextWindow":64000}});
+        notify(&mut d, "thread/tokenUsage/updated", usage(24000));
+        let frame = d.command(&SessionCommand::Compact { instructions: None }).unwrap().remove(0);
+        assert_eq!(frame["method"], "thread/compact/start");
+        out(&mut d, frame.clone());
+        response(&mut d, &frame["id"], json!({}));
+        assert_eq!(d.activity(), Activity::Running);
+        assert!(d.state().compacting);
+        assert!(!d.take_signals().iter().any(|signal| matches!(signal, Signal::Compacted { .. })));
+        notify(&mut d, "turn/started", json!({"threadId":THREAD,"turn":{"id":"compact"}}));
+        let item = json!({"threadId":THREAD,"turnId":"compact","item":{"type":"contextCompaction","id":"compact-item"}});
+        notify(&mut d, "item/started", item.clone());
+        notify(&mut d, "item/completed", item.clone());
+        assert_eq!(d.context_tokens(), None);
+        notify(&mut d, "thread/tokenUsage/updated", usage(4000));
+        notify(&mut d, "item/completed", item);
+        notify(&mut d, "turn/completed", json!({"threadId":THREAD,"turn":{"id":"compact","status":"completed"}}));
+        assert_eq!(d.activity(), Activity::Idle);
+        assert_eq!(d.take_signals().into_iter().filter(|signal| matches!(signal, Signal::Compacted { .. })).collect::<Vec<_>>(),
+            [Signal::Compacted { before: Some(24000), after: Some(4000) }]);
+    }
+
     fn start_turn(d: &mut CodexDriver) -> Value {
         let frame = d
             .send(&UserMessage {
@@ -1430,6 +1520,20 @@ mod tests {
             turn["params"]["sandboxPolicy"]["writableRoots"][0],
             "/extra"
         );
+    }
+
+    #[test]
+    fn accepting_a_turn_does_not_confirm_a_later_model_setting() {
+        let mut d = driver(None);
+        start(&mut d, THREAD);
+        let sent = start_turn(&mut d);
+        d.apply(&Record::Setting { at: at(), option: ChatOption::Effort(Effort::High) });
+        d.response(at(), sent["id"].as_u64().unwrap(), &json!({"result":{"turn":{"id":"first"}}}));
+        assert!(!d.take_signals().contains(&Signal::ModelConfirmed));
+        d.finish_turn(at(), "completed");
+        let sent = start_turn(&mut d);
+        d.response(at(), sent["id"].as_u64().unwrap(), &json!({"result":{"turn":{"id":"second"}}}));
+        assert!(d.take_signals().contains(&Signal::ModelConfirmed));
     }
 
     #[test]

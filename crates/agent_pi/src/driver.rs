@@ -32,10 +32,10 @@ enum Request {
     Prompt,
     ModeCommand,
     State,
-    Stats,
+    Stats { compaction: Option<Option<u64>> },
     ClearQueue,
     Abort,
-    Setting,
+    Setting { model: bool },
     Compact,
     Fork,
     ExportHtml,
@@ -59,6 +59,7 @@ pub struct PiDriver {
     next_item: u64,
     next_request: u64,
     requests: HashMap<String, Request>,
+    pending_prompts: std::collections::BTreeMap<String, String>,
     connected: bool,
     running: bool,
     /// A prompt was sent and pi has not confirmed a run yet.
@@ -67,6 +68,9 @@ pub struct PiDriver {
     setup: Vec<ChatOption>,
     /// The model and usage should be asked again.
     refresh_owed: bool,
+    model_confirmation_owed: bool,
+    compaction_before: Option<u64>,
+    compaction_finished: Option<Option<u64>>,
     /// Content index of the streaming assistant message -> item index.
     streaming_blocks: HashMap<usize, usize>,
     tool_items: HashMap<String, usize>,
@@ -86,11 +90,15 @@ impl PiDriver {
             next_item: 0,
             next_request: 1,
             requests: HashMap::new(),
+            pending_prompts: std::collections::BTreeMap::new(),
             connected: false,
             running: false,
             starting: false,
             setup: Vec::new(),
             refresh_owed: false,
+            model_confirmation_owed: false,
+            compaction_before: None,
+            compaction_finished: None,
             streaming_blocks: HashMap::new(),
             tool_items: HashMap::new(),
             user_times: HashMap::new(),
@@ -261,6 +269,9 @@ impl PiDriver {
                 if message.starts_with(MODE_COMMAND) {
                     Request::ModeCommand
                 } else {
+                    if let Some(id) = id {
+                        self.pending_prompts.insert(id.to_owned(), message.to_owned());
+                    }
                     if self.items.is_empty() && self.state.session_ref.is_none() {
                         self.state.title = Some(first_line(message));
                     }
@@ -274,15 +285,19 @@ impl PiDriver {
             "get_state" => Request::State,
             "get_session_stats" => {
                 self.refresh_owed = false;
-                Request::Stats
+                Request::Stats { compaction: self.compaction_finished.take() }
             }
             "clear_queue" => Request::ClearQueue,
             "abort" => Request::Abort,
             "set_model" | "set_thinking_level" | "set_auto_compaction" => {
                 self.setup.retain(|option| setup_kind(option) != kind);
-                Request::Setting
+                Request::Setting { model: kind != "set_auto_compaction" }
             }
-            "compact" => Request::Compact,
+            "compact" => {
+                self.compaction_before = self.context_tokens();
+                self.state.compacting = true;
+                Request::Compact
+            }
             "clone" => Request::Fork,
             "export_html" => Request::ExportHtml,
             "extension_ui_response" => {
@@ -338,7 +353,9 @@ impl PiDriver {
         match request {
             Request::Prompt => {
                 self.starting = false;
+                let text = response.id.as_ref().and_then(|id| self.pending_prompts.remove(id));
                 if !response.success {
+                    if let Some(text) = text { self.signals.push(Signal::RestoreDraft(text)); }
                     self.notice(Level::Error, format!("发送失败：{failure}"));
                 } else if response.data.get("disposition").and_then(Value::as_str) == Some("started") {
                     self.running = true;
@@ -358,16 +375,29 @@ impl PiDriver {
                     if let Some(name) = state.session_name {
                         self.state.title = Some(name);
                     }
-                    self.state.model = state.model.filter(|model| model.is_configured()).or(self.state.model.take());
+                    let model = state.model.filter(|model| model.is_configured());
+                    let confirmed = model.is_some();
+                    self.state.model = model.or(self.state.model.take());
                     self.state.effort = Some(state.thinking_level);
                     self.state.auto_compaction = state.auto_compaction_enabled;
+                    if confirmed && std::mem::take(&mut self.model_confirmation_owed) {
+                        self.signals.push(Signal::ModelConfirmed);
+                    }
                 }
             }
-            Request::Stats => {
-                if response.success
-                    && let Ok(stats) = SessionStats::deserialize(&response.data)
-                {
+            Request::Stats { compaction } => {
+                let stats = response.success.then(|| SessionStats::deserialize(&response.data).ok()).flatten();
+                let after = stats.as_ref().and_then(|stats| stats.context_usage.as_ref()).and_then(|usage| usage.tokens);
+                if let Some(stats) = stats {
                     self.state.stats = Some(stats);
+                } else if compaction.is_some()
+                    && let Some(stats) = &mut self.state.stats
+                {
+                    stats.context_usage = None;
+                }
+                if let Some(before) = compaction {
+                    self.state.compacting = false;
+                    self.signals.push(Signal::Compacted { before, after });
                 }
                 self.state.synced = true;
             }
@@ -382,6 +412,16 @@ impl PiDriver {
                 }
             }
             Request::Compact | Request::Fork | Request::ExportHtml => {
+                if request == Request::Compact {
+                    if response.success {
+                        let before = response.data["tokensBefore"].as_u64().or(self.compaction_before.take());
+                        self.compaction_finished = Some(before);
+                    } else {
+                        self.compaction_before = None;
+                        self.compaction_finished = None;
+                        self.state.compacting = false;
+                    }
+                }
                 let what = match request {
                     Request::Compact => "压缩上下文",
                     Request::Fork => "复制会话",
@@ -404,7 +444,14 @@ impl PiDriver {
                 self.signals.push(Signal::Notify(message));
                 self.refresh_owed = true;
             }
-            Request::Abort | Request::Setting | Request::Other => {
+            Request::Setting { model } => {
+                self.model_confirmation_owed |= model && response.success;
+                self.refresh_owed |= model;
+                if !response.success {
+                    self.notice(Level::Error, format!("切换设置失败：{failure}"));
+                }
+            }
+            Request::Abort | Request::Other => {
                 if !response.success {
                     log::warn!("pi request failed: {failure}");
                 }
@@ -486,13 +533,25 @@ impl PiDriver {
             Event::QueueUpdate { steering, follow_up } => self.state.queue = QueueContents { steering, follow_up },
             Event::SessionInfoChanged { name: Some(name) } => self.state.title = Some(name),
             Event::ThinkingLevelChanged { level } => self.state.effort = Some(level),
-            Event::CompactionStart { .. } => self.notice(Level::Info, "正在压缩上下文…".to_string()),
+            Event::CompactionStart { .. } => {
+                self.compaction_before = self.context_tokens();
+                self.state.compacting = true;
+                self.notice(Level::Info, "正在压缩上下文…".to_string());
+            }
             Event::CompactionEnd { error_message: Some(error), .. } => {
+                self.compaction_before = None;
+                self.state.compacting = false;
                 self.notice(Level::Error, format!("压缩上下文失败：{error}"))
             }
             Event::CompactionEnd { aborted: false, .. } => {
-                self.notice(Level::Info, "更早的对话已压缩为摘要".to_string());
-                self.refresh_owed = true;
+                if !self.requests.values().any(|request| *request == Request::Compact) {
+                    self.compaction_finished = Some(self.compaction_before.take());
+                    self.refresh_owed = true;
+                }
+            }
+            Event::CompactionEnd { aborted: true, .. } => {
+                self.compaction_before = None;
+                self.state.compacting = false;
             }
             Event::AutoRetryStart { attempt, max_attempts, error_message } => self.notice(
                 Level::Warning,
@@ -506,6 +565,10 @@ impl PiDriver {
             }
             _ => {}
         }
+    }
+
+    fn context_tokens(&self) -> Option<u64> {
+        self.state.stats.as_ref()?.context_usage.as_ref()?.tokens
     }
 
     fn stream(&mut self, at: u64, event: AssistantMessageEvent) {
@@ -624,10 +687,11 @@ impl PiDriver {
 
     /// Messages already in the session file, oldest first.
     fn import(&mut self, frame: &Value) {
-        self.import_with_questions(frame, HashMap::new());
+        self.import_with_questions(frame, HashMap::new(), Vec::new());
     }
 
-    fn import_with_questions(&mut self, frame: &Value, mut questions: HashMap<(u64, String), Vec<Question>>) {
+    fn import_with_questions(&mut self, frame: &Value, mut questions: HashMap<(u64, String), Vec<Question>>,
+        mut feedback: Vec<(Option<(u64, String)>, String)>) {
         let messages: Vec<AgentMessage> = frame
             .get("messages")
             .and_then(Value::as_array)
@@ -635,10 +699,18 @@ impl PiDriver {
             .unwrap_or_default();
         // Totals of the last turn, so the status line has numbers for a reopened conversation.
         let mut turn = HistoryTurn::default();
+        let mut anchor = None;
         for message in messages {
             match message.role.as_str() {
                 "user" => {
+                    feedback.retain(|(after, text)| {
+                        if *after == anchor {
+                            self.notice(Level::Info, text.clone());
+                            false
+                        } else { true }
+                    });
                     self.push_user(&message);
+                    anchor = message.timestamp.map(|at| (at, message.content.plain_text()));
                     if let Some(at) = message.timestamp
                         && let Some(answers) = questions.remove(&(at, message.content.plain_text()))
                     {
@@ -682,6 +754,7 @@ impl PiDriver {
                 _ => {}
             }
         }
+        for (_, text) in feedback { self.notice(Level::Info, text); }
         self.streaming_blocks.clear();
         self.state.last_turn = turn.summary();
     }
@@ -726,9 +799,24 @@ impl PiDriver {
         self.running = false;
         self.starting = false;
         self.requests.clear();
+        for (_, message) in std::mem::take(&mut self.pending_prompts).into_iter().rev() {
+            self.signals.push(Signal::RestoreDraft(message));
+        }
+        self.model_confirmation_owed = false;
+        self.compaction_before = None;
+        self.compaction_finished = None;
+        self.state.compacting = false;
         self.refresh_owed = false;
         self.streaming_blocks.clear();
         self.settle_open_tools();
+        for index in 0..self.items.len() {
+            if let ItemKind::Question(question) = &mut self.items[index].kind
+                && question.answer.is_none()
+            {
+                question.answer = Some(QuestionAnswer::Cancelled);
+                self.touch(index);
+            }
+        }
         self.end_turn(at);
         // Nothing more will come: stop waiting for the saved model and usage.
         self.state.synced = true;
@@ -818,6 +906,7 @@ impl ChatDriver for PiDriver {
             // branches and compaction). Local approvals belong on the same
             // tool call, not on a duplicate transcript from the stage log.
             let mut questions = HashMap::<_, Vec<Question>>::new();
+            let mut feedback = Vec::new();
             let mut anchor = None;
             for (index, item) in recorded.items.iter().enumerate() {
                 match &item.kind {
@@ -829,10 +918,13 @@ impl ChatDriver for PiDriver {
                         if question.answer.is_none() { question.answer = Some(QuestionAnswer::Cancelled); }
                         questions.entry(key.clone()).or_default().push(question);
                     }
+                    ItemKind::Notice { level: Level::Info, text } if agent_core::text::is_context_feedback(text) => {
+                        feedback.push((anchor.clone(), text.clone()));
+                    }
                     _ => {}
                 }
             }
-            self.import_with_questions(&native, questions);
+            self.import_with_questions(&native, questions, feedback);
             for item in &recorded.items {
                 if let ItemKind::Tool(saved) = &item.kind
                     && let Some(&index) = self.tool_items.get(&saved.call_id)
@@ -861,7 +953,9 @@ impl ChatDriver for PiDriver {
                 && *text == user.content.plain_text()
             {
                 for item in recorded.items.drain(index + 1..) {
-                    if !matches!(item.kind, ItemKind::Question(_)) {
+                    if !matches!(&item.kind, ItemKind::Question(_))
+                        && !matches!(&item.kind, ItemKind::Notice { level: Level::Info, text } if agent_core::text::is_context_feedback(text))
+                    {
                         self.push_recovered(item.kind);
                     }
                 }
@@ -930,7 +1024,7 @@ impl ChatDriver for PiDriver {
         });
         if waiting {
             Activity::Waiting
-        } else if self.in_turn() {
+        } else if self.in_turn() || self.state.compacting {
             Activity::Running
         } else {
             Activity::Idle
@@ -1558,7 +1652,35 @@ mod tests {
         stage.out(export[0].clone());
         stage.input(response(&id, "export_html", json!({ "path": "/tmp/a.html" })));
         let signals = stage.live.take_signals();
-        assert_eq!(signals, vec![Signal::Forked, Signal::Notify("已复制会话，接下来在副本里继续".into()), Signal::Notify("已导出到 /tmp/a.html".into())]);
+        assert_eq!(signals, vec![Signal::RestoreDraft("hi".into()), Signal::Forked, Signal::Notify("已复制会话，接下来在副本里继续".into()), Signal::Notify("已导出到 /tmp/a.html".into())]);
         stage.assert_replays();
+    }
+
+    #[test]
+    fn compaction_reports_only_measured_usage_and_survives_native_reopen_once() {
+        let mut stage = Stage::new(options(None));
+        stage.start();
+        let user = json!({"role":"user","content":[{"type":"text","text":"first"}],"timestamp":1001});
+        stage.input(json!({"type":"message_start","message":user}));
+        let compact = stage.live.command(&SessionCommand::Compact { instructions: None }).unwrap().remove(0);
+        let id = compact["id"].as_str().unwrap().to_owned();
+        stage.out(compact);
+        assert_eq!(stage.live.activity(), Activity::Running);
+        stage.input(json!({"type":"compaction_start","reason":"manual"}));
+        stage.input(json!({"type":"compaction_end","aborted":false}));
+        assert!(!stage.sent().iter().any(|frame| frame["type"] == "get_session_stats"));
+        stage.input(response(&id, "compact", json!({"tokensBefore":12000})));
+        let stats = stage.sent().into_iter().rev().find(|frame| frame["type"] == "get_session_stats").unwrap();
+        assert!(!stage.live.take_signals().iter().any(|signal| matches!(signal, Signal::Compacted { .. })));
+        stage.input(response(stats["id"].as_str().unwrap(), "get_session_stats",
+            json!({"contextUsage":{"tokens":null,"contextWindow":64000,"percent":null}})));
+        assert_eq!(stage.live.take_signals(), vec![Signal::Compacted { before: Some(12000), after: None }]);
+        assert_eq!(stage.live.activity(), Activity::Idle);
+        let note = "已压缩上下文 12k → —".to_string();
+        stage.record(Record::Note { at: 1099, level: Level::Info, text: note.clone() });
+        let mut restored = PiDriver::new(options(None));
+        restored.restore(Some(json!({"messages":[user]})), &[stage.log]);
+        assert_eq!(restored.items().iter().filter(|item| matches!(&item.kind,
+            ItemKind::Notice { text, .. } if text == &note)).count(), 1);
     }
 }

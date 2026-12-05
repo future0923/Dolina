@@ -1131,7 +1131,7 @@ impl Workspace {
     /// Drop a read, idle session without a tab from memory. It reloads via the index.
     fn forget_if_idle(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) {
         let state = session.read(cx);
-        if state.status() != Status::Idle || state.has_process() || state.unread {
+        if state.status() != Status::Idle || state.has_process() || state.unread || state.follow_ups().next().is_some() {
             return;
         }
         self.remember_summary(session, cx);
@@ -1154,7 +1154,8 @@ impl Workspace {
                     Some(pane) => pane.update(cx, |pane, cx| pane.restore_draft(text, window, cx)),
                     None => session.update(cx, |session, _| {
                         let (text, files) = crate::attachments::restore(text);
-                        session.draft = crate::mention::prepend_to_draft(&text, session.draft.clone());
+                        let prefix = crate::mention::restore_references(text.into(), &session.cwd, &[]);
+                        session.draft = crate::mention::prepend_to_draft(prefix, session.draft.clone());
                         session.draft_attachments.extend(files);
                     }),
                 }

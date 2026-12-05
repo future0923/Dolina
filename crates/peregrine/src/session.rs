@@ -8,8 +8,9 @@
 //! so it can report the saved model and usage, and is released again once the
 //! session is idle and out of view.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use agent_core::{
@@ -29,6 +30,53 @@ use crate::store;
 
 /// Agent output is applied at most once per frame.
 const FRAME: Duration = Duration::from_millis(16);
+static NEXT_PROMPT: AtomicU64 = AtomicU64::new(0);
+type QueuedPrompt = (u64, UserMessage, PathBuf);
+type ModelSettings = (Option<ModelInfo>, Effort);
+
+struct ModelFeedback {
+    before: ModelSettings,
+    confirmed: Option<ModelSettings>,
+}
+
+fn model_change_text(before: &ModelSettings, after: &ModelSettings) -> Option<String> {
+    let mut changes = Vec::new();
+    let key = |model: &Option<ModelInfo>| model.as_ref().map(|model| (model.provider.clone(), model.id.clone()));
+    if key(&before.0) != key(&after.0) {
+        let (with_source, with_id) = before.0.as_ref().zip(after.0.as_ref()).map_or((false, false), |(old, new)| {
+            let different_source = old.provider != new.provider;
+            (different_source, !different_source && crate::pane::model_display_name(old) == crate::pane::model_display_name(new))
+        });
+        let label = |model: &Option<ModelInfo>| model.as_ref().map_or_else(|| "未设置".into(), |model| {
+            let name = crate::pane::model_display_name(model);
+            if with_source { format!("{name}（{}）", crate::pane::model_source(model)) }
+            else if with_id { format!("{name}（{}）", model.id) }
+            else { name }
+        });
+        changes.push(format!("模型：{} → {}", label(&before.0), label(&after.0)));
+    }
+    if before.1 != after.1 {
+        changes.push(format!("思考强度：{} → {}", crate::pane::effort_label(before.1), crate::pane::effort_label(after.1)));
+    }
+    (!changes.is_empty()).then(|| changes.join(" · "))
+}
+
+#[test]
+fn model_feedback_lists_only_changed_fields_on_one_line() {
+    let model = |id: &str| Some(ModelInfo { id: id.into(), name: id.into(), provider: "test".into(), ..Default::default() });
+    let old = (model("A"), Effort::Medium);
+    assert_eq!(model_change_text(&old, &old), None);
+    assert_eq!(model_change_text(&old, &(model("B"), Effort::Medium)).as_deref(), Some("模型：A → B"));
+    assert_eq!(model_change_text(&old, &(model("A"), Effort::High)).as_deref(), Some("思考强度：中 → 高"));
+    assert_eq!(model_change_text(&old, &(model("B"), Effort::High)).as_deref(), Some("模型：A → B · 思考强度：中 → 高"));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Submission {
+    Send,
+    FollowUp,
+    Steer,
+}
 
 /// The request the bottom panel shows in place of the composer.
 pub enum Pending<'a> {
@@ -130,7 +178,14 @@ pub struct Session {
     awaiting_fork: bool,
     runner: StageRunner,
     pending_launch: Option<(UserMessage, PathBuf)>,
-    scheduled: Option<(u64, UserMessage, PathBuf)>,
+    scheduled: Option<QueuedPrompt>,
+    follow_ups: VecDeque<QueuedPrompt>,
+    follow_ups_ready: bool,
+    follow_ups_paused: bool,
+    model_feedback: Option<ModelFeedback>,
+    model_feedback_task: Option<Task<()>>,
+    model_picker_active: bool,
+    compaction_focus: Option<String>,
     pending_handoff: Option<(AgentKind, PermissionMode, String)>,
     handoff_timeout: Option<Task<()>>,
     handoff_rows: HashMap<u64, usize>,
@@ -196,6 +251,13 @@ impl Session {
             runner: StageRunner::new(agent.adapter().create_driver(options), Some(stage_dir())),
             pending_launch: None,
             scheduled: None,
+            follow_ups: VecDeque::new(),
+            follow_ups_ready: false,
+            follow_ups_paused: false,
+            model_feedback: None,
+            model_feedback_task: None,
+            model_picker_active: false,
+            compaction_focus: None,
             pending_handoff: None,
             handoff_timeout: None,
             handoff_rows: HashMap::new(),
@@ -229,6 +291,10 @@ impl Session {
         self.rows.clear();
         self.plan = None;
         self.pending_plan = None;
+        self.model_feedback = None;
+        self.model_feedback_task = None;
+        self.model_picker_active = false;
+        self.compaction_focus = None;
         self.gate = false;
         self.changed_rows.clear();
         self.appended_rows = 0;
@@ -398,18 +464,18 @@ impl Session {
         if !self.can_handoff() || target == self.agent { return Err("当前对话不能交接".into()); }
         if !cx.global::<AgentHost>().usable(target) { return Err("接手的智能体不可用".into()); }
         if note.trim().is_empty() || note.len() > 48_000 { return Err("请填写不超过 48 KB 的交接说明".into()); }
-        self.pending_handoff = Some((target, self.handoff_mode(target), note));
-        if self.status() != Status::Idle {
-            self.handoff_timeout = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_secs(12)).await;
-                this.update(cx, |this, cx| if this.pending_handoff.take().is_some() {
-                    this.handoff_timeout.take();
-                    cx.emit(SessionEvent::Notify("原智能体尚未停止，未执行交接".into()));
-                    cx.notify();
-                }).ok();
-            }));
-            self.stop(cx);
-        }
+        let mode = self.handoff_mode(target);
+        if self.status() == Status::Idle { return self.switch_stage(target, mode, note, cx); }
+        self.pending_handoff = Some((target, mode, note));
+        self.handoff_timeout = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(12)).await;
+            this.update(cx, |this, cx| if this.pending_handoff.take().is_some() {
+                this.handoff_timeout.take();
+                cx.emit(SessionEvent::Notify("原智能体尚未停止，未执行交接".into()));
+                cx.notify();
+            }).ok();
+        }));
+        self.stop(cx);
         self.maybe_handoff(cx);
         Ok(())
     }
@@ -447,6 +513,7 @@ impl Session {
             std::fs::remove_file(path).ok();
             return Err(error.to_string());
         }
+        self.restore_follow_ups(cx);
         if let Some(process) = self.runner.release() {
             cx.background_spawn(async move { process.shutdown(Duration::from_secs(2)); }).detach();
         }
@@ -463,6 +530,10 @@ impl Session {
         self.gate = false;
         self.plan = None;
         self.pending_plan = None;
+        self.model_feedback = None;
+        self.model_feedback_task = None;
+        self.model_picker_active = false;
+        self.compaction_focus = None;
         self.modified = Some(SystemTime::now());
         let options = DriverOptions { title: Some(self.title().to_string()), resume: None, mode };
         self.agent = target;
@@ -582,12 +653,16 @@ impl Session {
         match self.runner.driver().activity() {
             Activity::Waiting => Status::NeedsApproval,
             Activity::Running => Status::Running,
+            Activity::Idle if self.follow_ups_ready && !self.follow_ups.is_empty() => Status::Running,
             Activity::Idle => Status::Idle,
         }
     }
 
     pub fn scheduled_order(&self) -> Option<u64> {
-        self.scheduled.as_ref().map(|(order, _, _)| *order)
+        self.scheduled.as_ref().map(|(order, _, _)| *order).or_else(|| {
+            (self.follow_ups_ready && !self.occupies_slot() && self.pending_handoff.is_none())
+                .then(|| self.follow_ups.iter().map(|(order, _, _)| *order).min()).flatten()
+        })
     }
 
     pub fn scheduled_text(&self) -> Option<&str> {
@@ -596,6 +671,76 @@ impl Session {
 
     pub fn occupies_slot(&self) -> bool {
         self.pending_launch.is_some() || self.runner.driver().activity() != Activity::Idle
+    }
+
+    pub(crate) fn can_steer(&self) -> bool {
+        self.descriptor().capabilities.steer && self.runner.has_process() && self.pending_launch.is_none()
+            && self.pending_handoff.is_none() && self.stop_deadline.is_none()
+            && !self.state().compacting
+            && self.runner.driver().activity() == Activity::Running
+    }
+
+    fn manages_follow_ups(&self) -> bool {
+        matches!(self.agent, AgentKind::Pi | AgentKind::Codex)
+    }
+
+    pub(crate) fn follow_ups(&self) -> impl Iterator<Item = (u64, &str)> {
+        self.follow_ups.iter().map(|(id, message, _)| (*id, message.text.as_str()))
+    }
+
+    pub(crate) fn cancel_follow_up(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.take_follow_up(id, cx);
+    }
+
+    pub(crate) fn take_follow_up(&mut self, id: u64, cx: &mut Context<Self>) -> Option<String> {
+        if let Some(index) = self.follow_ups.iter().position(|(key, _, _)| *key == id) {
+            let (_, message, _) = self.follow_ups.remove(index)?;
+            if self.follow_ups.is_empty() {
+                self.follow_ups_ready = false;
+                self.follow_ups_paused = false;
+            }
+            cx.emit(SessionEvent::Updated);
+            cx.notify();
+            return Some(message.text);
+        }
+        None
+    }
+
+    pub(crate) fn prioritize_follow_up(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(index) = self.follow_ups.iter().position(|(key, _, _)| *key == id)
+            && let Some(prompt) = self.follow_ups.remove(index)
+        {
+            self.follow_ups.push_front(prompt);
+            cx.emit(SessionEvent::Updated);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn follow_ups_paused(&self) -> bool {
+        self.follow_ups_paused
+    }
+
+    pub(crate) fn set_follow_ups_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+        if self.follow_ups.is_empty() { return; }
+        self.follow_ups_paused = paused;
+        self.follow_ups_ready = !paused && !self.occupies_slot();
+        cx.emit(SessionEvent::Updated);
+        cx.notify();
+    }
+
+    pub(crate) fn steer_follow_up(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some((_, message, project)) = self.follow_ups.iter().find(|(key, _, _)| *key == id).cloned() else { return; };
+        let error = if !self.can_steer() || !cx.global::<AgentHost>().usable(self.agent) {
+            Some("当前轮已结束或暂不能引导".into())
+        } else if !message.images.is_empty() && !attachments::supports_images(self.agent, self.model(cx).as_ref()) {
+            Some("当前模型无法读取这条消息的图片".into())
+        } else { self.commit_submission(message, project).err() };
+        if let Some(error) = error {
+            cx.emit(SessionEvent::Notify(format!("未引导，排队消息已保留：{error}").into()));
+        } else {
+            self.cancel_follow_up(id, cx);
+        }
+        self.sync(cx);
     }
 
     /// The oldest request still waiting for the user.
@@ -646,9 +791,11 @@ impl Session {
     // Commands from the UI
     // -----------------------------------------------------------------------
 
-    /// Send composer text. While a run is active the text steers it, or waits
-    /// for the run to finish when `follow_up` is set.
-    pub fn submit(&mut self, text: String, follow_up: bool, project: PathBuf, queue: bool, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn submit(&mut self, text: String, action: Submission, project: PathBuf, queue: bool, cx: &mut Context<Self>) -> bool {
+        if action == Submission::Steer && !self.can_steer() {
+            cx.emit(SessionEvent::Notify("当前轮已结束或暂不能引导，草稿已保留".into()));
+            return false;
+        }
         if self.scheduled.is_some() || self.pending_handoff.is_some() { return false; }
         let host = cx.global::<AgentHost>();
         if !host.usable(self.agent) {
@@ -676,10 +823,19 @@ impl Session {
             Ok(prepared) => prepared,
             Err(error) => { cx.emit(SessionEvent::Notify(format!("无法发送附件：{error}").into())); return false; }
         };
+        let app_follow_up = action != Submission::Steer && self.manages_follow_ups()
+            && (action == Submission::FollowUp && self.occupies_slot() || !self.follow_ups_paused && !self.follow_ups.is_empty());
+        let follow_up = action == Submission::FollowUp && !self.manages_follow_ups();
         let message = UserMessage { text, follow_up, references, images };
+        if app_follow_up {
+            self.follow_ups.push_back((NEXT_PROMPT.fetch_add(1, Ordering::Relaxed), message, project));
+            self.draft_attachments.clear();
+            cx.emit(SessionEvent::Updated);
+            cx.notify();
+            return true;
+        }
         if queue {
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            self.scheduled = Some((NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), message, project));
+            self.scheduled = Some((NEXT_PROMPT.fetch_add(1, Ordering::Relaxed), message, project));
             self.draft_attachments.clear();
             cx.emit(SessionEvent::Updated);
             cx.notify();
@@ -706,7 +862,12 @@ impl Session {
     }
 
     pub fn start_scheduled(&mut self, cx: &mut Context<Self>) {
-        let Some((_, message, project)) = self.scheduled.take() else { return; };
+        let next = self.scheduled.take().or_else(|| {
+            if !self.follow_ups_ready || self.occupies_slot() || self.pending_handoff.is_some() { return None; }
+            self.follow_ups_ready = false;
+            self.follow_ups.pop_front()
+        });
+        let Some((_, message, project)) = next else { return; };
         let draft = message.text.clone();
         let result = if !cx.global::<AgentHost>().usable(self.agent) {
             Err("智能体已不可用".into())
@@ -714,6 +875,7 @@ impl Session {
             Err("当前模型无法读取排队消息中的图片".into())
         } else { self.launch_message(message, project, cx) };
         if let Err(error) = result {
+            self.restore_follow_ups(cx);
             cx.emit(SessionEvent::Notify(format!("排队的消息未发送：{error}").into()));
             cx.emit(SessionEvent::RestoreDraft(draft));
         }
@@ -846,6 +1008,7 @@ impl Session {
 
     /// Stop the run. Queued messages come back to the composer.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.restore_follow_ups(cx);
         if let Some((_, message, _)) = self.scheduled.take() {
             cx.emit(SessionEvent::RestoreDraft(message.text));
             cx.emit(SessionEvent::Updated);
@@ -876,6 +1039,14 @@ impl Session {
             }));
         }
         self.sync(cx);
+    }
+
+    fn restore_follow_ups(&mut self, cx: &mut Context<Self>) {
+        self.follow_ups_ready = false;
+        self.follow_ups_paused = false;
+        while let Some((_, message, _)) = self.follow_ups.pop_back() {
+            cx.emit(SessionEvent::RestoreDraft(message.text));
+        }
     }
 
     /// Answer an approval request. `edited` replaces the command the agent
@@ -937,7 +1108,11 @@ impl Session {
 
     pub fn compact(&mut self, instructions: String, cx: &mut Context<Self>) {
         let instructions = instructions.trim().to_string();
-        self.run_command(SessionCommand::Compact { instructions: (!instructions.is_empty()).then_some(instructions) }, cx);
+        let instructions = (!instructions.is_empty()).then_some(instructions);
+        self.compaction_focus = instructions.clone();
+        if !self.run_command(SessionCommand::Compact { instructions }, cx) {
+            self.compaction_focus = None;
+        }
     }
 
     pub fn set_auto_compaction(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -956,13 +1131,14 @@ impl Session {
     }
 
     /// Send a one-off command, starting the agent if needed. The result arrives as a notification.
-    fn run_command(&mut self, command: SessionCommand, cx: &mut Context<Self>) {
+    fn run_command(&mut self, command: SessionCommand, cx: &mut Context<Self>) -> bool {
         let result = self.ensure_process(cx).and_then(|()| self.confirm_recovery())
             .and_then(|()| self.runner.command(&command).map_err(|rejection| rejection.0));
-        if let Err(error) = result {
-            cx.emit(SessionEvent::Notify(error.into()));
+        if let Err(error) = &result {
+            cx.emit(SessionEvent::Notify(error.clone().into()));
         }
         self.sync(cx);
+        result.is_ok()
     }
 
     pub fn toggle_expanded(&mut self, item_id: u64, cx: &mut Context<Self>) {
@@ -980,7 +1156,7 @@ impl Session {
         self.changed_rows.insert(index);
         self.finish_frame(cx);
         cx.notify();
-        if handoff && !cx.reduce_motion() {
+        if !cx.reduce_motion() {
             cx.spawn(async move |this, cx| loop {
                 cx.background_executor().timer(FRAME).await;
                 if !this.update(cx, |this, cx| {
@@ -1009,15 +1185,27 @@ impl Session {
 
     /// Applied now when the agent runs, otherwise when it next starts.
     fn set_option(&mut self, option: ChatOption, cx: &mut Context<Self>) {
+        let before = if !self.has_history() || !self.manages_follow_ups() || self.model_feedback.is_some() {
+            None
+        } else {
+            match &option {
+                ChatOption::Model(next) if self.model(cx).is_none_or(|old| old.id != next.id || old.provider != next.provider) =>
+                    Some((self.model(cx), self.effort(cx))),
+                ChatOption::Effort(next) if self.effort(cx) != *next => Some((self.model(cx), self.effort(cx))),
+                _ => None,
+            }
+        };
         if let Err(rejection) = self.runner.set_option(option) {
             log::warn!("setting failed: {rejection}");
+        } else if let Some(before) = before {
+            self.model_feedback = Some(ModelFeedback { before, confirmed: None });
         }
         self.sync(cx);
     }
 
     /// Stop the agent process when nothing is happening in this session.
     pub fn release_if_idle(&mut self, cx: &mut Context<Self>) {
-        if self.status() != Status::Idle {
+        if self.status() != Status::Idle || !self.follow_ups.is_empty() {
             return;
         }
         let Some(process) = self.runner.release() else {
@@ -1119,11 +1307,30 @@ impl Session {
                 Signal::RestoreDraft(text) => SessionEvent::RestoreDraft(text),
                 Signal::FilesChanged => SessionEvent::FilesMayHaveChanged,
                 Signal::Finished => {
+                    self.follow_ups_ready = !self.follow_ups_paused && !self.follow_ups.is_empty();
                     self.modified = Some(SystemTime::now());
                     SessionEvent::Finished
                 }
+                Signal::ModelConfirmed => {
+                    self.note_confirmed_model(cx);
+                    continue;
+                }
+                Signal::Compacted { before, after } => {
+                    self.follow_ups_ready = !self.follow_ups_paused && !self.follow_ups.is_empty();
+                    let tokens = |value: Option<u64>| value.map_or_else(|| "—".into(), crate::pane::format_tokens);
+                    let before = tokens(before);
+                    let after = tokens(after);
+                    let focus = self.compaction_focus.take().map_or_else(String::new, |focus| format!("，重点保留「{focus}」"));
+                    self.runner.note(Level::Info, format!("已压缩上下文 {before} → {after}{focus}"));
+                    continue;
+                }
                 Signal::Forked => unreachable!(),
             });
+        }
+        if !self.occupies_slot() && (!self.runner.has_process() || !self.follow_ups_ready && !self.follow_ups_paused)
+            && !self.follow_ups.is_empty()
+        {
+            self.restore_follow_ups(cx);
         }
         if self.status() == Status::Idle {
             self.stop_deadline = None;
@@ -1140,6 +1347,35 @@ impl Session {
             cx.emit(SessionEvent::Updated);
         }
         cx.notify();
+    }
+
+    pub(crate) fn model_picker_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.model_picker_active = active;
+        self.schedule_model_feedback(cx);
+    }
+
+    fn note_confirmed_model(&mut self, cx: &mut Context<Self>) {
+        let confirmed = (self.model(cx), self.effort(cx));
+        if let Some(feedback) = &mut self.model_feedback {
+            feedback.confirmed = Some(confirmed);
+            self.schedule_model_feedback(cx);
+        }
+    }
+
+    fn schedule_model_feedback(&mut self, cx: &mut Context<Self>) {
+        self.model_feedback_task = None;
+        if self.model_picker_active || self.model_feedback.as_ref().is_none_or(|batch| batch.confirmed.is_none()) { return; }
+        self.model_feedback_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(650)).await;
+            this.update(cx, |this, cx| {
+                if let Some(batch) = this.model_feedback.take()
+                    && let Some(text) = batch.confirmed.as_ref().and_then(|after| model_change_text(&batch.before, after))
+                {
+                    this.runner.note(Level::Info, text);
+                    this.sync(cx);
+                }
+            }).ok();
+        }));
     }
 
     fn sync_metadata(&mut self, cx: &mut Context<Self>) {

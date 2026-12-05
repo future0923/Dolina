@@ -290,6 +290,7 @@ pub struct ChatState {
     pub commands: Vec<AgentCommand>,
     /// A turn is starting or under way.
     pub running: bool,
+    pub compacting: bool,
     /// The agent has reported its model and usage since the conversation opened.
     pub synced: bool,
     pub live: Option<LiveTurn>,
@@ -311,6 +312,7 @@ impl ChatState {
             native_confirmed: false,
             commands: Vec::new(),
             running: false,
+            compacting: false,
             synced: false,
             live: None,
             last_turn: None,

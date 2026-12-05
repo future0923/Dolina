@@ -40,7 +40,7 @@ static DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     capabilities: Capabilities {
         steer: true,
         follow_up: false,
-        compact: false,
+        compact: true,
         auto_compaction: false,
         fork: false,
         export_html: false,

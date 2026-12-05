@@ -377,6 +377,37 @@ fn media(source: Option<ImageSource>, fit: ObjectFit) -> AnyElement {
     )
 }
 
+pub fn queue_tiles(files: Vec<Attachment>) -> AnyElement {
+    let files = Arc::new(files);
+    h_flex().min_w_0().flex_wrap().gap(px(5.)).children(files.iter().enumerate().map(|(index, file)| {
+        let bounds = ScrollHandle::new();
+        let name = file.name().to_owned();
+        let chip = h_flex().id(("queued-attachment", index)).test_support().track_scroll(&bounds)
+            .min_w_0().max_w(px(172.)).h(px(24.)).px(px(6.)).gap(px(5.))
+            .rounded(px(6.)).border_1().border_color(color(theme::LINE)).bg(color(theme::RAISED))
+            .text_size(px(11.)).text_color(color(theme::TEXT_2))
+            .tooltip({
+                let name = name.clone();
+                move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(window, cx)
+            })
+            .child(if let Some(source) = file.source() {
+                div().flex_none().w(px(23.)).h(px(16.)).rounded(px(3.)).overflow_hidden()
+                    .child(media(Some(source), ObjectFit::Cover)).into_any_element()
+            } else {
+                Icon::new(if file.kind() == Kind::Text { Lucide::FileText } else { Lucide::File })
+                    .size(px(11.)).flex_none().into_any_element()
+            })
+            .child(div().min_w_0().truncate().child(name.clone()));
+        if file.kind() == Kind::File { return chip.into_any_element(); }
+        let files = files.clone();
+        chip.role(Role::Button).aria_label(format!("预览 {name}")).tab_index(0).cursor_pointer()
+            .hover(|style| style.bg(color(theme::HOVER)))
+            .focus_visible(|style| style.border_color(color(theme::ACCENT)))
+            .on_click(move |_, window, cx| preview(files.as_ref().clone(), index, bounds.bounds(), window, cx))
+            .into_any_element()
+    })).into_any_element()
+}
+
 pub fn tile(
     file: &Attachment,
     index: usize,
@@ -679,23 +710,8 @@ pub fn preview(
         return;
     };
     if file.meta.kind == Kind::Text {
-        let file = file.clone();
-        let focus = cx.focus_handle();
-        let panel = cx.new(|_| TextPreview {
-            file,
-            focus: focus.clone(),
-        });
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .centered()
-                .width(px(720.))
-                .entrance(DialogEntrance::Fade)
-                .close_button(false)
-                .keyboard(false)
-                .bg(color(theme::DIALOG))
-                .child(panel.clone())
-        });
-        focus.focus(window, cx);
+        open_text_preview(file.name().to_owned(), file.size(), Ok(file.meta.text.clone()),
+            false, window, cx);
         return;
     }
     if !matches!(file.meta.kind, Kind::Image | Kind::Video) {
@@ -737,18 +753,71 @@ pub fn preview(
     focus.focus(window, cx);
 }
 
+pub fn preview_reference(path: PathBuf, origin: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    log::debug!("opening reference preview");
+    window.spawn(cx, async move |cx| {
+        let title = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let details = path.display().to_string();
+        let loaded = cx.background_executor().spawn(async move {
+            if !path.is_file() { return Err("文件不存在或无法读取".to_owned()); }
+            let extension = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+            if matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff"
+                | "mov" | "mp4" | "m4v" | "webm" | "mkv" | "avi")
+            {
+                let mut file = load(path)?;
+                file.send_as_path();
+                return Ok(Err(file));
+            }
+            let mut bytes = Vec::new();
+            fs::File::open(path).and_then(|file| file.take(TEXT_LIMIT as u64 + 1).read_to_end(&mut bytes))
+                .map_err(|error| error.to_string())?;
+            if bytes.len() > TEXT_LIMIT { return Err("文件超过 256 KB，无法预览全文".to_owned()); }
+            let text = String::from_utf8(bytes).ok().filter(|text| !text.contains('\0'))
+                .ok_or_else(|| "此文件不支持文本预览".to_owned())?;
+            Ok(Ok(text))
+        }).await;
+        if let Err(error) = cx.update(|window, cx| match loaded {
+            Ok(Ok(text)) => open_text_preview(title, details, Ok(text), true, window, cx),
+            Ok(Err(file)) => preview(vec![file], 0, origin, window, cx),
+            Err(error) => open_text_preview(title, details, Err(error), true, window, cx),
+        }) {
+            log::debug!("reference preview window is unavailable: {error}");
+        }
+    }).detach();
+}
+
+fn open_text_preview(
+    name: String, details: String, text: Result<String, String>, reference: bool,
+    window: &mut Window, cx: &mut App,
+) {
+    let focus = cx.focus_handle();
+    let panel = cx.new(|_| TextPreview { name, details, text, reference, focus: focus.clone() });
+    window.open_dialog(cx, move |dialog, window, _| {
+        let dialog = dialog.centered().width(px(720.).min(window.viewport_size().width - px(48.)))
+            .entrance(DialogEntrance::Fade).close_button(false).keyboard(false).bg(color(theme::DIALOG));
+        let dialog = if reference { dialog.p_0().rounded(px(16.)) } else { dialog };
+        dialog.child(panel.clone())
+    });
+    focus.focus(window, cx);
+}
+
 struct TextPreview {
-    file: Attachment,
+    name: String,
+    details: String,
+    text: Result<String, String>,
+    reference: bool,
     focus: FocusHandle,
 }
 
 impl Render for TextPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let lines = self.file.meta.text.lines().count();
+        let lines = self.text.as_ref().map(|text| text.lines().count());
+        let details = lines.as_ref().map_or_else(|_| self.details.clone(), |lines| format!("{} · {lines} 行", self.details));
+        let title = details.clone();
         let rows = self
-            .file
-            .meta
             .text
+            .as_deref()
+            .unwrap_or("")
             .lines()
             .enumerate()
             .map(|(index, line)| {
@@ -776,22 +845,24 @@ impl Render for TextPreview {
             })
             .child(
                 h_flex()
-                    .h(px(38.))
+                    .h(px(if self.reference { 48. } else { 38. }))
+                    .when(self.reference, |head| head.pl(px(16.)).pr(px(10.)))
                     .gap(px(8.))
                     .border_b_1()
                     .border_color(color(theme::LINE_SOFT))
                     .child(
-                        Icon::new(Lucide::FileText)
+                        Icon::new(if self.reference { Lucide::File } else { Lucide::FileText })
                             .size(px(14.))
                             .text_color(color(theme::SLATE)),
                     )
-                    .child(div().text_size(px(13.5)).child(self.file.name().to_owned()))
+                    .child(div().max_w(relative(0.35)).truncate().text_size(px(13.5)).child(self.name.clone()))
                     .child(
                         div()
-                            .flex_1()
+                            .id("preview-details").flex_1().min_w_0().truncate()
+                            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(window, cx))
                             .text_size(px(12.))
                             .text_color(color(theme::MUTED))
-                            .child(format!("{} · {lines} 行", self.file.size())),
+                            .child(details),
                     )
                     .child(
                         Button::new("close-text-preview")
@@ -810,16 +881,20 @@ impl Render for TextPreview {
                     .text_size(px(12.5))
                     .line_height(px(20.5))
                     .font_family(cx.theme().mono_font_family.clone())
+                    .when(self.reference, |body| body.px(px(16.)))
+                    .when_some(self.text.as_ref().err(), |body, error| body.child(div().text_color(color(theme::MUTED)).child(error.clone())))
                     .children(rows),
             )
             .child(
                 div()
-                    .pt(px(10.))
+                    .when(self.reference, |foot| foot.h(px(36.)).px(px(16.)).flex().items_center())
+                    .when(!self.reference, |foot| foot.pt(px(10.)))
                     .border_t_1()
                     .border_color(color(theme::LINE_SOFT))
                     .text_size(px(12.))
                     .text_color(color(theme::MUTED))
-                    .child("全文会随消息一起发送给 Agent"),
+                    .child(if self.reference { "以路径引用 · Agent 会自己读取这个文件的当前内容" }
+                        else { "全文会随消息一起发送给 Agent" }),
             )
     }
 }

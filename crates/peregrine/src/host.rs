@@ -215,6 +215,11 @@ impl AgentHost {
         self.preferences.preferred_agent = Some(agent.descriptor().id.into());
     }
 
+    #[cfg(all(test, feature = "ui-test"))]
+    pub fn set_fixture_concurrency(&mut self, total: usize, per_agent: usize) {
+        self.preferences.concurrency = Concurrency { total, per_agent };
+    }
+
     fn with_preferences(preferences: Preferences, preference_error: Option<String>) -> Self {
         Self {
             agents: AgentKind::ALL.map(|agent| (agent, AgentRuntime::default())),

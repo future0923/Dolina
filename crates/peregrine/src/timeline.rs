@@ -9,13 +9,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::shimmer::ShimmerText;
-use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::component::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Element, ElementId, Entity,
     FontWeight, GlobalElementId, HighlightStyle, Hsla, InspectorElementId, InteractiveElement as _, IntoElement,
-    LayoutId, ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Style, Styled as _,
+    LayoutId, ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Style, Styled as _, TestSupportExt as _,
     Window, div, px, relative, size,
 };
 use serde_json::Value;
@@ -181,6 +181,7 @@ fn render_item(session: &Entity<Session>, index: usize, window: &mut Window, cx:
     };
     let id = item.id;
     let motion = entrance(item.toggled, TOGGLE_DURATION, window);
+    let fold = Fold::new(item.expanded, item.toggled, cx.reduce_motion());
     let is_last = index + 1 == session_ref.items.len();
     let running = session_ref.is_running();
     if let Some((number, handoff)) = session_ref.handoff_at(id) {
@@ -189,29 +190,60 @@ fn render_item(session: &Entity<Session>, index: usize, window: &mut Window, cx:
     match &item.kind {
         ItemKind::User { text } => user_message(id, text.clone().into(), item.attachments.clone(),
             session, session_ref.has_forkable_row(id), window, cx),
-        ItemKind::Assistant { .. } => match &item.markdown {
+        ItemKind::Assistant { text, streaming } => match &item.markdown {
             Some(state) => div()
+                .relative()
                 .w_full()
                 .text_size(px(14.5))
                 .line_height(relative(1.75))
                 .text_color(color(theme::TEXT))
                 .child(TextView::new(state).selectable(true).style(prose_style()))
+                .when(*streaming && running, |body| body.child(stream_caret(state.clone(), text.clone(), item.born)))
                 .into_any_element(),
             None => div().into_any_element(),
         },
-        ItemKind::Reasoning { text, .. } => thinking(session, id, text, item.expanded, motion, is_last && running),
+        ItemKind::Reasoning { text, .. } => thinking(session, id, text, item.expanded, fold, is_last && running),
         ItemKind::Tool(tool) => {
             let kind = step_kind(&tool.name);
             let members = match kind {
                 StepKind::Browse | StepKind::Edit if groupable(item).is_some() => group_members(&session_ref.items, index, kind),
                 _ => vec![tool],
             };
-            tool_row(session, id, tool, (item.expanded, item.fresh_lines), kind, &members, motion, window, cx)
+            tool_row(session, id, tool, (item.expanded, item.fresh_lines), kind, &members, fold, window, cx)
         }
         ItemKind::Notice { text, level } => notice(text.clone().into(), *level),
         ItemKind::Question(question) => dialog_line(question.title.clone(), question.kind, question.answer.as_ref()),
         ItemKind::Todos(todos) => plan_summary(session, item, todos, motion, session_ref.plan_stopped(id)),
     }
+}
+
+fn stream_caret(state: Entity<TextViewState>, text: String, born: Option<Instant>) -> impl IntoElement {
+    gpui_kit::canvas(move |bounds, window, cx| {
+        if !cx.reduce_motion() {
+            window.request_animation_frame();
+            if born.is_some_and(|time| time.elapsed().as_millis() % 900 >= 450) { return None; }
+        }
+        let view = state.read(cx);
+        let list = view.list_state();
+        let last = list.item_count().checked_sub(1).and_then(|index| list.bounds_for_item(index)).unwrap_or(bounds);
+        let last_paragraph = text.trim_end().rsplit("\n\n").next().unwrap_or_default();
+        let last_line = last_paragraph.rsplit('\n').next().unwrap_or_default();
+        let text = SharedString::from(last_line.trim_start_matches(['#', '>', ' ']).replace(['*', '`'], ""));
+        let style = window.text_style();
+        let run = style.to_run(text.len());
+        let width = last.size.width.min(bounds.size.width).max(px(8.));
+        let advance = window.text_system().shape_text(text.clone(), px(14.5), &[run], Some(width), None).ok()
+            .and_then(|lines| lines.last().and_then(|line| line.position_for_index(text.len(), px(25.375))))
+            .map_or(px(0.), |point| point.x);
+        let x = (last.left() + advance + px(2.)).min(bounds.right() - px(7.));
+        let y = (last.bottom() - px(20.)).clamp(bounds.top(), (bounds.bottom() - px(15.)).max(bounds.top()));
+        Some(Bounds::new(gpui_kit::point(x, y), size(px(7.), px(15.))))
+    }, |_, caret, window, _| {
+        if let Some(bounds) = caret {
+            window.paint_quad(gpui_kit::quad(bounds, px(1.), color(theme::ACCENT), px(0.),
+                gpui_kit::transparent_black(), gpui_kit::BorderStyle::Solid));
+        }
+    }).absolute().top_0().left_0().size_full()
 }
 
 fn handoff_row(session: &Entity<Session>, item: &Item, number: usize, handoff: &agent_core::Handoff, window: &Window, cx: &App) -> AnyElement {
@@ -275,31 +307,42 @@ fn handoff_row(session: &Entity<Session>, item: &Item, number: usize, handoff: &
                 if height >= 1. {
                     card.child(body())
                 } else {
-                    card.child(div().opacity(fade).child(AnimatedHeight { body,
-                        fields: fields.clone(), label_width, progress: height }))
+                    let fields = fields.clone();
+                    card.child(div().opacity(fade).child(AnimatedHeight {
+                        body: body(), progress: height,
+                        measure: Rc::new(move |width, window, style| {
+                            let wrap = (width - px(36.) - label_width).max(px(1.));
+                            let lines: usize = fields.iter().map(|(label, value)| {
+                                wrapped_rows(window, style, value, px(13.), wrap).max(if label.is_empty() {
+                                    0
+                                } else { wrapped_rows(window, style, &label.clone().into(), px(13.), label_width) })
+                            }).sum();
+                            px(14. + lines as f32 * 21. + fields.len().saturating_sub(1) as f32 * 5.)
+                        }),
+                    }))
                 }
             }))
         .into_any_element()
 }
 
+type HeightMeasure = Rc<dyn Fn(Pixels, &Window, &gpui_kit::TextStyle) -> Pixels>;
+
 struct AnimatedHeight {
-    body: Rc<dyn Fn() -> AnyElement>,
-    fields: Rc<Vec<(String, SharedString)>>,
-    label_width: Pixels,
+    body: AnyElement,
+    measure: HeightMeasure,
     progress: f32,
 }
 
 impl Element for AnimatedHeight {
     type RequestLayoutState = ();
-    type PrepaintState = AnyElement;
+    type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> { None }
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>,
         window: &mut Window, _: &mut App) -> (LayoutId, ()) {
-        let fields = self.fields.clone();
-        let label_width = self.label_width;
+        let measure = self.measure.clone();
         let progress = self.progress;
         let style = window.text_style();
         (window.request_measured_layout(Style::default(), move |known, avail, window, _| {
@@ -307,32 +350,64 @@ impl Element for AnimatedHeight {
                 AvailableSpace::Definite(width) => width,
                 _ => px(500.),
             });
-            let wrap = (width - px(36.) - label_width).max(px(1.));
-            let text_system = window.text_system();
-            let lines_at = |value: SharedString, width: Pixels| {
-                let run = style.to_run(value.len());
-                text_system.shape_text(value, px(13.), &[run], Some(width), None)
-                    .map_or(1, |lines| lines.iter().map(|line| 1 + line.wrap_boundaries.len()).sum())
-            };
-            let lines: usize = fields.iter().map(|(label, value)|
-                lines_at(value.clone(), wrap).max(if label.is_empty() { 0 } else { lines_at(label.clone().into(), label_width) })).sum();
-            let natural = 14. + lines as f32 * 21. + fields.len().saturating_sub(1) as f32 * 5.;
-            size(width, px(natural * progress))
+            size(width, measure(width, window, &style) * progress)
         }), ())
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> AnyElement {
-        let mut body = (self.body)();
+        bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            body.prepaint_as_root(bounds.origin, size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::MaxContent), window, cx);
+            self.body.prepaint_as_root(bounds.origin, size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::MaxContent), window, cx);
         });
-        body
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>, _: &mut (), body: &mut AnyElement, window: &mut Window, cx: &mut App) {
-        window.with_content_mask(Some(ContentMask { bounds }), |window| body.paint(window, cx));
+        bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        window.with_content_mask(Some(ContentMask { bounds }), |window| self.body.paint(window, cx));
+    }
+}
+
+fn wrapped_rows(window: &Window, style: &gpui_kit::TextStyle, text: &SharedString, font: Pixels, width: Pixels) -> usize {
+    let run = style.to_run(text.len());
+    window.text_system().shape_text(text.clone(), font, &[run], Some(width.max(px(1.))), None)
+        .map_or(1, |lines| lines.iter().map(|line| 1 + line.wrap_boundaries.len()).sum::<usize>().max(1))
+}
+
+#[derive(Clone, Copy)]
+struct Fold { height: f32, alpha: f32, angle: f32 }
+
+impl Fold {
+    const OPEN: Self = Self { height: 1., alpha: 1., angle: 1. };
+
+    fn new(open: bool, changed: Option<Instant>, reduced: bool) -> Self {
+        let amount = |duration: Duration, curve| {
+            let t = changed.filter(|_| !reduced).map_or(1., |time| (time.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.));
+            let amount = ease(t, curve);
+            if open { amount } else { 1. - amount }
+        };
+        Self { height: amount(HANDOFF_EXPAND, [0.2, 0.8, 0.2, 1.]),
+            alpha: amount(TOGGLE_DURATION, [0.25, 0.1, 0.25, 1.]),
+            angle: amount(TOGGLE_DURATION, [0.2, 0.8, 0.2, 1.]) }
+    }
+
+    fn body(self, body: AnyElement, measure: HeightMeasure) -> AnyElement {
+        if self.height == 1. { body }
+        else { div().opacity(self.alpha).child(AnimatedHeight { body, measure, progress: self.height }).into_any_element() }
+    }
+
+    fn files(self, entries: Vec<AnyElement>) -> AnyElement {
+        let count = entries.len();
+        self.body(step_body(vec![v_flex().gap(px(2.)).children(entries).into_any_element()]),
+            Rc::new(move |_, _, _| px(14. + 26. * count as f32 + 2. * count.saturating_sub(1) as f32)))
+    }
+
+    fn text(self, body: AnyElement, text: SharedString, font_size: f32, line_height: f32, family: Option<SharedString>) -> AnyElement {
+        self.body(body, Rc::new(move |width, window, style| {
+            let mut style = style.clone();
+            if let Some(family) = &family { style.font_family = family.clone(); }
+            let rows = wrapped_rows(window, &style, &text, px(font_size), width - px(25.));
+            px(14. + line_height * rows as f32)
+        }))
     }
 }
 
@@ -429,6 +504,7 @@ fn user_message(id: u64, text: SharedString, files: Vec<crate::attachments::Atta
         .aria_label(label).focus_visible(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)));
     let fork_source = source.clone();
     let copied = text.clone();
+    let message = crate::message_refs::body(&text, &source.read(cx).cwd, &[], false);
     let tiles = files.iter().enumerate().map(|(index, file)| {
         let preview = files.clone();
         crate::attachments::tile(file, index, true, false, None,
@@ -467,18 +543,21 @@ fn user_message(id: u64, text: SharedString, files: Vec<crate::attachments::Atta
         )
         .child(
             v_flex()
+                .min_w_0()
                 .max_w(relative(0.78))
                 .items_end().gap(px(6.))
                 .when(!tiles.is_empty(), |body| body.child(h_flex().min_w_0().flex_wrap().justify_end().gap(px(6.)).children(tiles)))
                 .when(!text.is_empty(), |body| body.child(div().px(px(16.)).py(px(10.)).rounded(px(18.))
-                    .bg(color(theme::USER_BG)).text_color(color(theme::USER_TEXT)).text_size(px(14.)).line_height(relative(1.6)).child(text))),
+                    .bg(color(theme::USER_BG)).text_color(color(theme::USER_TEXT)).text_size(px(14.)).line_height(relative(1.6)).child(message))),
         )
         .into_any_element()
 }
 
-fn step_head(id: impl Into<gpui_kit::ElementId>) -> gpui_kit::Stateful<gpui_kit::Div> {
+fn step_head(id: impl Into<gpui_kit::ElementId>) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
     h_flex()
         .id(id)
+        .test_support()
+        .role(Role::Button).tab_index(0)
         .w_full()
         .min_h(px(24.))
         .gap(px(9.))
@@ -486,6 +565,7 @@ fn step_head(id: impl Into<gpui_kit::ElementId>) -> gpui_kit::Stateful<gpui_kit:
         .text_color(color(theme::MUTED))
         .cursor_pointer()
         .hover(|style| style.text_color(color(theme::TEXT_2)))
+        .focus_visible(|style| style.text_color(color(theme::TEXT)).bg(color(theme::HOVER)))
 }
 
 /// A right chevron that turns down as its step opens. `motion` is how far the last toggle has come, 0 to 1.
@@ -530,7 +610,7 @@ fn tool_row(
     (expanded, fresh_lines): (bool, Option<(usize, Instant)>),
     kind: StepKind,
     members: &[&Tool],
-    motion: f32,
+    fold: Fold,
     window: &mut Window,
     cx: &App,
 ) -> AnyElement {
@@ -565,10 +645,10 @@ fn tool_row(
         _ => None,
     };
     let step = match kind {
-        StepKind::Browse => browse_step(session, id, expanded, motion, members, cx),
-        StepKind::Edit => edit_step(session, id, expanded, motion, members, cx),
-        StepKind::Run => run_step(session, id, tool, (expanded, fresh_lines), motion, window, cx),
-        StepKind::Other => other_step(session, id, tool, expanded, motion, cx),
+        StepKind::Browse => browse_step(session, id, expanded, fold, members, cx),
+        StepKind::Edit => edit_step(session, id, expanded, fold, members, cx),
+        StepKind::Run => run_step(session, id, tool, (expanded, fresh_lines), fold, window, cx),
+        StepKind::Other => other_step(session, id, tool, expanded, fold, cx),
     };
     match approval_line {
         Some(line) => v_flex().w_full().gap(px(16.)).child(line).child(step).into_any_element(),
@@ -585,7 +665,7 @@ fn toggle(session: &Entity<Session>, id: u64) -> impl Fn(&gpui_kit::ClickEvent, 
     move |_, _, cx| session.update(cx, |session, cx| session.toggle_expanded(id, cx))
 }
 
-fn browse_step(session: &Entity<Session>, id: u64, open: bool, motion: f32, members: &[&Tool], cx: &App) -> AnyElement {
+fn browse_step(session: &Entity<Session>, id: u64, open: bool, fold: Fold, members: &[&Tool], cx: &App) -> AnyElement {
     let running = any_running(members);
     let all_reads = members.iter().all(|tool| tool.name == "read");
     let title = match (running, all_reads) {
@@ -619,10 +699,10 @@ fn browse_step(session: &Entity<Session>, id: u64, open: bool, motion: f32, memb
         .child(div().flex_none().child(title))
         .child(h_flex().min_w_0().overflow_hidden().gap(px(6.)).font_family(mono(cx)).children(chips))
         .when(running, |this| this.child(spinner()))
-        .child(chevron(open, motion))
+        .aria_expanded(open).child(chevron(true, fold.angle))
         .on_click(toggle(session, id));
-    let body = open.then(|| {
-        step_body(
+    let body = (fold.height > 0.).then(|| {
+        fold.files(
             members
                 .iter()
                 .enumerate()
@@ -630,7 +710,7 @@ fn browse_step(session: &Entity<Session>, id: u64, open: bool, motion: f32, memb
                 .collect(),
         )
     });
-    v_flex().w_full().child(head).children(body.map(|body| div().opacity(motion).child(body))).into_any_element()
+    v_flex().w_full().child(head).children(body).into_any_element()
 }
 
 fn file_line(
@@ -657,7 +737,7 @@ fn file_line(
         .when_some(counts, |this, (added, removed)| this.child(line_counts_inline(added, removed, cx)))
 }
 
-fn edit_step(session: &Entity<Session>, id: u64, open: bool, motion: f32, members: &[&Tool], cx: &App) -> AnyElement {
+fn edit_step(session: &Entity<Session>, id: u64, open: bool, fold: Fold, members: &[&Tool], cx: &App) -> AnyElement {
     let running = any_running(members);
     // One line per file, in first-edited order.
     let mut files: Vec<(String, usize, usize)> = Vec::new();
@@ -695,10 +775,10 @@ fn edit_step(session: &Entity<Session>, id: u64, open: bool, motion: f32, member
         })
         .when(!running, |this| this.child(line_counts_inline(added, removed, cx)))
         .when(failed, |this| this.child(div().flex_none().text_size(px(12.5)).text_color(color(theme::RED)).child("有失败")))
-        .child(chevron(open, motion))
+        .aria_expanded(open).child(chevron(true, fold.angle))
         .on_click(toggle(session, id));
-    let body = open.then(|| {
-        step_body(
+    let body = (fold.height > 0.).then(|| {
+        fold.files(
             files
                 .iter()
                 .enumerate()
@@ -715,7 +795,7 @@ fn edit_step(session: &Entity<Session>, id: u64, open: bool, motion: f32, member
                 .collect(),
         )
     });
-    v_flex().w_full().child(head).children(body.map(|body| div().opacity(motion).child(body))).into_any_element()
+    v_flex().w_full().child(head).children(body).into_any_element()
 }
 
 fn step_meta(tool: &Tool) -> Option<AnyElement> {
@@ -745,12 +825,13 @@ fn run_step(
     id: u64,
     tool: &Tool,
     (expanded, fresh_lines): (bool, Option<(usize, Instant)>),
-    motion: f32,
+    fold: Fold,
     window: &mut Window,
     cx: &App,
 ) -> AnyElement {
     let running = matches!(tool.status, ToolStatus::Pending | ToolStatus::Running);
     let open = expanded || running;
+    let fold = if running { Fold::OPEN } else { fold };
     let head = step_head(("step", id))
         .child(icon(Lucide::SquareTerminal).size(px(16.)).text_color(color(theme::FAINT)))
         .child(div().flex_none().child(if running { "正在运行" } else { "运行了" }))
@@ -766,16 +847,17 @@ fn run_step(
                 .child(command_of(tool)),
         )
         .children(step_meta(tool))
-        .child(chevron(open, motion))
+        .aria_expanded(open).child(chevron(true, fold.angle))
         .on_click(toggle(session, id));
-    let body = (open && !tool.output.trim().is_empty()).then(|| {
+    let body = (fold.height > 0. && !tool.output.trim().is_empty()).then(|| {
         let lines: Vec<&str> = tool.output.lines().collect();
         let skip = lines.len().saturating_sub(OUTPUT_LINES);
         // Lines from the latest live update fade in.
         let (fresh_count, fresh_started) = fresh_lines.map_or((0, None), |(count, started)| (count, Some(started)));
         let fresh_opacity = entrance(fresh_started, LINE_FADE, window);
         let first_fresh = lines.len().saturating_sub(fresh_count);
-        step_body(vec![
+        let contents = lines.iter().skip(skip).copied().collect::<Vec<_>>().join("\n");
+        let body = step_body(vec![
             v_flex()
                 .font_family(mono(cx))
                 .text_size(px(12.5))
@@ -783,37 +865,39 @@ fn run_step(
                 .text_color(color(theme::MUTED))
                 .children(lines.into_iter().enumerate().skip(skip).map(|(number, line)| {
                     div()
-                        .whitespace_nowrap()
                         .when(number >= first_fresh, |this| this.opacity(fresh_opacity))
-                        .child(line.to_string())
+                        .child(if line.is_empty() { "\u{00a0}".to_string() } else { line.to_string() })
                 }))
                 .into_any_element(),
-        ])
+        ]);
+        fold.text(body, contents.into(), 12.5, 12.5 * 1.75, Some(mono(cx)))
     });
-    v_flex().w_full().child(head).children(body.map(|body| div().opacity(motion).child(body))).into_any_element()
+    v_flex().w_full().child(head).children(body).into_any_element()
 }
 
-fn other_step(session: &Entity<Session>, id: u64, tool: &Tool, expanded: bool, motion: f32, cx: &App) -> AnyElement {
+fn other_step(session: &Entity<Session>, id: u64, tool: &Tool, expanded: bool, fold: Fold, cx: &App) -> AnyElement {
     let running = matches!(tool.status, ToolStatus::Pending | ToolStatus::Running);
     let head = step_head(("step", id))
         .child(icon(Lucide::Wrench).size(px(16.)).text_color(color(theme::FAINT)))
         .child(div().flex_none().child(if running { "正在调用" } else { "调用了" }))
         .child(div().min_w_0().font_family(mono(cx)).text_size(px(13.)).text_color(color(theme::TEXT_2)).child(tool.name.clone()))
         .children(step_meta(tool))
-        .child(chevron(expanded, motion))
+        .aria_expanded(expanded).child(chevron(true, fold.angle))
         .on_click(toggle(session, id));
-    let body = (expanded && !tool.output.trim().is_empty()).then(|| {
-        step_body(vec![
+    let body = (fold.height > 0. && !tool.output.trim().is_empty()).then(|| {
+        let contents: SharedString = tool.output.lines().take(OUTPUT_LINES).collect::<Vec<_>>().join("\n").into();
+        let body = step_body(vec![
             div()
                 .font_family(mono(cx))
                 .text_size(px(12.5))
                 .line_height(relative(1.75))
                 .text_color(color(theme::MUTED))
-                .child(tool.output.lines().take(OUTPUT_LINES).collect::<Vec<_>>().join("\n"))
+                .child(contents.clone())
                 .into_any_element(),
-        ])
+        ]);
+        fold.text(body, contents, 12.5, 12.5 * 1.75, Some(mono(cx)))
     });
-    v_flex().w_full().child(head).children(body.map(|body| div().opacity(motion).child(body))).into_any_element()
+    v_flex().w_full().child(head).children(body).into_any_element()
 }
 
 /// "等你批准 cmd ……… 在下方处理": the controls live in the panel under the thread.
@@ -938,7 +1022,7 @@ fn dialog_line(title: String, kind: QuestionKind, answer: Option<&QuestionAnswer
     }
 }
 
-fn thinking(session: &Entity<Session>, id: u64, text: &str, expanded: bool, motion: f32, streaming: bool) -> AnyElement {
+fn thinking(session: &Entity<Session>, id: u64, text: &str, expanded: bool, fold: Fold, streaming: bool) -> AnyElement {
     if streaming {
         return h_flex()
             .h(px(22.))
@@ -952,22 +1036,30 @@ fn thinking(session: &Entity<Session>, id: u64, text: &str, expanded: bool, moti
     let head = step_head(("thinking", id))
         .child(icon(Lucide::Sparkle).size(px(16.)).text_color(color(theme::FAINT)))
         .child(div().flex_none().child("思考过程"))
-        .child(chevron(expanded, motion))
+        .aria_expanded(expanded).child(chevron(true, fold.angle))
         .on_click(toggle(session, id));
-    let body = expanded.then(|| {
-        step_body(vec![
+    let body = (fold.height > 0.).then(|| {
+        let body = step_body(vec![
             div()
                 .text_size(px(13.))
                 .line_height(relative(1.7))
                 .text_color(color(theme::MUTED))
                 .child(text.to_string())
                 .into_any_element(),
-        ])
+        ]);
+        fold.text(body, text.to_owned().into(), 13., 13. * 1.7, None)
     });
-    v_flex().w_full().child(head).children(body.map(|body| div().opacity(motion).child(body))).into_any_element()
+    v_flex().w_full().child(head).children(body).into_any_element()
 }
 
 fn notice(text: SharedString, level: Level) -> AnyElement {
+    if level == Level::Info && agent_core::text::is_context_feedback(text.as_ref()) {
+        let glyph = if text.starts_with("已压缩上下文 ") { Lucide::ChevronsDownUp } else { Lucide::Sparkle };
+        let dash = || div().flex_1().h(px(1.)).border_t_1().border_dashed().border_color(color(theme::LINE));
+        return h_flex().gap(px(8.)).text_color(color(theme::FAINT)).text_size(px(12.5))
+            .child(dash().mr(px(4.))).child(icon(glyph).size(px(14.)))
+            .child(div().min_w_0().child(text)).child(dash().ml(px(4.))).into_any_element();
+    }
     if level != Level::Info {
         let (glyph, tint) = match level {
             Level::Warning => (Lucide::TriangleAlert, color(theme::ACCENT_TEXT)),

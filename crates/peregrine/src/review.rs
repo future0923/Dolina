@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, EventEmitter, HighlightStyle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Task, Window,
-    WeakEntity, div, point, px,
+    TestSupportExt as _, WeakEntity, div, point, px,
 };
 
 use crate::git::{self, Changes, FileDiff, FileStatus, LineKind};
@@ -355,7 +355,8 @@ impl ReviewPanel {
             let mut drawn = 0;
             for (hunk_index, hunk) in file.hunks.iter().enumerate() {
                 if drawn >= MAX_FILE_LINES {
-                    body.push(div().px_3().py_2().text_size(px(12.)).text_color(muted).child("改动过多，剩余部分未显示").into_any_element());
+                    body.push(div().id(("review-more-files", file_index)).test_support().px_3().py_2().text_size(px(12.)).text_color(muted)
+                        .child("改动过多，剩余部分未显示").into_any_element());
                     break;
                 }
                 body.push(
@@ -383,7 +384,7 @@ impl ReviewPanel {
                     body.push(diff_row(line, hunk.staged, mono.clone()));
                 }
                 if shown < hunk.lines.len() {
-                    body.push(div().px_3().py_2().text_size(px(12.)).text_color(muted)
+                    body.push(div().id(("review-truncated", file_index)).test_support().px_3().py_2().text_size(px(12.)).text_color(muted)
                         .child(format!("… 还有 {} 行", hunk.lines.len() - shown)).into_any_element());
                 }
                 drawn += hunk.lines.len();

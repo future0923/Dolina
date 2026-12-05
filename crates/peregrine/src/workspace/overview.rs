@@ -413,24 +413,28 @@ impl Workspace {
         if self.overview.toasts.is_empty() { return None; }
         let max_width = window.viewport_size().width * 0.9;
         let toasts = self.overview.toasts.iter().map(|toast| {
-            let enter = entrance(Some(toast.opened), Duration::from_millis(300), window);
+            let elapsed = (toast.opened.elapsed().as_secs_f32() / 0.30).min(1.);
+            if elapsed < 1. && !cx.reduce_motion() { window.request_animation_frame(); }
+            let enter = if cx.reduce_motion() { 1. } else { crate::timeline::ease(elapsed, [0.2, 0.8, 0.2, 1.]) };
             let exit = toast.leaving.map_or(0., |leaving| {
                 window.request_animation_frame();
                 let elapsed = (leaving.elapsed().as_secs_f32() / TOAST_OUT.as_secs_f32()).min(1.);
-                1. - (1. - elapsed).powi(2)
+                if cx.reduce_motion() { 1. } else { crate::timeline::ease(elapsed, [0.25, 0.1, 0.25, 1.]) }
             });
             let id = toast.id;
             let session = toast.session.clone();
+            let scale = 0.97 + 0.03 * enter;
+            let unit = |value| px(value * scale);
             let item = h_flex().id("session-toast")
                 .relative().top(px(-10. * (1. - enter) - 6. * exit)).opacity(enter * (1. - exit))
-                .mx(px(2. * (1. - enter))).max_w(max_width).occlude()
-                .gap(px(10.)).px(px(14.)).py(px(9.)).rounded(px(11.)).border_1()
+                .max_w(max_width).occlude()
+                .gap(unit(10.)).px(unit(14.)).py(unit(9.)).rounded(unit(11.)).border_1()
                 .border_color(color(theme::Tone::new(0x38383e, 0xdcdce2)))
                 .bg(color(theme::Tone::new(0x2a2a2e, 0xffffff)))
                 .shadow(vec![BoxShadow { color: theme::shadow(0.4, 0.12), offset: point(px(0.), px(12.)),
                     blur_radius: px(30.), spread_radius: px(0.), inset: false }])
-                .text_size(px(13.)).line_height(px(18.)).text_color(color(theme::TEXT_2))
-                .child(div().flex_none().child(Icon::new(toast.icon).size(px(14.)).text_color(color(theme::GREEN))))
+                .text_size(unit(13.)).line_height(unit(18.)).text_color(color(theme::TEXT_2))
+                .child(div().flex_none().child(Icon::new(toast.icon).size(unit(14.)).text_color(color(theme::GREEN))))
                 .child(div().min_w_0().text_ellipsis().overflow_hidden().whitespace_nowrap().child(toast.message.clone()));
             div().id(("session-toast-host", id)).child(if toast.leaving.is_none() {
                 button(item).hover(|style| style.border_color(color(theme::BORDER_HOVER)))
