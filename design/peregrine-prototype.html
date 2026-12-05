@@ -384,10 +384,28 @@
   /* Composer */
   .composer-wrap { flex-shrink: 0; padding: 4px var(--chat-gutter) 16px; position: relative; }
   .composer-wrap::before { content: ""; position: absolute; left: 0; right: 0; top: -28px; height: 28px; background: linear-gradient(transparent, var(--main)); pointer-events: none; }
-  .queue { max-width: var(--chat-width); margin: 0 auto; display: flex; flex-direction: column; gap: 6px; }
-  .queue:not(:empty) { margin-bottom: 8px; }
-  .queued { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border-radius: 11px; background: #1c1c1e; border: 1px dashed var(--line); color: var(--muted); font-size: 13px; animation: itemIn .25s var(--ease); }
-  .queued .t { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-2); }
+  /* Queued follow-ups: a tray tucked behind the composer's top edge, one row per message. */
+  .queue { max-width: calc(var(--chat-width) - 28px); margin: 0 auto -14px; padding: 4px 6px 18px; display: flex; flex-direction: column; border: 1px solid var(--line); border-bottom: 0; border-radius: 16px 16px 0 0; background: var(--raised-2); animation: itemIn .25s var(--ease); }
+  .queue:empty { display: none; }
+  .composer { position: relative; z-index: 1; }
+  .queued { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 2px 0 8px; color: var(--muted); font-size: 13px; animation: itemIn .25s var(--ease); }
+  .queued + .queued { border-top: 1px solid var(--line); }
+  .queued .lead { flex: none; color: var(--faint); }
+  .queued .t { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); }
+  .queued.has-files { height: auto; min-height: 34px; padding-block: 5px; }
+  .queued .q-body { display: flex; flex: 1; flex-direction: column; min-width: 0; gap: 4px; }
+  .q-files { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; }
+  .q-file { display: inline-flex; min-width: 0; max-width: min(100%, 172px); align-items: center; gap: 5px; height: 24px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--raised); color: var(--text-2); font-size: 11px; }
+  .q-file img { flex: none; width: 23px; height: 16px; border-radius: 3px; object-fit: cover; }
+  .q-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  button.q-file:hover { background: var(--hover); }
+  .queued .icon-btn { width: 26px; height: 26px; }
+  .queued .icon-btn.open { background: var(--hover); color: var(--text); }
+  .q-steer { display: inline-flex; flex: none; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border-radius: 7px; color: var(--muted); font-size: 13px; transition: background .15s, color .15s; }
+  .q-steer:hover { background: var(--hover); color: var(--text); }
+  .q-steer:focus-visible, .queued .icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .queue-paused { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; color: var(--faint); font-size: 12px; }
+  .queue.paused .queued .t { color: var(--muted); }
   /* The agent's plan while a turn runs: one thin bar pinned above the composer; it opens upward into the whole list. */
   @property --pb { syntax: "<percentage>"; inherits: false; initial-value: 0%; }
   .planbar { max-width: var(--chat-width); margin: 0 auto; }
@@ -423,6 +441,21 @@
   .composer .file-ref .source { color: #9bacbf; }
   [data-theme="light"] .composer .file-ref { color: #215aa8; background: #eaf2ff; box-shadow: 0 0 0 1px #d9e6fa; }
   [data-theme="light"] .composer .file-ref .source { color: #556b87; }
+  .ref-chip { display: inline-flex; align-items: center; gap: 3px; max-width: 240px; height: 1.45em; padding: 0 5px; margin: 0 1px; border-radius: 5px; vertical-align: middle; font: inherit; font-size: .93em; line-height: 1; color: #a4caff; background: rgba(91,156,245,.16); box-shadow: 0 0 0 1px rgba(91,156,245,.18); cursor: pointer; transition: background .12s; }
+  .ref-chip .i { flex: none; opacity: .85; }
+  .ref-chip .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ref-chip .source { flex: none; color: #9bacbf; }
+  .ref-chip:hover { background: rgba(91,156,245,.26); }
+  .ref-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .user .ref-chip { color: #ffdc9a; background: rgba(0,0,0,.22); box-shadow: inset 0 0 0 1px rgba(251,233,196,.16); }
+  .user .ref-chip .source { color: #c9b083; }
+  .user .ref-chip:hover { background: rgba(0,0,0,.34); }
+  [data-theme="light"] .ref-chip { color: #215aa8; background: #eaf2ff; box-shadow: 0 0 0 1px #d9e6fa; }
+  [data-theme="light"] .ref-chip .source { color: #556b87; }
+  [data-theme="light"] .ref-chip:hover { background: #dce9ff; }
+  [data-theme="light"] .user .ref-chip { color: #6b4a10; background: rgba(255,255,255,.62); box-shadow: inset 0 0 0 1px #ebd29f; }
+  [data-theme="light"] .user .ref-chip .source { color: #8a6d3b; }
+  [data-theme="light"] .user .ref-chip:hover { background: #fff; }
   .composer .bar { display: flex; align-items: center; gap: 6px; margin-top: 4px; margin-left: -6px; }
   .pick { height: 28px; padding: 0 8px; border-radius: 8px; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); transition: background .15s; white-space: nowrap; }
   .pick:hover, .pick.open { background: var(--hover); }
@@ -1026,7 +1059,7 @@
   [data-theme="light"] .switch::after { background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); }
   [data-theme="light"] .b:hover { border-color: #cfcfd6; }
   [data-theme="light"] .suggest button { background: #fafafb; }
-  [data-theme="light"] .queued { background: #f7f7f9; }
+  [data-theme="light"] .queue { background: #f4f4f6; }
   [data-theme="light"] .pb { background: #f7f7f9; }
   [data-theme="light"] .composer:focus-within { border-color: #c8c8d0; box-shadow: 0 0 0 4px rgba(0,0,0,.03); }
   [data-theme="light"] .send:disabled { background: #e6e6ea; color: #a5a5ad; }
@@ -1118,6 +1151,11 @@
   <symbol id="check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
   <symbol id="check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></symbol>
   <symbol id="x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></symbol>
+  <symbol id="steer" viewBox="0 0 24 24"><path d="m15 10 5 5-5 5"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/></symbol>
+  <symbol id="list-end" viewBox="0 0 24 24"><path d="M16 12H3"/><path d="M16 6H3"/><path d="M10 18H3"/><path d="M21 6v10a2 2 0 0 1-2 2h-5"/><path d="m16 16-2 2 2 2"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></symbol>
+  <symbol id="arrow-top" viewBox="0 0 24 24"><path d="M5 4h14"/><path d="m7 13 5-5 5 5"/><path d="M12 8v12"/></symbol>
   <symbol id="brain" viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.599 6.5a3 3 0 0 0 .399-1.375"/><path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"/><path d="M3.477 10.896a4 4 0 0 1 .585-.396"/><path d="M19.938 10.5a4 4 0 0 1 .585.396"/><path d="M6 18a4 4 0 0 1-1.967-.516"/><path d="M19.967 17.484A4 4 0 0 1 18 18"/></symbol>
   <symbol id="sparkle" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2z"/></symbol>
   <symbol id="commit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M3 12h6"/><path d="M15 12h6"/></symbol>
@@ -2000,16 +2038,57 @@ function paintRefs(input, s) {
   mirror.innerHTML = `<div class="ref-ink" style="width:${input.clientWidth}px;transform:translateY(${-input.scrollTop}px)">${html}${esc(text.slice(offset))}</div>`;
 }
 
-function readRefs(input, s) {
+// A sent or queued message keeps its @ references as parts, so the bubble and the queue
+// row can show the same file chips as the composer. Strings are plain text.
+function readParts(input, s) {
   const text = input.value;
+  const parts = [];
   let offset = 0;
-  let prompt = "";
   for (const r of s.refs || []) {
     if (text.slice(r.start, r.end) !== r.label + r.source) continue;
-    prompt += text.slice(offset, r.start) + r.ref;
+    parts.push(text.slice(offset, r.start), { ref: r.ref, label: r.label, source: r.source });
     offset = r.end;
   }
-  return prompt + text.slice(offset);
+  parts.push(text.slice(offset));
+  const first = parts.findIndex(p => typeof p !== "string" || p.trim());
+  const last = parts.findLastIndex(p => typeof p !== "string" || p.trim());
+  if (first < 0) return [];
+  return parts.slice(first, last + 1)
+    .map((p, i, all) => typeof p !== "string" ? p : i === 0 && i === all.length - 1 ? p.trim() : i === 0 ? p.trimStart() : i === all.length - 1 ? p.trimEnd() : p)
+    .filter(p => p !== "");
+}
+const partsText = parts => parts.map(p => typeof p === "string" ? p : p.ref).join("");
+const hasRefs = parts => !!parts?.some(p => typeof p !== "string");
+
+function inlineRefs(text, parts) {
+  if (!hasRefs(parts)) return esc(text);
+  return parts.map(p => {
+    if (typeof p === "string") return esc(p);
+    const path = p.ref.replace(/^@/, "");
+    return `<button class="ref-chip" data-act="ref-open" data-path="${esc(path)}" title="${esc(path)}" aria-label="查看 ${esc(path)}">${icon("file", "xs")}<span class="nm">${esc(p.label.replace(/^▤ /, ""))}</span>${p.source ? `<span class="source">${esc(p.source)}</span>` : ""}</button>`;
+  }).join("");
+}
+
+// Editing a queued message puts its references back into the composer as chips.
+function restoreParts(input, s, parts) {
+  let text = "";
+  s.refs = [];
+  for (const p of parts) {
+    if (typeof p === "string") { text += p; continue; }
+    s.refs.push({ start: text.length, end: text.length + p.label.length + p.source.length, label: p.label, source: p.source, ref: p.ref });
+    text += p.label + p.source;
+  }
+  input.value = s.text = text;
+}
+
+const REF_LINES = {
+  "src/viewer/row_layout.rs": ["use crate::viewer::grid::Grid;", "", "/// Lays out the visible rows once per frame.", "pub struct RowLayout {", "    heights: Vec<f32>,", "    offsets: Vec<f32>,", "}", "", "impl RowLayout {", "    pub fn measure(&mut self, grid: &Grid, range: Range<usize>) {", "        for row in range {", "            self.heights[row] = grid.row_height(row);", "        }", "    }", "}"],
+  "src/viewer/scroll.rs": ["use crate::viewer::row_layout::RowLayout;", "", "pub struct ScrollState {", "    top: f32,", "    velocity: f32,", "}", "", "impl ScrollState {", "    pub fn clamp(&mut self, layout: &RowLayout, viewport: f32) {", "        let max = (layout.total() - viewport).max(0.0);", "        self.top = self.top.clamp(0.0, max);", "    }", "}"],
+};
+function refPreview(path) {
+  const lines = REF_LINES[path] || [`// ${path}`, "", "（原型示例内容）"];
+  const name = path.split("/").pop();
+  textPreview({ name, size: `${(lines.join("\n").length / 1024).toFixed(1)} KB`, lines }, { meta: path, foot: "以路径引用 · Agent 会自己读取这个文件的当前内容" });
 }
 
 function editingSession(input) {
@@ -2215,7 +2294,7 @@ function renderAskLine(it) {
 function renderItem(it, s) {
   if (it.type === "user") {
     const files = it.files?.length ? `<div class="sent-atts">${it.files.map((file, index) => attTile(file, { scope: it.id, index })).join("")}</div>` : "";
-    const bubble = it.text ? `<div class="user">${esc(it.text)}</div>` : "";
+    const bubble = it.text ? `<div class="user">${inlineRefs(it.text, it.parts)}</div>` : "";
     return `<div class="it user-row" data-item="${it.id}">
       <div class="msg-tools">
         <button class="icon-btn" data-act="copy-msg" data-id="${it.id}" title="复制">${icon("copy", "s")}</button>
@@ -2481,7 +2560,8 @@ function renderComposer(s) {
   q(".ctx").title = known ? `上下文 ${label} · ${fmtTokens(contextTokens(s))} / ${fmtTokens(modelInfo(s).window)}` : "正在读取上下文用量";
   q(".ctx").style.visibility = s.items.length ? "visible" : "hidden";
   const send = q(".send");
-  if (isBusy(s)) {
+  const hasDraft = (q("textarea.input").value.trim().length > 0 || s.attachments?.length) && !blockedAttachments(s).length;
+  if (isBusy(s) && !hasDraft) {
     send.className = "send stop";
     send.disabled = false;
     send.title = "停止 Esc";
@@ -2489,7 +2569,7 @@ function renderComposer(s) {
   } else {
     send.className = "send";
     send.disabled = q("textarea.input").value.trim().length === 0 && !s.attachments?.length;
-    send.title = "发送 ⏎";
+    send.title = isBusy(s) ? "加入队列 ⏎" : "发送 ⏎";
     send.innerHTML = `<svg class="i" style="stroke-width:2.2"><use href="#up"/></svg>`;
   }
   let placeholder = "补充要求，@ 引用文件，/ 调用命令";
@@ -2497,7 +2577,7 @@ function renderComposer(s) {
   if (s.status === "running") placeholder = "运行中，回车把消息加入队列";
   if (state.recording && p.id === state.focus) placeholder = "正在听…";
   q("textarea.input").placeholder = placeholder;
-  q(".queue").innerHTML = (s.queue || []).map((text, i) => `<div class="queued">${icon("clock", "s")}<span>排队中</span><span class="t">${esc(text)}</span><button class="icon-btn" style="width:22px;height:22px" data-act="unqueue" data-index="${i}" title="移出队列">${icon("x", "xs")}</button></div>`).join("");
+  renderQueue(s, q(".queue"));
   const attachments = q(".draft-attachments");
   renderAttachments(s, attachments);
   if (!isBusy(s) && blockedAttachments(s).length) send.disabled = true;
@@ -2552,6 +2632,68 @@ function attTile(file, { scope, index, removable = false, off = false, fresh = f
   return `<div class="${cls} bin" ${where} role="group" aria-label="${esc(file.name)}" title="${title}"><span class="ext">${esc(file.ext)}</span><span class="bin-t"><span class="nm">${esc(file.name)}</span><span class="sub">${file.size} · 以路径发送</span></span>${rm}</div>`;
 }
 
+function renderQueue(s, el) {
+  const queue = s.queue || [];
+  const steerable = s.status === "running" && canSteer(s);
+  const key = JSON.stringify([s.id, queue, !!s.queuePaused, steerable]);
+  if (el.dataset.key === key) return;
+  const before = new Set(el.dataset.sid === s.id ? [...el.querySelectorAll(".queued")].map(row => row.dataset.prompt) : []);
+  el.dataset.key = key;
+  el.dataset.sid = s.id;
+  el.classList.toggle("paused", !!s.queuePaused);
+  const paused = s.queuePaused && queue.length ? `<div class="queue-paused">${icon("pause", "xs")}已暂停排队 · 这一轮结束后不会自动发送</div>` : "";
+  el.innerHTML = paused + queue.map((prompt, i) => `<div class="queued ${prompt.files.length ? "has-files" : ""}" data-prompt="${prompt.id}">${icon("list-end", "s lead")}<div class="q-body">
+    ${prompt.text ? `<span class="t" title="${esc(prompt.text)}">${inlineRefs(prompt.text, prompt.parts)}</span>` : ""}
+    ${prompt.files.length ? `<div class="q-files">${prompt.files.map((file, index) => {
+      const badge = file.src ? `<img src="${file.src}" alt="">` : icon(file.kind === "text" ? "file-text" : "file", "xs");
+      const content = `${badge}<span>${esc(file.name)}</span>`;
+      return file.kind === "file"
+        ? `<span class="q-file" title="${esc(file.name)}">${content}</span>`
+        : `<button class="q-file" data-act="att-open" data-scope="q-${prompt.id}" data-index="${index}" aria-label="预览 ${esc(file.name)}" title="${esc(file.name)}">${content}</button>`;
+    }).join("")}</div>` : ""}</div>
+    ${steerable ? `<button class="q-steer" data-act="queue-steer" data-index="${i}" title="立即发给正在运行的 Agent">${icon("steer", "s")}引导</button>` : ""}
+    <button class="icon-btn" data-act="unqueue" data-index="${i}" title="删除" aria-label="删除排队消息">${icon("trash", "s")}</button>
+    <button class="icon-btn" data-act="queue-more" data-index="${i}" title="更多" aria-label="更多操作">${icon("more", "s")}</button></div>`).join("");
+  el.querySelectorAll(".queued").forEach(row => {
+    if (before.has(row.dataset.prompt)) row.style.animation = "none";
+  });
+}
+
+function queueMenu(anchor, index) {
+  const s = current();
+  const input = focusedEl("textarea.input");
+  const busyDraft = input.value.trim().length > 0 || !!s.attachments?.length;
+  const entries = [
+    { label: "编辑消息", icon: "edit", act: "edit", disabled: busyDraft, desc: busyDraft ? "先发送或清空输入框" : "" },
+    ...(index > 0 ? [{ label: "移到最前", icon: "arrow-top", act: "top" }] : []),
+    { sep: true },
+    s.queuePaused ? { label: "恢复排队", icon: "list-end", act: "resume", desc: "这一轮结束后按顺序发送" }
+      : { label: "暂停排队", icon: "pause", act: "pause", desc: "这一轮结束后先不发送" },
+  ];
+  showMenu(anchor, entries, entry => {
+    if (entry.act === "edit") {
+      const [prompt] = s.queue.splice(index, 1);
+      if (hasRefs(prompt.parts)) restoreParts(input, s, prompt.parts);
+      else { input.value = s.text = prompt.text; s.refs = []; }
+      s.attachments = prompt.files;
+      autosize(input);
+      input.focus();
+      input.selectionStart = input.selectionEnd = input.value.length;
+    } else if (entry.act === "top") {
+      s.queue.unshift(...s.queue.splice(index, 1));
+    } else if (entry.act === "pause") {
+      s.queuePaused = true;
+    } else if (entry.act === "resume") {
+      s.queuePaused = false;
+      if (!isBusy(s) && s.queue.length) setTimeout(() => sendQueued(s, 0), 200);
+    }
+    renderComposer(s);
+  });
+  const box = anchor.getBoundingClientRect();
+  openMenuEl.style.left = `${Math.max(8, box.right - openMenuEl.getBoundingClientRect().width)}px`;
+  openMenuEl.style.setProperty("--origin", openMenuEl.style.getPropertyValue("--origin").replace("left", "right"));
+}
+
 function renderAttachments(s, el) {
   const files = s.attachments || [];
   el.hidden = !files.length;
@@ -2572,6 +2714,7 @@ function renderAttachments(s, el) {
 function attFiles(scope) {
   const s = current();
   if (scope === "draft") return s.attachments || [];
+  if (scope.startsWith("q-")) return s.queue?.find(prompt => "q-" + prompt.id === scope)?.files || [];
   return s.items.find(x => x.id === scope)?.files || [];
 }
 
@@ -2590,11 +2733,11 @@ function removeAttachment(index, tile) {
   setTimeout(finish, 150);
 }
 
-function textPreview(file) {
+function textPreview(file, opts = {}) {
   const { el, close } = overlay(`<div class="dialog textview" tabindex="-1" role="dialog" aria-label="${esc(file.name)}">
-    <div class="tv-head">${icon("file-text")}<span>${esc(file.name)}</span><span class="meta">${file.size} · ${file.lines.length} 行</span><button class="icon-btn" data-x="close" title="关闭 Esc" aria-label="关闭">${icon("x")}</button></div>
+    <div class="tv-head">${icon(opts.meta ? "file" : "file-text")}<span>${esc(file.name)}</span><span class="meta">${opts.meta ? `${esc(opts.meta)} · ` : ""}${file.size} · ${file.lines.length} 行</span><button class="icon-btn" data-x="close" title="关闭 Esc" aria-label="关闭">${icon("x")}</button></div>
     <pre>${file.lines.map(line => `<span>${esc(line) || " "}</span>`).join("")}</pre>
-    <div class="tv-foot">全文会随消息一起发送给 Agent</div>
+    <div class="tv-foot">${esc(opts.foot || "全文会随消息一起发送给 Agent")}</div>
   </div>`);
   el.querySelector(".dialog").focus();
   el.querySelector('[data-x="close"]').addEventListener("click", close);
@@ -3273,10 +3416,8 @@ function finishTurn(s) {
     toast(`「${esc(s.title)}」已完成`, { onClick: () => openSession(s.id) });
   }
   renderStatus();
-  if (s.queue?.length) {
-    const next = s.queue.shift();
-    renderComposer(current());
-    setTimeout(() => sendMessage(s, next), 400);
+  if (s.queue?.length && !s.queuePaused) {
+    setTimeout(() => { if (!s.queuePaused) sendQueued(s, 0); }, 400);
   }
 }
 
@@ -3722,11 +3863,23 @@ function newChat(projectName) {
   focusedEl("textarea.input").focus();
 }
 
-function sendMessage(s, text) {
+function canSteer(s) { return ["pi", "codex"].includes(agentKey(s)); }
+
+function sendQueued(s, index, steer = false) {
+  const [prompt] = s.queue.splice(index, 1);
+  if (!prompt) return;
+  if (sendMessage(s, prompt.text, steer, prompt.files, prompt.parts) === false) s.queue.splice(index, 0, prompt);
+  renderComposer(s);
+}
+
+function sendMessage(s, text, steer = false, queuedFiles = null, parts = null) {
   text = text.trim();
-  const files = s.attachments?.length ? s.attachments : null;
+  const refs = hasRefs(parts) ? { parts } : {};
+  const allFiles = queuedFiles ?? s.attachments ?? [];
+  const files = allFiles.length ? allFiles : null;
   if (!text && !files) return;
-  if (blockedAttachments(s).length) return false;
+  if (!readsImages(s) && allFiles.some(file => file.kind === "image" && !file.asPath)) return false;
+  if (steer && !(s.status === "running" && canSteer(s))) return false;
   const fix = !s.draft && AGENTS[agentKey(s)].enabled ? agentFix(agentKey(s)) : null;
   if (fix) {
     const last = s.items.at(-1);
@@ -3743,25 +3896,32 @@ function sendMessage(s, text) {
     sessions.unshift(s);
   }
   if (isBusy(s)) {
+    if (steer) {
+      if (!queuedFiles) s.attachments = [];
+      push(s, files ? { id: uid(), type: "user", text, files, ...refs } : { id: uid(), type: "user", text, ...refs });
+      renderComposer(s);
+      return;
+    }
     s.queue = s.queue || [];
-    s.queue.push(files ? `${text}${text ? " · " : ""}${files.length} 个附件` : text);
-    s.attachments = [];
+    s.queue.push({ id: uid(), text, files: allFiles, ...refs });
+    if (!queuedFiles) s.attachments = [];
     renderComposer(current());
     return;
   }
   if (s.tokens != null) { s.ctx = s.tokens / 2000; delete s.tokens; }
   s.ctx = Math.min(96, (s.ctx || 4) + 7 + Math.floor(Math.random() * 5));
   s.ctxEstimated = false;
-  s.attachments = [];
-  push(s, files ? { id: uid(), type: "user", text, files } : { id: uid(), type: "user", text });
+  if (!queuedFiles) s.attachments = [];
+  push(s, files ? { id: uid(), type: "user", text, files, ...refs } : { id: uid(), type: "user", text, ...refs });
   agentTurn(s, text || "看看这些附件");
 }
 
-function submitComposer() {
+function submitComposer(steer = false) {
   const input = focusedEl("textarea.input");
   const s = current();
   if (!input.value.trim() && !s.attachments?.length) return;
-  if (sendMessage(s, readRefs(input, s)) === false) return;
+  const parts = readParts(input, s);
+  if (sendMessage(s, partsText(parts), steer, null, parts) === false) return;
   input.value = "";
   s.text = "";
   s.refs = [];
@@ -3841,7 +4001,7 @@ function compactContext(s, instructions) {
     // pi reports contextUsage.tokens as null after compaction until the next response.
     s.ctxEstimated = true;
     const focus = instructions ? `，重点保留「${instructions}」` : "";
-    push(s, { id: uid(), type: "note", icon: "compress", text: `已压缩上下文 ${fmtTokens(before)} → 约 ${fmtTokens(contextTokens(s))}${focus}` });
+    push(s, { id: uid(), type: "note", icon: "compress", text: `已压缩上下文 ${fmtTokens(before)} → —${focus}` });
     renderComposer(current());
   });
 }
@@ -3917,9 +4077,10 @@ function contextPanelHtml(s) {
   const stats = sessionStats(s);
   const used = contextTokens(s);
   const pct = contextPercent(s);
-  const reservePct = RESERVE_TOKENS / info.window * 100;
+  const formattingAgent = agentKey(s);
+  const reservePct = formattingAgent === "pi" ? RESERVE_TOKENS / info.window * 100 : 0;
   const untilCompact = info.window - RESERVE_TOKENS - used;
-  const autoCompact = s.autoCompact !== false;
+  const autoCompact = formattingAgent === "pi" && s.autoCompact !== false;
   let status = `还剩 ${fmtTokens(info.window - used)}`;
   if (s.ctxEstimated) status = "刚压缩过，下一次回复后显示准确数值";
   else if (autoCompact && untilCompact > 0) status += `，再用 ${fmtTokens(untilCompact)} 会自动压缩`;
@@ -3941,9 +4102,9 @@ function contextPanelHtml(s) {
       <div class="path mono" title="${esc(sessionFile(s))}"><span>~/.pi/agent/sessions/…/${esc(sessionFile(s).split("/").pop())}</span><button class="icon-btn" data-act="cp-copy-path" title="复制会话文件路径">${icon("copy", "xs")}</button></div>
     </section>
     <section>
-      <button class="toggle" data-act="cp-auto"><span class="switch ${autoCompact ? "on" : ""}"></span><div><div>自动压缩</div><div class="desc">剩余不足 ${fmtTokens(RESERVE_TOKENS)} 时，把较早的对话总结成摘要</div></div></button>
+      ${formattingAgent === "pi" ? `<button class="toggle" data-act="cp-auto"><span class="switch ${autoCompact ? "on" : ""}"></span><div><div>自动压缩</div><div class="desc">剩余不足 ${fmtTokens(RESERVE_TOKENS)} 时，把较早的对话总结成摘要</div></div></button>` : ""}
       <div class="acts" style="margin-top:12px">
-        <button class="b" data-act="cp-compact-open" ${busy ? 'disabled title="运行中不能压缩"' : ""}>${icon("compress", "s")}压缩上下文…</button>
+        <button class="b" data-act="cp-compact-open" ${busy || formattingAgent === "opencode" ? "disabled" : ""}>${icon("compress", "s")}压缩上下文${agentKey(s) === "pi" ? "…" : ""}</button>
         <button class="b" data-act="cp-clone">${icon("copy", "s")}复制一份会话</button>
         <button class="b" data-act="cp-export">${icon("download", "s")}导出 HTML</button>
       </div>
@@ -4058,11 +4219,15 @@ function toggleStageAll() {
 
 /* ---------- menus ---------- */
 let openMenuEl = null;
+let onModelMenuClose = null;
 function closeMenu() {
   if (!openMenuEl) return;
   openMenuEl.remove();
   openMenuEl = null;
   document.querySelectorAll(".open[data-act]").forEach(b => b.classList.remove("open"));
+  const report = onModelMenuClose;
+  onModelMenuClose = null;
+  report?.();
 }
 function menuEntryHtml(e, index, highlighted = false) {
   if (e.header) return `<div class="mh">${esc(e.header)}</div>`;
@@ -4100,9 +4265,30 @@ function showMenu(anchor, entries, onPick) {
   openMenuEl = menu;
 }
 
+function modelChangeLabel(before, after) {
+  const showSource = before.group !== after.group;
+  const sameLabel = pickedName(before) === pickedName(after);
+  const label = m => showSource ? `${pickedName(m)}（${pickedGroup(m)}）` : sameLabel ? `${pickedName(m)}（${m.id}）` : pickedName(m);
+  return `模型：${label(before)} → ${label(after)}`;
+}
+
+function modelSettingsNote(before, after, oldEffort, newEffort) {
+  const changes = [];
+  if (before.id !== after.id) changes.push(modelChangeLabel(before, after));
+  if (oldEffort !== newEffort) changes.push(`思考强度：${oldEffort} → ${newEffort}`);
+  return changes.length ? { id: uid(), type: "note", icon: "sparkle", text: changes.join(" · ") } : null;
+}
+
 function modelMenu(anchor) {
   closeMenu();
   const session = current();
+  const before = picked(session);
+  const oldEffort = state.effort;
+  onModelMenuClose = () => {
+    if (!session.items.length) return;
+    const note = modelSettingsNote(before, picked(session), oldEffort, state.effort);
+    if (note) push(session, note);
+  };
   let group = picked(session).group;
   const ag = agentKey(session);
   const groupKeys = Object.keys(pickerGroups).filter(key => !AGENTS[ag].models || AGENTS[ag].models.includes(key));
@@ -4143,14 +4329,11 @@ function modelMenu(anchor) {
     list.innerHTML = rows.join("") || '<div class="empty">没有匹配的模型</div>';
     list.scrollTop = 0;
   }
-  function apply(id, effort) {
-    const changed = id !== sessionModel(session) || effort !== state.effort;
+  function apply(id) {
     session.model = id;
     state.model = id;
-    state.effort = effort;
     closeMenu();
     for (const pane of state.panes) renderComposer(findSession(pane.active));
-    if (changed && session.items.length) push(session, { id: uid(), type:"note", icon:"sparkle", text:`之后使用 ${pickedName(picked(session))} · ${effort} · ${pickedGroup(picked(session))}` });
     anchor.focus();
   }
   nav.onclick = ev => {
@@ -4163,7 +4346,7 @@ function modelMenu(anchor) {
   };
   list.onclick = ev => {
     const row = ev.target.closest(".model");
-    if (row) apply(row.dataset.id, state.effort);
+    if (row) apply(row.dataset.id);
   };
   search.oninput = renderList;
   panel.querySelector(".efforts").onclick = ev => {
@@ -4175,7 +4358,6 @@ function modelMenu(anchor) {
       option.setAttribute("aria-checked", option === button);
     });
     for (const pane of state.panes) renderComposer(findSession(pane.active));
-    if (session.items.length) push(session, { id: uid(), type:"note", icon:"sparkle", text:`之后使用 ${pickedName(picked(session))} · ${state.effort} · ${pickedGroup(picked(session))}` });
   };
   panel.querySelector(".esc").onclick = () => { closeMenu(); anchor.focus(); };
   panel.onkeydown = ev => {
@@ -5004,6 +5186,7 @@ const ACTIONS = {
     else if (file.kind === "image" || file.kind === "video") lightbox(d.scope, Number(d.index));
   },
   "att-remove": (d, target) => removeAttachment(Number(d.index), target.closest(".att")),
+  "ref-open": d => refPreview(d.path),
   "att-as-path": () => {
     const s = current();
     blockedAttachments(s).forEach(file => { file.asPath = true; });
@@ -5201,7 +5384,11 @@ const ACTIONS = {
     s.autoCompact = s.autoCompact === false;
     openMenuEl.innerHTML = contextPanelHtml(s);
   },
-  "cp-compact-open": (d, target) => openCompactBox(target),
+  "cp-compact-open": (d, target) => {
+    const s = current();
+    if (agentKey(s) === "pi") openCompactBox(target);
+    else { closeMenu(); compactContext(s, ""); }
+  },
   "cp-compact": () => {
     const instructions = openMenuEl.querySelector(".compact-box input").value.trim();
     closeMenu();
@@ -5260,9 +5447,11 @@ document.addEventListener("input", ev => {
 });
 document.addEventListener("keydown", ev => {
   if (!ev.target.matches?.("textarea.input")) return;
-  if (ev.key !== "Enter" || ev.shiftKey || ev.isComposing || ev.metaKey || ev.ctrlKey) return;
+  if (ev.key !== "Enter" || ev.shiftKey || ev.isComposing) return;
+  const steer = ev.metaKey || ev.ctrlKey;
+  if (steer && !(current().status === "running" && canSteer(current()))) return;
   ev.preventDefault();
-  submitComposer();
+  submitComposer(steer);
 });
 
 // Any press inside a pane focuses it, so actions and shortcuts apply to that pane.
@@ -5572,6 +5761,32 @@ if (["#codex-approval", "#codex-approval-session", "#codex-file-approval", "#cod
   demoPane("scroll");
 }
 if (["#agent-menu", "#handoff"].includes(location.hash)) demoPane("rpc");
+if (location.hash === "#context-feedback") {
+  demoPane("rpc");
+  const s = findSession("rpc");
+  s.items.push(modelSettingsNote(pickerModels.find(m => m.id === "GPT-6.2 mini"), picked(s), "中", state.effort));
+  s.items.push({ id: uid(), type: "note", icon: "compress", text: "已压缩上下文 48k → —" });
+}
+if (["#steer", "#steer-pi", "#steer-attachments"].includes(location.hash)) {
+  const demo = location.hash === "#steer-pi" ? "rpc" : "scroll";
+  demoPane(demo);
+  const s = findSession(demo);
+  s.items = s.items.filter(it => !((it.type === "approval" || it.type === "ask") && it.state === "pending"));
+  s.status = "running";
+  s.activityStart = Date.now();
+  s.queue = [{ id: uid(), text: "等这一轮结束后，核对窄窗的键盘操作", files: [] }];
+  if (location.hash === "#steer-attachments") {
+    const ref = path => ({ ref: `@${path}`, label: `▤ ${path.split("/").pop()}`, source: "" });
+    const parts = [
+      ["再对照 ", ref("src/viewer/scroll.rs"), " 看一下滚到底部时的边界"],
+      ["按截图修 ", ref("src/viewer/row_layout.rs"), " 的布局，细节看说明文件"],
+    ];
+    s.queue.push(
+      { id: uid(), text: partsText(parts[0]), files: [], parts: parts[0] },
+      { id: uid(), text: partsText(parts[1]), files: ["layout", "notes", "video", "zip"].map(attClone), parts: parts[1] },
+    );
+  }
+}
 if (["#handoff-busy"].includes(location.hash)) demoPane("scroll");
 if (["#handoff-done", "#agent-modes", "#agent-model"].includes(location.hash)) demoPane("csv");
 if (location.hash === "#handoff-done") findSession("csv").items.find(it => it.type === "handoff").open = true;
@@ -5610,6 +5825,7 @@ const typeInto = (text, send) => setTimeout(() => {
 }, 300);
 if (["#opencode-login", "#opencode-outdated"].includes(location.hash)) typeInto("把握手超时改成可配置，默认 60 秒", true);
 if (location.hash === "#slash-commands") typeInto("/");
+if (["#steer", "#steer-pi"].includes(location.hash)) typeInto("先修可复现的问题，暂时不要扩大改动范围");
 if (["#plan-bar", "#plan-card"].includes(location.hash)) typeInto("把握手超时改成可配置，默认 60 秒", true);
 if (location.hash === "#tour") setTimeout(startTour, 400);
 if (location.hash === "#history-loading") openSession("rpc");
