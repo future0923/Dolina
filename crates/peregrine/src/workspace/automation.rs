@@ -825,7 +825,7 @@ fn choice(key: usize, labels: Vec<String>, selected: Option<usize>, set: Rc<dyn 
     let title = selected.and_then(|index| labels.get(index)).cloned().unwrap_or_else(|| "请选择…".into());
     let entries = labels.into_iter().enumerate().map(|(index, label)| {
         let select = set.clone();
-        Entry::Item(Item::new(label, Lucide::Check, move |window, _| { select(index); window.refresh(); }).checked(selected == Some(index)))
+        Entry::Item(Item::choice(label, selected == Some(index), move |window, _| { select(index); window.refresh(); }))
     }).collect();
     let trigger = trigger.clone();
     menu::action_menu(("auto-choice", key), focus, highlight, move |open| {

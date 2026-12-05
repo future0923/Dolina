@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 
 use crate::agents::{self, AgentKind};
-use crate::theme::{self, color};
+use crate::theme::{self, alpha, color};
 use crate::widgets::Trigger;
 
 pub(super) type Run = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -40,15 +40,20 @@ pub(crate) struct Item {
     pub danger: bool,
     pub checked: bool,
     pub run: Option<Run>,
+    selected: Option<bool>,
 }
 
 impl Item {
     pub fn new(label: impl Into<SharedString>, icon: Lucide, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { label: label.into(), lead: Some(Lead::Icon(icon)), desc: None, danger: false, checked: false, run: Some(Rc::new(run)) }
+        Self { label: label.into(), lead: Some(Lead::Icon(icon)), desc: None, danger: false, checked: false, run: Some(Rc::new(run)), selected: None }
     }
 
     pub fn disabled(label: impl Into<SharedString>, icon: Lucide, desc: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), lead: Some(Lead::Icon(icon)), desc: Some(desc.into()), danger: false, checked: false, run: None }
+        Self { label: label.into(), lead: Some(Lead::Icon(icon)), desc: Some(desc.into()), danger: false, checked: false, run: None, selected: None }
+    }
+
+    pub(crate) fn choice(label: impl Into<SharedString>, selected: bool, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self { label: label.into(), lead: None, desc: None, danger: false, checked: false, run: Some(Rc::new(run)), selected: Some(selected) }
     }
 
     pub fn desc(mut self, desc: impl Into<SharedString>) -> Self {
@@ -104,6 +109,7 @@ pub(crate) fn action_menu(
 
 fn render(entries: &Rc<Vec<Entry>>, focus: &FocusHandle, highlight: &Highlight, cx: &mut Context<PopoverState>) -> AnyElement {
     let popover = cx.entity();
+    let choices = entries.iter().all(|entry| matches!(entry, Entry::Item(item) if item.selected.is_some()));
     let selectable: Vec<usize> = entries.iter().enumerate()
         .filter_map(|(index, entry)| matches!(entry, Entry::Item(Item { run: Some(_), .. })).then_some(index)).collect();
     let current = highlight.0.get();
@@ -128,7 +134,10 @@ fn render(entries: &Rc<Vec<Entry>>, focus: &FocusHandle, highlight: &Highlight, 
             };
             cx.stop_propagation();
             if selectable.is_empty() { return; }
-            let position = highlight.0.get().and_then(|index| selectable.iter().position(|item| *item == index));
+            let current = highlight.0.get().or_else(|| {
+                entries.iter().position(|entry| matches!(entry, Entry::Item(item) if item.selected == Some(true)))
+            });
+            let position = current.and_then(|index| selectable.iter().position(|item| *item == index));
             let next = match position {
                 None if step > 0 => 0,
                 None => selectable.len() - 1,
@@ -140,7 +149,7 @@ fn render(entries: &Rc<Vec<Entry>>, focus: &FocusHandle, highlight: &Highlight, 
     };
     let mut menu = v_flex()
         .id("ms-menu").test_support()
-        .role(Role::Menu)
+        .role(if choices { Role::ListBox } else { Role::Menu })
         .track_focus(focus)
         .min_w(px(220.))
         .max_w(px(320.))
@@ -160,10 +169,13 @@ fn render(entries: &Rc<Vec<Entry>>, focus: &FocusHandle, highlight: &Highlight, 
                 let run = item.run.clone();
                 let popover = popover.clone();
                 let danger = item.danger;
+                let selected = item.selected;
                 let ink = if danger { theme::RED } else { theme::TEXT_2 };
                 menu.child(h_flex()
                     .id(("ms-menu-item", index))
-                    .role(Role::MenuItem)
+                    .role(if selected.is_some() { Role::ListBoxOption } else { Role::MenuItem })
+                    .when_some(selected, |row, selected| row.aria_selected(selected)
+                        .when(selected, |row| row.bg(alpha(theme::BLUE, 0.20)).text_color(color(theme::TEXT))))
                     .aria_label(item.label.clone())
                     .w_full()
                     .gap(px(10.))
@@ -175,7 +187,7 @@ fn render(entries: &Rc<Vec<Entry>>, focus: &FocusHandle, highlight: &Highlight, 
                     .when(!enabled, |row| row.opacity(0.45))
                     .when(enabled, |row| row.cursor_pointer()
                         .when(current == Some(index), |row| row.bg(color(theme::MENU_HOVER)).when(!item.danger, |row| row.text_color(color(theme::TEXT))))
-                        .hover(move |style| { let style = style.bg(color(theme::MENU_HOVER)); if danger { style } else { style.text_color(color(theme::TEXT)) } })
+                        .hover(move |style| { let style = style.bg(if selected == Some(true) { alpha(theme::BLUE, 0.20) } else { color(theme::MENU_HOVER) }); if danger { style } else { style.text_color(color(theme::TEXT)) } })
                         .on_click(move |_, window, cx| {
                             if let Some(run) = &run {
                                 popover.update(cx, |state, cx| state.dismiss(window, cx));
