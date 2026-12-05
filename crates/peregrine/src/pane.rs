@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -823,7 +824,7 @@ impl Pane {
     fn picker_visible(&self, cx: &App) -> Vec<Model> {
         let query = self.model_search.read(cx).value();
         let Some(session) = self.active_session() else { return Vec::new() };
-        picker_models(&cx.global::<AgentHost>().get(session.read(cx).agent).models, self.model_group_filter.as_deref(), &query)
+        picker_models(&session_models(session, cx), self.model_group_filter.as_deref(), &query)
     }
 
     /// After a filter changes, wait for an explicit choice.
@@ -1626,7 +1627,7 @@ impl Pane {
                         .child(Icon::new(if open { Lucide::ChevronUp } else { Lucide::ChevronDown }).size(px(14.)).ml(px(2.)).text_color(color(theme::FAINT)))
                         .into_any_element()
                 }))
-                .content(move |_, _, cx| model_picker_panel(&picker_session, &picker_pane, picker_width, cx))
+                .content(move |_, window, cx| model_picker_panel(&picker_session, &picker_pane, picker_width, window, cx))
                 .into_any_element()
         };
 
@@ -3307,8 +3308,20 @@ fn picker_variant(foreground: Hsla, cx: &App) -> ButtonCustomVariant {
         .hover_foreground(foreground)
 }
 
+/// The models a chat's picker lists: its agent's catalog without the ones hidden in
+/// Settings → 模型. The chat's current model always stays so the checkmark has a row.
+fn session_models(session: &Entity<Session>, cx: &App) -> Vec<Model> {
+    let state = session.read(cx);
+    let current = state.model(cx).map(|model| model_key(&model));
+    listed_models(&cx.global::<AgentHost>().get(state.agent).models, cx.global::<AgentHost>().hidden_models(), current.as_ref())
+}
+
+pub(crate) fn listed_models(models: &[Model], hidden: &std::collections::BTreeSet<String>, current: Option<&(String, String)>) -> Vec<Model> {
+    models.iter().filter(|model| !hidden.contains(&model.id) || current == Some(&model_key(model))).cloned().collect()
+}
+
 /// Gateway ids like `qoder/dfmodel` are grouped by their prefix, other models by provider.
-fn model_group(model: &Model) -> String {
+pub(crate) fn model_group(model: &Model) -> String {
     match model.id.split_once('/') {
         Some((prefix, _)) => prefix.to_string(),
         None => model.provider.clone(),
@@ -3334,11 +3347,11 @@ pub(crate) fn model_source(model: &Model) -> String {
     }
 }
 
-fn is_free_model(model: &Model) -> bool {
+pub(crate) fn is_free_model(model: &Model) -> bool {
     model.name.to_uppercase().contains("(FREE)") || model.id.ends_with("-free")
 }
 
-fn format_context_window(tokens: u64) -> String {
+pub(crate) fn format_context_window(tokens: u64) -> String {
     if tokens >= 1_000_000 {
         let millions = format!("{:.1}", tokens as f64 / 1_000_000.);
         format!("{}M", millions.trim_end_matches(".0"))
@@ -3360,7 +3373,7 @@ fn model_groups(models: &[Model]) -> Vec<String> {
 }
 
 /// Letter badge shown before a group in the picker: letter, background and text color.
-fn group_badge(group: &str, label: &str) -> (String, theme::Tone, theme::Tone) {
+pub(crate) fn group_badge(group: &str, label: &str) -> (String, theme::Tone, theme::Tone) {
     match group {
         "workbuddy" => ("W".into(), theme::Tone::new(0x21463e, 0xd8f0e8), theme::Tone::new(0x8fe4c5, 0x28634e)),
         "trae-cn" => ("T".into(), theme::Tone::new(0x3e3d53, 0xe9e7f7), theme::Tone::new(0xd2d0f5, 0x51487e)),
@@ -3376,7 +3389,7 @@ fn group_badge(group: &str, label: &str) -> (String, theme::Tone, theme::Tone) {
 }
 
 /// Models the picker lists, kept together by group.
-fn picker_models(models: &[Model], group: Option<&str>, query: &str) -> Vec<Model> {
+pub(crate) fn picker_models(models: &[Model], group: Option<&str>, query: &str) -> Vec<Model> {
     let query = query.trim().to_lowercase();
     model_groups(models)
         .into_iter()
@@ -3390,20 +3403,20 @@ fn picker_models(models: &[Model], group: Option<&str>, query: &str) -> Vec<Mode
         .collect()
 }
 
-fn model_key(model: &Model) -> (String, String) {
+pub(crate) fn model_key(model: &Model) -> (String, String) {
     (model.provider.clone(), model.id.clone())
 }
 
-fn highlighted_position(visible: &[Model], highlight: Option<&(String, String)>) -> Option<usize> {
+pub(crate) fn highlighted_position(visible: &[Model], highlight: Option<&(String, String)>) -> Option<usize> {
     highlight.and_then(|key| visible.iter().position(|model| &model_key(model) == key))
 }
 
-fn move_selection(current: Option<usize>, delta: isize, count: usize) -> usize {
+pub(crate) fn move_selection(current: Option<usize>, delta: isize, count: usize) -> usize {
     current.map_or(if delta < 0 { count - 1 } else { 0 }, |i| (i as isize + delta).rem_euclid(count as isize) as usize)
 }
 
 /// Child index of a model in the picker list. With every group shown, each group has a caption row above it.
-fn picker_row_index(visible: &[Model], position: usize, with_captions: bool) -> usize {
+pub(crate) fn picker_row_index(visible: &[Model], position: usize, with_captions: bool) -> usize {
     if !with_captions || visible.is_empty() {
         return position;
     }
@@ -3557,23 +3570,89 @@ fn render_tab_menu(pane: &WeakEntity<Pane>, session: &Entity<Session>, has_other
     menu.into_any_element()
 }
 
-fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32, cx: &mut App) -> AnyElement {
+fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32, window: &Window, cx: &mut App) -> AnyElement {
     let state = session.read(cx);
-    let models = cx.global::<AgentHost>().get(state.agent).models.clone();
-    let current = state.model(cx).map(|model| (model.provider.clone(), model.id.clone()));
-    let thinking = state.effort(cx);
+    let agent = state.agent;
+    let models = session_models(session, cx);
+    let current = state.model(cx).map(|model| model_key(&model));
+    let effort = state.effort(cx);
+    let efforts = if agent == AgentKind::Pi {
+        vec![Effort::Off, Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh]
+    } else {
+        state.state().model.as_ref().map(|model| model.supported_efforts.clone()).filter(|efforts| !efforts.is_empty())
+            .or_else(|| state.model(cx).map(|model| model.supported_efforts)).unwrap_or_default()
+    };
+    let note = (agent != AgentKind::Pi).then(|| h_flex().gap(px(6.)).min_w_0()
+        .child(agents::mark(agent.setup(), 16.))
+        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5))
+            .text_color(color(theme::MUTED)).child(format!("{} 只能用其配置里的模型", agent.setup().name)))
+        .into_any_element());
     let pane_state = pane.read(cx);
-    let search = pane_state.model_search.clone();
-    let group_filter = pane_state.model_group_filter.clone();
-    let rows_scroll = pane_state.model_rows_scroll.clone();
+    let (group_pane, model_pane, effort_pane, move_pane) = (pane.clone(), pane.clone(), pane.clone(), pane.clone());
+    picker_panel(PickerView {
+        models,
+        current,
+        effort,
+        efforts,
+        note,
+        search: pane_state.model_search.clone(),
+        search_focused: pane_state.model_search.read(cx).focus_handle(cx).is_focused(window),
+        group: pane_state.model_group_filter.clone(),
+        scroll: pane_state.model_rows_scroll.clone(),
+        highlight: pane_state.model_highlight.clone(),
+        width,
+        on_group: Rc::new(move |group, window, cx| group_pane.update(cx, |pane, cx| {
+            pane.model_group_filter = group;
+            pane.reset_model_highlight();
+            pane.model_search.update(cx, |search, cx| {
+                search.set_value("", window, cx);
+                search.focus(window, cx);
+            });
+            cx.notify();
+        })),
+        on_model: Rc::new(move |model, _, cx| model_pane.update(cx, |pane, cx| pane.choose_model(model, cx))),
+        on_effort: Rc::new(move |level, _, cx| effort_pane.update(cx, |pane, cx| {
+            pane.model_picker_effort = Some(level);
+            if let Some(session) = pane.active_session() {
+                session.update(cx, |session, cx| session.set_thinking(level, cx));
+            }
+        })),
+        on_move: Rc::new(move |delta, cx| move_pane.update(cx, |pane, cx| pane.move_model_highlight(delta, cx))),
+    }, cx)
+}
+
+/// What the model picker lists and where its choices go. Chats and Settings → 模型 share the panel.
+pub(crate) struct PickerView {
+    pub models: Vec<Model>,
+    pub current: Option<(String, String)>,
+    pub effort: Effort,
+    pub efforts: Vec<Effort>,
+    /// Shown after the title, e.g. which Agent and file a choice applies to.
+    pub note: Option<AnyElement>,
+    pub search: Entity<InputState>,
+    pub search_focused: bool,
+    pub group: Option<String>,
+    pub scroll: ScrollHandle,
+    pub highlight: Option<(String, String)>,
+    pub width: f32,
+    pub on_group: Rc<dyn Fn(Option<String>, &mut Window, &mut App)>,
+    pub on_model: Rc<dyn Fn(Model, &mut Window, &mut App)>,
+    pub on_effort: Rc<dyn Fn(Effort, &mut Window, &mut App)>,
+    pub on_move: Rc<dyn Fn(isize, &mut App)>,
+}
+
+const PICKER_SEARCH_FOCUS: theme::Tone = theme::Tone::new(0xab8646, 0xd9a441);
+
+pub(crate) fn picker_panel(view: PickerView, cx: &mut App) -> AnyElement {
+    let PickerView { models, current, effort: thinking, efforts, note, search, search_focused, group: group_filter, scroll: rows_scroll, highlight, width,
+        on_group, on_model, on_effort, on_move } = view;
     let query = search.read(cx).value();
     let mono = cx.theme().mono_font_family.clone();
     let visible = picker_models(&models, group_filter.as_deref(), &query);
-    let highlighted = highlighted_position(&visible, pane_state.model_highlight.as_ref());
-
+    let highlighted = highlighted_position(&visible, highlight.as_ref());
     let group_button = |index: usize, group: Option<String>, label: String, count: usize, leading: AnyElement| {
         let active = group == group_filter;
-        let pane = pane.clone();
+        let on_group = on_group.clone();
         h_flex()
             .id(("model-group", index))
             .h(px(34.))
@@ -3588,17 +3667,7 @@ fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32
             .child(leading)
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
             .child(div().font_family(mono.clone()).text_size(px(11.)).text_color(color(if active { theme::ACCENT_TEXT } else { theme::FAINT })).child(count.to_string()))
-            .on_click(move |_, window, cx| {
-                pane.update(cx, |pane, cx| {
-                    pane.model_group_filter = group.clone();
-                    pane.reset_model_highlight();
-                    pane.model_search.update(cx, |search, cx| {
-                        search.set_value("", window, cx);
-                        search.focus(window, cx);
-                    });
-                    cx.notify();
-                });
-            })
+            .on_click(move |_, window, cx| on_group(group.clone(), window, cx))
     };
     let groups = model_groups(&models);
     let nav = v_flex()
@@ -3669,7 +3738,7 @@ fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32
         } else {
             gpui_kit::transparent_black()
         };
-        let pane = pane.clone();
+        let on_model = on_model.clone();
         let chosen = model.clone();
         rows.push(
             h_flex()
@@ -3728,7 +3797,7 @@ fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32
                     )
                 })
                 .child(div().w(px(14.)).flex_none().when(checked, |this| this.child(Icon::new(Lucide::Check).size(px(14.)).text_color(color(theme::ACCENT_TEXT)))))
-                .on_click(move |_, _, cx| pane.update(cx, |pane, cx| pane.choose_model(chosen.clone(), cx)))
+                .on_click(move |_, window, cx| on_model(chosen.clone(), window, cx))
                 .into_any_element(),
         );
     }
@@ -3736,15 +3805,9 @@ fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32
         rows.push(div().p(px(16.)).text_size(px(13.)).text_color(color(theme::MUTED)).child("没有匹配的模型").into_any_element());
     }
 
-    let efforts = if state.agent == AgentKind::Pi {
-        vec![Effort::Off, Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh]
-    } else {
-        state.state().model.as_ref().map(|model| model.supported_efforts.clone()).filter(|efforts| !efforts.is_empty())
-            .or_else(|| state.model(cx).map(|model| model.supported_efforts)).unwrap_or_default()
-    };
     let effort_buttons = efforts.into_iter().map(|level| {
         let selected = level == thinking;
-        let pane = pane.clone();
+        let on_effort = on_effort.clone();
         div()
             .id(SharedString::from(format!("model-effort-{}", effort_label(level))))
             .h(px(24.))
@@ -3758,20 +3821,15 @@ fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32
             .when(!selected, |this| this.hover(|style| style.bg(color(theme::HOVER))))
             .cursor_pointer()
             .child(effort_label(level))
-            .on_click(move |_, _, cx| pane.update(cx, |pane, cx| {
-                pane.model_picker_effort = Some(level);
-                if let Some(session) = pane.active_session() {
-                    session.update(cx, |session, cx| session.set_thinking(level, cx));
-                }
-            }))
+            .on_click(move |_, window, cx| on_effort(level, window, cx))
     });
 
-    let up_pane = pane.clone();
-    let down_pane = pane.clone();
+    let up = on_move.clone();
+    let down = on_move;
     v_flex()
         .w(px(width))
-        .on_action(move |_: &MoveUp, _, cx| up_pane.update(cx, |pane, cx| pane.move_model_highlight(-1, cx)))
-        .on_action(move |_: &MoveDown, _, cx| down_pane.update(cx, |pane, cx| pane.move_model_highlight(1, cx)))
+        .on_action(move |_: &MoveUp, _, cx| up(-1, cx))
+        .on_action(move |_: &MoveDown, _, cx| down(1, cx))
         .rounded(px(14.))
         .overflow_hidden()
         .bg(color(theme::MENU))
@@ -3794,10 +3852,7 @@ fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(Icon::new(Lucide::Sparkle).size(px(16.)).text_color(color(theme::ACCENT_TEXT)))
                 .child("选择模型")
-                .when(state.agent != AgentKind::Pi, |r| r.child(h_flex().gap(px(6.)).min_w_0()
-                    .child(agents::mark(state.agent.setup(), 16.))
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5))
-                        .text_color(color(theme::MUTED)).child(format!("{} 只能用其配置里的模型", state.agent.setup().name)))))
+                .children(note)
                 .child(div().flex_1())
                 .child(div().px(px(5.)).rounded(px(4.)).border_1().border_color(color(theme::LINE)).font_family(mono.clone()).text_size(px(10.5)).text_color(color(theme::FAINT)).child("esc")),
         )
@@ -3811,7 +3866,7 @@ fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32
                 .rounded(px(8.))
                 .bg(color(theme::FIELD))
                 .border_1()
-                .border_color(color(theme::LINE))
+                .border_color(color(if search_focused { PICKER_SEARCH_FOCUS } else { theme::LINE }))
                 .text_size(px(13.))
                 .child(Icon::new(Lucide::Search).size(px(14.)).text_color(color(theme::FAINT)))
                 .child(div().flex_1().child(Input::new(&search).appearance(false))),

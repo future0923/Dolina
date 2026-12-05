@@ -114,6 +114,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", CloseSettings, Some("PeregrineSettings")),
         KeyBinding::new(key("cmd-shift-o", "ctrl-shift-o"), OpenOverview, workspace),
         KeyBinding::new("escape", CloseOverview, Some("PeregrineOverview")),
+        KeyBinding::new("enter", gpui_kit::NoAction, Some(crate::model_settings::DIALOG_CONTEXT)),
         KeyBinding::new(key("cmd-n", "ctrl-n"), NewChat, workspace),
         KeyBinding::new(key("cmd-t", "ctrl-t"), NewChat, workspace),
         KeyBinding::new(key("cmd-o", "ctrl-o"), OpenProject, workspace),
@@ -186,6 +187,7 @@ pub struct Workspace {
     settings: Option<SettingsTab>,
     settings_focus: FocusHandle,
     settings_entered: Option<Instant>,
+    models_page: Option<Entity<crate::model_settings::ModelsPage>>,
     overview: overview::Overview,
     palette: Option<palette::Palette>,
     /// Session files on disk, grouped by project, plus folders opened this run.
@@ -252,6 +254,7 @@ impl Workspace {
             settings: None,
             settings_focus: cx.focus_handle(),
             settings_entered: None,
+            models_page: None,
             overview: overview::Overview::new(cx.focus_handle()),
             palette: None,
             projects: fixture.unwrap_or_else(|| store::load_projects_at(&Self::project_file()).unwrap_or_else(|error| {
@@ -410,6 +413,12 @@ impl Workspace {
         self.overview.hide();
         if self.settings.is_none() { self.settings_entered = Some(Instant::now()); }
         self.settings = Some(tab);
+        if tab == SettingsTab::Models {
+            match &self.models_page {
+                Some(page) => page.update(cx, |page, cx| page.refresh(window, cx)),
+                None => self.models_page = Some(cx.new(|cx| crate::model_settings::ModelsPage::new(window, cx))),
+            }
+        }
         if let Some(pane) = self.panes.get(self.focused) { pane.update(cx, |p, _| p.focused = false); }
         self.close_project_card(cx);
         self.project_menu_open = None;
@@ -2228,7 +2237,7 @@ impl Workspace {
                 .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_agent_settings(window, cx)))
                 .on_action(cx.listener(|this, _: &OpenOverview, window, cx| this.show_overview(window, cx)))
                 .child(self.render_rail(window, cx))
-                .child(settings::render(tab, &self.settings_focus.clone(), width, entered, cx))
+                .child(settings::render(tab, &self.settings_focus.clone(), width, width + RAIL_WIDTH, entered, self.models_page.clone(), cx))
                 .children(self.render_session_toasts(window, cx))
                 .into_any_element();
         }

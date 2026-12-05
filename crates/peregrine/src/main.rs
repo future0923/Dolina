@@ -8,6 +8,8 @@ mod handoff;
 mod host;
 mod mention;
 mod message_refs;
+mod model_config;
+mod model_settings;
 mod pane;
 mod project;
 mod review;

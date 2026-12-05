@@ -26,6 +26,7 @@ use crate::workspace::{CloseSettings, Workspace};
 pub enum SettingsTab {
     General,
     Agents,
+    Models,
 }
 
 pub fn fade(since: Option<Instant>, window: &mut Window) -> f32 {
@@ -40,10 +41,13 @@ pub fn render(
     tab: SettingsTab,
     focus: &FocusHandle,
     available: f32,
+    viewport: f32,
     entered: f32,
+    models: Option<gpui_kit::Entity<crate::model_settings::ModelsPage>>,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let nav_width = if available < 810. { 228. } else { 288. };
+    let models_narrow = tab == SettingsTab::Models && viewport < 720.;
+    let nav_width = if models_narrow { 126. } else if available < 810. { 228. } else { 288. };
     let compact = available - nav_width < 670.;
     let nav = v_flex()
         .w(px(nav_width))
@@ -74,7 +78,7 @@ pub fn render(
                     Some(SettingsTab::General),
                 ),
                 ("智能体", Lucide::Bot, Some(SettingsTab::Agents)),
-                ("模型", Lucide::Sparkles, None),
+                ("模型", Lucide::Sparkles, Some(SettingsTab::Models)),
                 ("快捷键", Lucide::Keyboard, None),
             ]
             .into_iter()
@@ -94,21 +98,21 @@ pub fn render(
         .child(div().flex_1())
         .child(
             nav_row("返回对话", Lucide::ArrowLeft, false)
-                .child(
+                .when(!models_narrow, |row| row.child(
                     div()
                         .text_size(px(11.))
                         .text_color(color(theme::FAINT))
                         .child("Esc"),
-                )
+                ))
                 .on_click(
                     cx.listener(|workspace, _, window, cx| workspace.close_settings(window, cx)),
                 ),
         );
 
-    let body = if tab == SettingsTab::Agents {
-        agent_page(compact, cx)
-    } else {
-        general_page(cx)
+    let body = match tab {
+        SettingsTab::Agents => agent_page(compact, cx),
+        SettingsTab::General => general_page(cx),
+        SettingsTab::Models => models.map_or_else(|| div().into_any_element(), |page| page.into_any_element()),
     };
     h_flex()
         .id("settings-page")
@@ -127,7 +131,7 @@ pub fn render(
             div()
                 .id((
                     "settings-scroll",
-                    if tab == SettingsTab::Agents { 1_u32 } else { 0 },
+                    tab as u32,
                 ))
                 .h_full()
                 .min_h_0()
@@ -139,7 +143,7 @@ pub fn render(
                         .w_full()
                         .max_w(px(780.))
                         .mx_auto()
-                        .px(px(if compact { 24. } else { 40. }))
+                        .px(px(if models_narrow { 16. } else if compact && tab != SettingsTab::Models { 24. } else { 40. }))
                         .pt(px(60.))
                         .pb(px(64.))
                         .child(body),
@@ -748,7 +752,7 @@ pub(crate) fn fix_action(fix: &AgentFix) -> Button {
         })
 }
 
-fn install_in_terminal(command: &'static str) -> Result<(), String> {
+pub(crate) fn install_in_terminal(command: &'static str) -> Result<(), String> {
     // Only fixed registry commands are accepted here. No PATH, CLI output,
     // model text, or user-editable string is interpolated into AppleScript.
     if command.is_empty() {

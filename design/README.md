@@ -5,6 +5,7 @@
 | 页面或状态 | 入口 |
 | --- | --- |
 | 审批或提问时的交接入口（已审核） | [输入区卡片右下角「交给其他 Agent…」](./peregrine-prototype.html#next-handoff-entry) |
+| 设置 → 模型（已审核，已实现并原生验收） | [供应商与账号](./peregrine-prototype.html#settings-models) · [添加供应商](./peregrine-prototype.html#settings-models-add) · [测试成功](./peregrine-prototype.html#settings-models-add-found) · [测试失败](./peregrine-prototype.html#settings-models-add-error) · [编辑供应商](./peregrine-prototype.html#settings-models-edit) · [编辑模型](./peregrine-prototype.html#settings-models-model) · [删除确认](./peregrine-prototype.html#settings-models-delete) · [新对话默认](./peregrine-prototype.html#settings-models-default) · [magpie 连不上](./peregrine-prototype.html#settings-models-offline) · [没有供应商](./peregrine-prototype.html#settings-models-empty) · [Codex 需登录](./peregrine-prototype.html#settings-models-unavailable) |
 | 左侧项目与会话 | [项目列表](./peregrine-prototype.html#sidebar) · [空状态](./peregrine-prototype.html#sidebar-empty) |
 | 新建、编辑项目 | [新建并选目录](./peregrine-prototype.html#project-add) · [编辑项目](./peregrine-prototype.html#project-edit) |
 | 跨目录文件引用 | [输入 @ 的文件列表](./peregrine-prototype.html#mention) · [行内文件标签（亮）](./peregrine-prototype.html?theme=light#mention-inline) · [两个同名文件（暗）](./peregrine-prototype.html?theme=dark#mention-inline-dupe) |

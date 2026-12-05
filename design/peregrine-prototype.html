@@ -895,6 +895,200 @@
   .pg-head h1 { font-size: 22px; font-weight: 600; letter-spacing: -.3px; }
   .pg-head .sub { color: var(--muted); font-size: 13.5px; margin-top: 6px; line-height: 1.55; }
   .pg-head .side { margin-left: auto; display: flex; align-items: center; gap: 10px; color: var(--faint); font-size: 12px; white-space: nowrap; }
+  /* Settings → Models: providers (an endpoint + key with models), official sign-ins, and new-chat defaults. */
+  .ms-head { align-items: flex-start; flex-wrap: wrap; }
+  .ms-head > div:first-child { flex: 1 1 360px; min-width: 0; }
+  .ms-head .side { align-self: center; }
+  .ms-head h1:focus { outline: none; }
+  .ms-how { margin-top: 20px; display: grid; grid-template-columns: max-content 1fr; gap: 12px; align-items: start; padding: 13px 14px; border-radius: 12px; border: 1px solid var(--line-soft); background: var(--lane, #19191b); color: var(--muted); font-size: 12.5px; line-height: 1.65; }
+  .ms-how .flow { display: flex; align-items: center; gap: 6px; color: var(--text-2); white-space: nowrap; }
+  .ms-how .flow span { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 6px; background: var(--raised); font-size: 12px; }
+  .ms-how .flow .i { width: 12px; height: 12px; color: var(--faint); }
+  .ms-how b { color: var(--text-2); font-weight: 500; }
+  .ms-how .x { margin-left: 4px; width: 22px; height: 22px; }
+  .pm { width: 16px; height: 16px; flex: none; border-radius: 5px; display: inline-grid; place-items: center; background: var(--am-bg); color: var(--am-fg); font: 600 10.5px/1 "Geist", "PingFang SC", sans-serif; }
+  .pm.lg { width: 32px; height: 32px; border-radius: 9px; font-size: 15px; }
+  .ms-card { border: 1px solid var(--line-soft); border-radius: 14px; background: #1a1a1c; transition: border-color .15s; }
+  .ms-card + .ms-card { margin-top: 10px; }
+  .ms-card:focus-within { border-color: var(--line); }
+  .ms-card.bad { border-color: rgba(234,107,99,.32); }
+  .ms-top { display: flex; align-items: flex-start; gap: 14px; padding: 14px 12px 14px 16px; cursor: pointer; }
+  .ms-top .body { flex: 1; min-width: 0; }
+  .ms-top .nm { display: flex; align-items: center; gap: 8px; min-height: 22px; font-size: 14.5px; font-weight: 500; color: var(--text); flex-wrap: wrap; }
+  .ms-top .kind { height: 20px; padding: 0 7px; border-radius: 6px; display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 400; color: var(--muted); background: var(--raised); }
+  .ms-top .kind .i { width: 11px; height: 11px; }
+  .ms-top .meta { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: 3px; color: var(--muted); font-size: 12.5px; }
+  .ms-top .meta .mono { font-size: 11.5px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; user-select: text; cursor: text; }
+  .ms-top .meta .dot { color: var(--faint); }
+  .ms-top .meta .key { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .ms-top .meta .key .i { width: 12px; height: 12px; color: var(--faint); }
+  .ms-top { flex-wrap: wrap; row-gap: 0; }
+  .ms-uses { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px; margin: 9px 0 0 46px; }
+  .ms-use { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px 0 4px; border-radius: 7px; background: var(--raised); color: var(--text-2); font-size: 12px; }
+  .ms-use .am { width: 16px; height: 16px; font-size: 9.5px; border-radius: 4px; }
+  .ms-use .api { color: var(--faint); }
+  .ms-top .ctl { display: flex; align-items: center; gap: 4px; height: 32px; flex: none; }
+  .ms-top .ctl .b.sm .i { width: 13px; height: 13px; }
+  .ms-top .chev .i { transition: transform .22s var(--ease); }
+  .ms-card.open .ms-top .chev .i { transform: rotate(180deg); }
+  .ms-fold { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .22s var(--ease); }
+  .ms-card.open .ms-fold { grid-template-rows: 1fr; }
+  .ms-fold > div { min-height: 0; overflow: hidden; }
+  .ms-inner { border-top: 1px solid var(--line-soft); padding: 12px 12px 12px; opacity: 0; transition: opacity .18s ease; }
+  .ms-card.open .ms-inner { opacity: 1; transition-delay: .04s; }
+  .ms-note { display: flex; align-items: flex-start; gap: 8px; margin: 0 4px 12px; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+  .ms-note .i { width: 14px; height: 14px; margin-top: 3px; flex: none; color: var(--faint); }
+  .ms-note.bad { color: var(--red); }
+  .ms-note.bad .i { color: var(--red); }
+  .ms-note .grow { flex: 1; }
+  .ms-note .acts { display: flex; gap: 6px; flex: none; }
+  .ms-tools { display: flex; align-items: center; gap: 8px; margin: 0 4px 8px; min-width: 0; }
+  .ms-search { width: 220px; flex: none; height: 30px; padding: 0 10px; display: flex; align-items: center; gap: 7px; border: 1px solid var(--line); border-radius: 8px; background: #151516; color: var(--muted); transition: border-color .15s; }
+  .ms-search:focus-within { border-color: #45454c; }
+  .ms-search .i { width: 13px; height: 13px; }
+  .ms-search input { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text); user-select: text; }
+  .ms-chips { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; min-width: 0; padding-right: 20px; mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
+  .ms-chip { flex: none; height: 26px; padding: 0 9px 0 5px; display: inline-flex; align-items: center; gap: 6px; border-radius: 7px; color: var(--muted); font-size: 12px; border: 1px solid transparent; transition: background .15s, color .15s, border-color .15s; }
+  .ms-chip.all { padding-left: 9px; }
+  .ms-chip small { color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .ms-chip:hover { background: var(--hover); color: var(--text-2); }
+  .ms-chip.on { background: rgba(242,179,61,.1); border-color: rgba(242,179,61,.28); color: var(--accent-text); }
+  .ms-chip.on small { color: var(--accent-text); opacity: .7; }
+  .ms-chip:focus-visible, .ms-models .switch:focus-visible, .ms-card .icon-btn:focus-visible, .ms-gh button:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 1px; }
+  .ms-models { max-height: 392px; overflow-y: auto; scrollbar-width: thin; border-radius: 10px; border: 1px solid var(--line-soft); background: #161618; }
+  .ms-gh { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; background: #1c1c1f; border-bottom: 1px solid var(--line-soft); color: var(--muted); font-size: 12px; }
+  .ms-gh .n { color: var(--faint); }
+  .ms-gh .grow { flex: 1; }
+  .ms-gh .vis { color: var(--faint); font-variant-numeric: tabular-nums; }
+  .ms-gh button { color: var(--muted); font-size: 12px; padding: 2px 6px; border-radius: 5px; }
+  .ms-gh button:hover { color: var(--text-2); background: var(--hover); }
+  .ms-model { display: grid; grid-template-columns: 16px minmax(0, 1fr) 52px 40px 96px 30px 28px; align-items: center; gap: 12px; min-height: 48px; padding: 6px 6px 6px 12px; transition: background .12s; }
+  .ms-model + .ms-model { border-top: 1px solid var(--line-soft); }
+  .ms-model:hover { background: rgba(255,255,255,.02); }
+  .ms-model .mn { min-width: 0; }
+  .ms-model .t { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); min-width: 0; }
+  .ms-model .t .mname { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .ms-model .t .def { flex: none; height: 18px; padding: 0 6px; border-radius: 5px; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--green); background: rgba(87,199,139,.11); }
+  .ms-model .t .def .am { width: 12px; height: 12px; font-size: 8px; border-radius: 3px; }
+  .ms-model .d { margin-top: 1px; font: 11.5px "Plex Mono", monospace; color: var(--faint); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; user-select: text; }
+  .ms-model .ctx, .ms-model .price { font: 11.5px "Plex Mono", monospace; color: var(--muted); text-align: right; white-space: nowrap; }
+  .ms-model .price.free { font-family: inherit; color: var(--green); }
+  .ms-model .caps { display: flex; gap: 4px; justify-content: flex-end; color: var(--faint); }
+  .ms-model .caps .i { width: 13px; height: 13px; }
+  .ms-model.off .mn, .ms-model.off .ctx, .ms-model.off .caps, .ms-model.off .price, .ms-model.off > .pm { opacity: .4; }
+  .ms-model .switch { justify-self: end; }
+  .ms-models .empty { padding: 18px 14px; color: var(--faint); font-size: 12.5px; }
+  .ms-models.stale { opacity: .55; }
+  .ms-addrow { width: 100%; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line-soft); transition: background .12s, color .12s; }
+  .ms-addrow:hover, .ms-addrow:focus-visible { background: var(--hover); color: var(--text-2); outline: none; }
+  .ms-addrow .i { width: 14px; height: 14px; }
+  .ms-def .b.sel { max-width: 260px; }
+  .ms-def .b.sel .name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); }
+  .ms-def .b.sel .src, .ms-def .b.sel .eff { color: var(--faint); flex: none; }
+  .ms-def .b.sel .brandicon { width: 16px; height: 16px; border-radius: 4px; display: inline-grid; place-items: center; background: var(--am-bg); color: var(--am-fg); font: 600 9.5px/1 "Geist", sans-serif; flex: none; }
+  .ms-def .d .mono { font-size: 11.5px; }
+  .ms-acc .meta { flex-wrap: wrap; row-gap: 2px; }
+  .ms-acc .cmdline { display: flex; width: max-content; max-width: 100%; }
+  .ms-empty { padding: 30px 20px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; color: var(--muted); font-size: 13px; line-height: 1.6; }
+  .ms-empty .big { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--raised); color: var(--muted); }
+  .ms-empty .t { color: var(--text); font-size: 14.5px; font-weight: 500; }
+  .ms-empty .acts { display: flex; gap: 8px; margin-top: 6px; }
+  /* Provider and model dialogs. */
+  .dialog.pv { width: 580px; max-height: calc(100dvh - 40px); display: flex; flex-direction: column; padding: 0; }
+  .dialog.pv:focus, .dialog.md:focus, .dialog.del:focus { outline: none; }
+  .dialog.pv > h3 { padding: 18px 18px 0; }
+  .dialog.pv .pv-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 18px 2px; }
+  .dialog.pv .foot { margin-top: 0; padding: 14px 18px 16px; border-top: 1px solid var(--line-soft); align-items: center; }
+  .dialog .foot .grow { flex: 1; }
+  .dialog .foot .write { color: var(--faint); font-size: 12px; display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .dialog .foot .write .mono { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11.5px; color: var(--muted); }
+  .dialog .presets { display: flex; flex-wrap: wrap; gap: 6px; }
+  .dialog .preset { height: 30px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line); background: #151516; color: var(--text-2); font-size: 12.5px; transition: border-color .15s, background .15s; }
+  .dialog .preset:hover { border-color: #45454c; }
+  .dialog .preset.on { border-color: rgba(242,179,61,.6); background: #1d1a14; color: var(--accent-text); }
+  .dialog .preset:focus-visible, .dialog .agent-chk:focus-visible, .dialog .seg button:focus-visible, .dialog .fm:focus-visible, .dialog .chk:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 1px; }
+  .dialog .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+  .dialog .box input[inputmode] { width: 0; }
+  .dialog .two .field { margin-top: 16px; }
+  .dialog .box select { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 13.5px; outline: none; appearance: none; -webkit-appearance: none; cursor: pointer; }
+  .dialog .box.pick select + .i { pointer-events: none; margin-right: 6px; }
+  .dialog .box .unit { color: var(--faint); font-size: 12px; flex: none; }
+  .dialog .box .eye { width: 26px; height: 26px; margin-right: -6px; }
+  .dialog .box.mono input { font-family: "Plex Mono", monospace; font-size: 12.5px; }
+  .dialog .seg { display: inline-flex; padding: 2px; border-radius: 9px; background: #151516; border: 1px solid var(--line); }
+  .dialog .seg button { height: 26px; padding: 0 10px; border-radius: 7px; color: var(--muted); font-size: 12.5px; }
+  .dialog .seg button.on { background: var(--raised-2); color: var(--text); }
+  .dialog .keyrow { display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; color: var(--faint); font-size: 12px; }
+  .dialog .agents-pick { display: flex; flex-wrap: wrap; gap: 6px; }
+  .dialog .agent-chk { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 11px 0 8px; border-radius: 9px; border: 1px solid var(--line); background: #151516; color: var(--text-2); font-size: 13px; transition: border-color .15s, background .15s, opacity .15s; }
+  .dialog .agent-chk .box2 { width: 15px; height: 15px; border-radius: 4px; border: 1.5px solid #55555c; display: grid; place-items: center; color: var(--accent-ink); transition: background .15s, border-color .15s; }
+  .dialog .agent-chk .box2 .i { width: 11px; height: 11px; opacity: 0; stroke-width: 3; }
+  .dialog .agent-chk.on { border-color: rgba(242,179,61,.5); background: #1d1a14; }
+  .dialog .agent-chk.on .box2 { background: var(--accent); border-color: var(--accent); }
+  .dialog .agent-chk.on .box2 .i { opacity: 1; }
+  .dialog .agent-chk:disabled { opacity: .45; cursor: default; }
+  .dialog .agent-chk .why { color: var(--faint); font-size: 11.5px; }
+  .dialog .found { margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; background: #151516; overflow: hidden; }
+  .dialog .found .fh { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 8px 0 12px; font-size: 12.5px; color: var(--muted); border-bottom: 1px solid var(--line-soft); }
+  .dialog .found .fh.ok { color: var(--green); }
+  .dialog .found .fh.bad { color: var(--red); border-bottom: 0; height: auto; min-height: 36px; padding-block: 8px; line-height: 1.5; }
+  .dialog .found .fh .spin { width: 12px; height: 12px; border-width: 1.6px; border-top-color: var(--accent); }
+  .dialog .found .fh .grow { flex: 1; }
+  .dialog .found .fh .b { height: 24px; padding: 0 8px; font-size: 12px; }
+  .dialog .fm { width: 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) max-content max-content 26px; align-items: center; gap: 10px; min-height: 38px; padding: 4px 6px 4px 12px; text-align: left; font-size: 13px; color: var(--text); transition: background .12s; }
+  .dialog .fm + .fm { border-top: 1px solid var(--line-soft); }
+  .dialog .fm:hover { background: rgba(255,255,255,.025); }
+  .dialog .fm .box2 { width: 15px; height: 15px; border-radius: 4px; border: 1.5px solid #55555c; display: grid; place-items: center; color: var(--accent-ink); }
+  .dialog .fm .box2 .i { width: 11px; height: 11px; opacity: 0; stroke-width: 3; }
+  .dialog .fm.on .box2 { background: var(--accent); border-color: var(--accent); }
+  .dialog .fm.on .box2 .i { opacity: 1; }
+  .dialog .fm .id { font: 11.5px "Plex Mono", monospace; color: var(--faint); margin-left: 6px; }
+  .dialog .fm .ctx { font: 11.5px "Plex Mono", monospace; color: var(--muted); }
+  .dialog .fm .caps { display: flex; gap: 4px; color: var(--faint); }
+  .dialog .fm .caps .i { width: 13px; height: 13px; }
+  .dialog .fm .icon-btn { width: 26px; height: 26px; }
+  .dialog .found .ms-addrow { height: 36px; font-size: 12.5px; }
+  .dialog.md { width: 500px; }
+  .dialog .chks { display: flex; gap: 6px; flex-wrap: wrap; }
+  .dialog .chk { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 11px 0 8px; border-radius: 9px; border: 1px solid var(--line); background: #151516; color: var(--text-2); font-size: 13px; }
+  .dialog .chk .box2 { width: 15px; height: 15px; border-radius: 4px; border: 1.5px solid #55555c; display: grid; place-items: center; color: var(--accent-ink); }
+  .dialog .chk .box2 .i { width: 11px; height: 11px; opacity: 0; stroke-width: 3; }
+  .dialog .chk.on { border-color: rgba(242,179,61,.5); background: #1d1a14; }
+  .dialog .chk.on .box2 { background: var(--accent); border-color: var(--accent); }
+  .dialog .chk.on .box2 .i { opacity: 1; }
+  .dialog.del { width: 440px; }
+  .dialog.del h3 { color: var(--text); }
+  .dialog.del h3 .i { color: var(--red); }
+  .dialog.del .sub { line-height: 1.65; }
+  .dialog.del .sub .mono { font-size: 12px; color: var(--text-2); }
+  .dialog .b.destroy { background: rgba(234,107,99,.14); border-color: rgba(234,107,99,.4); color: var(--red); }
+  .dialog .b.destroy:hover { background: rgba(234,107,99,.22); }
+  .dialog .b.destroy:focus-visible, .dialog .foot .b:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
+  .dialog .b.link-danger { background: transparent; border-color: transparent; color: var(--muted); padding-left: 2px; }
+  .dialog .b.link-danger:hover { color: var(--red); background: transparent; }
+  [data-theme="light"] .ms-card, [data-theme="light"] .ms-models { background: #fff; border-color: var(--line); }
+  [data-theme="light"] .ms-gh { background: #f6f6f8; }
+  [data-theme="light"] .ms-search, [data-theme="light"] .dialog .preset, [data-theme="light"] .dialog .seg, [data-theme="light"] .dialog .agent-chk, [data-theme="light"] .dialog .found, [data-theme="light"] .dialog .chk { background: #f6f6f8; }
+  [data-theme="light"] .dialog .preset.on, [data-theme="light"] .dialog .agent-chk.on, [data-theme="light"] .dialog .chk.on { background: #fbefd6; color: #8a5a00; }
+  [data-theme="light"] .ms-chip.on { background: #fbefd6; color: #8a5a00; }
+  [data-theme="light"] .ms-how { background: #f6f6f8; }
+  @media (max-width: 720px) {
+    .model-settings .pg-nav { width: 126px; }
+    .model-settings .pg-nav .key { display: none; }
+    .model-settings .pg-col { padding-inline: 16px; }
+    .ms-head .side { margin-left: 0; }
+    .ms-how { grid-template-columns: 1fr; }
+    .ms-top { flex-wrap: wrap; }
+    .ms-top .ctl .wide-only { display: none; }
+    .ms-tools { flex-direction: column; align-items: stretch; }
+    .ms-search { width: auto; }
+    .ms-model { grid-template-columns: 16px minmax(0, 1fr) 44px 30px 28px; }
+    .ms-model .caps, .ms-model .price { display: none; }
+    .ms-def { flex-wrap: wrap; }
+    .ms-def .body { flex-basis: 100%; }
+    .dialog.pv, .dialog.md { width: calc(100vw - 24px); }
+    .dialog .two { grid-template-columns: 1fr; }
+  }
   .grp-h { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12.5px; margin: 28px 2px 8px; }
   .grp-h .n { color: var(--faint); font-variant-numeric: tabular-nums; }
   .grp-h .grow + * { color: var(--faint); }
@@ -920,6 +1114,7 @@
   .st.ok { color: var(--green); background: rgba(87,199,139,.11); }
   .st.warn { color: var(--accent-text); background: rgba(242,179,61,.12); }
   .st.off { color: var(--muted); background: var(--raised); }
+  .st.bad { color: var(--red); background: rgba(234,107,99,.12); }
   .cmdline { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; height: 28px; margin-top: 9px; padding: 0 3px 0 10px; border-radius: 8px; background: #121213; border: 1px solid var(--line-soft); font: 12px "Plex Mono", monospace; color: var(--text-2); }
   .cmdline .p { color: var(--faint); }
   .cmdline span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -1141,6 +1336,10 @@
   <symbol id="more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
   <symbol id="panel" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></symbol>
   <symbol id="panel-left" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></symbol>
+  <symbol id="eye-off" viewBox="0 0 24 24"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></symbol>
+  <symbol id="key" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5"/></symbol>
+  <symbol id="external" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+  <symbol id="server" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01M6 18h.01"/></symbol>
   <symbol id="eye" viewBox="0 0 24 24"><path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/></symbol>
   <symbol id="edit" viewBox="0 0 24 24"><path d="M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z"/><path d="m15 5 4 4"/></symbol>
   <symbol id="file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></symbol>
@@ -4283,20 +4482,25 @@ function modelSettingsNote(before, after, oldEffort, newEffort) {
   return changes.length ? { id: uid(), type: "note", icon: "sparkle", text: changes.join(" · ") } : null;
 }
 
-function modelMenu(anchor) {
+// `target` picks a default outside a chat (Settings → Models) with the same panel.
+function modelMenu(anchor, target = null) {
   closeMenu();
-  const session = current();
-  const before = picked(session);
-  const oldEffort = state.effort;
-  onModelMenuClose = () => {
-    if (!session.items.length) return;
-    const note = modelSettingsNote(before, picked(session), oldEffort, state.effort);
-    if (note) push(session, note);
-  };
-  let group = picked(session).group;
-  const ag = agentKey(session);
-  const groupKeys = Object.keys(pickerGroups).filter(key => !AGENTS[ag].models || AGENTS[ag].models.includes(key));
-  const via = AGENTS[ag].models ? `<span class="via">${agentMark(ag)}${esc(AGENTS[ag].name)} 只能用 ${esc(groupKeys.map(k => pickerGroups[k][0]).join("、"))} 账号里的模型</span>` : "";
+  const session = target ? null : current();
+  if (!target) {
+    const before = picked(session);
+    const oldEffort = state.effort;
+    onModelMenuClose = () => {
+      if (!session.items.length) return;
+      const note = modelSettingsNote(before, picked(session), oldEffort, state.effort);
+      if (note) push(session, note);
+    };
+  }
+  const currentId = () => target ? target.model : sessionModel(session);
+  const currentEffort = () => target ? target.effort : state.effort;
+  let group = target ? pickerModels.find(m => m.id === target.model)?.group || "all" : picked(session).group;
+  const ag = target ? target.agent : agentKey(session);
+  const groupKeys = target ? target.groups.filter(key => pickerGroups[key]) : Object.keys(pickerGroups).filter(key => !AGENTS[ag].models || AGENTS[ag].models.includes(key));
+  const via = target ? `<span class="via">${target.via}</span>` : AGENTS[ag].models ? `<span class="via">${agentMark(ag)}${esc(AGENTS[ag].name)} 只能用 ${esc(groupKeys.map(k => pickerGroups[k][0]).join("、"))} 账号里的模型</span>` : "";
   const panel = document.createElement("section");
   panel.className = "menu model-menu";
   panel.setAttribute("role", "dialog");
@@ -4305,13 +4509,13 @@ function modelMenu(anchor) {
     <label class="search">${icon("search")}<input aria-label="搜索模型名称或 ID" placeholder="搜索模型名称或 ID…"></label>
     <div class="body"><nav aria-label="模型分组"><div class="caption">模型分组</div></nav>
     <section><div class="colHead"><span>模型名称</span><span>上下文</span></div><div class="rows"></div></section></div>
-    <footer class="footer"><div class="effort">${icon("brain","s")}思考强度<div class="efforts" role="radiogroup" aria-label="思考强度">${EFFORTS.map(e => `<button class="eff-opt ${e === state.effort ? "on" : ""}" role="radio" aria-checked="${e === state.effort}" data-effort="${e}">${e}</button>`).join("")}</div></div></footer>`;
+    <footer class="footer"><div class="effort">${icon("brain","s")}思考强度<div class="efforts" role="radiogroup" aria-label="思考强度">${EFFORTS.map(e => `<button class="eff-opt ${e === currentEffort() ? "on" : ""}" role="radio" aria-checked="${e === currentEffort()}" data-effort="${e}">${e}</button>`).join("")}</div></div></footer>`;
   const nav = panel.querySelector("nav");
   const list = panel.querySelector(".rows");
   const search = panel.querySelector("input");
   for (const key of ["all", ...groupKeys]) {
     const [label, letter, bg, fg] = pickerGroups[key] || ["全部模型"];
-    const count = pickerModels.filter(m => key === "all" ? groupKeys.includes(m.group) : m.group === key).length;
+    const count = pickerModels.filter(m => !msHidden.has(m.id) && (key === "all" ? groupKeys.includes(m.group) : m.group === key)).length;
     nav.insertAdjacentHTML("beforeend", `<button class="channel" data-group="${esc(key)}">${key === "all" ? icon("panel-left") : `<span class="brandicon" style="--am-bg:${bg};--am-fg:${fg}">${letter}</span>`}${esc(label)}<small>${count}</small></button>${key === "all" ? '<div class="line"></div>' : ""}`);
   }
   function renderList() {
@@ -4320,11 +4524,11 @@ function modelMenu(anchor) {
     const rows = [];
     for (const key of groupKeys) {
       if (group !== "all" && group !== key) continue;
-      const family = pickerModels.filter(m => m.group === key);
+      const family = pickerModels.filter(m => m.group === key && (!msHidden.has(m.id) || m.id === currentId()));
       const matches = family.filter(m => (m.id + " " + pickedName(m)).toLowerCase().includes(q));
       if (group === "all" && matches.length) rows.push(`<div class="pool">${esc(pickerGroups[key][0])}</div>`);
       for (const m of matches) {
-        const active = sessionModel(session) === m.id;
+        const active = currentId() === m.id;
         const duplicate = family.some(n => n.id !== m.id && pickedName(n) === pickedName(m));
         const short = new Intl.NumberFormat("en", {notation:"compact", maximumFractionDigits:1}).format(m.ctx);
         rows.push(`<button class="model ${active ? "active" : ""}" data-id="${esc(m.id)}" title="${esc(m.id)}"><span class="name">${esc(m.name)}${m.free ? '<span class="free">免费</span>' : ""}${duplicate ? `<em>${esc(m.id.split("/").pop())}</em>` : ""}</span><span class="cap" title="${m.ctx.toLocaleString()} tokens">${short}</span>${active ? icon("check","s check") : ""}</button>`);
@@ -4334,6 +4538,7 @@ function modelMenu(anchor) {
     list.scrollTop = 0;
   }
   function apply(id) {
+    if (target) { closeMenu(); target.onModel(id); return; }
     session.model = id;
     state.model = id;
     closeMenu();
@@ -4355,8 +4560,9 @@ function modelMenu(anchor) {
   search.oninput = renderList;
   panel.querySelector(".efforts").onclick = ev => {
     const button = ev.target.closest("[data-effort]");
-    if (!button || button.dataset.effort === state.effort) return;
-    state.effort = button.dataset.effort;
+    if (!button || button.dataset.effort === currentEffort()) return;
+    if (target) { target.effort = button.dataset.effort; target.onEffort(target.effort); }
+    else state.effort = button.dataset.effort;
     panel.querySelectorAll("[data-effort]").forEach(option => {
       option.classList.toggle("on", option === button);
       option.setAttribute("aria-checked", option === button);
@@ -4552,6 +4758,7 @@ function renderPage() {
   if (state.view === "chat") return;
   const top = page.querySelector(".pg-body")?.scrollTop || 0;
   page.innerHTML = state.view === "settings" ? settingsHtml() : overviewHtml();
+  page.classList.toggle("model-settings", state.view === "settings" && settingsTab === "模型");
   page.querySelector(".pg-body").scrollTop = top;
 }
 
@@ -4588,7 +4795,7 @@ function settingsHtml() {
   const installed = Object.keys(AGENTS).filter(k => AGENTS[k].group === "installed");
   const available = Object.keys(AGENTS).filter(k => AGENTS[k].group === "available");
   const unsupported = Object.keys(AGENTS).filter(k => AGENTS[k].group === "unsupported");
-  const built = label => label === "智能体" || label === "常规";
+  const built = label => ["智能体", "常规", "模型"].includes(label);
   const nav = SETTINGS_NAV.map(([ic, label]) => `<button class="row ${label === settingsTab ? "on" : ""}" ${built(label) ? `data-act="settings-tab" data-tab="${label}"` : `data-act="todo" data-what="${label}设置"`}>${icon(ic, "ic")}<span class="grow">${label}</span></button>`).join("");
   const def = agentSettings.defaultAgent;
   const stepper = (key, value) => `<span class="stepper"><button data-act="stepper" data-k="${key}" data-d="-1" title="减少">${icon("minus", "s")}</button><span class="v">${value}</span><button data-act="stepper" data-k="${key}" data-d="1" title="增加">${icon("plus", "s")}</button></span>`;
@@ -4598,7 +4805,7 @@ function settingsHtml() {
       <span class="grow"></span>
       <button class="row" data-act="rail-home">${icon("left", "ic")}<span class="grow">返回对话</span><span class="key">Esc</span></button>
     </nav>
-    <div class="pg-body"><div class="pg-col">${settingsTab === "常规" ? generalHtml() : `
+    <div class="pg-body"><div class="pg-col">${settingsTab === "常规" ? generalHtml() : settingsTab === "模型" ? modelSettingsHtml() : `
       <div class="pg-head">
         <div><h1>智能体</h1><div class="sub">Peregrine 在本机用命令行驱动这些 Agent，登录和计费都走它们各自的账号。</div></div>
         <div class="side">${agentSettings.checking ? `<span class="spin"></span>正在检测…` : `上次检测：${agentSettings.checkedAt}`}<button class="b sm" data-act="agents-recheck" ${agentSettings.checking ? "disabled" : ""}>${icon("refresh", "s")}重新检测</button></div>
@@ -4617,6 +4824,579 @@ function settingsHtml() {
         <div class="set-row"><div class="body"><div class="t">每个 Agent 最多</div><div class="d">避免同一个账号并发太多被限流</div></div>${stepper("maxPer", agentSettings.maxPer)}</div>
       </div>`}
     </div></div>`;
+}
+
+/* ---------- settings → models ----------
+   A provider is an endpoint plus a key, with the models it serves. Agents read providers from their own
+   config files; Peregrine edits those files in place. Official sign-ins (ChatGPT, pi /login, OpenCode)
+   are accounts the agents keep themselves. */
+const MS_API = { "openai-completions": "OpenAI Chat Completions", "openai-responses": "OpenAI Responses", "anthropic-messages": "Anthropic Messages", "google-generative-ai": "Google Gemini" };
+const MS_FILES = { pi: "~/.pi/agent/models.json", codex: "~/.codex/config.toml" };
+const MS_DEFAULT_FILES = { pi: "~/.pi/agent/settings.json", codex: "~/.codex/config.toml", opencode: "~/.config/opencode/opencode.json" };
+const MS_PRESETS = [
+  { k: "openai", label: "OpenAI 兼容", name: "", url: "", api: "openai-completions" },
+  { k: "openrouter", label: "OpenRouter", name: "OpenRouter", url: "https://openrouter.ai/api/v1", api: "openai-completions" },
+  { k: "deepseek", label: "DeepSeek", name: "DeepSeek", url: "https://api.deepseek.com/v1", api: "openai-completions" },
+  { k: "anthropic", label: "Anthropic API", name: "Anthropic", url: "https://api.anthropic.com", api: "anthropic-messages" },
+  { k: "ollama", label: "本机 Ollama", name: "Ollama", url: "http://127.0.0.1:11434/v1", api: "openai-completions", noKey: true },
+];
+const MS_FOUND = {
+  openrouter: [
+    { id: "anthropic/claude-opus-5-5", name: "Claude Opus 5.5", ctx: 1000000, out: 128000, image: true, think: true, price: [4, 20] },
+    { id: "openai/gpt-6.2", name: "GPT-6.2", ctx: 500000, out: 128000, image: true, think: true, price: [2, 10] },
+    { id: "google/gemini-3.5-pro", name: "Gemini 3.5 Pro", ctx: 2000000, out: 64000, image: true, think: true, price: [1.25, 10] },
+    { id: "moonshotai/kimi-k3.1", name: "Kimi K3.1", ctx: 256000, out: 32000, image: false, think: true, price: [0.6, 2.5] },
+  ],
+  deepseek: [
+    { id: "deepseek-chat", name: "DeepSeek V4", ctx: 128000, out: 8192, image: false, think: false, price: [0.27, 1.1] },
+    { id: "deepseek-reasoner", name: "DeepSeek V4 Reasoner", ctx: 128000, out: 32768, image: false, think: true, price: [0.55, 2.19] },
+  ],
+  anthropic: [
+    { id: "claude-opus-5-5", name: "Claude Opus 5.5", ctx: 1000000, out: 128000, image: true, think: true, price: [4, 20] },
+    { id: "claude-fable-5-1", name: "Claude Fable 5.1", ctx: 1000000, out: 128000, image: true, think: true, price: [10, 50] },
+  ],
+  ollama: [
+    { id: "qwen3-coder:30b", name: "Qwen3 Coder 30B", ctx: 256000, out: 32000, image: false, think: false, price: [0, 0] },
+    { id: "gemma4:27b", name: "Gemma 4 27B", ctx: 128000, out: 8192, image: true, think: false, price: [0, 0] },
+  ],
+  openai: [
+    { id: "model-large", name: "model-large", ctx: 128000, out: 16000, image: false, think: false, price: null },
+    { id: "model-small", name: "model-small", ctx: 128000, out: 16000, image: false, think: false, price: null },
+  ],
+};
+const MS_MARKS = [["#28344a", "#9fb8ef"], ["#3b2d45", "#d6b3ef"], ["#2d3f3a", "#a7dcc7"], ["#45322b", "#f0b99b"], ["#3a3a2a", "#e2dc9a"]];
+
+let msProviders = [
+  { id: "magpie", name: "magpie", mark: "M", bg: "#3d3322", fg: "#f2c66d", managedBy: "magpie", url: "http://127.0.0.1:3425/v1",
+    groups: ["auto", "yyh", "codex", "workbuddy", "qoder", "trae-cn"],
+    uses: [{ agent: "pi", api: "openai-completions" }, { agent: "codex", api: "openai-responses", only: ["codex"] }] },
+];
+const msDefaults = { pi: { model: "qoder/dfmodel", effort: "中" }, codex: { model: "codex/gpt-6.2-sol", effort: "高" }, opencode: { model: "opencode/big-pickle", effort: "中" } };
+const msAccounts = { chatgpt: "in", pi: "none" };
+const msHidden = new Set();
+const msOpen = new Set(["magpie"]);
+const msGroup = {};
+const msQuery = {};
+let msMagpie = "ok";
+let msReading = false;
+let msHow = true;
+
+// Sample data for the settings review states only, so other approved states keep their pickers.
+function msSeed() {
+  pickerGroups.deepseek = ["DeepSeek", "D", "#28344a", "#9fb8ef"];
+  for (const m of MS_FOUND.deepseek) pickerModels.push({ ...m, id: m.id, group: "deepseek", free: false, price: [...m.price, 0, 0] });
+  msProviders.push({ id: "deepseek", name: "DeepSeek", mark: "D", bg: "#28344a", fg: "#9fb8ef", url: "https://api.deepseek.com/v1", api: "openai-completions",
+    key: "sk-••••3f2a", keyIn: "keychain", groups: ["deepseek"], uses: [{ agent: "pi", api: "openai-completions" }] });
+  for (const m of pickerModels) if (m.id.endsWith("-max") || ["qoder/smodel", "qoder/cmodel", "qoder/jmodel", "qoder/gfmodel"].includes(m.id)) msHidden.add(m.id);
+}
+
+const msModels = p => pickerModels.filter(m => p.groups.includes(m.group));
+const msUseModels = (p, u) => msModels(p).filter(m => !u.only || u.only.includes(m.group));
+const msProvidersFor = agent => msProviders.filter(p => p.uses.some(u => u.agent === agent));
+const msGroupsFor = agent => agent === "opencode" ? ["opencode"] : agent === "codex" && !msProvidersFor("codex").length ? ["codex"] : msProvidersFor(agent).flatMap(p => { const u = p.uses.find(x => x.agent === agent); return u.only || p.groups; });
+const msFind = id => pickerModels.find(m => m.id === id);
+const msCompact = n => new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n);
+const msMoney = n => `$${n >= 10 ? Math.round(n) : Number(n.toFixed(2))}`;
+const msPrice = m => m.free || (m.price && !m.price[0] && !m.price[1]) ? "免费" : m.price ? `${msMoney(m.price[0])} / ${msMoney(m.price[1])}` : "—";
+const msCaps = m => ({
+  image: m.image ?? /claude|gpt|minimax|kimi|doubao|gemini|glm-5\.3$|auto$/i.test(`${m.name} ${m.id}`),
+  think: m.think ?? /reason|opus|fable|sol|astra|pro|glm-5|kimi|deepseek|minimax/i.test(`${m.name} ${m.id}`),
+});
+const msMark = (bg, fg, letter, cls = "") => `<span class="pm ${cls}" style="--am-bg:${bg};--am-fg:${fg}">${esc(letter)}</span>`;
+const msGroupMark = key => { const [, letter, bg, fg] = pickerGroups[key]; return msMark(bg, fg, letter); };
+const msSlug = name => name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "provider";
+const msFiles = agents => [...new Set([...agents].map(a => MS_FILES[a]))].join("、");
+
+function modelSettingsHtml() {
+  return `<div class="pg-head ms-head">
+      <div><h1 tabindex="-1">模型</h1><div class="sub">供应商提供模型，Agent 从自己的配置文件读取供应商。这里直接改那些文件，不另存一份。</div></div>
+      <div class="side">${msReading ? `<span class="spin"></span>正在读取…` : "上次读取：刚刚"}
+        <button class="b sm" data-act="ms-refresh" aria-disabled="${msReading}">${icon("refresh", "s")}重新读取</button>
+        <button class="b sm primary" data-act="ms-add">${icon("plus", "s")}添加供应商</button></div>
+    </div>
+    ${msHow ? `<div class="ms-how">
+      <div class="flow"><span>账号 / 密钥</span>${icon("right")}<span>供应商</span>${icon("right")}<span>模型</span>${icon("right")}<span>Agent</span></div>
+      <div style="display:flex;gap:8px"><div><b>magpie</b> 是你本机的网关：它把 WorkBuddy、Qoder、Trae CN 等上游账号汇成一个供应商，再写进 Pi 和 Codex 的配置。上游账号在 magpie 里加；要直连其他服务（比如 DeepSeek 官方 API），点「添加供应商」。</div>
+      <button class="icon-btn x" data-act="ms-how-close" aria-label="关闭说明" title="关闭说明">${icon("x", "xs")}</button></div>
+    </div>` : ""}
+    <div class="grp-h">新对话默认</div>
+    <div class="list">${["pi", "codex", "opencode"].filter(k => AGENTS[k].group === "installed").map(msDefaultRow).join("")}</div>
+    <div class="grp-h">供应商<span class="n">${msProviders.length}</span><span class="grow"></span><span>点开看模型，开关决定是否出现在模型选择器里</span></div>
+    ${msProviders.length ? msProviders.map(msCardHtml).join("") : `<div class="ms-card"><div class="ms-empty"><span class="big">${icon("server")}</span>
+      <div class="t">还没有供应商</div><div>加一个 OpenAI 兼容、Anthropic 或本机 Ollama 的地址和密钥，Pi 就能用上它的模型。<br>用官方账号的话，在下面「官方账号」里登录。</div>
+      <div class="acts"><button class="b primary" data-act="ms-add">${icon("plus", "s")}添加供应商</button></div></div></div>`}
+    <div class="grp-h">官方账号<span class="n">3</span><span class="grow"></span><span>由各 Agent 自己登录和保存</span></div>
+    <div class="list">${msAccountsHtml()}</div>`;
+}
+
+function msDefaultRow(k) {
+  const a = AGENTS[k];
+  const def = msDefaults[k];
+  const m = msFind(def.model);
+  const ready = usable(k) && (k !== "codex" || msAccounts.chatgpt === "in");
+  const provs = k === "opencode" ? ["OpenCode Zen"] : k === "codex" && !msProvidersFor(k).length ? ["ChatGPT 账号"] : msProvidersFor(k).map(p => p.name + (p.uses.find(u => u.agent === k).only ? `（${p.uses.find(u => u.agent === k).only.map(g => pickerGroups[g][0]).join("、")} 分组）` : ""));
+  const from = provs.length ? `模型来自 ${provs.join("、")}` : "还没有能用的供应商";
+  const ctl = !ready ? `<button class="b sm" data-act="ms-login" data-k="${k === "codex" ? "chatgpt" : k}">${icon("terminal", "s")}${k === "codex" ? "登录 ChatGPT" : "去登录"}</button>`
+    : !provs.length || !m ? `<button class="b sel" disabled>没有可用模型</button>`
+    : `<button class="b sel" data-act="ms-def-model" data-a="${k}" aria-label="${esc(a.name)} 新对话默认模型：${esc(m.name)}，思考 ${def.effort}">${msGroupMark(m.group).replace('class="pm "', 'class="brandicon" ')}<span class="name">${esc(m.name)}</span><span class="src">${esc(pickerGroups[m.group][0])}</span><span class="eff">· ${esc(def.effort)}</span>${icon("down", "s")}</button>`;
+  return `<div class="set-row ms-def">${agentMark(k, "md")}
+    <div class="body"><div class="t">${esc(a.name)}</div><div class="d">${esc(from)} · 写入 <span class="mono">${MS_DEFAULT_FILES[k]}</span></div></div>${ctl}</div>`;
+}
+
+function msCardHtml(p) {
+  const open = msOpen.has(p.id);
+  const models = msModels(p);
+  const managed = !!p.managedBy;
+  const offline = managed && msMagpie === "offline";
+  const testing = msMagpie === "testing" && managed || p.testing;
+  const status = offline ? `<span class="st bad">连不上</span>` : testing ? `<span class="st off">正在测试…</span>` : `<span class="st ok">已连接</span>`;
+  const meta = managed
+    ? `<span class="mono" title="${esc(p.url)}">${esc(p.url)}</span><span class="dot">·</span><span>${models.length} 个模型 · ${p.groups.length} 个上游账号</span>`
+    : `<span class="mono" title="${esc(p.url)}">${esc(p.url)}</span><span class="dot">·</span>${p.key ? `<span class="key">${icon("key")}${esc(p.key)} · 存在${p.keyIn === "keychain" ? "钥匙串" : "配置文件"}</span>` : "<span>无需密钥</span>"}<span class="dot">·</span><span>${models.length} 个模型</span>`;
+  const uses = p.uses.map(u => `<span class="ms-use">${agentMark(u.agent)}${esc(AGENTS[u.agent].name)}<span class="api">${MS_API[u.api]} · ${msUseModels(p, u).length} 个模型</span></span>`).join("");
+  return `<section class="ms-card ${open ? "open" : ""} ${offline ? "bad" : ""}" data-p="${p.id}">
+    <div class="ms-top" data-act="ms-toggle" data-p="${p.id}">
+      ${msMark(p.bg, p.fg, p.mark, "lg")}
+      <div class="body">
+        <div class="nm">${esc(p.name)}${managed ? `<span class="kind">本机网关</span><span class="kind">${icon("lock")}magpie 托管</span>` : `<span class="kind">自定义</span>`}${status}</div>
+        <div class="meta">${meta}</div>
+      </div>
+      <div class="ctl">
+        ${managed ? `<button class="b sm wide-only" data-act="ms-open-magpie">${icon("external", "s")}在 magpie 里管理账号</button>` : `<button class="b sm wide-only" data-act="ms-edit" data-p="${p.id}">${icon("edit", "s")}编辑</button>`}
+        <button class="icon-btn" data-act="ms-more" data-p="${p.id}" aria-label="${esc(p.name)} 的更多操作" title="更多操作">${icon("more", "s")}</button>
+        <button class="icon-btn chev" data-act="ms-toggle" data-p="${p.id}" aria-expanded="${open}" aria-controls="ms-fold-${p.id}" aria-label="${open ? "收起" : "展开"} ${esc(p.name)} 的模型" title="${open ? "收起" : "展开"}模型">${icon("down", "s")}</button>
+      </div>
+      <div class="ms-uses">${uses}</div>
+    </div>
+    <div class="ms-fold" id="ms-fold-${p.id}"><div><div class="ms-inner">
+      ${offline ? `<div class="ms-note bad">${icon("warn")}<span class="grow">连不上 127.0.0.1:3425，magpie 可能没在运行。下面是上次（今天 10:42）读到的模型，Pi 和 Codex 的新对话暂时用不了。</span>
+          <span class="acts"><button class="b sm" data-act="ms-open-magpie">${icon("external", "s")}打开 magpie</button><button class="b sm" data-act="ms-test" data-p="${p.id}">${icon("refresh", "s")}重新测试</button></span></div>`
+        : managed ? `<div class="ms-note">${icon("lock")}<span>上游账号和模型由 magpie 写入，这里只读：改了也会在它下次同步时被覆盖。哪些模型出现在选择器里、新对话默认用哪个，由你在这里决定。</span></div>` : ""}
+      ${p.groups.length > 1 || models.length > 8 ? `<div class="ms-tools">
+        <label class="ms-search">${icon("search")}<input type="search" data-ms-search="${p.id}" aria-label="在 ${esc(p.name)} 里搜索模型" placeholder="搜索模型名或 ID" value="${esc(msQuery[p.id] || "")}"></label>
+        ${p.groups.length > 1 ? `<div class="ms-chips" role="tablist" aria-label="上游账号">${["all", ...p.groups].map(g => {
+          const n = g === "all" ? models.length : models.filter(m => m.group === g).length;
+          const on = (msGroup[p.id] || "all") === g;
+          return `<button class="ms-chip ${g === "all" ? "all" : ""} ${on ? "on" : ""}" role="tab" aria-selected="${on}" data-act="ms-group" data-p="${p.id}" data-g="${g}">${g === "all" ? "" : msGroupMark(g)}${g === "all" ? "全部" : esc(pickerGroups[g][0])}<small>${n}</small></button>`;
+        }).join("")}</div>` : ""}
+      </div>` : ""}
+      <div class="ms-models ${offline ? "stale" : ""}" data-ms-list="${p.id}">${msListHtml(p)}</div>
+    </div></div></div>
+  </section>`;
+}
+
+function msListHtml(p) {
+  const q = (msQuery[p.id] || "").trim().toLowerCase();
+  const g = msGroup[p.id] || "all";
+  const rows = [];
+  for (const key of p.groups) {
+    if (g !== "all" && g !== key) continue;
+    const all = pickerModels.filter(m => m.group === key);
+    const hits = all.filter(m => !q || `${m.name} ${m.id}`.toLowerCase().includes(q));
+    if (!hits.length) continue;
+    if (p.groups.length > 1) rows.push(`<div class="ms-gh" data-g="${key}">${msGroupMark(key)}${esc(pickerGroups[key][0])}<span class="n">${all.length}</span><span class="grow"></span>${msGroupVis(key)}</div>`);
+    rows.push(...hits.map(m => msModelHtml(p, m)));
+  }
+  const body = rows.join("") || `<div class="empty">${q ? `没有匹配「${esc(q)}」的模型。试试模型名或 ID。` : "这个供应商还没有模型。"}</div>`;
+  return body + (p.managedBy ? "" : `<button class="ms-addrow" data-act="ms-add-model" data-p="${p.id}">${icon("plus")}添加模型</button>`);
+}
+
+function msGroupVis(key) {
+  const all = pickerModels.filter(m => m.group === key);
+  const shown = all.filter(m => !msHidden.has(m.id)).length;
+  return `<span class="vis">选择器里显示 ${shown}/${all.length}</span><button data-act="ms-group-vis" data-g="${key}" data-show="${shown < all.length}">${shown < all.length ? "全部显示" : "全部隐藏"}</button>`;
+}
+
+function msModelHtml(p, m) {
+  const shown = !msHidden.has(m.id);
+  const caps = msCaps(m);
+  const defs = Object.keys(msDefaults).filter(a => msDefaults[a].model === m.id && msProvidersFor(a).includes(p));
+  return `<div class="ms-model ${shown ? "" : "off"}" data-id="${esc(m.id)}">
+    ${msGroupMark(m.group)}
+    <div class="mn"><div class="t"><span class="mname">${esc(m.name)}</span>${defs.map(a => `<span class="def" title="${esc(AGENTS[a].name)} 的新对话默认">${agentMark(a)}默认</span>`).join("")}</div><div class="d" title="${esc(m.id)}">${esc(m.id)}</div></div>
+    <span class="ctx" title="上下文 ${m.ctx.toLocaleString()} tokens">${msCompact(m.ctx)}</span>
+    <span class="caps">${caps.image ? `<span title="能读图片">${icon("image")}</span>` : ""}${caps.think ? `<span title="支持思考强度">${icon("brain")}</span>` : ""}</span>
+    <span class="price ${msPrice(m) === "免费" ? "free" : ""}" title="每百万 token：输入 / 输出">${msPrice(m)}</span>
+    <button class="switch ${shown ? "on" : ""}" role="switch" aria-checked="${shown}" aria-label="在模型选择器里显示 ${esc(m.name)}" title="${shown ? "在选择器里显示" : "已在选择器里隐藏"}" data-act="ms-show" data-id="${esc(m.id)}"></button>
+    <button class="icon-btn" data-act="ms-model-more" data-p="${p.id}" data-id="${esc(m.id)}" aria-label="${esc(m.name)} 的更多操作" title="更多操作">${icon("more", "s")}</button>
+  </div>`;
+}
+
+function msAccountsHtml() {
+  const codexIn = msAccounts.chatgpt === "in" && AGENTS.codex.status !== "login";
+  const oc = AGENTS.opencode;
+  const ocIn = oc.status === "ready";
+  const row = (mark, name, st, meta, extra, ctl) => `<div class="ag-row ms-acc">${mark}<div class="body"><div class="nm">${name}${st}</div><div class="meta">${meta}</div>${extra}</div><div class="ctl">${ctl}</div></div>`;
+  const cmd = text => `<div class="cmdline"><span class="p">$</span><span>${esc(text)}</span><button class="icon-btn" data-act="copy-cmd" data-cmd="${esc(text)}" title="复制">${icon("copy", "xs")}</button></div>`;
+  return [
+    row(msGroupMark("codex").replace('class="pm "', 'class="pm lg" '), "ChatGPT 账号", codexIn ? `<span class="st ok">已登录</span>` : `<span class="st warn">需登录</span>`,
+      `${agentMark("codex")}<span>Codex 的官方登录${codexIn ? " · Plus" : ""}</span><span class="dot">·</span><span class="mono">~/.codex/auth.json</span>`,
+      `<div class="fix">${codexIn ? (msProviders.some(p => p.id === "magpie") ? "Codex 现在经 magpie 网关请求（config.toml 里的 openai_base_url），这个账号仍用于身份校验。" : "Codex 用这个账号直接请求 OpenAI，模型列表也来自它。") : "登录后 Codex 才能列出模型和开始对话。会在浏览器里打开 ChatGPT 登录页。"}</div>`,
+      codexIn ? `<button class="b sm" data-act="ms-login" data-k="chatgpt">切换账号</button><button class="icon-btn" data-act="ms-acc-more" data-k="chatgpt" aria-label="ChatGPT 账号的更多操作" title="更多操作">${icon("more", "s")}</button>` : `<button class="b sm primary" data-act="ms-login" data-k="chatgpt">${icon("external", "s")}登录 ChatGPT</button>`),
+    row(agentMark("pi", "lg"), "Pi 官方登录", msAccounts.pi === "in" ? `<span class="st ok">已登录 Anthropic</span>` : `<span class="st off">未登录</span>`,
+      `<span>Anthropic、OpenAI、GitHub Copilot 等官方服务，用订阅或 API Key 登录</span><span class="dot">·</span><span class="mono">~/.pi/agent/auth.json</span>`,
+      `<div class="fix">在终端里打开 Pi，输入 /login 选服务。登录后回来点「重新读取」。${cmd("pi  # 然后输入 /login")}</div>`,
+      `<button class="b sm" data-act="ms-login" data-k="pi">${icon("terminal", "s")}在终端里登录</button>`),
+    row(agentMark("opencode", "lg"), "OpenCode Zen", ocIn ? `<span class="st ok">已登录</span>` : `<span class="st warn">需登录</span>`,
+      `<span>OpenCode 的模型和密钥由它自己管理</span><span class="dot">·</span><span class="mono">~/.local/share/opencode/auth.json</span>`,
+      ocIn ? "" : `<div class="fix">登录后才能列出模型。${cmd(oc.login)}</div>`,
+      ocIn ? `<button class="b sm" data-act="ms-login" data-k="opencode">${icon("terminal", "s")}换账号</button>` : `<button class="b sm" data-act="ms-login" data-k="opencode">${icon("terminal", "s")}在终端里登录</button>`),
+  ].join("");
+}
+
+function msRerenderList(pid) {
+  const p = msProviders.find(x => x.id === pid);
+  const list = $(`[data-ms-list="${pid}"]`);
+  if (p && list) list.innerHTML = msListHtml(p);
+}
+
+function msFocusAfterRender(selector) {
+  renderPage();
+  $(`#page ${selector}`)?.focus({ preventScroll: true });
+}
+
+function msSetDefault(agent, id) {
+  msDefaults[agent].model = id;
+  msHidden.delete(id);
+  msFocusAfterRender(`[data-act="ms-def-model"][data-a="${agent}"]`);
+  toast(`${esc(AGENTS[agent].name)} 新对话默认：${esc(msFind(id).name)}，已写入 ${MS_DEFAULT_FILES[agent]}`, { icon: "check-circle" });
+}
+
+function msDefaultMenu(anchor, agent) {
+  modelMenu(anchor, {
+    agent, groups: msGroupsFor(agent), model: msDefaults[agent].model, effort: msDefaults[agent].effort,
+    via: `${agentMark(agent)}${esc(AGENTS[agent].name)} 新对话默认 · 写入 <span class="mono">${MS_DEFAULT_FILES[agent]}</span>`,
+    onModel: id => msSetDefault(agent, id),
+    onEffort: e => { msDefaults[agent].effort = e; anchor.querySelector(".eff").textContent = `· ${e}`; },
+  });
+}
+
+function msProviderMenu(anchor, p) {
+  const managed = !!p.managedBy;
+  const files = p.uses.map(u => MS_FILES[u.agent]);
+  showMenu(anchor, [
+    { header: p.name },
+    { label: "测试连接", icon: "zap", act: "test" },
+    { label: managed ? "重新读取模型" : "从供应商重新获取模型", icon: "refresh", act: "sync", desc: managed ? "读 magpie 最新写入的列表" : `请求 ${p.url}/models` },
+    { label: "在访达中显示配置文件", icon: "file", act: "file", desc: files.join("、") },
+    { sep: true },
+    ...(managed ? [{ label: "从 Pi / Codex 断开", icon: "link", disabled: true, desc: "由 magpie 写入，请在 magpie 里断开" }]
+      : [{ label: "编辑供应商…", icon: "edit", act: "edit" }, { label: "删除供应商…", icon: "trash", color: "var(--red)", act: "delete" }]),
+  ], e => {
+    if (e.act === "test") msTest(p);
+    if (e.act === "sync") { toast(`已重新读取 ${esc(p.name)}：${msModels(p).length} 个模型，没有变化`, { icon: "refresh" }); }
+    if (e.act === "file") toast(`已在访达中显示 ${esc(files[0])}`, { icon: "file" });
+    if (e.act === "edit") providerDialog(p);
+    if (e.act === "delete") msDeleteProvider(p, anchor);
+  });
+}
+
+function msModelMenu(anchor, p, m) {
+  const managed = !!p.managedBy;
+  const agents = p.uses.filter(u => !u.only || u.only.includes(m.group)).map(u => u.agent);
+  showMenu(anchor, [
+    { header: m.name },
+    ...agents.map(a => ({ label: `设为 ${AGENTS[a].name} 新对话默认`, mark: a, act: "default", agent: a, checked: msDefaults[a].model === m.id })),
+    { label: "复制模型 ID", icon: "copy", act: "copy", desc: m.id },
+    { sep: true },
+    ...(managed ? [{ label: "编辑模型", icon: "edit", disabled: true, desc: "由 magpie 写入，请在 magpie 里改" }, { label: "删除模型", icon: "trash", disabled: true, desc: "不想看到可以关掉右侧开关" }]
+      : [{ label: "编辑模型…", icon: "edit", act: "edit" }, { label: "删除模型…", icon: "trash", color: "var(--red)", act: "delete" }]),
+  ], e => {
+    if (e.act === "default") msSetDefault(e.agent, m.id);
+    if (e.act === "copy") toast(`已复制 ${esc(m.id)}`, { icon: "copy" });
+    if (e.act === "edit") modelDialog(p, m);
+    if (e.act === "delete") msDeleteModel(p, m, anchor);
+  });
+}
+
+function msTest(p) {
+  if (p.managedBy) msMagpie = "testing"; else p.testing = true;
+  renderPage();
+  setTimeout(() => {
+    if (p.managedBy) msMagpie = "ok"; else p.testing = false;
+    renderPage();
+    toast(`${esc(p.name)} 连接正常 · 132 ms`, { icon: "check-circle" });
+  }, 900);
+}
+
+function msFallback(agent, without) {
+  const groups = msGroupsFor(agent).filter(g => !without.includes(g));
+  return pickerModels.find(m => groups.includes(m.group) && !msHidden.has(m.id));
+}
+
+function msDefaultsLosing(groups, ids = null) {
+  return Object.keys(msDefaults).filter(a => a !== "opencode").map(a => {
+    const m = msFind(msDefaults[a].model);
+    if (!m || !groups.includes(m.group) || (ids && !ids.includes(m.id))) return null;
+    return { agent: a, from: m, to: ids ? pickerModels.find(x => msGroupsFor(a).includes(x.group) && !ids.includes(x.id) && !msHidden.has(x.id)) : msFallback(a, groups) };
+  }).filter(Boolean);
+}
+
+function confirmDestroy({ title, body, ok, onOk, returnTo }) {
+  const { el, close } = overlay(`<div class="dialog del" role="alertdialog" aria-modal="true" aria-labelledby="delTitle" aria-describedby="delBody" tabindex="-1">
+    <h3 id="delTitle">${icon("trash")}${esc(title)}</h3><div class="sub" id="delBody">${body}</div>
+    <div class="foot"><button class="b" data-x="cancel">取消</button><button class="b destroy" data-x="ok">${icon("trash", "s")}${esc(ok)}</button></div></div>`);
+  const panel = el.querySelector(".dialog");
+  panel.focus();
+  const done = () => { close(); returnTo?.isConnected && returnTo.focus(); };
+  el.querySelector('[data-x="cancel"]').onclick = done;
+  el.querySelector('[data-x="ok"]').onclick = () => { close(); onOk(); };
+  return { el, close };
+}
+
+function msDeleteProvider(p, returnTo) {
+  const models = msModels(p);
+  const losing = msDefaultsLosing(p.groups);
+  const files = msFiles(p.uses.map(u => u.agent));
+  confirmDestroy({
+    title: `删除供应商「${p.name}」？`, ok: "删除供应商", returnTo,
+    body: `会从 <span class="mono">${files}</span> 移除它和 ${models.length} 个模型${p.keyIn === "keychain" ? "，并删除钥匙串里的密钥" : ""}。改之前会先备份一份。
+      ${losing.map(l => `<br>${esc(AGENTS[l.agent].name)} 的新对话默认是 ${esc(l.from.name)}，删除后改用 ${esc(l.to?.name || "（无）")}。`).join("")}
+      <br>已有对话不受影响，下次发送前需要换个模型。`,
+    onOk: () => {
+      for (const l of losing) if (l.to) msDefaults[l.agent].model = l.to.id;
+      msProviders = msProviders.filter(x => x !== p);
+      for (const m of models) pickerModels.splice(pickerModels.indexOf(m), 1);
+      renderPage();
+      $("#page .ms-head h1").focus({ preventScroll: true });
+      toast(`已删除 ${esc(p.name)}，备份在 ${esc(files.split("、")[0])}.bak`, { icon: "trash", kind: "warn" });
+    },
+  });
+}
+
+function msDeleteModel(p, m, returnTo) {
+  const losing = msDefaultsLosing(p.groups, [m.id]);
+  confirmDestroy({
+    title: `删除模型「${m.name}」？`, ok: "删除模型", returnTo,
+    body: `会从 <span class="mono">${msFiles(p.uses.map(u => u.agent))}</span> 的 ${esc(p.name)} 里移除 <span class="mono">${esc(m.id)}</span>。
+      ${losing.map(l => `<br>${esc(AGENTS[l.agent].name)} 的新对话默认会改用 ${esc(l.to?.name || "（无）")}。`).join("")}
+      <br>只是暂时不想看到的话，关掉它的开关就行。`,
+    onOk: () => {
+      for (const l of losing) if (l.to) msDefaults[l.agent].model = l.to.id;
+      pickerModels.splice(pickerModels.indexOf(m), 1);
+      msHidden.delete(m.id);
+      msFocusAfterRender(`[data-act="ms-add-model"][data-p="${p.id}"]`);
+      toast(`已删除 ${esc(m.name)}`, { icon: "trash", kind: "warn" });
+    },
+  });
+}
+
+/* Add or edit a custom provider: endpoint, API type, key, which agents get it, and its models. */
+function providerDialog(existing = null, seed = {}) {
+  const editing = !!existing;
+  const preset = MS_PRESETS.find(x => x.k === (seed.preset || "openai"));
+  const st = {
+    preset: editing ? null : preset.k,
+    name: existing?.name ?? seed.name ?? preset.name, url: existing?.url ?? preset.url, api: existing?.api ?? preset.api,
+    key: seed.key ?? "", keyIn: existing?.keyIn ?? "keychain", showKey: false,
+    agents: new Set(existing ? existing.uses.map(u => u.agent) : ["pi"]),
+    test: editing ? "ok" : "idle", error: null,
+    models: editing ? msModels(existing).map(m => ({ ...m, on: true, id: m.id })) : [],
+  };
+  const { el, close } = overlay(`<div class="dialog pv" role="dialog" aria-modal="true" aria-labelledby="pvTitle" tabindex="-1">
+    <h3 id="pvTitle">${icon(editing ? "edit" : "server")}${editing ? `编辑「${esc(existing.name)}」` : "添加供应商"}</h3>
+    <div class="pv-body"></div>
+    <div class="foot">${editing ? `<button class="b link-danger" data-x="delete">${icon("trash", "s")}删除供应商</button>` : ""}<span class="write"></span><span class="grow"></span>
+      <button class="b" data-x="cancel">取消</button><button class="b primary" data-x="ok">${editing ? "保存" : "添加"}<span class="k">⌘↵</span></button></div></div>`);
+  const panel = el.querySelector(".dialog");
+  const body = el.querySelector(".pv-body");
+  const ok = el.querySelector('[data-x="ok"]');
+  const host = () => { try { return new URL(st.url).host; } catch { return st.url || "供应商"; } };
+  const codexOk = () => st.api === "openai-responses";
+  const chk = `<span class="box2">${icon("check")}</span>`;
+  const valid = () => st.name.trim() && /^https?:\/\/\S+$/.test(st.url.trim()) && st.agents.size && st.models.some(m => m.on) && st.test !== "testing";
+  const foundHtml = () => {
+    const sel = st.models.filter(m => m.on).length;
+    const head = st.test === "testing" ? `<div class="fh"><span class="spin"></span>正在连接 ${esc(host())}…</div>`
+      : st.test === "bad" ? `<div class="fh bad">${icon("warn", "s")}<span class="grow">${esc(st.error)}</span><button class="b sm" data-f="test">重试</button></div>`
+      : st.test === "ok" && st.models.length ? `<div class="fh ok">${icon("check-circle", "s")}<span class="grow">${editing && !st.refetched ? `${st.models.length} 个模型` : `连接成功，找到 ${st.models.length} 个模型`} · 已选 ${sel}</span><button class="b sm" data-f="test">${icon("refresh", "s")}重新获取</button></div>`
+      : `<div class="fh"><span class="grow">填好地址和密钥后测试，会自动读取它的模型列表</span><button class="b sm" data-f="test">${icon("zap", "s")}测试并获取模型</button></div>`;
+    const rows = st.test === "testing" || st.test === "bad" ? "" : st.models.map((m, i) => {
+      const caps = msCaps(m);
+      return `<div class="fm ${m.on ? "on" : ""}" role="checkbox" aria-checked="${m.on}" tabindex="0" data-i="${i}">${chk}<span style="min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${esc(m.name)}<span class="id">${esc(m.id)}</span></span>
+        <span class="caps">${caps.image ? icon("image") : ""}${caps.think ? icon("brain") : ""}</span><span class="ctx">${msCompact(m.ctx)}</span>
+        <button class="icon-btn" data-f="edit-model" data-i="${i}" aria-label="编辑 ${esc(m.name)}" title="编辑">${icon("edit", "xs")}</button></div>`;
+    }).join("");
+    return head + rows + (st.test === "testing" ? "" : `<button class="ms-addrow" data-f="add-model">${icon("plus")}手动添加模型</button>`);
+  };
+  const render = () => {
+    const focusId = document.activeElement?.id;
+    const caret = document.activeElement?.selectionStart;
+    body.innerHTML = `
+      ${editing ? "" : `<div class="field"><label>从哪种开始</label><div class="presets" role="radiogroup" aria-label="供应商类型">${MS_PRESETS.map(x => `<button class="preset ${st.preset === x.k ? "on" : ""}" role="radio" aria-checked="${st.preset === x.k}" data-f="preset" data-k="${x.k}">${esc(x.label)}</button>`).join("")}</div></div>`}
+      <div class="two">
+        <div class="field"><label for="pvName">名称</label><div class="box"><input id="pvName" placeholder="比如 DeepSeek" value="${esc(st.name)}" autocomplete="off"></div>
+          <div class="hint">配置里的 ID：<span class="mono">${esc(editing ? existing.id : msSlug(st.name))}</span>${editing ? "（不能改）" : ""}</div></div>
+        <div class="field"><label for="pvApi">接口类型</label><div class="box pick"><select id="pvApi">${Object.entries(MS_API).map(([k, v]) => `<option value="${k}" ${k === st.api ? "selected" : ""}>${v}</option>`).join("")}</select>${icon("down", "s ic")}</div></div>
+      </div>
+      <div class="field"><label for="pvUrl">Base URL</label><div class="box mono ${st.error && st.errorAt === "url" ? "bad" : ""}"><input id="pvUrl" placeholder="https://api.example.com/v1" value="${esc(st.url)}" autocomplete="off" spellcheck="false"></div></div>
+      <div class="field"><label for="pvKey">API Key<span class="aside">${editing ? "留空表示不改" : st.preset === "ollama" ? "本机服务可以留空" : ""}</span></label>
+        <div class="box mono ${st.error && st.errorAt === "key" ? "bad" : ""}"><input id="pvKey" type="${st.showKey ? "text" : "password"}" placeholder="${editing ? esc(existing.key || "") : "sk-…"}" value="${esc(st.key)}" autocomplete="off" spellcheck="false">
+          <button class="icon-btn eye" data-f="eye" aria-label="${st.showKey ? "隐藏" : "显示"}密钥" title="${st.showKey ? "隐藏" : "显示"}">${icon(st.showKey ? "eye-off" : "eye", "s")}</button></div>
+        <div class="keyrow">存放在<span class="seg" role="radiogroup" aria-label="密钥存放位置"><button class="${st.keyIn === "keychain" ? "on" : ""}" role="radio" aria-checked="${st.keyIn === "keychain"}" data-f="keyin" data-k="keychain">macOS 钥匙串</button><button class="${st.keyIn === "file" ? "on" : ""}" role="radio" aria-checked="${st.keyIn === "file"}" data-f="keyin" data-k="file">配置文件</button></span>
+          <span>${st.keyIn === "keychain" ? "配置里只写读取命令，不写明文" : "明文写进配置文件，注意别提交到仓库"}</span></div></div>
+      <div class="field"><label>给哪些 Agent 用</label><div class="agents-pick">
+        <button class="agent-chk ${st.agents.has("pi") ? "on" : ""}" role="checkbox" aria-checked="${st.agents.has("pi")}" data-f="agent" data-k="pi">${chk}${agentMark("pi")}Pi</button>
+        <button class="agent-chk ${st.agents.has("codex") ? "on" : ""}" role="checkbox" aria-checked="${st.agents.has("codex")}" data-f="agent" data-k="codex" ${codexOk() ? "" : "disabled"}>${chk}${agentMark("codex")}Codex${codexOk() ? "" : `<span class="why">需 OpenAI Responses 接口</span>`}</button>
+        <button class="agent-chk" role="checkbox" aria-checked="false" disabled>${chk}${agentMark("opencode")}OpenCode<span class="why">由它自己管理供应商</span></button>
+      </div></div>
+      <div class="field"><label>模型<span class="aside">勾选的模型会写进配置并出现在选择器里</span></label><div class="found">${foundHtml()}</div></div>`;
+    el.querySelector(".write").innerHTML = st.agents.size ? `${icon("file", "s")}写入 <span class="mono">${msFiles(st.agents)}</span>` : "";
+    ok.disabled = !valid();
+    if (focusId) { const f = el.querySelector(`#${focusId}`); if (f) { f.focus(); if (caret != null && f.setSelectionRange) try { f.setSelectionRange(caret, caret); } catch {} } }
+  };
+  const test = () => {
+    st.test = "testing"; st.error = null; st.errorAt = null;
+    render();
+    setTimeout(() => {
+      const needsKey = st.preset !== "ollama" && !editing;
+      if (needsKey && !st.key.trim()) { st.test = "bad"; st.errorAt = "key"; st.error = "缺少 API Key。填好后再测试。"; }
+      else if (/example/.test(st.url)) { st.test = "bad"; st.errorAt = "url"; st.error = `连不上 ${host()}（连接超时）。检查 Base URL 和网络后重试。`; }
+      else if (st.key && st.key.length < 8) { st.test = "bad"; st.errorAt = "key"; st.error = "401 Unauthorized：密钥不对或已失效。检查 API Key 后重试。"; }
+      else {
+        st.test = "ok"; st.refetched = true;
+        const list = editing ? MS_FOUND[existing.id] || st.models : MS_FOUND[st.preset] || MS_FOUND.openai;
+        const prior = new Map(st.models.map(m => [m.id, m.on]));
+        st.models = list.map(m => ({ ...m, on: prior.get(m.id) ?? true }));
+      }
+      render();
+    }, seed.instant ? 0 : 900);
+  };
+  el.addEventListener("input", ev => {
+    if (ev.target.id === "pvName") st.name = ev.target.value;
+    if (ev.target.id === "pvUrl") { st.url = ev.target.value; if (st.errorAt === "url") { st.error = null; st.errorAt = null; st.test = "idle"; } }
+    if (ev.target.id === "pvKey") { st.key = ev.target.value; if (st.errorAt === "key") { st.error = null; st.errorAt = null; st.test = "idle"; } }
+    if (ev.target.id === "pvName") { el.querySelector(".hint .mono").textContent = editing ? existing.id : msSlug(st.name); ok.disabled = !valid(); return; }
+    render();
+  });
+  el.addEventListener("change", ev => {
+    if (ev.target.id !== "pvApi") return;
+    st.api = ev.target.value;
+    if (!codexOk()) st.agents.delete("codex");
+    render();
+  });
+  el.addEventListener("click", ev => {
+    const f = ev.target.closest("[data-f]");
+    const row = ev.target.closest(".fm");
+    if (f?.dataset.f === "preset") {
+      const x = MS_PRESETS.find(p => p.k === f.dataset.k);
+      Object.assign(st, { preset: x.k, name: x.name, url: x.url, api: x.api, test: "idle", error: null, errorAt: null, models: [] });
+      if (!codexOk()) st.agents.delete("codex");
+      render(); el.querySelector(`[data-f="preset"][data-k="${x.k}"]`).focus(); return;
+    }
+    if (f?.dataset.f === "eye") { st.showKey = !st.showKey; render(); el.querySelector('[data-f="eye"]').focus(); return; }
+    if (f?.dataset.f === "keyin") { st.keyIn = f.dataset.k; render(); el.querySelector(`[data-f="keyin"][data-k="${f.dataset.k}"]`).focus(); return; }
+    if (f?.dataset.f === "agent") { st.agents.has(f.dataset.k) ? st.agents.delete(f.dataset.k) : st.agents.add(f.dataset.k); render(); el.querySelector(`[data-f="agent"][data-k="${f.dataset.k}"]`).focus(); return; }
+    if (f?.dataset.f === "test") { test(); return; }
+    if (f?.dataset.f === "edit-model") { const m = st.models[+f.dataset.i]; modelDialog(null, m, next => { Object.assign(m, next); render(); }); return; }
+    if (f?.dataset.f === "add-model") { modelDialog(null, null, next => { st.models.push({ ...next, on: true }); if (st.test !== "ok") st.test = "ok"; render(); }, st.models); return; }
+    if (row) { const m = st.models[+row.dataset.i]; m.on = !m.on; render(); el.querySelector(`.fm[data-i="${row.dataset.i}"]`).focus(); }
+  });
+  el.addEventListener("keydown", ev => {
+    const row = ev.target.closest?.(".fm");
+    if (row && ev.target === row && ev.key === " ") { ev.preventDefault(); row.click(); }
+    if (ev.key === "Enter" && ev.metaKey && valid()) { ev.preventDefault(); save(); }
+  });
+  const save = () => {
+    const chosen = st.models.filter(m => m.on);
+    if (editing) {
+      Object.assign(existing, { name: st.name.trim(), url: st.url.trim(), api: st.api, keyIn: st.keyIn, uses: [...st.agents].map(agent => ({ agent, api: st.api })) });
+      if (st.key) existing.key = `${st.key.slice(0, 3)}••••${st.key.slice(-4)}`;
+      pickerGroups[existing.id][0] = existing.name;
+      for (const m of msModels(existing)) if (!chosen.some(c => c.id === m.id)) pickerModels.splice(pickerModels.indexOf(m), 1);
+      for (const c of chosen) { const m = msFind(c.id); m ? Object.assign(m, { name: c.name, ctx: c.ctx, out: c.out, image: c.image, think: c.think }) : pickerModels.push({ ...c, group: existing.id, free: false, price: c.price ? [...c.price, 0, 0] : null }); }
+      close(); msFocusAfterRender(`[data-act="ms-edit"][data-p="${existing.id}"]`);
+      toast(`已保存 ${esc(existing.name)}，写入 ${esc(msFiles(st.agents))}`, { icon: "check-circle" });
+      return;
+    }
+    let id = msSlug(st.name);
+    while (msProviders.some(p => p.id === id) || pickerGroups[id]) id += "-2";
+    const [bg, fg] = MS_MARKS[msProviders.length % MS_MARKS.length];
+    const mark = st.name.trim()[0].toUpperCase();
+    pickerGroups[id] = [st.name.trim(), mark, bg, fg];
+    for (const c of chosen) pickerModels.push({ id: c.id, group: id, name: c.name, free: !!c.price && !c.price[0] && !c.price[1], ctx: c.ctx, out: c.out, image: c.image, think: c.think, price: c.price ? [...c.price, 0, 0] : null });
+    msProviders.push({ id, name: st.name.trim(), mark, bg, fg, url: st.url.trim(), api: st.api, keyIn: st.keyIn, key: st.key ? `${st.key.slice(0, 3)}••••${st.key.slice(-4)}` : "", groups: [id], uses: [...st.agents].map(agent => ({ agent, api: st.api })) });
+    msOpen.add(id);
+    close();
+    renderPage();
+    const card = $(`#page .ms-card[data-p="${id}"]`);
+    card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    card.querySelector(".chev").focus({ preventScroll: true });
+    toast(`已添加 ${esc(st.name.trim())} 和 ${chosen.length} 个模型，写入 ${esc(msFiles(st.agents))}`, { icon: "check-circle" });
+  };
+  el.querySelector('[data-x="cancel"]').onclick = close;
+  el.querySelector('[data-x="delete"]')?.addEventListener("click", () => { close(); msDeleteProvider(existing); });
+  ok.onclick = save;
+  render();
+  if (editing) panel.focus(); else el.querySelector("#pvName").focus();
+  if (seed.test) { st.key = seed.key || st.key; render(); seed.instant = true; test(); }
+  return { el, close };
+}
+
+/* Add or edit one model. With a provider it writes straight away; inside the provider dialog it hands the result back. */
+function modelDialog(p, m = null, onSave = null, siblings = null) {
+  const editing = !!m;
+  const st = { id: m?.id || "", name: m?.name || "", ctx: m?.ctx || 128000, out: m?.out || 8192, image: m ? msCaps(m).image : false, think: m ? msCaps(m).think : false, pin: m?.price?.[0] ?? "", pout: m?.price?.[1] ?? "" };
+  const chk = `<span class="box2">${icon("check")}</span>`;
+  const { el, close } = overlay(`<div class="dialog md" role="dialog" aria-modal="true" aria-labelledby="mdTitle" tabindex="-1">
+    <h3 id="mdTitle">${icon(editing ? "edit" : "plus")}${editing ? `编辑模型` : "添加模型"}${p ? `<span style="color:var(--muted);font-weight:400">· ${esc(p.name)}</span>` : ""}</h3>
+    <div class="two">
+      <div class="field"><label for="mdId">模型 ID</label><div class="box mono"><input id="mdId" value="${esc(st.id)}" placeholder="比如 deepseek-chat" spellcheck="false" autocomplete="off"></div><div class="hint" id="mdIdHint">请求时发给供应商的名字</div></div>
+      <div class="field"><label for="mdName">显示名称<span class="aside">选填</span></label><div class="box"><input id="mdName" value="${esc(st.name)}" placeholder="比如 DeepSeek V4" autocomplete="off"></div></div>
+    </div>
+    <div class="two">
+      <div class="field"><label for="mdCtx">上下文窗口</label><div class="box mono"><input id="mdCtx" inputmode="numeric" value="${st.ctx}"><span class="unit">tokens</span></div></div>
+      <div class="field"><label for="mdOut">最大输出</label><div class="box mono"><input id="mdOut" inputmode="numeric" value="${st.out}"><span class="unit">tokens</span></div></div>
+    </div>
+    <div class="field"><label>能力</label><div class="chks">
+      <button class="chk ${st.image ? "on" : ""}" role="checkbox" aria-checked="${st.image}" data-f="image">${chk}${icon("image", "s")}能读图片</button>
+      <button class="chk ${st.think ? "on" : ""}" role="checkbox" aria-checked="${st.think}" data-f="think">${chk}${icon("brain", "s")}支持思考强度</button></div></div>
+    <div class="two">
+      <div class="field"><label for="mdIn">输入价格<span class="aside">选填</span></label><div class="box mono"><span class="unit">$</span><input id="mdIn" inputmode="decimal" value="${st.pin}" placeholder="0.00"><span class="unit">/ 百万 token</span></div></div>
+      <div class="field"><label for="mdOutP">输出价格<span class="aside">选填</span></label><div class="box mono"><span class="unit">$</span><input id="mdOutP" inputmode="decimal" value="${st.pout}" placeholder="0.00"><span class="unit">/ 百万 token</span></div></div>
+    </div>
+    <div class="foot">${editing && p ? `<button class="b link-danger" data-x="delete">${icon("trash", "s")}删除模型</button>` : ""}<span class="grow"></span><button class="b" data-x="cancel">取消</button><button class="b primary" data-x="ok">${editing ? "保存" : "添加"}<span class="k">⌘↵</span></button></div></div>`);
+  const panel = el.querySelector(".dialog");
+  const ok = el.querySelector('[data-x="ok"]');
+  const others = () => (siblings || (p ? msModels(p) : [])).filter(x => x !== m && x.id !== m?.id);
+  const check = () => {
+    const id = el.querySelector("#mdId").value.trim();
+    const dup = others().some(x => x.id === id);
+    const hint = el.querySelector("#mdIdHint");
+    hint.textContent = dup ? "这个供应商里已有同 ID 的模型" : "请求时发给供应商的名字";
+    hint.classList.toggle("bad", dup);
+    el.querySelector("#mdId").parentElement.classList.toggle("bad", dup);
+    ok.disabled = !id || dup || !(+el.querySelector("#mdCtx").value > 0);
+    return !ok.disabled;
+  };
+  el.addEventListener("input", check);
+  el.addEventListener("click", ev => {
+    const f = ev.target.closest(".chk");
+    if (!f) return;
+    st[f.dataset.f] = !st[f.dataset.f];
+    f.classList.toggle("on", st[f.dataset.f]);
+    f.setAttribute("aria-checked", st[f.dataset.f]);
+  });
+  const save = () => {
+    if (!check()) return;
+    const v = sel => el.querySelector(sel).value.trim();
+    const next = { id: v("#mdId"), name: v("#mdName") || v("#mdId"), ctx: +v("#mdCtx"), out: +v("#mdOut") || null, image: st.image, think: st.think, price: v("#mdIn") || v("#mdOutP") ? [+v("#mdIn") || 0, +v("#mdOutP") || 0] : null };
+    close();
+    if (onSave) { onSave(next); return; }
+    if (editing) {
+      for (const a of Object.keys(msDefaults)) if (msDefaults[a].model === m.id) msDefaults[a].model = next.id;
+      Object.assign(m, next, { price: next.price ? [...next.price, 0, 0] : null });
+    } else pickerModels.push({ ...next, group: p.groups[0], free: false, price: next.price ? [...next.price, 0, 0] : null });
+    msOpen.add(p.id);
+    msFocusAfterRender(editing ? `[data-act="ms-model-more"][data-id="${CSS.escape(next.id)}"]` : `[data-act="ms-add-model"][data-p="${p.id}"]`);
+    toast(`${editing ? "已保存" : "已添加"} ${esc(next.name)}，写入 ${esc(msFiles(p.uses.map(u => u.agent)))}`, { icon: "check-circle" });
+  };
+  el.addEventListener("keydown", ev => { if (ev.key === "Enter" && ev.metaKey) { ev.preventDefault(); save(); } });
+  el.querySelector('[data-x="cancel"]').onclick = close;
+  el.querySelector('[data-x="delete"]')?.addEventListener("click", () => { close(); msDeleteModel(p, m); });
+  ok.onclick = save;
+  check();
+  if (editing) panel.focus(); else el.querySelector("#mdId").focus();
 }
 
 function generalHtml() {
@@ -5313,7 +6093,59 @@ const ACTIONS = {
   "ov-open": d => { openPage("chat"); openSession(d.id); },
   "theme-toggle": () => setTheme(resolvedTheme() === "dark" ? "light" : "dark"),
   "theme-set": d => setTheme(d.k),
-  "settings-tab": d => { settingsTab = d.tab; renderPage(); },
+  "settings-tab": d => { settingsTab = d.tab; renderPage(); if (settingsTab === "模型") $("#page .ms-head h1").focus({ preventScroll: true }); },
+  "ms-refresh": (_, target) => {
+    if (msReading) return;
+    msReading = true;
+    msFocusAfterRender('[data-act="ms-refresh"]');
+    setTimeout(() => { msReading = false; if (settingsTab === "模型" && state.view === "settings") msFocusAfterRender('[data-act="ms-refresh"]'); toast("已重新读取 Pi、Codex 和 OpenCode 的配置", { icon: "refresh" }); }, 700);
+  },
+  "ms-add": () => providerDialog(),
+  "ms-how-close": () => { msHow = false; msFocusAfterRender(".ms-head h1"); },
+  "ms-toggle": (d, target) => {
+    const card = target.closest(".ms-card");
+    const open = !card.classList.contains("open");
+    open ? msOpen.add(d.p) : msOpen.delete(d.p);
+    card.classList.toggle("open", open);
+    const chev = card.querySelector(".chev");
+    chev.setAttribute("aria-expanded", open);
+    chev.setAttribute("aria-label", `${open ? "收起" : "展开"} ${msProviders.find(p => p.id === d.p).name} 的模型`);
+    chev.title = `${open ? "收起" : "展开"}模型`;
+  },
+  "ms-group": d => { msGroup[d.p] = d.g; msRerenderList(d.p); document.querySelectorAll(`.ms-chip[data-p="${d.p}"]`).forEach(c => { const on = c.dataset.g === d.g; c.classList.toggle("on", on); c.setAttribute("aria-selected", on); }); },
+  "ms-show": (d, target) => {
+    const shown = msHidden.has(d.id);
+    const defs = Object.keys(msDefaults).filter(a => msDefaults[a].model === d.id);
+    if (!shown && defs.length) { toast(`${esc(msFind(d.id).name)} 是 ${defs.map(a => esc(AGENTS[a].name)).join("、")} 的新对话默认，先换一个默认再隐藏`, { kind: "warn", icon: "warn" }); return; }
+    shown ? msHidden.delete(d.id) : msHidden.add(d.id);
+    target.classList.toggle("on", shown);
+    target.setAttribute("aria-checked", shown);
+    target.title = shown ? "在选择器里显示" : "已在选择器里隐藏";
+    target.closest(".ms-model").classList.toggle("off", !shown);
+    const g = msFind(d.id).group;
+    const head = target.closest(".ms-models")?.querySelector(`.ms-gh[data-g="${g}"]`);
+    if (head) { head.querySelector(".vis").remove(); head.querySelector("button").remove(); head.insertAdjacentHTML("beforeend", msGroupVis(g)); }
+  },
+  "ms-group-vis": d => {
+    const show = d.show === "true";
+    const keep = Object.values(msDefaults).map(x => x.model);
+    for (const m of pickerModels.filter(x => x.group === d.g)) show ? msHidden.delete(m.id) : !keep.includes(m.id) && msHidden.add(m.id);
+    const p = msProviders.find(x => x.groups.includes(d.g));
+    msRerenderList(p.id);
+    $(`[data-act="ms-group-vis"][data-g="${d.g}"]`)?.focus({ preventScroll: true });
+    toast(`${esc(pickerGroups[d.g][0])}：${show ? "全部显示在选择器里" : "已隐藏（新对话默认的模型保留）"}`, { icon: show ? "eye" : "eye-off" });
+  },
+  "ms-more": (d, target) => msProviderMenu(target, msProviders.find(p => p.id === d.p)),
+  "ms-model-more": (d, target) => { const p = msProviders.find(x => x.id === d.p); msModelMenu(target, p, msFind(d.id)); },
+  "ms-edit": d => providerDialog(msProviders.find(p => p.id === d.p)),
+  "ms-add-model": d => modelDialog(msProviders.find(p => p.id === d.p)),
+  "ms-test": d => msTest(msProviders.find(p => p.id === d.p)),
+  "ms-def-model": (d, target) => msDefaultMenu(target, d.a),
+  "ms-open-magpie": () => toast("已打开 magpie.app，上游账号在它的「账号」页里加", { icon: "external" }),
+  "ms-login": d => toast({ chatgpt: "已在浏览器打开 ChatGPT 登录页，登录完成后这里会自动刷新", pi: "已在终端里打开 Pi，输入 /login 选择服务", opencode: "已在终端里运行 opencode auth login" }[d.k], { icon: d.k === "chatgpt" ? "external" : "terminal" }),
+  "ms-acc-more": (d, target) => showMenu(target, [{ header: "ChatGPT 账号" }, { label: "退出登录", icon: "x", color: "var(--red)", desc: "Codex 需要重新登录才能用" }], () => {
+    confirmDestroy({ title: "退出 ChatGPT 账号？", ok: "退出登录", returnTo: target, body: "Codex 会清掉 <span class=\"mono\">~/.codex/auth.json</span> 里的登录信息，之后要重新登录才能开始对话。进行中的 Codex 对话不受影响。", onOk: () => { msAccounts.chatgpt = "out"; msFocusAfterRender('[data-act="ms-login"][data-k="chatgpt"]'); toast("已退出 ChatGPT 账号", { icon: "x", kind: "warn" }); } });
+  }),
   "todo": d => toast(`原型里还没做「${d.what}」`, { kind: "warn", icon: "sparkle" }),
   "tab": d => { state.tab = d.tab; renderReview(); },
   "toggle-step": (d, target) => {
@@ -5442,6 +6274,11 @@ document.addEventListener("click", ev => {
 });
 
 document.addEventListener("input", ev => {
+  if (ev.target.matches("[data-ms-search]")) {
+    msQuery[ev.target.dataset.msSearch] = ev.target.value;
+    msRerenderList(ev.target.dataset.msSearch);
+    return;
+  }
   if (!ev.target.matches("textarea.input")) return;
   const input = ev.target;
   const s = editingSession(input);
@@ -5830,6 +6667,27 @@ if (location.hash === "#handoff" || location.hash === "#handoff-busy") setTimeou
 if (location.hash === "#handoff-done") setTimeout(() => scrollDown(current()), 300);
 if (location.hash === "#overview") openPage("overview");
 if (location.hash === "#settings-general") { settingsTab = "常规"; openPage("settings"); }
+if (location.hash.startsWith("#settings-models")) {
+  const h = location.hash.slice("#settings-models".length);
+  if (h !== "-empty") msSeed();
+  if (h === "-unavailable") { AGENTS.codex.status = "login"; msAccounts.chatgpt = "out"; }
+  if (h === "-empty") { msProviders = []; msHow = false; }
+  if (h === "-offline") msMagpie = "offline";
+  if (["-edit", "-model", "-delete"].includes(h)) { msOpen.add("deepseek"); msOpen.delete("magpie"); }
+  settingsTab = "模型";
+  openPage("settings");
+  $("#page .ms-head h1").focus({ preventScroll: true });
+  const deepseek = msProviders.find(p => p.id === "deepseek");
+  setTimeout(() => {
+    if (h === "-add") providerDialog();
+    if (h === "-add-found") providerDialog(null, { preset: "openrouter", key: "sk-or-v1-8c1f2e0b5a", test: true });
+    if (h === "-add-error") providerDialog(null, { preset: "openrouter", key: "sk-or", test: true });
+    if (h === "-edit") providerDialog(deepseek);
+    if (h === "-model") modelDialog(deepseek, msFind("deepseek-reasoner"));
+    if (h === "-delete") msDeleteProvider(deepseek);
+    if (h === "-default") msDefaultMenu($('#page [data-act="ms-def-model"][data-a="pi"]'), "pi");
+  }, 250);
+}
 if (["#agents", "#agents-checking", "#agents-login", "#agents-outdated"].includes(location.hash)) openPage("settings");
 const typeInto = (text, send) => setTimeout(() => {
   const input = focusedEl("textarea.input");

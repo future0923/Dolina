@@ -1297,3 +1297,162 @@ fn both_approval_docks_wait_for_an_explicit_decision(cx: &mut TestAppContext) {
         }
     }
 }
+
+struct ModelsFixture {
+    _root: tempfile::TempDir,
+    _cwd: tempfile::TempDir,
+    pi: std::path::PathBuf,
+    window: VisualTestContext,
+    workspace: Entity<Workspace>,
+}
+
+fn models_fixture(cx: &mut TestAppContext) -> ModelsFixture {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let pi = root.path().join("pi");
+    std::fs::create_dir_all(&pi).unwrap();
+    std::fs::create_dir_all(root.path().join("codex")).unwrap();
+    let models = r#"{"providers":{"deepseek":{"name":"DeepSeek","baseUrl":"http://127.0.0.1:9/v1","api":"openai-completions","apiKey":"sk-test-1234567890",
+        "models":[{"id":"deepseek-chat","name":"DeepSeek V4","contextWindow":128000,"input":["text"]},
+                  {"id":"deepseek-reasoner","name":"DeepSeek R2","contextWindow":128000,"reasoning":true,"input":["text"]}]}}}"#;
+    std::fs::write(pi.join("models.json"), models).unwrap();
+    std::fs::write(pi.join("settings.json"), r#"{"defaultProvider":"deepseek","defaultModel":"deepseek-chat"}"#).unwrap();
+    let paths = crate::model_config::Paths {
+        home: root.path().into(),
+        pi: pi.clone(),
+        codex: root.path().join("codex"),
+        opencode: root.path().join("opencode"),
+        opencode_config: root.path().join("opencode-config"),
+        keychain: false,
+    };
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply_test(cx);
+        cx.bind_keys(key_bindings());
+        cx.bind_keys(crate::pane::key_bindings());
+        let mut host = AgentHost::fixture();
+        let model = |id: &str| ModelInfo { provider: "deepseek".into(), id: id.into(), name: id.into(), ..Default::default() };
+        host.replace(AgentKind::Pi, AgentRuntime {
+            binary: Some("/test/bin/pi".into()),
+            status: AgentStatus::Ready,
+            models: vec![model("deepseek-chat"), model("deepseek-reasoner")],
+            default_model: Some(model("deepseek-chat")),
+            ..Default::default()
+        });
+        cx.set_global(host);
+    });
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.update(|window, cx| {
+        let page = cx.new(|cx| crate::model_settings::ModelsPage::with_paths(paths.clone(), window, cx));
+        workspace.update(cx, |workspace, cx| {
+            workspace.models_page = Some(page);
+            workspace.show_settings(SettingsTab::Models, window, cx);
+        });
+    });
+    window.run_until_parked();
+    window.simulate_resize(gpui_kit::size(px(1440.), px(900.)));
+    ModelsFixture { _root: root, _cwd: cwd, pi, window, workspace }
+}
+
+fn open_add_provider(window: &mut VisualTestContext) {
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("ms-add", cx);
+    });
+    window.executor().advance_clock(Duration::from_millis(300));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("ms-provider-dialog").visible());
+    });
+}
+
+#[gpui_kit::test]
+fn models_page_edits_visibility_and_never_confirms_on_a_bare_enter(cx: &mut TestAppContext) {
+    let ModelsFixture { _root, _cwd, pi, mut window, workspace } = models_fixture(cx);
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("models-page").visible());
+        assert!(window.find(("ms-card", 0usize)).visible());
+        // The new-chat default can't be hidden; the other model can.
+        window.click(("ms-show", 0usize), cx);
+        window.click(("ms-show", 1usize), cx);
+        let hidden = cx.global::<AgentHost>().hidden_models().clone();
+        assert!(!hidden.contains("deepseek-chat"));
+        assert!(hidden.contains("deepseek-reasoner"));
+        window.render_frame(cx);
+        // A menu opens with nothing selected, so Enter does nothing.
+        window.click(("ms-model-more-btn", 1usize), cx);
+    });
+    window.executor().advance_clock(Duration::from_millis(180));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("ms-menu").visible());
+        window.press("enter", cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("ms-menu").visible());
+        window.press("escape", cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("ms-add", cx);
+    });
+    window.executor().advance_clock(Duration::from_millis(300));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("ms-provider-dialog").visible());
+        window.input("Local", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.find("ms-provider-dialog").visible());
+        assert!(!std::fs::read_to_string(pi.join("models.json")).unwrap().contains("\"local\""));
+        // Enter does activate a button the user tabbed to.
+        // 名称 → 接口类型 → Base URL → API Key → 显示 → 钥匙串 → 配置文件 → pi → 测试 → 手动添加 → 取消.
+        for _ in 0..10 { window.press("tab", cx); }
+        window.press("enter", cx);
+    });
+    window.executor().advance_clock(Duration::from_millis(300));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("ms-provider-dialog").is_none_or(|dialog| !dialog.visible()));
+        assert!(!std::fs::read_to_string(pi.join("models.json")).unwrap().contains("\"local\""));
+    });
+    window.simulate_resize(gpui_kit::size(px(900.), px(560.)));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(("ms-card", 0usize)).visible());
+        assert!(workspace.read(cx).settings == Some(SettingsTab::Models));
+    });
+}
+
+#[gpui_kit::test]
+fn models_provider_dialog_keeps_focus_after_testing(cx: &mut TestAppContext) {
+    let ModelsFixture { _root, _cwd, mut window, .. } = models_fixture(cx);
+    open_add_provider(&mut window);
+    window.update(|window, cx| {
+        // 名称 → 接口类型 → Base URL → API Key → 显示 → 钥匙串 → 配置文件 → pi → 测试并获取模型.
+        for _ in 0..8 { window.press("tab", cx); }
+        window.press("enter", cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        // The error row replaced the focused button; Esc must still reach the dialog.
+        assert!(window.find("ms-pv-retry").visible());
+        window.press("escape", cx);
+    });
+    window.executor().advance_clock(Duration::from_millis(300));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("ms-provider-dialog").is_none_or(|dialog| !dialog.visible()));
+    });
+}

@@ -128,6 +128,7 @@ struct Preferences {
     preferred_agent: Option<String>,
     disabled_agents: BTreeSet<String>,
     concurrency: Concurrency,
+    hidden_models: BTreeSet<String>,
     #[serde(flatten)]
     other: BTreeMap<String, serde_json::Value>,
 }
@@ -186,6 +187,8 @@ pub struct AgentHost {
     agents: [(AgentKind, AgentRuntime); AgentKind::ALL.len()],
     preferences: Preferences,
     preference_error: Option<String>,
+    /// Where preferences are saved. Test fixtures keep them in memory only.
+    file: Option<PathBuf>,
     pub candidates: Vec<(AgentSetup, Option<PathBuf>)>,
     pub checking: bool,
     pub checked_at: Option<std::time::SystemTime>,
@@ -202,7 +205,7 @@ impl AgentHost {
                 (Preferences::default(), Some(error.to_string()))
             }
         };
-        Self::with_preferences(preferences, preference_error)
+        Self { file: Some(settings_file()), ..Self::with_preferences(preferences, preference_error) }
     }
 
     #[cfg(all(test, feature = "ui-test"))]
@@ -225,6 +228,7 @@ impl AgentHost {
             agents: AgentKind::ALL.map(|agent| (agent, AgentRuntime::default())),
             preferences,
             preference_error,
+            file: None,
             candidates: CANDIDATES.iter().map(|setup| (*setup, None)).collect(),
             checking: false,
             checked_at: None,
@@ -290,11 +294,28 @@ impl AgentHost {
         prefs.concurrency = self.concurrency().adjust(total, delta);
         self.persist(prefs)
     }
+    /// Model ids hidden from every chat's picker in Settings → 模型.
+    pub fn hidden_models(&self) -> &BTreeSet<String> {
+        &self.preferences.hidden_models
+    }
+    pub fn set_hidden<'a>(&mut self, ids: impl IntoIterator<Item = &'a str>, hidden: bool) -> Result<(), String> {
+        let mut prefs = self.preferences.clone();
+        for id in ids {
+            if hidden {
+                prefs.hidden_models.insert(id.to_owned());
+            } else {
+                prefs.hidden_models.remove(id);
+            }
+        }
+        self.persist(prefs)
+    }
     fn persist(&mut self, prefs: Preferences) -> Result<(), String> {
         if let Some(error) = &self.preference_error {
             return Err(format!("无法读取原设置，未覆盖文件：{error}"));
         }
-        save(&settings_file(), &prefs).map_err(|error| format!("保存设置失败：{error}"))?;
+        if let Some(file) = &self.file {
+            save(file, &prefs).map_err(|error| format!("保存设置失败：{error}"))?;
+        }
         self.preferences = prefs;
         Ok(())
     }
@@ -345,6 +366,7 @@ mod tests {
                 ..Default::default()
             },
             preference_error: None,
+            file: None,
             candidates: Vec::new(),
             checking: false,
             checked_at: None,
