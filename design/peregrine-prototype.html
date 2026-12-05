@@ -5326,10 +5326,17 @@ const ACTIONS = {
   },
   "send": () => {
     const s = current();
-    if (isBusy(s)) stopSession(s);
+    const input = focusedEl("textarea.input");
+    if (isBusy(s) && !input.value.trim() && !s.attachments?.length) stopSession(s);
     else submitComposer();
   },
   "unqueue": d => { current().queue.splice(Number(d.index), 1); renderComposer(current()); },
+  "queue-more": (d, el) => queueMenu(el, Number(d.index)),
+  "queue-steer": d => {
+    const s = current();
+    if (!(s.status === "running" && canSteer(s))) return;
+    sendQueued(s, Number(d.index), true);
+  },
   "suggest": d => {
     const input = focusedEl("textarea.input");
     input.value = d.text;
