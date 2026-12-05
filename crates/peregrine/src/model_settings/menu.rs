@@ -22,18 +22,18 @@ use crate::widgets::Trigger;
 
 pub(super) type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
-pub(super) enum Entry {
+pub(crate) enum Entry {
     Header(SharedString),
     Sep,
     Item(Item),
 }
 
-pub(super) enum Lead {
+pub(crate) enum Lead {
     Icon(Lucide),
     Agent(AgentKind),
 }
 
-pub(super) struct Item {
+pub(crate) struct Item {
     pub label: SharedString,
     pub lead: Option<Lead>,
     pub desc: Option<SharedString>,
@@ -74,10 +74,14 @@ impl Item {
 
 /// Which item the arrow keys have reached in the open menu. Only one menu is open at a time.
 #[derive(Clone, Default)]
-pub(super) struct Highlight(Rc<Cell<Option<usize>>>);
+pub(crate) struct Highlight(Rc<Cell<Option<usize>>>, bool);
+
+impl Highlight {
+    pub(crate) fn tabbable() -> Self { Self(Rc::new(Cell::new(None)), true) }
+}
 
 /// An icon button that opens `entries` below it, or above when there is no room.
-pub(super) fn action_menu(
+pub(crate) fn action_menu(
     id: impl Into<ElementId>,
     focus: &FocusHandle,
     highlight: &Highlight,
@@ -110,6 +114,7 @@ fn render(entries: &Rc<Vec<Entry>>, focus: &FocusHandle, highlight: &Highlight, 
         move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
             let step = match event.keystroke.key.as_str() {
                 "up" => -1,
+                "tab" if highlight.1 => if event.keystroke.modifiers.shift { -1 } else { 1 },
                 "down" => 1,
                 "enter" | "space" => {
                     let Some(Entry::Item(Item { run: Some(run), .. })) = highlight.0.get().and_then(|index| entries.get(index)) else { return };

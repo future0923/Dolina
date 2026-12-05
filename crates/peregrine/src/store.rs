@@ -45,6 +45,8 @@ impl SessionSummary {
         self.record.as_ref().map(|record| record.id)
     }
 
+    pub fn archived(&self) -> bool { self.record.as_ref().and_then(ConversationMeta::archived_at).is_some() }
+
     pub fn path(&self) -> Option<&Path> {
         self.resume.as_ref().and_then(NativeResume::path)
     }

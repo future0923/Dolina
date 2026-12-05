@@ -180,6 +180,23 @@ fn render_item(session: &Entity<Session>, index: usize, window: &mut Window, cx:
         return div().into_any_element();
     };
     let id = item.id;
+    if let Some((title, detail, handled)) = session_ref.failure_at(id) {
+        let hint = if session_ref.automation_id().is_some() {
+            "不会自动重试。改好任务说明或项目后，可以在「自动化」里手动运行。"
+        } else { "对话记录仍在。可以在下方编辑草稿，再决定是否重新发送。" };
+        let session = session.clone();
+        return v_flex().id(("agent-failure", id)).test_support().p(px(14.)).gap(px(8.)).rounded(px(12.))
+            .border_1().border_color(color(theme::LINE_SOFT)).bg(color(theme::RAISED))
+            .child(h_flex().gap(px(8.)).text_size(px(14.)).child(Icon::new(Lucide::X).size(px(14.))).child(title))
+            .child(div().text_size(px(12.5)).text_color(color(theme::MUTED)).child(detail.to_owned()))
+            .child(div().text_size(px(12.5)).text_color(color(theme::MUTED)).child(hint))
+            .when(handled, |body| body.child(div().text_size(px(12.)).text_color(color(theme::MUTED)).child("已处理")))
+            .when(!handled, |body| body.child(h_flex().child(crate::widgets::plain_button("handle-agent-failure", "标为已处理")
+                .test_support()
+                .role(Role::Button).tab_index(0).focus_visible(|style| style.bg(color(theme::MENU_HOVER)))
+                .on_click(move |_, _, cx| session.update(cx, |state, cx| state.handle_failure(id, cx))))))
+            .into_any_element();
+    }
     let motion = entrance(item.toggled, TOGGLE_DURATION, window);
     let fold = Fold::new(item.expanded, item.toggled, cx.reduce_motion());
     let is_last = index + 1 == session_ref.items.len();

@@ -79,6 +79,8 @@ pub struct ConversationMeta {
     version: u32,
     pub id: ConversationId,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archived_at: Option<u64>,
     /// The owning project's key in projects.json, not necessarily its original cwd.
     pub project: PathBuf,
     /// The working directory at creation time, even if the project changes roots.
@@ -89,6 +91,8 @@ pub struct ConversationMeta {
     pub resume: Option<NativeResume>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_origin: Option<ForkOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handoffs: Vec<Handoff>,
     /// Unix milliseconds; reading the metadata does not change these.
@@ -108,15 +112,21 @@ impl ConversationMeta {
             version: FORMAT_VERSION,
             id: Uuid::new_v4(),
             title,
+            archived_at: None,
             project,
             cwd,
             agent,
             resume: None,
             fork_origin: None,
+            automation: None,
             handoffs: Vec::new(),
             created_at,
             updated_at: created_at,
         }
+    }
+
+    pub fn archived_at(&self) -> Option<u64> {
+        self.archived_at
     }
 
     fn validate(&self, id: ConversationId) -> io::Result<()> {

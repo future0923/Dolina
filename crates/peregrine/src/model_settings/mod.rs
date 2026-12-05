@@ -4,7 +4,7 @@
 use gpui_kit::TestSupportExt as _;
 
 mod dialogs;
-mod menu;
+pub(crate) mod menu;
 
 use std::cell::Cell;
 use std::collections::HashMap;

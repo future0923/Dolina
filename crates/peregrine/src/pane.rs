@@ -2695,7 +2695,7 @@ impl Render for Pane {
                 div().w(relative(scale)).max_w(px(CHAT_WIDTH * scale)).mx_auto()
                     .relative().top(px((1. - shown) * 10. + leaving * 6.)).opacity(shown * (1. - leaving)).child(dock)
             }))
-            .when(!asking, |this| this.child(self.render_composer(&session, window, cx)))
+            .when(!asking && session.read(cx).automation_id().is_none(), |this| this.child(self.render_composer(&session, window, cx)))
             .when(!empty, |this| this.child(self.render_status(&session, cx)));
 
         let body = if empty {

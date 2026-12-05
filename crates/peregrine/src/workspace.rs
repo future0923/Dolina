@@ -30,8 +30,10 @@ use crate::theme::{self, alpha, color};
 use crate::timeline::{self, StepKind, command_of, step_kind};
 use crate::widgets::{Reveal, Trigger, entrance, icon_button, spinner, window_drag_area};
 
+mod automation;
 mod overview;
 mod palette;
+mod session_filter;
 
 const CONTEXT: &str = "Workspace";
 const RAIL_WIDTH: f32 = 56.;
@@ -141,6 +143,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(key("cmd-9", "ctrl-9"), ActivateTab9, workspace),
     ];
     bindings.extend(palette::key_bindings());
+    bindings.extend(session_filter::key_bindings());
+    bindings.extend(automation::key_bindings());
     bindings
 }
 
@@ -189,11 +193,13 @@ pub struct Workspace {
     settings_entered: Option<Instant>,
     models_page: Option<Entity<crate::model_settings::ModelsPage>>,
     overview: overview::Overview,
+    automation: automation::Automation,
     palette: Option<palette::Palette>,
     /// Session files on disk, grouped by project, plus folders opened this run.
     projects: Vec<Project>,
     collapsed_projects: HashSet<PathBuf>,
     expanded_projects: HashSet<PathBuf>,
+    session_filter: session_filter::SessionFilter,
     project_card: Option<(PathBuf, Point<Pixels>)>,
     project_card_task: Option<Task<()>>,
     project_menu_open: Option<PathBuf>,
@@ -256,6 +262,7 @@ impl Workspace {
             settings_entered: None,
             models_page: None,
             overview: overview::Overview::new(cx.focus_handle()),
+            automation: automation::Automation::new(cx.focus_handle(), use_disk, window, cx),
             palette: None,
             projects: fixture.unwrap_or_else(|| store::load_projects_at(&Self::project_file()).unwrap_or_else(|error| {
                 window.push_notification(format!("无法读取项目配置：{error}"), cx);
@@ -263,6 +270,7 @@ impl Workspace {
             })),
             collapsed_projects: HashSet::new(),
             expanded_projects: HashSet::new(),
+            session_filter: session_filter::SessionFilter::default(),
             project_card: None,
             project_card_task: None,
             project_menu_open: None,
@@ -305,6 +313,7 @@ impl Workspace {
         if use_disk {
             workspace.load_projects(cx);
             workspace.probe_agents(window, cx);
+            workspace.start_automation_timer(window, cx);
         }
         let first = workspace.panes[0].clone();
         window.defer(cx, move |window, cx| first.update(cx, |pane, cx| pane.focus_input(window, cx)));
@@ -410,6 +419,7 @@ impl Workspace {
     }
 
     pub fn show_settings(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.automation.opened = None;
         self.overview.hide();
         if self.settings.is_none() { self.settings_entered = Some(Instant::now()); }
         self.settings = Some(tab);
@@ -551,6 +561,7 @@ impl Workspace {
 
     /// Show `session`: focus its tab if it is open anywhere, otherwise open it next to the focused tab.
     fn open_session(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
+        self.automation.opened = None;
         let was_settings = self.settings.take().is_some();
         if self.overview.is_open() || was_settings {
             self.overview.hide();
@@ -1140,7 +1151,7 @@ impl Workspace {
     /// Drop a read, idle session without a tab from memory. It reloads via the index.
     fn forget_if_idle(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) {
         let state = session.read(cx);
-        if state.status() != Status::Idle || state.has_process() || state.unread || state.follow_ups().next().is_some() {
+        if state.status() != Status::Idle || state.has_process() || state.unread || state.failure().is_some() || state.follow_ups().next().is_some() {
             return;
         }
         self.remember_summary(session, cx);
@@ -1151,6 +1162,7 @@ impl Workspace {
 
     fn on_session_event(&mut self, session: &Entity<Session>, event: &SessionEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            SessionEvent::AutomationAcknowledged(chat) => self.ack_automation(*chat, session, window, cx),
             SessionEvent::FilesMayHaveChanged => {
                 let cwd = session.read(cx).cwd.clone();
                 if self.review.read(cx).cwd() == Some(cwd.as_path()) {
@@ -1254,8 +1266,11 @@ impl Workspace {
         let waiting_elsewhere = self
             .open_sessions
             .iter()
-            .any(|session| session.read(cx).status() == Status::NeedsApproval &&
-                (self.overview.is_open() || self.settings.is_some() || !self.is_visible(session, cx)));
+            .any(|session| {
+                let state = session.read(cx);
+                !state.archived() && (state.failure().is_some() || state.status() == Status::NeedsApproval &&
+                    (self.overview.is_open() || self.settings.is_some() || !self.is_visible(session, cx)))
+            });
         let badge = self.overview_badge_reveal.amount(waiting_elsewhere, window);
         let rail_button = |id: &'static str, glyph: Lucide| {
             h_flex()
@@ -1271,9 +1286,7 @@ impl Workspace {
                 .when(id != "rail-overview", |button| button.child(Icon::new(glyph).size(px(16.))))
                 .when(id == "rail-overview", |button| button.child(Icon::default().path(OVERVIEW).size(px(16.))))
         };
-        let todo = |what: &'static str| {
-            move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| window.push_notification(format!("{what}还在做"), cx)
-        };
+        let auto_alert = self.automation_alert(cx);
 
         v_flex()
             .w(px(RAIL_WIDTH))
@@ -1285,9 +1298,10 @@ impl Workspace {
             .child(window_drag_area(div().id("rail-drag").w_full().h(px(48.)).flex_none()))
             .child(
                 rail_button("rail-home", Lucide::House)
-                    .when(self.settings.is_none() && !self.overview.is_open(), |b| b.bg(color(theme::RAISED_2)).text_color(color(theme::TEXT)))
+                    .when(self.settings.is_none() && !self.overview.is_open() && self.automation.opened.is_none(), |b| b.bg(color(theme::RAISED_2)).text_color(color(theme::TEXT)))
                     .role(Role::Button).aria_label("返回对话")
                     .on_click(cx.listener(|this, _, window, cx| {
+                        if this.automation.opened.is_some() { this.close_automation(window, cx); return; }
                         if this.settings.is_some() { this.close_settings(window, cx); return; }
                         if this.overview.is_open() { this.close_overview(window, cx); return; }
                         this.sidebar_open = true;
@@ -1318,8 +1332,19 @@ impl Workspace {
                 .role(Role::Button).aria_label("搜索")
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(palette::SEARCH_HINT).build(window, cx))
                 .on_click(cx.listener(|this, _, window, cx| this.show_palette(window, cx))))
-            .child(rail_button("rail-automation", Lucide::Clock).on_click(todo("自动化")))
+            .child(rail_button("rail-automation", Lucide::Clock).test_support()
+                .role(Role::Button).aria_label(if auto_alert { "自动化，有运行失败" } else { "自动化" })
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("自动化").build(window, cx))
+                .when(self.automation.opened.is_some(), |b| b.bg(color(theme::RAISED_2)).text_color(color(theme::TEXT)))
+                .when(auto_alert, |button| button.child(div().absolute().top(px(6.)).right(px(6.)).size(px(7.))
+                    .rounded_full().bg(color(theme::RED)).shadow(vec![BoxShadow { color: color(theme::SIDE),
+                        offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false }])))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.automation.opened.is_some() { this.close_automation(window, cx); }
+                    else { this.show_automation(window, cx); }
+                })))
             .child(rail_button("rail-terminal", Lucide::SquareTerminal).on_click(cx.listener(|this, _, window, cx| {
+                this.close_automation(window, cx);
                 this.close_overview(window, cx);
                 this.close_settings(window, cx);
                 this.open_review(true, cx);
@@ -1385,7 +1410,22 @@ impl Workspace {
                 .into_any_element());
         }
         let mut recent: Vec<AnyElement> = Vec::new();
+        let mut filter_has_matches = false;
+        if self.session_filter.active() {
+            rows.push(self.session_filter_summary(cx));
+        }
         for (project_index, project) in self.projects.iter().enumerate() {
+            if !self.session_filter.project_matches(&project.cwd) { continue; }
+            if self.session_filter.active() {
+                let live = self.open_sessions.iter().any(|session| {
+                    let session = session.read(cx);
+                    self.project_index(session.project()) == Some(project_index) && session.has_history()
+                        && !session.archived() && self.session_filter.accepts_live(session)
+                });
+                let stored = project.sessions.iter().any(|summary| !summary.archived() && self.session_filter.accepts_saved(summary));
+                if !live && !stored { continue; }
+                filter_has_matches = true;
+            }
             let flat = (project.cwd == home && project.config.name.is_none()) || project.config.hidden;
             let closed = self.collapsed_projects.contains(&project.cwd);
             if !flat {
@@ -1453,12 +1493,13 @@ impl Workspace {
                 .iter()
                 .filter(|session| {
                     let session = session.read(cx);
-                    self.project_index(session.project()) == Some(project_index) && session.has_history()
+                    self.project_index(session.project()) == Some(project_index) && session.has_history() && !session.archived()
                 })
                 .collect();
-            let stored = project.sessions.iter().filter(|summary| !open.iter().any(|session| session.read(cx).matches(summary)))
+            let stored = project.sessions.iter().filter(|summary| !summary.archived() && self.session_filter.accepts_saved(summary)
+                && !open.iter().any(|session| session.read(cx).matches(summary)))
                 .map(|summary| (summary.modified, false, SidebarConversation::Stored(summary)));
-            let mut entries: Vec<_> = open.iter().map(|session| {
+            let mut entries: Vec<_> = open.iter().filter(|session| self.session_filter.accepts_live(session.read(cx))).map(|session| {
                 let state = session.read(cx);
                 let modified = state.modified.unwrap_or(SystemTime::UNIX_EPOCH);
                 let keep_visible = state.status() != Status::Idle || self.is_visible(session, cx);
@@ -1480,7 +1521,7 @@ impl Workspace {
             }
             if !flat && count == 0 {
                 target.push(h_flex().h(px(30.)).flex_none().pl(px(36.)).text_size(px(13.))
-                    .text_color(color(theme::FAINT)).child("暂无对话").into_any_element());
+                    .text_color(color(theme::FAINT)).child(if self.session_filter.active() { "没有符合条件的对话" } else { "暂无对话" }).into_any_element());
             } else if !flat && count > SIDEBAR_SESSION_LIMIT && (all || count > shown) {
                 let cwd = project.cwd.clone();
                 target.push(h_flex().id(("more-sessions", project_index)).h(px(30.)).flex_none().pl(px(36.))
@@ -1499,7 +1540,8 @@ impl Workspace {
             .iter()
             .filter(|session| {
                 let session = session.read(cx);
-                self.project_index(session.project()).is_none() && session.has_history()
+                self.project_index(session.project()).is_none() && session.has_history() && !session.archived()
+                    && self.session_filter.project_matches(session.project()) && self.session_filter.accepts_live(session)
             })
             .cloned()
             .collect();
@@ -1507,8 +1549,13 @@ impl Workspace {
             recent.push(self.render_open_row(session, true, window, cx));
         }
         if !recent.is_empty() {
+            filter_has_matches = true;
             rows.push(section_label("最近"));
             rows.extend(recent);
+        }
+        if self.session_filter.active() && !filter_has_matches {
+            rows.push(div().pl(px(12.)).py(px(8.)).text_size(px(13.)).text_color(color(theme::FAINT))
+                .child("没有符合条件的对话").into_any_element());
         }
 
         v_flex()
@@ -1531,7 +1578,7 @@ impl Workspace {
                     .child(gpui_kit::svg().path(MARK).size(px(20.)).text_color(color(theme::ACCENT)))
                     .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("Peregrine"))
                     .child(div().flex_1())
-                    .child(icon_button("sidebar-filter", Lucide::ListFilter, 28.).on_click(|_, window, cx| window.push_notification("筛选还在做", cx)))
+                    .child(self.session_filter_button(window, cx))
                     .child(icon_button("sidebar-search", Lucide::Search, 28.)
                         .test_support()
                         .role(Role::Button).aria_label("搜索")
@@ -1729,7 +1776,7 @@ impl Workspace {
         let target = session.clone();
         session_row(("open-session", session.entity_id().as_u64()), title,
             SidebarRow { flat, on: focused, shown: visible && !focused, meta, activity, agent:Some(state.agent),
-                forked: state.fork_origin().is_some() }, window, cx)
+                forked: state.fork_origin().is_some(), automation: state.automation_id().is_some() }, window, cx)
             .when(shown < 1., |this| {
                 let base = color(if focused { theme::RAISED_2 } else { theme::SIDE });
                 this.relative().left(px((shown - 1.) * 8.)).opacity(shown).bg(base.blend(alpha(theme::ACCENT, 0.14 * (1. - shown))))
@@ -1745,6 +1792,7 @@ impl Workspace {
         let target = summary.clone();
         session_row(id, summary.title.clone().into(), SidebarRow {
             forked: summary.record.as_ref().is_some_and(|record| record.fork_origin.is_some()),
+            automation: summary.record.as_ref().is_some_and(|record| record.automation.is_some()),
             flat, agent:AgentKind::from_id(summary.agent()), meta: Some(session_time(summary.modified)), ..SidebarRow::default()
         }, window, cx)
             .on_click(cx.listener(move |this, _, window, cx| this.open_stored(&target, window, cx)))
@@ -2108,6 +2156,7 @@ struct TitleHover {
 struct SidebarRow {
     agent: Option<AgentKind>,
     forked: bool,
+    automation: bool,
     flat: bool,
     on: bool,
     shown: bool,
@@ -2120,7 +2169,7 @@ struct SidebarRow {
 fn session_row(
     id: impl Into<ElementId>, title: SharedString, row: SidebarRow, window: &mut Window, cx: &mut App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let SidebarRow { agent, forked, flat, on, shown, meta, activity } = row;
+    let SidebarRow { agent, forked, automation, flat, on, shown, meta, activity } = row;
     let id = id.into();
     let state = window.use_keyed_state(id.clone(), cx, |_, _| TitleHover::default());
     let hover = state.read(cx);
@@ -2154,7 +2203,8 @@ fn session_row(
     let busy = activity.is_some();
     v_flex()
         .id(id)
-        .role(Role::Button).aria_label(agent.map_or_else(|| title.to_string(), |a| format!("{title} · {}", a.setup().name)))
+        .role(Role::Button).aria_label(format!("{}{}", agent.map_or_else(|| title.to_string(), |a| format!("{title} · {}", a.setup().name)),
+            if automation { " · 自动化" } else { "" }))
         .relative()
         .w_full()
         .h(px(if busy { 51. } else { 34. }))
@@ -2180,6 +2230,7 @@ fn session_row(
         .child(h_flex().w_full().h(px(20.)).flex_none().gap(px(8.))
             .when(flat, |line| line.child(badge().ml(px(-2.))))
             .when(forked, |line| line.child(Icon::new(Lucide::GitFork).size(px(12.)).text_color(color(theme::SLATE))))
+            .when(automation, |line| line.child(Icon::new(Lucide::Clock).size(px(11.)).text_color(color(theme::FAINT))))
             .child(text)
             .when_some(meta, |line, meta| line.child(div().flex_none().child(meta))))
         .children(activity)
@@ -2226,6 +2277,9 @@ impl Render for Workspace {
 
 impl Workspace {
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.automation.opened.is_some() {
+            return self.render_automation(window, cx);
+        }
         if self.overview.is_open() {
             return self.render_overview(window, cx);
         }

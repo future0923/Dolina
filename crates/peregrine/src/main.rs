@@ -2,6 +2,7 @@ mod agents;
 mod assets;
 mod attachment_media;
 mod attachments;
+mod automation;
 mod commit_dialog;
 mod git;
 mod handoff;

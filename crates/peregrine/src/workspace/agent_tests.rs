@@ -131,6 +131,64 @@ fn fixture_window(cx: &TestAppContext, cwd: &Path) -> (VisualTestContext, Entity
     (context, view)
 }
 
+#[gpui_kit::test]
+fn automation_form_saves_paused_and_history_does_not_activate_on_enter(cx: &mut TestAppContext) {
+    let project = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    let (mut window, _) = fixture_window(cx, project.path());
+    window.simulate_resize(gpui_kit::size(px(580.), px(680.)));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("rail-automation", cx);
+    });
+    window.executor().advance_clock(Duration::from_millis(240));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("automation-page").visible());
+        window.click("auto-new", cx);
+    });
+    window.executor().advance_clock(Duration::from_millis(240));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("automation-editor").visible());
+        window.press("enter", cx);
+        window.input("Daily check", cx);
+        window.click("automation-clock-entry", cx);
+        window.render_frame(cx);
+        assert!(window.find("automation-time-picker").visible());
+        window.press("enter", cx);
+        assert!(window.find("automation-time-picker").visible());
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.click("automation-prompt", cx);
+        window.input("Read marker.txt", cx);
+        window.render_frame(cx);
+        window.press("tab", cx);
+        window.press("tab", cx);
+        window.press("enter", cx);
+    });
+    window.executor().advance_clock(Duration::from_millis(240));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("automation-editor").is_none());
+        window.click(("auto-history", 1u64), cx);
+    });
+    window.executor().advance_clock(Duration::from_millis(240));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("automation-history").visible());
+        window.press("enter", cx);
+        assert!(window.find("automation-history").visible());
+        window.press("escape", cx);
+    });
+}
+
 fn wait_loopback(window: &mut VisualTestContext, name: &str, mut ready: impl FnMut(&mut VisualTestContext) -> bool) {
     let until = Instant::now() + Duration::from_secs(90);
     loop {

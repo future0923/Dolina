@@ -34,6 +34,13 @@ static NEXT_PROMPT: AtomicU64 = AtomicU64::new(0);
 type QueuedPrompt = (u64, UserMessage, PathBuf);
 type ModelSettings = (Option<ModelInfo>, Effort);
 
+struct RunFailure {
+    row: u64,
+    title: &'static str,
+    detail: String,
+    handled: bool,
+}
+
 struct ModelFeedback {
     before: ModelSettings,
     confirmed: Option<ModelSettings>,
@@ -131,6 +138,7 @@ pub enum SessionEvent {
     Updated,
     /// A run ended on its own (not stopped by the user).
     Finished,
+    AutomationAcknowledged(agent_core::ConversationId),
     Cloned { source: store::SessionSummary },
     HandedOff,
 }
@@ -173,6 +181,9 @@ pub struct Session {
     resume: Option<NativeResume>,
     native_observed: bool,
     recovery_error: Option<String>,
+    failures: Vec<RunFailure>,
+    pending_jump: Option<u64>,
+    pub(crate) search_hit: Option<(u64, Instant)>,
     /// Browsing and reading saved model settings never update the index.
     wrote_conversation: bool,
     awaiting_fork: bool,
@@ -246,6 +257,9 @@ impl Session {
             resume: None,
             native_observed: false,
             recovery_error: None,
+            failures: Vec::new(),
+            pending_jump: None,
+            search_hit: None,
             wrote_conversation: false,
             awaiting_fork: false,
             runner: StageRunner::new(agent.adapter().create_driver(options), Some(stage_dir())),
@@ -327,13 +341,23 @@ impl Session {
     }
 
     /// A stored conversation. History loads in the background.
+    pub(crate) fn conversation_id(&self) -> Option<agent_core::ConversationId> {
+        self.record.as_ref().map(|record| record.id)
+    }
+
+    pub(crate) fn archived(&self) -> bool { self.record.as_ref().and_then(ConversationMeta::archived_at).is_some() }
+
+
     pub fn open(summary: &store::SessionSummary, agent: AgentKind, extra_dirs: Vec<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let automation = summary.record.as_ref().and_then(|record| record.automation);
         let options = DriverOptions {
             title: Some(summary.title.clone()),
             resume: if agent.adapter().read_saved_state_on_open() {
                 summary.path().and_then(Path::to_str).map(str::to_owned)
             } else { None },
-            mode: summary.record.as_ref().and_then(|record| record.handoffs.last()).map_or(agent.descriptor().default_mode, |handoff| handoff.mode),
+            mode: if automation.is_some() { PermissionMode::ReadOnly } else {
+                summary.record.as_ref().and_then(|record| record.handoffs.last()).map_or(agent.descriptor().default_mode, |handoff| handoff.mode)
+            },
         };
         let mut session = Session::with_options(summary.cwd.clone(), agent, options, cx);
         session.extra_dirs = extra_dirs;
@@ -350,7 +374,7 @@ impl Session {
         let has_handoffs = !handoffs.is_empty();
         let has_resume = resume.is_some();
         cx.spawn(async move |this, cx| {
-            let (history, stages, archives) = cx.background_spawn(async move {
+            let (history, stages, archives, automation_run) = cx.background_spawn(async move {
                 let store = store::conversation_store();
                 let archives = id.map(|id| handoffs.iter().enumerate().map(|(phase, handoff)| {
                     let native = AgentKind::from_id(&handoff.from).and_then(|agent| handoff.resume.as_ref()
@@ -360,15 +384,24 @@ impl Session {
                 let stages = id.map(|id| StageLog::read_stages(&store.phase(id, handoffs.len()))).unwrap_or_default();
                 let history = resume.as_ref().ok_or_else(|| "没有已保存的原生恢复引用".to_string())
                     .and_then(|reference| agent.adapter().load_history(reference).map_err(|error| error.to_string()));
-                let history = if !has_resume && has_handoffs && stages.is_empty() { Ok(serde_json::Value::Null) } else { history };
-                (history, stages, archives)
+                let history = if !has_resume && (automation.is_some() || has_handoffs && stages.is_empty()) { Ok(serde_json::Value::Null) } else { history };
+                let automation_run = automation.and_then(|_| crate::automation::Journal::load(&crate::host::data_dir()).ok())
+                    .and_then(|journal| journal.runs.into_iter().find(|run| run.chat == id && run.status == crate::automation::RunStatus::Failed));
+                (history, stages, archives, automation_run)
             }).await;
             this.update(cx, |this, cx| {
                 this.loading = false;
                 this.restore_handoffs(archives, cx);
                 match history {
                     Ok(native) => {
-                        this.runner.driver_mut().restore(Some(native), &stages);
+                        this.runner.driver_mut().restore((automation.is_none() || has_resume).then_some(native), &stages);
+                        if let Some(run) = automation_run {
+                            this.runner.note(Level::Error, run.detail.clone());
+                            if let Some(item) = this.runner.driver().items().last() {
+                                let row = item.id;
+                                this.failures.push(RunFailure { row, title: "自动化运行已停止", detail: run.detail, handled: run.handled });
+                            }
+                        }
                         // History appears as a whole, without the entrance new rows get.
                         this.sync_rows(None, cx);
                         if has_resume && agent.adapter().read_saved_state_on_open() && cx.global::<AgentHost>().usable(agent) {
@@ -590,6 +623,55 @@ impl Session {
             attachments: Vec::new(), markdown: None, expanded: born.is_some(), fresh_lines: None, deadline: None, born, toggled: None });
     }
 
+
+    pub(crate) fn jump_to_message(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(index) = self.index_of(id) {
+            self.scroller.update(cx, |scroller, cx| { scroller.scroll_to_item(index, cx); });
+            self.search_hit = Some((id, Instant::now()));
+            self.pending_jump = None;
+            cx.notify();
+        } else if self.loading {
+            self.pending_jump = Some(id);
+        }
+    }
+
+    pub(crate) fn failure(&self) -> Option<(u64, &'static str, &str)> {
+        self.failures.iter().rev().find(|failure| !failure.handled)
+            .map(|failure| (failure.row, failure.title, failure.detail.as_str()))
+    }
+
+    pub(crate) fn failure_at(&self, id: u64) -> Option<(&'static str, &str, bool)> {
+        self.failures.iter().find(|failure| failure.row == id)
+            .map(|failure| (failure.title, failure.detail.as_str(), failure.handled))
+    }
+
+    pub(crate) fn handle_failure(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(failure) = self.failures.iter_mut().find(|failure| failure.row == id) {
+            if let Some(record) = &self.record && record.automation.is_some() {
+                cx.emit(SessionEvent::AutomationAcknowledged(record.id));
+                return;
+            }
+            failure.handled = true;
+            if let Some(index) = self.index_of(id) {
+                self.scroller.update(cx, |scroller, cx| scroller.remeasure_items(index..index + 1, cx));
+            }
+            cx.emit(SessionEvent::Updated);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn acknowledge_automation(&mut self, cx: &mut Context<Self>) {
+        for failure in &mut self.failures { failure.handled = true; }
+        self.sync_rows(None, cx);
+        self.scroller.update(cx, |scroller, cx| scroller.remeasure_items(0..self.items.len(), cx));
+        cx.emit(SessionEvent::Updated);
+        cx.notify();
+    }
+
+    pub(crate) fn automation_id(&self) -> Option<u64> {
+        self.record.as_ref().and_then(|record| record.automation)
+    }
+
     pub fn handoff_at(&self, id: u64) -> Option<(usize, &agent_core::Handoff)> {
         let phase = *self.handoff_rows.get(&id)?;
         Some((phase + 1, self.record.as_ref()?.handoffs.get(phase)?))
@@ -792,6 +874,7 @@ impl Session {
     // -----------------------------------------------------------------------
 
     pub(crate) fn submit(&mut self, text: String, action: Submission, project: PathBuf, queue: bool, cx: &mut Context<Self>) -> bool {
+        if self.automation_id().is_some() { return false; }
         if action == Submission::Steer && !self.can_steer() {
             cx.emit(SessionEvent::Notify("当前轮已结束或暂不能引导，草稿已保留".into()));
             return false;
@@ -1337,6 +1420,7 @@ impl Session {
         }
         self.sync_metadata(cx);
         self.sync_rows(Some(Instant::now()), cx);
+        if !self.loading && let Some(id) = self.pending_jump.take() { self.jump_to_message(id, cx); }
         self.maybe_handoff(cx);
         if self.reading_state && self.state().synced {
             self.reading_state = false;

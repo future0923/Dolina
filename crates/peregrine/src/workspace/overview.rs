@@ -70,6 +70,7 @@ struct SessionToast {
 impl Workspace {
     pub(super) fn show_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.overview.is_open() { return; }
+        self.automation.opened = None;
         self.settings = None;
         self.overview.opened = Some(Instant::now());
         self.overview_cards(cx);
@@ -119,7 +120,9 @@ impl Workspace {
         let mut present = HashSet::new();
         for session in &self.open_sessions {
             let state = session.read(cx);
+            if state.archived() { continue; }
             let (lane, index) = match state.status() {
+                _ if state.failure().is_some() => (Lane::Waiting, 0),
                 Status::NeedsApproval if state.pending().is_some() => (Lane::Waiting, 0),
                 Status::Running => (Lane::Running, 1),
                 Status::Idle if state.unread => (Lane::Done, 2),
@@ -244,11 +247,28 @@ impl Workspace {
                     .child(agents::mark(state.agent.setup(), 16.)).child(state.descriptor().label)
                     .child(div().text_color(color(theme::FAINT)).child("·"))
                     .child(div().min_w_0().overflow_hidden().text_ellipsis().child(project))
+                    .when(state.automation_id().is_some(), |row| row.child(h_flex().gap(px(4.)).px(px(6.)).h(px(18.))
+                        .flex_none().rounded(px(5.)).border_1().border_color(color(theme::LINE)).text_size(px(11.))
+                        .child(Icon::new(Lucide::Clock).size(px(11.))).child("自动化")))
                     .child(div().flex_1())
                     .children(age.map(|age| div().flex_none().text_color(color(theme::FAINT)).child(age))),
             )
             .child(div().mt(px(7.)).text_size(px(14.)).line_height(px(20.3)).font_weight(FontWeight::MEDIUM).child(state.title()));
 
+        if lane == Lane::Waiting && let Some((row, title, detail)) = state.failure() {
+            let automation = state.automation_id();
+            let session = session.clone();
+            return card.child(div().mt(px(8.)).text_size(px(12.5)).text_color(color(theme::ACCENT_TEXT)).child(title))
+                .child(div().mt(px(5.)).text_size(px(12.5)).text_color(color(theme::MUTED)).child(detail.to_owned()))
+                .child(h_flex().mt(px(10.)).gap(px(6.)).flex_wrap().child(button(plain_button("overview-open-failure", if automation.is_some() { "打开对话" } else { "查看详情" }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_session(session.clone(), window, cx);
+                        session.update(cx, |state, cx| state.jump_to_message(row, cx));
+                    })).test_support())
+                    .when_some(automation, |actions, id| actions.child(button(ghost_button("overview-automation-history", "运行记录"))
+                        .on_click(cx.listener(move |this, _, window, cx| this.automation_history(id, window, cx))))))
+                .into_any_element();
+        }
         if lane != Lane::Waiting {
             let target = session.clone();
             card = button(card)

@@ -104,6 +104,7 @@
   .rail .btn.on { background: var(--raised-2); color: var(--text); }
   .rail .btn .badge { position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--side); transform: scale(0); transition: transform .25s var(--ease); }
   .rail .btn .badge.show { transform: scale(1); }
+  .rail .btn .badge.bad { background: var(--red); }
   .rail .spacer { flex: 1; }
   .avatar { width: 28px; height: 28px; border-radius: 50%; background: #3a3a3f; color: var(--text-2); font-size: 11px; font-weight: 600; display: grid; place-items: center; margin: 6px 0 16px; }
 
@@ -271,6 +272,7 @@
   .user-row:hover .msg-tools { opacity: 1; transform: none; }
   .msg-tools .icon-btn { width: 26px; height: 26px; }
   .session .fk { color: var(--slate); margin-right: -2px; }
+  .session .auto-mk { color: var(--faint); margin-right: -2px; display: inline-flex; }
 
   /* Live activity line under running sessions */
   .session.two { height: auto; min-height: 48px; flex-wrap: wrap; row-gap: 1px; padding-top: 7px; padding-bottom: 7px; }
@@ -791,6 +793,7 @@
   .palette .list { max-height: 380px; overflow-y: auto; padding: 6px; }
   .palette .menu { position: static; animation: none; box-shadow: none; border: 0; background: none; padding: 0; max-width: none; }
   .palette .none { padding: 18px; text-align: center; color: var(--faint); }
+  .filter-summary { margin: 3px 12px 5px; padding-left: 8px; font-size: 12px; color: var(--accent-text); }
   .toasts { position: fixed; z-index: 60; top: 62px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
   .toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-radius: 11px; background: #2a2a2e; border: 1px solid #38383e; box-shadow: 0 12px 30px rgba(0,0,0,.4); font-size: 13px; color: var(--text-2); animation: toastIn .3s var(--ease); white-space: nowrap; }
   .toast.link { cursor: pointer; }
@@ -895,6 +898,63 @@
   .pg-head h1 { font-size: 22px; font-weight: 600; letter-spacing: -.3px; }
   .pg-head .sub { color: var(--muted); font-size: 13.5px; margin-top: 6px; line-height: 1.55; }
   .pg-head .side { margin-left: auto; display: flex; align-items: center; gap: 10px; color: var(--faint); font-size: 12px; white-space: nowrap; }
+  .automation .pg-col { max-width: 1000px; }
+  .auto-head { align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  .auto-title { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+  .auto-title h1:focus, .auto-dialog:focus { outline: none; }
+  .auto-preview { padding: 2px 7px; border-radius: 5px; border: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+  .auto-policy { display: flex; align-items: flex-start; gap: 10px; padding: 13px 14px; margin-top: 24px; border: 1px solid var(--line-soft); border-radius: 12px; background: var(--lane); color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+  .auto-policy > .i { flex: none; margin-top: 2px; color: var(--accent-text); }
+  .auto-policy strong { color: var(--text-2); font-weight: 500; }
+  .auto-toolbar { margin: 26px 0 10px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .auto-toolbar button { display: inline-flex; gap: 7px; align-items: center; padding: 0 10px; height: 30px; border: 1px solid transparent; border-radius: 7px; color: var(--muted); font-size: 12.5px; }
+  .auto-toolbar button:hover { background: var(--raised); }
+  .auto-toolbar button[aria-pressed="true"] { border-color: rgba(242,179,61,.25); background: rgba(242,179,61,.1); color: var(--accent-text); }
+  .auto-list { background: var(--lane); border: 1px solid var(--line-soft); border-radius: 14px; }
+  .auto-cols, .auto-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(150px,.43fr) 62px; gap: 16px; align-items: center; padding: 12px 16px; }
+  .auto-cols { color: var(--faint); background: var(--raised); border-radius: 13px 13px 0 0; font-size: 12px; }
+  .auto-row { min-height: 88px; border-top: 1px solid var(--line-soft); }
+  .auto-id, .auto-actions, .auto-name, .auto-meta { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .auto-mark { width: 34px; height: 34px; display: grid; place-items: center; flex: none; border-radius: 9px; color: var(--accent-text); background: rgba(242,179,61,.11); }
+  .auto-info { min-width: 0; }
+  .auto-name { flex-wrap: wrap; row-gap: 3px; }
+  .auto-name > button { color: var(--text); font-size: 14px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; text-align: left; }
+  .auto-name > button:hover { color: var(--accent-text); }
+  .auto-meta { margin-top: 5px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+  .auto-meta .i { color: var(--faint); }
+  .auto-time { color: var(--text-2); font-size: 13px; }
+  .auto-time small { display: block; color: var(--faint); font-size: 12px; margin-top: 4px; }
+  .auto-time small.on { color: var(--muted); }
+  .auto-actions { justify-content: flex-end; gap: 4px; }
+  .auto-empty { display: grid; justify-items: center; gap: 9px; text-align: center; padding: 40px 16px; color: var(--muted); font-size: 13px; }
+  .auto-empty .auto-mark { width: 40px; height: 40px; }
+  .auto-empty strong { color: var(--text); font-size: 14px; }
+  .auto-dialog { width: min(528px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
+  .auto-dialog .auto-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 10px; }
+  .auto-dialog .box select { background: transparent; color: var(--text); font-size: 13px; }
+  .auto-dialog .box.pick .i { flex: none; }
+  .auto-dialog .box select option { background: var(--raised); }
+  .auto-dialog .field textarea { margin-top: 0; }
+  .auto-dialog .auto-policy { margin-top: 15px; }
+  .auto-dialog .foot { align-items: center; flex-wrap: wrap; }
+  .auto-dialog .auto-meta { line-height: 1.6; }
+  .auto-dialog .auto-log { border: 1px solid var(--line); border-radius: 10px; margin: 14px 0 0; padding: 12px 14px; }
+  .auto-log p { color: var(--muted); font-size: 12.5px; line-height: 1.6; margin-top: 5px; }
+  .auto-log .auto-link { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; height: 24px; padding: 0 6px; border-radius: 6px; color: var(--accent-text); font-size: 12px; }
+  .auto-log .auto-link:hover { background: var(--raised); }
+  .auto-log .auto-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .auto-actions .icon-btn[aria-disabled="true"] { cursor: default; }
+  .auto-log + .auto-log { margin-top: 7px; }
+  @media (max-width: 900px) { .automation .pg-col { padding: 48px 24px 40px; } }
+  @media (max-width: 640px) {
+    .automation .pg-col { padding: 48px 14px 28px; }
+    .auto-row { grid-template-columns: minmax(0,1fr) auto; gap: 8px 12px; padding: 12px; }
+    .auto-cols { display: none; }
+    .auto-row:first-of-type { border-top: 0; }
+    .auto-time { grid-row: 2; padding-left: 42px; }
+    .auto-actions { grid-column: 2; grid-row: 1; }
+  }
+  @media (max-width: 430px) { .auto-dialog .auto-fields { grid-template-columns: minmax(0,1fr); } }
   /* Settings → Models: providers (an endpoint + key with models), official sign-ins, and new-chat defaults. */
   .ms-head { align-items: flex-start; flex-wrap: wrap; }
   .ms-head > div:first-child { flex: 1 1 360px; min-width: 0; }
@@ -1162,6 +1222,7 @@
   .ov-who .pj { overflow: hidden; text-overflow: ellipsis; }
   .ov-who .sep { color: var(--faint); }
   .ov-who .took { margin-left: auto; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .ov-who .auto-tag { flex: none; height: 18px; padding: 0 6px; border-radius: 5px; border: 1px solid var(--line); color: var(--muted); font-size: 11px; display: inline-flex; align-items: center; gap: 4px; }
   .ov-card .tt { margin-top: 7px; font-size: 14px; font-weight: 500; line-height: 1.45; color: var(--text); }
   .ov-q { margin-top: 10px; color: var(--accent-text); font-size: 12.5px; }
   .ov-cmd { margin-top: 5px; padding: 7px 10px; border-radius: 8px; background: var(--well); border: 1px solid var(--line-soft); font: 12.5px "Plex Mono", monospace; color: var(--text); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -1401,7 +1462,7 @@
     <button class="btn on" data-act="rail-home" data-view="chat" title="对话"><svg class="i"><use href="#house"/></svg></button>
     <button class="btn" data-act="rail-overview" data-view="overview" title="总览 ⌘⇧O"><svg class="i"><use href="#grid"/></svg><span class="badge" id="railBadge"></span></button>
     <button class="btn" data-act="palette" title="搜索 ⌘K"><svg class="i"><use href="#search"/></svg></button>
-    <button class="btn" data-act="todo" data-what="自动化" title="自动化"><svg class="i"><use href="#clock"/></svg></button>
+    <button class="btn" data-act="rail-automation" data-view="automation" title="自动化" aria-label="自动化"><svg class="i"><use href="#clock"/></svg><span class="badge bad" id="railAutoBadge"></span></button>
     <button class="btn" data-act="open-terminal" title="终端"><svg class="i"><use href="#terminal"/></svg></button>
     <div class="spacer"></div>
     <button class="btn" id="themeBtn" data-act="theme-toggle" title="换成浅色"><svg class="i"><use href="#sun"/></svg></button>
@@ -1415,7 +1476,7 @@
         <svg width="20" height="20" viewBox="0 0 24 24"><path d="M2 9.5 12 4l10 5.5-6.2-.6L12 20l-3.8-11.1z" fill="#f2b33d"/></svg>
         <span class="name">Peregrine</span>
         <span class="grow"></span>
-        <button class="icon-btn" data-act="todo" data-what="筛选" title="筛选"><svg class="i"><use href="#filter"/></svg></button>
+        <button class="icon-btn" data-act="filter-sessions" title="筛选对话" aria-label="筛选对话"><svg class="i"><use href="#filter"/></svg></button>
         <button class="icon-btn" data-act="palette" title="搜索 ⌘K"><svg class="i"><use href="#search"/></svg></button>
       </div>
       <button class="row" data-act="new-chat"><svg class="i ic"><use href="#pen"/></svg><span class="grow">新对话</span><span class="key">⌘N</span></button>
@@ -1531,7 +1592,8 @@ const DIR_FILES = {
 };
 // Each project lists this many conversations before 「展开其余」.
 const SIDEBAR_LIMIT = 5;
-const sidebarUi = { closed: new Set(), expanded: new Set() };
+const sidebarUi = { closed: new Set(), expanded: new Set(), status: "all", project: "" };
+const FILTER_LABEL = { all: "全部状态", running: "正在运行", unread: "未读", auto: "自动化" };
 const MODELS = [
   { group: "Anthropic", items: ["Claude Opus 5.5", "Claude Sonnet 5"] },
   { group: "OpenAI", items: ["GPT-6.2", "GPT-6.2 mini"] },
@@ -1953,8 +2015,9 @@ function sessionRow(s, flat) {
   const classes = ["session", flat ? "flat" : "", isFocused(s) ? "on" : isActive(s) ? "vis" : "", s.justAdded ? "enter" : "", live ? "two" : "", s.status === "approval" ? "wait-row" : ""].join(" ");
   s.justAdded = false;
   const forkMark = s.forkOf ? `<span class="fk" title="从「${esc(s.forkOf)}」分叉">${icon("fork", "xs")}</span>` : "";
+  const autoMark = s.auto ? `<span class="auto-mk" title="自动化：${esc(autoJob(s.auto)?.name || s.title)}">${icon("clock", "xs")}</span>` : "";
   const activity = live ? `<span class="act"><span class="what">${esc(s.activity)}</span><span class="took" data-sid="${s.id}">${elapsedText(s)}</span></span>` : "";
-  return `<button class="${classes}" data-act="open" data-id="${s.id}">${agentMark(agentKey(s))}${forkMark}<span class="t"><span class="tx">${esc(s.title)}</span></span>${meta}${activity}</button>`;
+  return `<button class="${classes}" data-act="open" data-id="${s.id}">${agentMark(agentKey(s))}${forkMark}${autoMark}<span class="t"><span class="tx">${esc(s.title)}</span></span>${meta}${activity}</button>`;
 }
 
 function elapsedText(s) {
@@ -1971,6 +2034,10 @@ function setActivity(s, text) {
 
 function renderSidebar() {
   let html = `<div class="label lead"><span class="grow">项目</span><button class="icon-btn" data-act="add-project" title="打开项目… ⌘O">${icon("folder-plus", "s")}</button></div>`;
+  const filtered = sidebarUi.status !== "all" || !!sidebarUi.project;
+  const show = s => !s.archived && (!sidebarUi.project || s.project === sidebarUi.project) &&
+    (sidebarUi.status === "all" || (sidebarUi.status === "running" ? s.status === "running" : sidebarUi.status === "auto" ? !!s.auto : s.unread));
+  if (filtered) html += `<div class="filter-summary">${esc(sidebarUi.project || "所有项目")} · ${FILTER_LABEL[sidebarUi.status]} <button class="icon-btn" data-act="clear-session-filter" aria-label="清除筛选">${icon("x", "s")}</button></div>`;
   if (!PROJECTS.length) {
     html += `<div class="side-empty">
       <div class="h">还没有项目</div>
@@ -1979,6 +2046,9 @@ function renderSidebar() {
     </div>`;
   }
   for (const p of PROJECTS) {
+    if (sidebarUi.project && sidebarUi.project !== p.name) continue;
+    const list = sessions.filter(s => s.project === p.name && show(s));
+    if (filtered && !list.length) continue;
     const closed = sidebarUi.closed.has(p.name);
     html += `<div class="project ${closed ? "closed" : ""} ${p.justAdded ? "enter" : ""}" data-act="toggle-project" data-project="${p.name}">
       <span class="fold">${icon("folder", "ic")}${icon("down", "s chev")}</span><span class="grow">${p.name}</span>
@@ -1986,7 +2056,6 @@ function renderSidebar() {
     </div>`;
     p.justAdded = false;
     if (closed) continue;
-    const list = sessions.filter(s => s.project === p.name);
     if (!list.length) { html += `<div class="side-note">暂无对话</div>`; continue; }
     const all = sidebarUi.expanded.has(p.name);
     // Busy or open conversations always stay visible, even past the limit.
@@ -1995,10 +2064,14 @@ function renderSidebar() {
     if (all && list.length > SIDEBAR_LIMIT) html += `<button class="side-more" data-act="more-sessions" data-project="${p.name}">收起</button>`;
     else if (shown.length < list.length) html += `<button class="side-more" data-act="more-sessions" data-project="${p.name}">展开其余 ${list.length - shown.length} 个</button>`;
   }
-  const recent = sessions.filter(s => !s.project);
+  const recent = sessions.filter(s => !s.project && show(s));
   if (recent.length) html += `<div class="label">最近</div>` + recent.map(s => sessionRow(s, true)).join("");
+  if (filtered && !sessions.some(show)) html += '<div class="side-note">没有符合条件的对话</div>';
   $("#sessions").innerHTML = html;
   $("#railBadge").classList.toggle("show", sessions.some(s => s.status === "approval" && !isActive(s)));
+  const autoFailed = sessions.some(s => s.auto && s.failure && !s.archived);
+  $("#railAutoBadge").classList.toggle("show", autoFailed);
+  $('[data-act="rail-automation"]').setAttribute("aria-label", autoFailed ? "自动化，有运行失败" : "自动化");
   if (state.view === "overview") renderPage();
 }
 
@@ -2509,6 +2582,9 @@ function renderItem(it, s) {
   if (it.type === "think") return `<div class="it thinking" data-item="${it.id}">${icon("sparkle", "s")}<span class="shimmer">${esc(it.text)}</span></div>`;
   if (it.type === "step") return renderStep(it, s);
   if (it.type === "note") return `<div class="it note" data-item="${it.id}">${it.icon ? icon(it.icon, "xs") : ""}<span>${esc(it.text)}</span></div>`;
+  if (it.type === "failure") return `<section class="it ov-card" data-item="${it.id}">${icon("x", "s")}<div class="tt">${esc(it.title || "Agent 意外退出")}</div>
+    <p class="ov-why">${esc(it.text)}</p><p class="ov-why">${esc(it.hint || "对话记录仍在。可以在下方编辑草稿，再决定是否重新发送。")}</p>
+    ${s.failure ? '<button class="b sm" data-act="ack-failure">标为已处理</button>' : '<span class="ov-why">已处理</span>'}</section>`;
   if (it.type === "approval") return renderApproval(it);
   if (it.type === "ask") return renderAskLine(it);
   if (it.type === "handoff") return renderHandoff(it);
@@ -4744,6 +4820,7 @@ function openPage(view) {
   const page = $("#page");
   page.hidden = view === "chat";
   $("#app").classList.toggle("paged", view !== "chat");
+  for (const layer of document.querySelectorAll("#app > .sidebar, #main, #review")) layer.inert = view === "automation";
   document.querySelectorAll(".rail .btn[data-view]").forEach(b => b.classList.toggle("on", b.dataset.view === view));
   if (view === "chat") { focusedEl("textarea.input")?.focus(); return; }
   page.classList.remove("enter");
@@ -4757,9 +4834,281 @@ function renderPage() {
   const page = $("#page");
   if (state.view === "chat") return;
   const top = page.querySelector(".pg-body")?.scrollTop || 0;
-  page.innerHTML = state.view === "settings" ? settingsHtml() : overviewHtml();
+  page.innerHTML = state.view === "settings" ? settingsHtml() : state.view === "automation" ? automationHtml() : overviewHtml();
   page.classList.toggle("model-settings", state.view === "settings" && settingsTab === "模型");
+  page.classList.toggle("automation", state.view === "automation");
   page.querySelector(".pg-body").scrollTop = top;
+}
+
+const AUTO_DAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+const AUTO_INTERVALS = { daily: "每天", weekdays: "工作日", weekly: "每周" };
+const AUTO_PROJECTS = ["Peregrine", "kestrel-db"];
+const AUTO_AGENTS = ["pi", "codex"];
+const autoExamples = [
+  { id: "review", name: "晨间改动摘要", project: "Peregrine", agent: "pi", repeat: "weekdays", time: "09:30", day: "0",
+    prompt: "检查最近一次提交以来的改动，按模块总结，并列出需要我关注的问题。不要改动任何文件。",
+    enabled: true, history: [
+      { at: "周五 09:30", status: "已完成", text: "检查了 4 个模块，整理出 2 项待确认的改动。", session: "auto-review-run" },
+      { at: "周四 09:30", status: "已跳过", text: "到点时 Peregrine 没有运行。错过的运行不补跑。" },
+    ] },
+  { id: "tests", name: "每周测试盘点", project: "kestrel-db", agent: "codex", repeat: "weekly", time: "17:00", day: "4",
+    prompt: "检查现有测试和最近的提交，整理覆盖缺口。不要安装依赖、执行测试或修改文件。",
+    enabled: true, history: [{ at: "周五 17:00", status: "运行失败", text: "需要执行 cargo test，只读运行不允许，本次已停止。未自动授权，也未重试。", session: "auto-tests-run" }] },
+  { id: "docs", name: "文档变更检查", project: "Peregrine", agent: "pi", repeat: "daily", time: "18:00", day: "0",
+    prompt: "比较文档和实际实现，列出不一致之处。", enabled: false, history: [] },
+];
+let autoJobs = autoExamples;
+let autoFilter = "all";
+let autoSequence = 0;
+let autoClose;
+const autoNew = () => ({ name: "", project: AUTO_PROJECTS[0], agent: "pi", repeat: "weekdays", day: "0", time: "09:30", prompt: "" });
+const autoSchedule = job => `${AUTO_INTERVALS[job.repeat]}${job.repeat === "weekly" ? " · " + AUTO_DAYS[job.day] : ""} · ${job.time}`;
+// The next local run time after now, labelled 今天 / 明天 / 周几 / 下周几.
+function autoNext(job) {
+  const now = new Date();
+  const [hour, minute] = job.time.split(":").map(Number);
+  for (let add = 0; add <= 7; add++) {
+    const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + add, hour, minute);
+    const day = (at.getDay() + 6) % 7;
+    if (at <= now || (job.repeat === "weekdays" && day > 4) || (job.repeat === "weekly" && String(day) !== String(job.day))) continue;
+    return `${add === 0 ? "今天" : add === 1 ? "明天" : add === 7 ? "下" + AUTO_DAYS[day] : AUTO_DAYS[day]} ${job.time}`;
+  }
+  return job.time;
+}
+const autoHeading = () => $("#auto-title")?.focus({ preventScroll: true });
+const autoMatches = job => autoFilter === "all" || job.enabled === (autoFilter === "enabled");
+const autoJob = id => autoJobs.find(job => job.id === id);
+const autoFailed = job => sessions.some(s => s.auto === job.id && s.failure && !s.archived);
+const autoStatus = job => (job.enabled ? '<span class="st ok">已启用</span>' : '<span class="st off">已暂停</span>') + (autoFailed(job) ? '<span class="st bad">上次失败</span>' : "");
+const AUTO_RUN_CLASS = { "已完成": "ok", "运行失败": "bad", "已跳过": "off" };
+
+function autoRunSession(job, { id, time = "刚刚", text, failure } = {}) {
+  const s = { id: id || "auto-run-" + ++autoSequence, project: job.project, branch: "main", title: job.name, time, ctx: 6, status: "idle", files: [],
+    agent: job.agent, auto: job.id, unread: !failure, items: [
+      { id: uid(), type: "note", icon: "clock", text: `由自动化「${job.name}」运行 · 只读` },
+      { id: uid(), type: "user", text: job.prompt },
+    ] };
+  if (text) s.items.push({ id: uid(), type: "say", text });
+  if (failure) {
+    s.failure = { id: uid(), type: "failure", title: "自动化运行已停止", text: failure, hint: "不会自动重试。改好任务说明或项目后，可以在「自动化」里手动运行。" };
+    s.items.push(s.failure);
+  }
+  sessions.unshift(s);
+  return s;
+}
+
+// The sample chats the example runs created, so 打开对话, the overview card and the sidebar filter have something real to show.
+function autoSeed() {
+  if (findSession("auto-review-run")) return;
+  const [review, tests] = autoExamples;
+  autoRunSession(tests, { id: "auto-tests-run", time: "周五", failure: "需要执行 cargo test，只读运行不允许执行命令，本次已停止。没有自动授权，也没有重试。" });
+  autoRunSession(review, { id: "auto-review-run", time: "周五", text: "检查了 4 个模块的改动。`session.rs` 新增的队列恢复缺少测试；`settings.rs` 的模型列表在 magpie 离线时会显示空白，需要你确认是否接受。" });
+  renderSidebar();
+}
+
+function autoOpenRun(id) {
+  const s = findSession(id);
+  if (!s) return;
+  jumpToMessage(s, s.failure || null);
+}
+
+// Re-rendering replaces the rows; keep keyboard focus on the same control.
+function autoRender() {
+  const active = document.activeElement?.closest?.("[data-act][data-id]");
+  const key = active && `[data-act="${active.dataset.act}"][data-id="${active.dataset.id}"]`;
+  renderPage();
+  if (key) $(key)?.focus({ preventScroll: true });
+}
+
+function automationHtml() {
+  const shown = autoJobs.filter(autoMatches);
+  const row = job => `<article class="auto-row" data-auto-id="${esc(job.id)}">
+    <div class="auto-id"><span class="auto-mark">${icon("clock")}</span><div class="auto-info">
+      <div class="auto-name"><button data-act="auto-history" data-id="${esc(job.id)}">${esc(job.name)}</button>${autoStatus(job)}</div>
+      <div class="auto-meta">${icon("folder", "xs")} ${esc(job.project)} <span>·</span> ${agentMark(job.agent)} ${esc(AGENTS[job.agent].name)} <span>·</span> 只读</div>
+    </div></div>
+    <div class="auto-time">${esc(autoSchedule(job))}<small class="${job.enabled && !job.running ? "on" : ""}">${job.running ? "正在运行…" : job.enabled ? `下次：${esc(autoNext(job))}` : "已暂停 · 不会运行"}</small></div>
+    <div class="auto-actions">
+      <button class="icon-btn" data-act="auto-run" data-id="${esc(job.id)}" title="${job.running ? "正在运行…" : "立即运行"}" aria-label="${job.running ? "正在运行" : "立即运行"} ${esc(job.name)}" ${job.running ? 'aria-disabled="true"' : ""}>${job.running ? '<span class="spin"></span>' : icon("play", "s")}</button>
+      <button class="icon-btn" data-act="auto-menu" data-id="${esc(job.id)}" title="更多操作" aria-label="${esc(job.name)}的更多操作">${icon("more", "s")}</button>
+    </div>
+  </article>`;
+  const filters = [["all", "全部", autoJobs.length], ["enabled", "已启用", autoJobs.filter(job => job.enabled).length], ["paused", "已暂停", autoJobs.filter(job => !job.enabled).length]];
+  return `<main class="pg-body"><div class="pg-col">
+    <div class="pg-head auto-head"><div><div class="auto-title"><h1 id="auto-title" tabindex="-1">自动化</h1><span class="auto-preview">审核原型</span></div>
+      <p class="sub">把要反复做的事设成计划，运行结果都留在这里。</p></div>
+      <button class="b primary" id="auto-new" data-act="auto-new">${icon("plus", "s")}新建自动化</button>
+    </div>
+    <div class="auto-policy">${icon("shield", "s")}<div><strong>在本机按时运行 · 只读</strong><br>Peregrine 打开且电脑唤醒时才会执行；错过的记为「已跳过」，不补跑。每次运行新建独立对话，不会往已有对话发消息。</div></div>
+    <div class="auto-toolbar" role="group" aria-label="按状态筛选">${filters.map(([key,label,count]) => `<button data-act="auto-filter" data-filter="${key}" aria-pressed="${key === autoFilter}">${label}<span class="count">${count}</span></button>`).join("")}</div>
+    <div class="auto-list">${shown.length ? `<div class="auto-cols" aria-hidden="true"><span>任务</span><span>计划</span><span></span></div>${shown.map(row).join("")}`
+      : `<div class="auto-empty"><span class="auto-mark">${icon("clock")}</span><strong>${autoJobs.length ? "该状态下没有任务" : "还没有自动化"}</strong>
+        <span>${autoJobs.length ? "切回「全部」查看其他任务。" : "选择项目、Agent 与运行时间，创建第一个定时任务。"}</span>
+        ${autoJobs.length ? "" : '<button class="b sm" data-act="auto-new">新建自动化</button>'}</div>`}</div>
+    </div></main>`;
+}
+
+function autoDialog(title, glyph, body, returnTo) {
+  const app = $("#app");
+  app.inert = true;
+  const restored = () => {
+    autoClose = undefined;
+    app.inert = false;
+    if (returnTo?.isConnected) returnTo.focus({ preventScroll: true });
+    else autoHeading();
+  };
+  const { el, close } = overlay(`<section class="dialog auto-dialog" role="dialog" aria-modal="true" aria-labelledby="auto-dialog-title" tabindex="-1">
+    <h3 id="auto-dialog-title">${icon(glyph, "s")}${esc(title)}</h3>${body}</section>`, "", restored);
+  const panel = el.querySelector(".auto-dialog");
+  el.addEventListener("keydown", ev => {
+    ev.stopPropagation();
+    if (ev.key !== "Tab") return;
+    const stops = [...panel.querySelectorAll("button:not(:disabled), input, select, textarea")].filter(element => element.getClientRects().length);
+    const first = stops[0], last = stops.at(-1);
+    if (document.activeElement === panel || (ev.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+      ev.preventDefault();
+      (ev.shiftKey ? last : first)?.focus();
+    }
+  });
+  panel.querySelector('[data-x="cancel"]').onclick = close;
+  autoClose = close;
+  panel.focus();
+  return { panel, finish: close };
+}
+
+function autoEdit(job, returnTo) {
+  const draft = job ?? autoNew();
+  const select = (id, label, entries, value) => `<div class="field" id="${id}-field"><label for="${id}">${label}</label>
+    <div class="box pick"><select id="${id}">${entries.map(([key, name]) => `<option value="${esc(key)}"${String(key) === value ? " selected" : ""}>${esc(name)}</option>`).join("")}</select>${icon("down", "s")}</div></div>`;
+  const { panel, finish } = autoDialog(job ? "编辑自动化" : "新建自动化", job ? "edit" : "clock", `
+    <p class="sub">设定什么时候运行、用哪个 Agent，以及要它做什么。</p>
+    <div class="field"><label for="auto-name">任务名称</label><div class="box"><input id="auto-name" maxlength="80" value="${esc(draft.name)}" placeholder="例如：晨间改动摘要"></div></div>
+    <div class="auto-fields">${select("auto-project", "项目", AUTO_PROJECTS.map(project => [project, project]), draft.project)}
+      ${select("auto-agent", "Agent", AUTO_AGENTS.map(agent => [agent, AGENTS[agent].name]), draft.agent)}</div>
+    <div class="auto-fields">${select("auto-repeat", "重复", Object.entries(AUTO_INTERVALS), draft.repeat)}
+      <div class="field"><label for="auto-time">时间 · 本机时区</label><div class="box"><input id="auto-time" type="time" value="${esc(draft.time)}"></div></div>
+      ${select("auto-day", "星期", AUTO_DAYS.map((day, index) => [String(index), day]), draft.day)}
+    </div>
+    <div class="field"><label for="auto-prompt">任务说明</label><textarea id="auto-prompt" maxlength="8000" placeholder="告诉 Agent 每次要检查什么、结果怎么写。">${esc(draft.prompt)}</textarea></div>
+    <div class="auto-policy">${icon("shield", "s")}<div>仅以只读权限运行。需要额外权限时，本次运行停止并留下原因，不会自动授权。</div></div>
+    <div class="foot"><button class="b" data-x="cancel">取消</button><button class="b primary" data-x="save" disabled>${job ? "保存修改" : "保存为暂停"} <span class="k">⌘⏎</span></button></div>`, returnTo);
+  const field = key => panel.querySelector("#auto-" + key);
+  const keys = ["name", "project", "agent", "repeat", "day", "time", "prompt"];
+  const save = panel.querySelector('[data-x="save"]');
+  const sync = () => {
+    panel.querySelector("#auto-day-field").hidden = field("repeat").value !== "weekly";
+    save.disabled = !field("name").value.trim() || !field("time").value || !field("prompt").value.trim();
+  };
+  save.onclick = () => {
+    if (save.disabled) return;
+    const values = Object.fromEntries(keys.map(key => [key, field(key).value.trim()]));
+    if (job) Object.assign(job, values);
+    else {
+      autoJobs.unshift({ ...values, id: "draft-" + ++autoSequence, enabled: false, history: [] });
+      autoFilter = "all";
+    }
+    renderPage();
+    finish();
+    toast(job ? "已保存修改（演示）" : "已保存为暂停，可从任务菜单启用（演示）", { icon: "check-circle" });
+  };
+  panel.addEventListener("input", sync);
+  panel.addEventListener("keydown", ev => { if (!ev.isComposing && ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); save.click(); } });
+  sync();
+  field("name").focus();
+}
+
+function autoHistory(job, returnTo) {
+  const link = run => run.session && findSession(run.session) ? `<button class="auto-link" data-x="open" data-sid="${esc(run.session)}">打开对话${icon("right", "xs")}</button>` : "";
+  const { panel, finish } = autoDialog(job.name, "clock", `<div class="auto-meta">${autoStatus(job)} ${esc(job.project)} · ${esc(AGENTS[job.agent].name)} · ${esc(autoSchedule(job))}</div>
+    <div class="grp-h">运行记录</div>
+    ${job.history.length ? job.history.map(run => `<div class="auto-log"><div class="auto-meta"><span class="st ${AUTO_RUN_CLASS[run.status]}">${run.status}</span>${run.at}${link(run)}</div><p>${esc(run.text)}</p></div>`).join("") : '<div class="auto-log"><p>还没运行过。可以回到列表点「立即运行」。</p></div>'}
+    <div class="foot"><button class="b" data-x="cancel">关闭</button></div>`, returnTo);
+  panel.addEventListener("click", ev => {
+    const open = ev.target.closest('[data-x="open"]');
+    if (!open) return;
+    finish();
+    autoOpenRun(open.dataset.sid);
+  });
+}
+
+// ▷ starts a one-off read-only run right away. The plan and its paused state stay as they are.
+function autoRun(job) {
+  if (!job || job.running) return;
+  job.running = true;
+  if (state.view === "automation") autoRender();
+  setTimeout(() => {
+    job.running = false;
+    const s = autoRunSession(job, { text: "演示运行已完成。这没有启动 Agent，也没有读取项目。" });
+    job.history.unshift({ at: "刚刚 · 手动", status: "已完成", text: "演示运行已完成，结果在新对话里。", session: s.id });
+    renderSidebar();
+    if (state.view === "automation") autoRender();
+    toast(`「${esc(job.name)}」运行完成 · 点这里打开对话`, { icon: "check-circle", onClick: () => autoOpenRun(s.id) });
+  }, 1600);
+}
+
+function openAutomationLink() {
+  const hash = location.hash;
+  if (!["#automation", "#automation-new", "#automation-history", "#automation-empty", "#automation-failure"].includes(hash)) return;
+  autoClose?.();
+  autoJobs = hash === "#automation-empty" ? [] : autoExamples;
+  autoFilter = "all";
+  if (hash !== "#automation-empty") autoSeed();
+  if (hash === "#automation-failure") { openPage("overview"); return; }
+  openPage("automation");
+  autoHeading();
+  if (hash === "#automation-new") autoEdit(null, $("#auto-new"));
+  if (hash === "#automation-history") {
+    const job = autoJob("tests");
+    if (job) autoHistory(job, $('[data-act="auto-history"][data-id="tests"]'));
+  }
+}
+
+function autoMenu(job, anchor) {
+  showMenu(anchor, [
+    { label: "编辑任务…", icon: "edit", act: "edit" },
+    { label: job.enabled ? "暂停计划" : "启用计划", icon: job.enabled ? "pause" : "play", act: "toggle" },
+    { label: "查看运行记录", icon: "clock", act: "history" },
+    { sep: true }, { label: "删除计划…", icon: "trash", color: "var(--red)", act: "delete", disabled: job.running },
+  ], entry => {
+    if (entry.act === "edit") autoEdit(job, anchor);
+    if (entry.act === "history") autoHistory(job, anchor);
+    if (entry.act === "toggle") {
+      job.enabled = !job.enabled;
+      autoRender();
+      const again = $(`[data-act="auto-menu"][data-id="${job.id}"]`);
+      if (again) again.focus({ preventScroll: true });
+      else autoHeading();
+      toast(job.enabled ? "已启用计划（演示）" : "已暂停计划；已有记录保留（演示）", { icon: "clock" });
+    }
+    if (entry.act === "delete") {
+      const { panel, finish } = autoDialog("删除计划？", "trash", `<p class="sub">「${esc(job.name)}」不再定时运行。已有运行对话不删除。</p>
+        <div class="foot"><button class="b" data-x="cancel">取消</button><button class="b destroy" data-x="delete">删除计划</button></div>`, anchor);
+      panel.querySelector('[data-x="delete"]').onclick = () => {
+        autoJobs.splice(autoJobs.indexOf(job), 1);
+        renderPage();
+        finish();
+      };
+    }
+  });
+  const menu = openMenuEl;
+  menu.tabIndex = -1;
+  menu.focus({ preventScroll: true });
+  const choices = [...menu.querySelectorAll("button.mi")];
+  for (const button of choices) button.disabled = button.classList.contains("dis");
+  menu.addEventListener("keydown", ev => {
+    const active = choices.filter(button => !button.disabled);
+    const index = active.indexOf(document.activeElement);
+    const move = { ArrowDown: 1, ArrowUp: -1, Tab: ev.shiftKey ? -1 : 1 }[ev.key];
+    if (move) {
+      ev.stopPropagation();
+      ev.preventDefault();
+      active[(index < 0 ? (move > 0 ? 0 : active.length - 1) : (index + move + active.length) % active.length)]?.focus();
+    } else if (ev.key === "Escape") {
+      ev.stopPropagation();
+      closeMenu();
+      anchor.focus();
+    }
+  });
 }
 
 const SETTINGS_NAV = [["sliders", "常规"], ["bot", "智能体"], ["sparkle", "模型"], ["keyboard", "快捷键"]];
@@ -5431,12 +5780,15 @@ function setTheme(pref) {
 darkQuery.addEventListener("change", applyTheme);
 
 function overviewHtml() {
-  const waiting = sessions.filter(s => s.status === "approval" && pendingAsk(s));
-  const running = sessions.filter(s => s.status === "running");
-  const done = sessions.filter(s => s.unread && !isBusy(s));
-  const who = (s, tail = "") => `<div class="ov-who">${agentMark(agentKey(s))}<span>${esc(AGENTS[agentKey(s)].name)}</span><span class="sep">·</span><span class="pj">${esc(s.project || "未关联项目")}</span>${tail}</div>`;
+  const waiting = sessions.filter(s => !s.archived && (s.failure || s.status === "approval" && pendingAsk(s)));
+  const running = sessions.filter(s => !s.archived && s.status === "running");
+  const done = sessions.filter(s => !s.archived && !s.failure && s.unread && !isBusy(s));
+  const who = (s, tail = "") => `<div class="ov-who">${agentMark(agentKey(s))}<span>${esc(AGENTS[agentKey(s)].name)}</span><span class="sep">·</span><span class="pj">${esc(s.project || "未关联项目")}</span>${s.auto ? `<span class="auto-tag">${icon("clock", "xs")}自动化</span>` : ""}${tail}</div>`;
   const enter = s => { const on = s.ovEnter; s.ovEnter = false; return on ? " enter" : ""; };
   const waitCard = s => {
+    if (s.failure) return `<div class="ov-card${enter(s)}" data-id="${s.id}">${who(s)}
+      <div class="tt">${esc(s.title)}</div><div class="ov-q">${esc(s.failure.title || "Agent 意外退出")}</div><div class="ov-why">${esc(s.failure.text)}</div>
+      <div class="ov-acts"><button class="b" data-act="open-failure" data-id="${s.id}">${s.auto ? "打开对话" : "查看详情"}</button>${s.auto && autoJob(s.auto) ? `<button class="b ghost" data-act="auto-history" data-id="${esc(s.auto)}">运行记录</button>` : ""}</div></div>`;
     const it = pendingAsk(s);
     const waited = s.activity ? `<span class="took">等了 <span class="took" data-sid="${s.id}">${elapsedText(s)}</span></span>` : "";
     const body = it.type === "approval"
@@ -5691,15 +6043,20 @@ function tourPlace() {
 }
 
 /* ---------- dialogs and palette ---------- */
-function overlay(html, cls = "") {
+function overlay(html, cls = "", afterClose) {
   const el = document.createElement("div");
   el.className = `overlay ${cls}`;
   el.innerHTML = html;
   document.body.appendChild(el);
   const onKey = ev => { if (ev.key === "Escape") { ev.stopPropagation(); close(); } };
   const close = () => {
+    if (el.classList.contains("closing")) return;
     document.removeEventListener("keydown", onKey, true);
     el.classList.add("closing");
+    if (afterClose) {
+      el.inert = true;
+      afterClose();
+    }
     setTimeout(() => el.remove(), 150);
   };
   document.addEventListener("keydown", onKey, true);
@@ -5855,6 +6212,34 @@ function reviewVoice(state = "permission") {
   });
 }
 
+function filterSessions(anchor) {
+  const statuses = Object.entries(FILTER_LABEL).map(([value, label]) => ({ label, value, key: "status", checked: value === sidebarUi.status }));
+  const projects = [{ name: "", label: "所有项目" }, ...PROJECTS.map(p => ({ name: p.name, label: p.name }))];
+  showMenu(anchor, [{ header: "状态" }, ...statuses, { sep: true }, { header: "项目" },
+    ...projects.map(({ name, label }) => ({ label, value: name, key: "project", checked: name === sidebarUi.project }))], entry => {
+    sidebarUi[entry.key] = entry.value;
+    renderSidebar();
+    anchor.focus();
+  });
+  openMenuEl.tabIndex = -1;
+  openMenuEl.focus();
+}
+
+
+function jumpToMessage(s, item) {
+  openPage("chat");
+  s.loaded = true;
+  openSession(s.id);
+  if (!item) return;
+  const target = inPane(s, `[data-item="${item.id}"]`);
+  if (!target) return;
+  target.classList.remove("search-hit");
+  target.scrollIntoView({ block: "center" });
+  target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  requestAnimationFrame(() => target.classList.add("search-hit"));
+}
+
 function confirmDiscardAll() {
   const s = current();
   if (!s.files.length) return;
@@ -5963,6 +6348,18 @@ function stepTab(delta) {
 
 /* ---------- event wiring ---------- */
 const ACTIONS = {
+  "filter-sessions": (d, target) => filterSessions(target),
+  "clear-session-filter": () => { sidebarUi.status = "all"; sidebarUi.project = ""; renderSidebar(); },
+  "open-failure": d => {
+    const s = findSession(d.id);
+    if (s?.failure) jumpToMessage(s, s.failure);
+  },
+  "ack-failure": () => {
+    const s = current(), failure = s.failure;
+    s.failure = null;
+    if (failure) refresh(s, failure);
+    renderSidebar();
+  },
   "att-open": d => {
     const file = attFiles(d.scope)[Number(d.index)];
     if (!file) return;
@@ -6013,6 +6410,16 @@ const ACTIONS = {
   "palette": palette,
   "rail-home": () => openPage("chat"),
   "rail-overview": () => openPage(state.view === "overview" ? "chat" : "overview"),
+  "rail-automation": () => { autoSeed(); openPage(state.view === "automation" ? "chat" : "automation"); autoHeading(); },
+  "auto-new": (_, target) => autoEdit(null, target),
+  "auto-filter": d => {
+    autoFilter = d.filter;
+    renderPage();
+    $(`[data-act="auto-filter"][data-filter="${autoFilter}"]`)?.focus();
+  },
+  "auto-history": (d, target) => autoHistory(autoJob(d.id), target),
+  "auto-run": (d, target) => autoRun(autoJob(d.id), target),
+  "auto-menu": (d, target) => autoMenu(autoJob(d.id), target),
   "rail-settings": () => openPage(state.view === "settings" ? "chat" : "settings"),
   "agent-menu": (d, target) => agentMenu(target),
   "toggle-handoff": d => {
@@ -6658,6 +7065,8 @@ if (openOnNewChat) {
   pane.active = draft.id;
 }
 renderPanes();
+openAutomationLink();
+window.addEventListener("hashchange", openAutomationLink);
 if (openOnNewChat) focusedEl("textarea.input").focus({ preventScroll: true });
 if (location.hash === "#agent-picker") setTimeout(() => { newChat("kestrel-db"); setTimeout(() => agentMenu(focusedEl(".agent-btn")), 200); }, 200);
 if (location.hash === "#agent-menu") setTimeout(() => agentMenu(focusedEl(".agent-btn")), 300);
