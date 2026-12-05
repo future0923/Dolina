@@ -4,6 +4,7 @@
 
 | 页面或状态 | 入口 |
 | --- | --- |
+| 审批或提问时的交接入口（已审核） | [输入区卡片右下角「交给其他 Agent…」](./peregrine-prototype.html#next-handoff-entry) |
 | 左侧项目与会话 | [项目列表](./peregrine-prototype.html#sidebar) · [空状态](./peregrine-prototype.html#sidebar-empty) |
 | 新建、编辑项目 | [新建并选目录](./peregrine-prototype.html#project-add) · [编辑项目](./peregrine-prototype.html#project-edit) |
 | 跨目录文件引用 | [输入 @ 的文件列表](./peregrine-prototype.html#mention) · [行内文件标签（亮）](./peregrine-prototype.html?theme=light#mention-inline) · [两个同名文件（暗）](./peregrine-prototype.html?theme=dark#mention-inline-dupe) |

@@ -57,8 +57,6 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", StopRun, Some(PANE_CONTEXT)),
         KeyBinding::new("up", DockUp, Some(DOCK_CONTEXT)),
         KeyBinding::new("down", DockDown, Some(DOCK_CONTEXT)),
-        KeyBinding::new("tab", DockDown, Some(DOCK_CONTEXT)),
-        KeyBinding::new("shift-tab", DockUp, Some(DOCK_CONTEXT)),
         KeyBinding::new("enter", DockConfirm, Some(DOCK_CONTEXT)),
         KeyBinding::new("1", DockPick1, Some(DOCK_CONTEXT)),
         KeyBinding::new("2", DockPick2, Some(DOCK_CONTEXT)),
@@ -946,6 +944,12 @@ impl Pane {
         }
         self.dock.selected = Some(index);
         self.dock_confirm(window, cx);
+    }
+
+    fn dock_handoff(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dock.leaving.is_some() { return; }
+        let Some(source) = self.active_session().filter(|session| session.read(cx).pending().is_some()).cloned() else { return; };
+        Workspace::with_global(window, cx, move |workspace, window, cx| workspace.open_handoff(source, window, cx));
     }
 
     fn dock_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2143,7 +2147,7 @@ impl Pane {
                     _ => color(theme::MUTED),
                 };
                 h_flex()
-                    .id(("dock-option", index)).role(Role::Button).aria_label(label.clone())
+                    .id(("dock-option", index)).role(Role::Button).aria_label(label.clone()).tab_index(0)
                     .w_full()
                     .min_h(px(38.))
                     .gap(px(12.))
@@ -2154,6 +2158,7 @@ impl Pane {
                     .text_color(color(if is_selected { theme::TEXT } else { theme::TEXT_2 }))
                     .when(is_selected, |this| this.bg(color(theme::DOCK_SELECTED)))
                     .when(!is_selected, |this| this.hover(|style| style.bg(color(theme::DOCK_HOVER))))
+                    .focus_visible(|style| style.bg(color(theme::DOCK_HOVER)).text_color(color(theme::TEXT)))
                     .cursor_pointer()
                     .child(
                         div()
@@ -2171,6 +2176,7 @@ impl Pane {
                     )
                     .child(label.clone())
                     .on_click(cx.listener(move |this, _, window, cx| this.dock_pick(index, window, cx)))
+                    .on_action(cx.listener(move |this, _: &DockConfirm, window, cx| this.dock_pick(index, window, cx)))
                     .into_any_element()
             })
             .collect();
@@ -2193,18 +2199,35 @@ impl Pane {
             format!("{left} {suffix}")
         });
 
-        let buttons: Vec<AnyElement> = match method {
-            Some(QuestionKind::Select) => vec![ghost_button("dock-skip", "跳过").h(px(30.)).on_click(cx.listener(|this, _, _, cx| this.dock_skip(cx))).into_any_element()],
-            Some(QuestionKind::Input | QuestionKind::Editor) => vec![
-                ghost_button("dock-skip", "跳过").h(px(30.)).on_click(cx.listener(|this, _, _, cx| this.dock_skip(cx))).into_any_element(),
-                primary_button("dock-submit", "提交").h(px(30.)).on_click(cx.listener(|this, _, window, cx| this.dock_confirm(window, cx))).into_any_element(),
-            ],
-            _ => Vec::new(),
-        };
+        let handoff = state.can_handoff().then(|| {
+            h_flex().id("dock-handoff").test_support().role(Role::Button).aria_label("交给其他 Agent…").tab_index(0)
+                .flex_none().h(px(30.)).px(px(10.)).gap(px(6.)).rounded(px(9.)).border_1()
+                .border_color(gpui_kit::transparent_black()).whitespace_nowrap().cursor_pointer()
+                .text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(color(theme::MUTED))
+                .child(Icon::new(Lucide::ArrowRightLeft).size(px(15.)))
+                .child("交给其他 Agent…")
+                .hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT_2)))
+                .focus_visible(|style| style.border_color(color(theme::ACCENT)))
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("写交接说明；确认前不处理当前请求").build(window, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.dock_handoff(window, cx)))
+                .on_action(cx.listener(|this, _: &DockConfirm, window, cx| this.dock_handoff(window, cx)))
+        });
+        let skip = matches!(method, Some(QuestionKind::Select | QuestionKind::Input | QuestionKind::Editor)).then(|| {
+            ghost_button("dock-skip", "跳过").role(Role::Button).tab_index(0).h(px(30.))
+                .focus_visible(|style| style.border_color(color(theme::ACCENT)))
+                .on_click(cx.listener(|this, _, _, cx| this.dock_skip(cx)))
+                .on_action(cx.listener(|this, _: &DockConfirm, _, cx| this.dock_skip(cx)))
+        });
+        let submit = matches!(method, Some(QuestionKind::Input | QuestionKind::Editor)).then(|| {
+            primary_button("dock-submit", "提交").role(Role::Button).tab_index(0).h(px(30.))
+                .focus_visible(|style| style.border_color(color(theme::TEXT)))
+                .on_click(cx.listener(|this, _, window, cx| this.dock_confirm(window, cx)))
+                .on_action(cx.listener(|this, _: &DockConfirm, window, cx| this.dock_confirm(window, cx)))
+        });
 
         Some(
             v_flex()
-                .id("dock").key_context(DOCK_CONTEXT).track_focus(&self.dock_focus)
+                .id("dock").key_context(DOCK_CONTEXT).track_focus(&self.dock_focus).tab_group().tab_stop(false)
                 .on_action(cx.listener(|this, _: &DockUp, _, cx| this.dock_move(-1, cx)))
                 .on_action(cx.listener(|this, _: &DockDown, _, cx| this.dock_move(1, cx)))
                 .on_action(cx.listener(|this, _: &DockConfirm, window, cx| this.dock_confirm(window, cx)))
@@ -2279,9 +2302,10 @@ impl Pane {
                         .gap(px(6.))
                         .pl(px(6.))
                         .pr(px(2.))
-                        .child(h_flex().gap(px(12.)).text_size(px(12.)).text_color(color(theme::FAINT)).children(keys.into_iter().map(|key| div().child(key))))
-                        .child(div().flex_1())
-                        .children(buttons),
+                        .flex_wrap()
+                        .child(h_flex().flex_wrap().gap(px(12.)).text_size(px(12.)).text_color(color(theme::FAINT)).children(keys.into_iter().map(|key| div().child(key))))
+                        .child(h_flex().ml_auto().max_w_full().flex_wrap().justify_end().gap(px(6.))
+                            .children(handoff).children(skip).children(submit)),
                 )
                 .into_any_element(),
         )

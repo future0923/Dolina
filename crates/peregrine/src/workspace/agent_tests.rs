@@ -1171,7 +1171,7 @@ fn both_approval_docks_wait_for_an_explicit_decision(cx: &mut TestAppContext) {
         cx.bind_keys(key_bindings());
         cx.bind_keys(crate::pane::key_bindings());
         let mut host = AgentHost::fixture();
-        for agent in AgentKind::ALL {
+        for agent in [AgentKind::Pi, AgentKind::Codex] {
             let runtime = AgentRuntime::probe(agent);
             assert_eq!(
                 runtime.status,
@@ -1185,7 +1185,7 @@ fn both_approval_docks_wait_for_an_explicit_decision(cx: &mut TestAppContext) {
         cx.set_global(host);
     });
     let (mut window, workspace) = fixture_window(cx, &cwd);
-    for agent in AgentKind::ALL {
+    for agent in [AgentKind::Pi, AgentKind::Codex] {
         let session = window.update(|window, cx| {
             if agent != AgentKind::Pi {
                 workspace.update(cx, |this, cx| this.new_chat(Some(cwd.clone()), window, cx));
@@ -1223,7 +1223,23 @@ fn both_approval_docks_wait_for_an_explicit_decision(cx: &mut TestAppContext) {
             window.render_frame(cx);
             window.press("enter", cx);
             assert_eq!(session.read(cx).status(), Status::NeedsApproval);
-            window.press("tab", cx);
+            assert!(!window.has_active_dialog(cx));
+            assert!(window.find("dock-handoff").visible());
+            window.click("dock-handoff", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            window.press("enter", cx);
+            assert!(window.has_active_dialog(cx));
+            assert_eq!(session.read(cx).status(), Status::NeedsApproval);
+            window.press("escape", cx);
+            assert!(!window.has_active_dialog(cx));
+            assert_eq!(session.read(cx).status(), Status::NeedsApproval);
+            workspace.update(cx, |workspace, cx| workspace.focus_pane(0, true, window, cx));
+            window.render_frame(cx);
+            window.press("down", cx);
             window.press("enter", cx);
         });
         let until = Instant::now() + Duration::from_secs(20);
@@ -1252,6 +1268,32 @@ fn both_approval_docks_wait_for_an_explicit_decision(cx: &mut TestAppContext) {
                 agent.setup().name
             );
             std::thread::sleep(Duration::from_millis(12));
+        }
+        if agent == AgentKind::Pi {
+            window.update(|_, cx| {
+                let question = agent_core::Record::In { at: agent_core::now_ms(), frame: serde_json::json!({
+                    "type": "extension_ui_request", "id": "handoff-question", "method": "confirm", "title": "要继续吗？"
+                }) };
+                session.update(cx, |session, cx| session.apply_records_for_test(&[question], false, cx));
+            });
+            window.run_until_parked();
+            window.update(|window, cx| {
+                window.render_frame(cx);
+                window.press("enter", cx);
+                assert!(!window.has_active_dialog(cx));
+                assert!(window.find("dock-handoff").visible());
+                for _ in 0..3 {
+                    window.press("tab", cx);
+                }
+                window.press("enter", cx);
+            });
+            window.run_until_parked();
+            window.update(|window, cx| {
+                assert!(window.has_active_dialog(cx));
+                window.press("escape", cx);
+                assert!(matches!(session.read(cx).pending(), Some(Pending::Dialog { question, .. })
+                    if question.request_id == "handoff-question" && question.answer.is_none()));
+            });
         }
     }
 }

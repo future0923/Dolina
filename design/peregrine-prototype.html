@@ -312,9 +312,12 @@
   .opt-say textarea:focus, .dk-field:focus { border-color: #4a4a52; }
   .dk-field { margin-top: 12px; }
   textarea.dk-field.code { font-family: "Plex Mono", monospace; font-size: 12.5px; min-height: 150px; max-height: 320px; overflow: auto; }
-  .dk-foot { margin-top: 8px; display: flex; align-items: center; gap: 6px; padding: 0 2px 0 6px; min-height: 30px; }
-  .dk-keys { display: flex; gap: 12px; color: var(--faint); font-size: 12px; }
+  .dk-foot { margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 2px 0 6px; min-height: 30px; }
+  .dk-keys { display: flex; flex-wrap: wrap; gap: 12px; color: var(--faint); font-size: 12px; }
+  .dk-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-left: auto; max-width: 100%; }
   .dk-foot .b { height: 30px; }
+  .dk-foot .dk-handoff { padding: 0 10px; gap: 6px; }
+  .dk-foot .dk-handoff svg { width: 15px; height: 15px; }
 
   /* Context and usage panel (pi get_session_stats) */
   button.ctx { height: 28px; border-radius: 8px; transition: background .15s, color .15s; }
@@ -3009,11 +3012,12 @@ function dockHtml(it, dockState) {
     keys.push(it.method === "editor" ? "⌘⏎ 提交" : "⏎ 提交");
     buttons = `<button class="b ghost" data-act="ask-skip">跳过</button><button class="b primary" data-act="ask-submit">提交</button>`;
   }
+  buttons = `<button class="b ghost dk-handoff" data-act="ask-handoff" title="写交接说明；确认前不处理当前请求">${icon("swap")}交给其他 Agent…</button>${buttons}`;
   if (!saying) keys.push("Esc 停止");
   return `<div class="dk" tabindex="-1" data-ask="${it.id}">${timer.bar}
     <div class="dk-head">${icon(iconName, "ic")}<span class="dk-title">${esc(title)}</span>${timer.label}</div>
     ${body}
-    <div class="dk-foot"><span class="dk-keys">${keys.map(k => `<span>${k}</span>`).join("")}</span><span class="grow"></span>${buttons}</div>
+    <div class="dk-foot"><span class="dk-keys">${keys.map(k => `<span>${k}</span>`).join("")}</span><div class="dk-actions">${buttons}</div></div>
   </div>`;
 }
 
@@ -5320,6 +5324,7 @@ const ACTIONS = {
   "jump-file": d => jumpToFile(d.path),
   "ask-pick": d => pickOption(Number(d.i)),
   "ask-submit": submitDock,
+  "ask-handoff": () => handoffDialog(current()),
   "ask-skip": () => {
     const s = current();
     answerAsk(s, pendingAsk(s), { cancelled: true });
@@ -5795,6 +5800,10 @@ if (["#steer", "#steer-pi", "#steer-attachments"].includes(location.hash)) {
   }
 }
 if (["#handoff-busy"].includes(location.hash)) demoPane("scroll");
+if (location.hash === "#next-handoff-entry") {
+  demoPane("scroll");
+  delete AGENTS.pi.modes.edits;
+}
 if (["#handoff-done", "#agent-modes", "#agent-model"].includes(location.hash)) demoPane("csv");
 if (location.hash === "#handoff-done") findSession("csv").items.find(it => it.type === "handoff").open = true;
 if (location.hash === "#overview") ["csv", "hero"].forEach(id => { findSession(id).unread = true; });
