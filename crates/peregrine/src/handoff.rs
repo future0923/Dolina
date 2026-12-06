@@ -3,8 +3,10 @@ use std::time::{Duration, Instant};
 use agent_core::ItemKind;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, WindowExt as _, h_flex, v_flex,
+    scroll::ScrollableElement as _,
     button::{Button, ButtonVariants as _}, dialog::DialogEntrance,
     input::{IndentInline, InputEvent, OutdentInline, Position, Textarea, TextareaState},
 };
@@ -12,7 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, BoxShadow, Context, Entity, Focusable as _, HighlightStyle, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _, StyledText,
-    Subscription, Window, div, point, px, relative,
+    ScrollHandle, Subscription, Window, div, point, px, relative,
 };
 
 use crate::{
@@ -67,7 +69,12 @@ pub fn open(source: Entity<Session>, window: &mut Window, cx: &mut App) {
         dialog.centered().width(unit(560.)).entrance(DialogEntrance::Fade).relative().top(px(travel))
             .close_button(false).on_ok(|_, _, _| false).p(unit(18.)).rounded(unit(16.)).border_color(color(theme::MENU_BORDER))
             .bg(color(theme::DIALOG)).shadow(vec![BoxShadow { color: theme::shadow(0.5, 0.16), offset: point(px(0.), unit(24.)),
-                blur_radius: unit(60.), spread_radius: px(0.), inset: false }]).child(view.clone())
+                blur_radius: unit(60.), spread_radius: px(0.), inset: false }])
+            // The standard child slot scrolls the whole view. Only our middle section should scroll.
+            .content({
+                let view = view.clone();
+                move |content, _, _| content.min_h_0().child(view.clone())
+            })
     });
     input.update(cx, |input, cx| caret_to_end(input, window, cx));
 }
@@ -103,6 +110,7 @@ fn pop(opened: Instant, window: &Window, cx: &App) -> (f32, f32) {
 struct HandoffDialog {
     source: Entity<Session>,
     note: Entity<TextareaState>,
+    scroll: ScrollHandle,
     opened: Instant,
     target: Option<AgentKind>,
     error: String,
@@ -125,7 +133,7 @@ impl HandoffDialog {
         let from = source.read(cx).agent;
         let target = AgentKind::ALL.into_iter().find(|agent| *agent != from && *agent != AgentKind::Gemini && cx.global::<AgentHost>().usable(*agent));
         let observe = cx.observe(&source, |_, _, cx| cx.notify());
-        Self { source, note, opened, target, error: String::new(), _input: subscription, _source: observe }
+        Self { source, note, scroll: ScrollHandle::new(), opened, target, error: String::new(), _input: subscription, _source: observe }
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -213,18 +221,10 @@ impl Render for HandoffDialog {
                     }
                 }))
         }).collect::<Vec<_>>();
-        v_flex().id("handoff-dialog").key_context(DIALOG_CONTEXT)
-            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "enter" && (event.keystroke.modifiers.platform || event.keystroke.modifiers.control) {
-                    cx.stop_propagation();
-                    this.confirm(window, cx);
-                }
-            }))
-            .child(h_flex().gap(px(8.)).text_size(px(15.)).line_height(px(20.)).font_semibold()
-                .child(Icon::new(Lucide::ArrowRightLeft).size(px(16.))).child("交给其他 Agent"))
+        let body = v_flex().flex_none()
             .child(div().mt(px(8.)).text_size(px(13.)).text_color(color(theme::MUTED)).line_height(relative(1.5))
                 .child(format!("现在由 {} 运行。接手的 Agent 先读交接说明，再看目录、Git 状态和测试，接着做。上面的记录都保留。", from.descriptor().label)))
-            .when(busy != Status::Idle, |body| body.child(h_flex().mt(px(14.)).gap(px(8.)).py(px(9.)).px(px(12.)).rounded(px(10.))
+            .when(busy != Status::Idle, |body| body.child(h_flex().id("handoff-warning").test_support().mt(px(14.)).gap(px(8.)).py(px(9.)).px(px(12.)).rounded(px(10.))
                 .border_1().border_color(theme::alpha(theme::ACCENT, 0.22)).bg(theme::alpha(theme::ACCENT, 0.08))
                 .text_size(px(13.)).line_height(px(18.5)).text_color(color(theme::ACCENT_TEXT))
                 .child(Icon::new(Lucide::Shield).size(px(14.)).flex_none())
@@ -259,8 +259,20 @@ impl Render for HandoffDialog {
                 .child(Textarea::new(&self.note).aria_label("交接说明").h(relative(1.)).appearance(false)
                     .px(px(4.)).py(px(2.)).text_size(px(13.)).line_height(relative(1.6))))
             .children(hint.map(|hint| hint.mt(px(6.)).text_size(px(12.))))
-            .when(!self.error.is_empty(), |body| body.child(div().text_size(px(12.)).text_color(color(theme::RED)).child(self.error.clone())))
-            .child(h_flex().justify_end().mt(px(18.)).gap(px(8.))
+            .when(!self.error.is_empty(), |body| body.child(div().text_size(px(12.)).text_color(color(theme::RED)).child(self.error.clone())));
+        v_flex().id("handoff-dialog").key_context(DIALOG_CONTEXT).flex_1().min_h_0()
+            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "enter" && (event.keystroke.modifiers.platform || event.keystroke.modifiers.control) {
+                    cx.stop_propagation();
+                    this.confirm(window, cx);
+                }
+            }))
+            .child(h_flex().id("handoff-title").test_support().flex_none().gap(px(8.)).text_size(px(15.)).line_height(px(20.)).font_semibold()
+                .child(Icon::new(Lucide::ArrowRightLeft).size(px(16.))).child("交给其他 Agent"))
+            .child(div().id("handoff-body").min_h_0().mx(px(-18.))
+                .overflow_y_scroll().track_scroll(&self.scroll).vertical_scrollbar(&self.scroll).test_support()
+                .child(body.px(px(18.))))
+            .child(h_flex().flex_none().justify_end().mt(px(18.)).gap(px(8.))
                 .child(Button::new("cancel-handoff").ghost().h(px(32.)).px(px(14.)).rounded(px(9.)).label("取消").on_click(|_, window, cx| window.close_dialog(cx)))
                 .child(Button::new("confirm-handoff").primary().h(px(32.)).px(px(14.)).rounded(px(9.)).disabled(!can_confirm)
                     .child(h_flex().gap(px(8.)).child("交接").child(div().text_size(px(11.)).opacity(0.6).child("⌘⏎")))

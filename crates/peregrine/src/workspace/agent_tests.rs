@@ -744,6 +744,63 @@ fn handoff_dialog_tab_leaves_note_and_enter_activates_the_focused_button(cx: &mu
 }
 
 #[gpui_kit::test]
+fn handoff_dialog_scrolls_only_the_body_in_a_short_window(cx: &mut TestAppContext) {
+    use agent_core::Record;
+    use serde_json::json;
+
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        let host = cx.global_mut::<AgentHost>();
+        for agent in [AgentKind::Pi, AgentKind::Codex, AgentKind::OpenCode, AgentKind::Claude] {
+            host.replace(agent, AgentRuntime {
+                status: AgentStatus::Ready,
+                binary: Some(cwd.path().join("fixture-agent")),
+                ..Default::default()
+            });
+        }
+    });
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.simulate_resize(gpui_kit::size(px(900.), px(560.)));
+    window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        session.update(cx, |state, cx| state.apply_records_for_test(&[
+            Record::In { at: 1, frame: json!({"type":"tool_execution_start","toolCallId":"cmd","toolName":"bash",
+                "args":{"command":"echo isolated approval"}}) },
+            Record::In { at: 2, frame: json!({"type":"extension_ui_request","id":"ask","method":"select",
+                "title":"peregrine-approval:cmd","options":["allow","allow-session","deny"]}) },
+        ], false, cx));
+        assert!(matches!(session.read(cx).pending(), Some(Pending::Approval { .. })));
+        crate::handoff::open(session, window, cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        let title = window.find("handoff-title").bounds();
+        let warning = window.find("handoff-warning").bounds();
+        let body = window.find("handoff-body").bounds();
+        let cancel = window.find("cancel-handoff").bounds();
+        let confirm = window.find("confirm-handoff").bounds();
+        assert!(body.top() <= warning.top() && warning.bottom() <= body.bottom());
+        assert!(title.bottom() <= body.top() && body.bottom() <= cancel.top());
+        assert!(cancel.bottom() <= px(544.) && confirm.bottom() <= px(544.));
+        assert!(window.find("confirm-handoff").visible());
+        for _ in 0..4 {
+            window.scroll("handoff-body", gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-150.))), cx);
+            window.render_frame(cx);
+        }
+        assert!(window.find("handoff-warning").bounds().top() < warning.top());
+        assert_eq!(window.find("handoff-title").bounds(), title);
+        assert_eq!(window.find("cancel-handoff").bounds(), cancel);
+        assert_eq!(window.find("confirm-handoff").bounds(), confirm);
+        window.click("cancel-handoff", cx);
+        assert!(!window.has_active_dialog(cx));
+        assert!(workspace.read(cx).focused_session(cx).unwrap().read(cx).pending().is_some());
+    });
+}
+
+#[gpui_kit::test]
 fn palette_searches_history_from_both_buttons_and_requires_selection(cx: &mut TestAppContext) {
     use agent_core::{ConversationMeta, NativeResume};
 
