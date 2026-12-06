@@ -189,6 +189,8 @@ pub struct Session {
     wrote_conversation: bool,
     awaiting_fork: bool,
     runner: StageRunner,
+    open_code_stream: Option<agent_acp::OpenCodeStream>,
+    open_code_recovery: Option<Task<()>>,
     pending_launch: Option<(UserMessage, PathBuf)>,
     scheduled: Option<QueuedPrompt>,
     follow_ups: VecDeque<QueuedPrompt>,
@@ -269,6 +271,8 @@ impl Session {
             wrote_conversation: false,
             awaiting_fork: false,
             runner: StageRunner::new(agent.adapter().create_driver(options), Some(stage_dir())),
+            open_code_stream: None,
+            open_code_recovery: None,
             pending_launch: None,
             scheduled: None,
             follow_ups: VecDeque::new(),
@@ -1499,12 +1503,20 @@ impl Session {
         let binary = cx.global::<AgentHost>().get(self.agent).binary.clone().ok_or(self.agent.missing_hint())?;
         let state = self.state();
         let launch = Launch { cwd: self.cwd.clone(), resume, mode: state.mode, extra_dirs: self.extra_dirs.clone() };
-        let spawn = self.agent.adapter().command(&binary, &launch);
+        let mut spawn = self.agent.adapter().command(&binary, &launch);
+        let stream = if self.agent == AgentKind::OpenCode {
+            let version = cx.global::<AgentHost>().get(self.agent).version.as_deref().unwrap_or_default();
+            agent_acp::OpenCodeStream::install(&mut spawn, version).unwrap_or_else(|error| {
+                log::debug!("OpenCode live command feed unavailable: {error}");
+                None
+            })
+        } else { None };
         let output = if self.runner.driver().needs_handshake() {
             self.runner.start_with_launch(&spawn, &launch)
         } else {
             self.runner.start(&spawn)
         }.map_err(|error| format!("启动 {} 失败：{error}", self.descriptor().label))?;
+        self.open_code_stream = stream;
         if self.waiting_for_runtime() {
             let timeout = self.agent.adapter().startup_timeout();
             self.launch_timeout = Some(cx.spawn(async move |this, cx| {
@@ -1592,6 +1604,58 @@ impl Session {
         Ok(())
     }
 
+    fn recover_open_code_reply(&mut self, id: u64, session: String, sent_at: u64, cx: &mut Context<Self>) {
+        let program = cx.global::<AgentHost>().get(AgentKind::OpenCode).binary.clone();
+        let cwd = self.cwd.clone();
+        let stream = self.open_code_stream.clone().filter(|stream| stream.watch(id, &session, sent_at).is_ok());
+        self.open_code_recovery = Some(cx.spawn(async move |this, cx| {
+            let until = Instant::now() + Duration::from_secs(90);
+            let delay = if stream.is_some() { Duration::from_millis(65) } else { Duration::from_millis(800) };
+            let mut next_export = Instant::now();
+            let mut previous = None;
+            let mut inbox = None;
+            let mut visible = String::new();
+            let result = loop {
+                let Some(program) = program.clone().filter(|_| Instant::now() < until) else { break None; };
+                if let Some(stream) = stream.clone() {
+                    let session = session.clone();
+                    let snapshot = cx.background_spawn(async move { stream.snapshot(id, &session, sent_at) }).await;
+                    if let Some(snapshot) = snapshot
+                        && let (Some(key), Some(text)) = (snapshot["inbox"].as_str(), snapshot["text"].as_str())
+                        && !text.is_empty() && text != visible
+                        && inbox.as_deref().is_none_or(|current| current == key)
+                    {
+                        if inbox.is_none() { inbox = Some(key.to_owned()); }
+                        let tail = text.strip_prefix(&visible);
+                        let frame = serde_json::json!({"method":"peregrine/opencode-command-text",
+                            "params":{"call":id,"text":tail.unwrap_or(text),"replace":tail.is_none()}});
+                        visible = text.to_owned();
+                        if this.update(cx, |this, cx| this.receive_agent_output(vec![agent_core::Output::Frame {
+                            at: agent_core::now_ms(), frame,
+                        }], cx)).is_err() { return; }
+                    }
+                }
+                if Instant::now() >= next_export {
+                    let cwd = cwd.clone();
+                    let session = session.clone();
+                    let observed = cx.background_spawn(async move {
+                        agent_acp::completed_command(&program, &cwd, &session, sent_at)
+                    }).await;
+                    if observed.is_some() && observed == previous { break observed; }
+                    previous = observed;
+                    next_export = Instant::now() + Duration::from_millis(800);
+                }
+                cx.background_executor().timer(delay).await;
+            };
+            let result = result.unwrap_or_else(|| serde_json::json!({"outcome":"unconfirmed"}));
+            this.update(cx, |this, cx| this.receive_agent_output(vec![agent_core::Output::Frame {
+                at: agent_core::now_ms(),
+                frame: serde_json::json!({"method":"peregrine/opencode-command-result",
+                    "params":{"call":id,"outcome":result["outcome"],"text":result["text"]}}),
+            }], cx)).ok();
+        }));
+    }
+
     // -----------------------------------------------------------------------
     // Rows from chat items
     // -----------------------------------------------------------------------
@@ -1629,6 +1693,10 @@ impl Session {
                     self.runner.note(Level::Info, format!("已压缩上下文 {before} → {after}{focus}"));
                     continue;
                 }
+                Signal::RecoverOpenCodeReply { id, session, sent_at } => {
+                    self.recover_open_code_reply(id, session, sent_at, cx);
+                    continue;
+                }
                 Signal::Forked => unreachable!(),
             };
             cx.emit(event);
@@ -1641,6 +1709,12 @@ impl Session {
         }
         if self.status() == Status::Idle {
             self.stop_deadline = None;
+        }
+        if !self.runner.has_process() || self.runner.driver().activity() == Activity::Idle {
+            self.open_code_recovery = None;
+        }
+        if !self.runner.has_process() {
+            self.open_code_stream = None;
         }
         self.sync_metadata(cx);
         self.sync_rows(Some(Instant::now()), cx);

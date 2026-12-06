@@ -122,6 +122,8 @@ pub enum Signal {
     Forked,
     ModelConfirmed,
     Compacted { before: Option<u64>, after: Option<u64> },
+    /// A registered OpenCode command was dispatched but ACP did not follow its turn.
+    RecoverOpenCodeReply { id: u64, session: String, sent_at: u64 },
 }
 
 /// Why the stage cannot take an action now, in words for the user.

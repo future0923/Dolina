@@ -1461,6 +1461,76 @@ fn real_project_slash_commands(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+#[ignore = "requires OpenCode 2.4.5+ and an isolated real provider configuration"]
+fn real_open_code_custom_command_streams_once(cx: &mut TestAppContext) {
+    use agent_core::{Record, StageLog};
+    cx.executor().allow_parking();
+    let cwd = PathBuf::from(std::env::var_os("PEREGRINE_PHASE3_REAL_QA").unwrap()).canonicalize().unwrap();
+    assert!(cwd.starts_with("/private/tmp") || cwd.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    for key in ["PEREGRINE_DATA_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
+        let path = PathBuf::from(std::env::var_os(key).unwrap()).canonicalize().unwrap();
+        assert!(path.starts_with(cwd.parent().unwrap()));
+    }
+    let commands = cwd.join(".opencode/commands");
+    std::fs::create_dir_all(&commands).unwrap();
+    let mut fixture = std::fs::File::options().write(true).create_new(true)
+        .open(commands.join("peregrine-stream-verify.md")).unwrap();
+    std::io::Write::write_all(&mut fixture,
+        b"---\ndescription: Isolated streaming acceptance test\n---\nStart with $ARGUMENTS. Then provide 110 distinct one-line numbered statements about counting. Do not use tools.\n").unwrap();
+    let agent = AgentKind::OpenCode;
+    palette_host(cx);
+    cx.update(|cx| {
+        let runtime = AgentRuntime::probe(agent);
+        assert_eq!(runtime.status, AgentStatus::Ready, "{:?}", runtime.error);
+        cx.global_mut::<AgentHost>().replace(agent, runtime);
+        cx.global_mut::<AgentHost>().set_fixture_default(agent);
+    });
+    let (mut window, workspace) = fixture_window(cx, &cwd);
+    let session = window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        window.input("/peregrine-stream-verify", cx);
+        session
+    });
+    wait_loopback(&mut window, "the real project command", |window| window.update(|_, cx| {
+        crate::slash::suggestion_commands(session.read(cx), cx).iter().any(|command| command.name == "peregrine-stream-verify")
+    }));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(("slash-command", 0usize), cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.input("STREAM_ACCEPTANCE_739", cx);
+        window.press("enter", cx);
+    });
+    let mut seen = std::collections::BTreeSet::new();
+    wait_loopback(&mut window, "two different partial replies before completion", |window| window.update(|_, cx| {
+        let s = session.read(cx);
+        if s.status() == Status::Running {
+            for item in &s.items {
+                if let ItemKind::Assistant { text, streaming: true } = &item.kind
+                    && text.contains("STREAM_ACCEPTANCE_739")
+                { seen.insert(text.len()); }
+            }
+        }
+        seen.len() >= 2
+    }));
+    wait_loopback(&mut window, "completed single stream", |window| window.update(|_, cx| session.read(cx).status() == Status::Idle));
+    window.update(|_, cx| {
+        let state = session.read(cx);
+        assert_eq!(state.items.iter().filter(|item| matches!(&item.kind, ItemKind::Assistant { text, streaming: false }
+            if text.contains("STREAM_ACCEPTANCE_739"))).count(), 1);
+        let stages = StageLog::read_stages(&store::conversation_store().stages(state.conversation_id().unwrap()));
+        let stage: Vec<_> = stages.iter().flatten().collect();
+        assert_eq!(stage.iter().filter(|record| matches!(record, Record::Out { frame, .. }
+            if frame["method"] == "session/prompt")).count(), 1);
+        let finish = stage.iter().position(|record| matches!(record, Record::In { frame, .. }
+            if frame["method"] == "peregrine/opencode-command-result" && frame["params"]["outcome"] == "succeeded")).unwrap();
+        assert!(stage[..finish].iter().filter(|record| matches!(record, Record::In { frame, .. }
+            if frame["method"] == "peregrine/opencode-command-text")).count() >= 2);
+    });
+}
+
 #[gpui_kit::test]
 #[ignore = "requires a real Claude Code CLI and an isolated test project"]
 fn real_claude_tool_approval(cx: &mut TestAppContext) {

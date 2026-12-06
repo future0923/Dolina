@@ -170,6 +170,8 @@ struct Call {
     method: String,
     /// For a config switch: which option.
     config: Option<String>,
+    at: u64,
+    session: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -250,6 +252,57 @@ pub struct AcpDriver {
     unknown: BTreeSet<String>,
     dirs_announced: bool,
     turn_user: Option<(usize, String)>,
+    detached: Option<u64>,
+}
+
+#[cfg(test)]
+mod detached_tests {
+    use super::*;
+
+    #[test]
+    fn early_command_ack_keeps_the_queue_waiting_and_the_reply_replays_once() {
+        let opts = || DriverOptions { title: None, resume: None, mode: PermissionMode::AcceptEdits };
+        let mut driver = AcpDriver::new(&crate::OPENCODE_DIALECT, opts());
+        driver.bootstrap = Bootstrap::Ready;
+        driver.configured = true;
+        driver.session = Some("ses_test".into());
+        driver.state.commands = vec![AgentCommand { name: "fixture".into(), description: String::new(), hint: None }];
+        let records = vec![
+            Record::Out { at: 100, frame: driver.prompt(42, "/fixture PEAR", &[], &[]) },
+            Record::Queue { at: 105, text: "next turn".into(), references: vec![], images: vec![] },
+            Record::In { at: 110, frame: json!({"id":42,"result":{"stopReason":"end_turn"}}) },
+            Record::In { at: 115, frame: json!({"method":"peregrine/opencode-command-text",
+                "params":{"call":41,"text":"stale"}}) },
+            Record::In { at: 120, frame: json!({"method":"peregrine/opencode-command-text",
+                "params":{"call":42,"text":"exact"}}) },
+            Record::In { at: 150, frame: json!({"method":"peregrine/opencode-command-text",
+                "params":{"call":42,"text":" partial"}}) },
+            Record::In { at: 200, frame: json!({"method":"peregrine/opencode-command-result",
+                "params":{"call":42,"outcome":"succeeded","text":"exact reply"}}) },
+            Record::In { at: 201, frame: json!({"method":"peregrine/opencode-command-result",
+                "params":{"call":42,"outcome":"succeeded","text":"duplicate"}}) },
+        ];
+        for record in &records[..3] { driver.apply(record); }
+        assert_eq!(driver.activity(), Activity::Running);
+        assert!(driver.due().iter().all(|frame| frame["method"] != "session/prompt"));
+        assert!(driver.take_signals().contains(&Signal::RecoverOpenCodeReply {
+            id: 42, session: "ses_test".into(), sent_at: 100,
+        }));
+        for record in &records[3..6] { driver.apply(record); }
+        assert_eq!(driver.activity(), Activity::Running);
+        assert!(matches!(&driver.items()[1].kind, ItemKind::Assistant { text, streaming: true } if text == "exact partial"));
+        for record in &records[6..] { driver.apply(record); }
+        assert_eq!(driver.activity(), Activity::Idle);
+        let mut replayed = AcpDriver::new(&crate::OPENCODE_DIALECT, opts());
+        replayed.restore(None, &[records]);
+        for session in [&driver, &replayed] {
+            let texts: Vec<_> = session.items().iter().filter_map(|item| match &item.kind {
+                ItemKind::Assistant { text, .. } => Some(text.as_str()),
+                _ => None,
+            }).collect();
+            assert_eq!(texts, ["exact reply"]);
+        }
+    }
 }
 
 impl AcpDriver {
@@ -297,6 +350,7 @@ impl AcpDriver {
             unknown: BTreeSet::new(),
             dirs_announced: false,
             turn_user: None,
+            detached: None,
         }
     }
 
@@ -378,8 +432,9 @@ impl AcpDriver {
         }
         match kind {
             "user_message_chunk" => {}
-            "agent_message_chunk" => self.chunk("assistant", update, at),
-            "agent_thought_chunk" => self.chunk("reasoning", update, at),
+            "agent_message_chunk" if self.detached.is_none() => self.chunk("assistant", update, at),
+            "agent_thought_chunk" if self.detached.is_none() => self.chunk("reasoning", update, at),
+            "agent_message_chunk" | "agent_thought_chunk" => {}
             "tool_call" | "tool_call_update" => {
                 self.last_chunk = None;
                 self.tool(update);
@@ -461,9 +516,9 @@ impl AcpDriver {
                 live.token_arrived(at);
                 live.add_chars(delta.chars().count());
             }
-            self.upsert(&key, ItemKind::Assistant { text, streaming: true });
+            self.upsert(&key, ItemKind::Assistant { text, streaming: self.state.running });
         } else {
-            self.upsert(&key, ItemKind::Reasoning { text, streaming: true });
+            self.upsert(&key, ItemKind::Reasoning { text, streaming: self.state.running });
         }
     }
 
@@ -817,6 +872,27 @@ impl AcpDriver {
                     stats.tokens.cache_read += usage.cache_read;
                     stats.tokens.total += result["usage"]["totalTokens"].as_u64().unwrap_or(usage.input + usage.output);
                 }
+                if self.dialect.id == "opencode" && stop == "end_turn" && usage.is_none()
+                    && let Some((row, text)) = &self.turn_user && *row + 1 == self.items.len()
+                    && let Some(name) = text.strip_prefix('/').and_then(|text| text.split_whitespace().next())
+                    && name != "compact"
+                {
+                    if !self.stop_requested
+                        && (self.restoring || self.state.commands.iter().any(|command| command.name == name))
+                        && let Some(session) = call.session
+                    {
+                        self.detached = Some(id);
+                        if !self.restoring {
+                            self.signals.push(Signal::RecoverOpenCodeReply { id, session, sent_at: call.at });
+                        }
+                        return;
+                    }
+                    if !self.stop_requested {
+                        self.notice(Level::Warning, format!(
+                            "OpenCode 已接收 /{name}，但未返回结果。命令可能仍在执行，请勿重复发送。"
+                        ));
+                    }
+                }
                 match stop {
                     "cancelled" => self.finish_turn(at, Ending::Stopped, usage),
                     "refusal" => {
@@ -915,6 +991,7 @@ impl AcpDriver {
     }
 
     fn finish_turn(&mut self, at: u64, ending: Ending, usage: Option<ReplyUsage>) {
+        self.detached = None;
         if (self.stop_requested || ending == Ending::Stopped)
             && let Some(&row) = self.rows.get(&format!("todos:{}", self.turn))
         {
@@ -959,6 +1036,49 @@ impl AcpDriver {
         match (frame["method"].as_str(), frame.get("id")) {
             (Some(method), Some(id)) => self.agent_request(method, id, &frame["params"]),
             (Some("session/update"), None) => self.update(&frame["params"], at),
+            (Some("peregrine/opencode-command-text"), None) => {
+                let params = &frame["params"];
+                if let Some(call) = self.detached.filter(|call| params["call"].as_u64() == Some(*call))
+                    && !self.stop_requested && let Some(delta) = params["text"].as_str()
+                {
+                    let key = format!("detached:{call}");
+                    let prior = self.rows.get(&key).and_then(|row| match &self.items[*row].kind {
+                        ItemKind::Assistant { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    }).unwrap_or("");
+                    let text = if params["replace"] == true { delta.to_owned() } else { [prior, delta].concat() };
+                    if text != prior {
+                        if let Some(live) = &mut self.state.live {
+                            live.token_arrived(at);
+                            live.add_chars(text.chars().count().saturating_sub(prior.chars().count()));
+                        }
+                        self.upsert(&key, ItemKind::Assistant { text, streaming: true });
+                    }
+                }
+            }
+            (Some("peregrine/opencode-command-result"), None) => {
+                let params = &frame["params"];
+                if let Some(call) = self.detached.filter(|call| params["call"].as_u64() == Some(*call)) {
+                    let succeeded = params["outcome"] == "succeeded";
+                    if !self.stop_requested && let Some(reply) = params["text"].as_str().filter(|reply| !reply.trim().is_empty())
+                    {
+                        self.upsert(&format!("detached:{call}"), ItemKind::Assistant { text: reply.into(), streaming: false });
+                    }
+                    if params["outcome"] == "unconfirmed" {
+                        self.notice(Level::Warning, "OpenCode 已收到命令，但未能确认结果。为避免重复执行，没有重发。");
+                        if !self.queue.is_empty() {
+                            let draft = self.queue.drain(..).map(|queued| queued.text).collect::<Vec<_>>().join("\n\n");
+                            self.state.queue.follow_up.clear();
+                            self.signals.push(Signal::RestoreDraft(draft));
+                        }
+                    } else if !succeeded && !self.stop_requested {
+                        self.notice(Level::Warning, "OpenCode 的原生命令未成功完成。");
+                    }
+                    let ending = if self.stop_requested { Ending::Stopped }
+                        else if succeeded { Ending::Completed } else { Ending::Failed };
+                    self.finish_turn(at, ending, None);
+                }
+            }
             (Some(_), None) => {}
             (None, Some(id)) => {
                 if let Some(id) = id.as_u64() {
@@ -990,7 +1110,8 @@ impl AcpDriver {
                 "session/set_model" => Some("model".into()),
                 _ => None,
             };
-            self.calls.insert(id, Call { method: method.to_owned(), config });
+            self.calls.insert(id, Call { method: method.to_owned(), config, at,
+                session: params["sessionId"].as_str().map(str::to_owned) });
         }
         match method {
             "initialize" | "authenticate" | "session/new" | "session/resume" | "session/load" => {

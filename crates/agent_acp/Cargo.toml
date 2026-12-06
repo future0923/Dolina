@@ -9,6 +9,4 @@ async-channel = "2.5.0"
 dirs = "7.0.0"
 log = "0.4.35"
 serde_json = "1.0.154"
-
-[dev-dependencies]
 tempfile = "3"

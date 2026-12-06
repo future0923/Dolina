@@ -4,6 +4,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use agent_core::{
@@ -66,6 +67,53 @@ static DESCRIPTOR: AgentDescriptor = AgentDescriptor {
 pub struct OpenCodeAdapter;
 pub static OPENCODE: OpenCodeAdapter = OpenCodeAdapter;
 
+const STREAM_DIR_ENV: &str = "PEREGRINE_OPENCODE_STREAM_DIR";
+
+/// Private, per-process bridge for the OpenCode live event feed. It subscribes
+/// to events only: ACP still owns all submissions, permissions and tools.
+#[derive(Clone)]
+pub struct OpenCodeStream(Arc<tempfile::TempDir>);
+
+impl OpenCodeStream {
+    pub fn install(spawn: &mut Spawn, version: &str) -> io::Result<Option<Self>> {
+        let mut numbers = version.trim_start_matches('v').split(['.', '-'])
+            .take(3).map(|part| part.parse::<u64>().unwrap_or(0));
+        let version = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
+        if version.0 != 2 || version < (2, 4, 5) { return Ok(None); }
+        let directory = tempfile::Builder::new().prefix("peregrine-opencode-").tempdir()?;
+        let config = spawn.env.iter_mut().find(|(key, _)| key == CONFIG_ENV)
+            .ok_or_else(|| io::Error::other("missing OpenCode process config"))?;
+        let mut value: Value = serde_json::from_str(&config.1)?;
+        if value.get("plugins").is_none() { value["plugins"] = json!([]); }
+        let plugins = value["plugins"].as_array_mut().ok_or_else(|| io::Error::other("invalid OpenCode plugin list"))?;
+        std::fs::write(directory.path().join("index.ts"), include_str!("opencode_stream.mjs"))?;
+        plugins.push(json!(directory.path()));
+        config.1 = value.to_string();
+        spawn.env.push((STREAM_DIR_ENV.into(), directory.path().to_string_lossy().into_owned()));
+        Ok(Some(Self(Arc::new(directory))))
+    }
+
+    pub fn watch(&self, id: u64, session: &str, sent_at: u64) -> io::Result<()> {
+        let dir = self.0.path();
+        std::fs::write(dir.join("request.tmp"), json!({"call":id,"session":session,"sent_at":sent_at}).to_string())?;
+        std::fs::rename(dir.join("request.tmp"), dir.join("request.json"))
+    }
+
+    pub fn snapshot(&self, id: u64, session: &str, sent_at: u64) -> Option<Value> {
+        use std::io::Read as _;
+        let mut bytes = Vec::new();
+        std::fs::File::open(self.0.path().join("reply.json")).ok()?
+            .take(1024 * 1024).read_to_end(&mut bytes).ok()?;
+        let value: Value = serde_json::from_slice(&bytes).ok()?;
+        if value["call"] != id || value["session"] != session
+            || value["inbox_at"].as_u64().is_none_or(|at| at < sent_at)
+            || value["started_at"].as_u64().is_none_or(|at| at < sent_at)
+            || value["inbox"].as_str().is_none_or(str::is_empty)
+        { return None; }
+        Some(value)
+    }
+}
+
 /// The configuration for one process: the user's own `OPENCODE_CONFIG_CONTENT`, if any, with
 /// Peregrine's agents added. An agent starts from allowing everything; its rules, last, decide.
 pub fn opencode_config(base: Option<&str>) -> String {
@@ -125,6 +173,42 @@ fn check_version(program: &Path) -> Result<(), String> {
             "OpenCode {version} 版本过旧，Peregrine 需要 {MIN_MAJOR}.0 以上。在终端运行 npm install -g @opencode/cli 升级。"
         )),
     }
+}
+
+/// Read-only fallback for ACP versions that acknowledge a command before its
+/// turn. Native export is keyed to the exact session and never submits a prompt.
+pub fn completed_command(program: &Path, cwd: &Path, session: &str, sent_at: u64) -> Option<Value> {
+    if !session.starts_with("ses_") || !session.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        return None;
+    }
+    let output = agent_core::probe_stdout_bounded(
+        std::process::Command::new(program).args(["session", "export", "--standalone", session])
+            .current_dir(cwd).env("PATH", agent_core::agent_path())
+            .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+            .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
+            .env("OPENCODE_DISABLE_MODELS_FETCH", "1"),
+        Duration::from_secs(3), &[0], 16 * 1024 * 1024,
+    ).ok()?;
+    parse_completed_command(&serde_json::from_str(&output).ok()?, session, sent_at)
+}
+
+fn parse_completed_command(export: &Value, session: &str, sent_at: u64) -> Option<Value> {
+    if export["info"]["id"] != session { return None; }
+    let messages = export["messages"].as_array()?;
+    let mut new = messages.iter().enumerate().filter(|(_, message)| {
+        message["type"] == "user" && message["time"]["created"].as_u64().is_some_and(|at| at >= sent_at)
+    });
+    let (first, _) = new.next()?;
+    if new.next().is_some() { return None; }
+    let turn = &messages[first + 1..];
+    let terminal = turn.last()?;
+    if terminal["type"] != "idle" { return None; }
+    let outcome = terminal["outcome"].as_str()?;
+    let text = turn.iter().filter(|message| message["type"] == "assistant" && message["time"]["completed"].is_u64())
+        .flat_map(|message| message["content"].as_array().into_iter().flatten())
+        .filter(|part| part["type"] == "text").filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>().join("\n\n");
+    Some(json!({"outcome":outcome,"text":text,"idle":terminal["id"]}))
 }
 
 impl AgentAdapter for OpenCodeAdapter {
@@ -241,6 +325,40 @@ impl OpenCodeAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_stream_preserves_user_plugins_and_rejects_stale_snapshots() {
+        let mut spec = Spawn { program: "opencode".into(), cwd: "/tmp".into(), args: vec!["acp".into()],
+            env: vec![(CONFIG_ENV.into(), r#"{"plugins":["user-plugin"]}"#.into())] };
+        assert!(OpenCodeStream::install(&mut spec, "v2.3.0").unwrap().is_none());
+        let feed = OpenCodeStream::install(&mut spec, "v2.4.5").unwrap().unwrap();
+        let value: Value = serde_json::from_str(&spec.env[0].1).unwrap();
+        assert_eq!(value["plugins"][0], "user-plugin");
+        assert!(feed.0.path().join("index.ts").is_file());
+        feed.watch(7, "ses_test", 100).unwrap();
+        std::fs::write(feed.0.path().join("reply.json"), json!({"call":7,"session":"ses_test",
+            "started_at":105,"inbox_at":102,"inbox":"inbox-1","text":"visible"}).to_string()).unwrap();
+        assert!(feed.snapshot(6, "ses_test", 100).is_none());
+        assert!(feed.snapshot(7, "ses_other", 100).is_none());
+        assert!(feed.snapshot(7, "ses_test", 103).is_none());
+        assert_eq!(feed.snapshot(7, "ses_test", 100).unwrap()["text"], "visible");
+    }
+
+    #[test]
+    fn detached_result_is_only_read_after_the_matching_native_turn_finishes() {
+        let mut transcript = json!({"info":{"id":"ses_test"},"messages":[
+            {"type":"user","time":{"created":30}},
+            {"type":"assistant","time":{"completed":31},"content":[{"type":"text","text":"old turn"}]},
+            {"type":"idle","outcome":"succeeded"},
+            {"type":"user","time":{"created":51}},
+            {"type":"assistant","time":{"completed":90},"content":[{"type":"reasoning","text":"private thought"},{"type":"text","text":"current reply"}]}
+        ]});
+        assert!(parse_completed_command(&transcript, "ses_test", 50).is_none());
+        transcript["messages"].as_array_mut().unwrap().push(json!({"type":"idle","id":"idle-new","outcome":"succeeded"}));
+        assert_eq!(parse_completed_command(&transcript, "ses_test", 50).unwrap()["text"], "current reply");
+        assert!(parse_completed_command(&transcript, "ses_other", 50).is_none());
+        assert!(parse_completed_command(&transcript, "ses_test", 20).is_none());
+    }
 
     #[test]
     fn the_users_config_content_is_kept_and_peregrines_agents_added() {

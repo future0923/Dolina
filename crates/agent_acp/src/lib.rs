@@ -9,4 +9,4 @@ mod probe;
 
 pub use dialect::AcpDialect;
 pub use driver::AcpDriver;
-pub use opencode::{OPENCODE, OPENCODE_DIALECT, OpenCodeAdapter, opencode_config, MIN_MAJOR, version_too_old};
+pub use opencode::{OPENCODE, OPENCODE_DIALECT, OpenCodeAdapter, OpenCodeStream, completed_command, opencode_config, MIN_MAJOR, version_too_old};
