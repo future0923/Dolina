@@ -4,9 +4,9 @@ use agent_core::ItemKind;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    Disableable as _, Icon, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, WindowExt as _, h_flex, v_flex,
     button::{Button, ButtonVariants as _}, dialog::DialogEntrance,
-    input::{InputEvent, Textarea, TextareaState},
+    input::{IndentInline, InputEvent, OutdentInline, Position, Textarea, TextareaState},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -20,6 +20,9 @@ use crate::{
     workspace::Workspace,
 };
 
+/// Lets Enter reach the focused button, link or agent row instead of the dialog's own Confirm.
+pub const DIALOG_CONTEXT: &str = "PeregrineHandoffDialog";
+
 pub fn open(source: Entity<Session>, window: &mut Window, cx: &mut App) {
     let state = source.read(cx);
     let cwd = state.cwd.clone();
@@ -31,8 +34,8 @@ pub fn open(source: Entity<Session>, window: &mut Window, cx: &mut App) {
         ItemKind::Assistant { text, .. } if !text.is_empty() => Some(text.as_str()),
         _ => None,
     });
-    let goal = clip(goal.unwrap_or(state.title().as_ref()), 48);
-    let reply = clip(&reply.unwrap_or("还没有回复").replace('`', ""), 64);
+    let goal = clip(&one_line(goal.unwrap_or(state.title().as_ref())), 48);
+    let reply = clip(&one_line(&reply.unwrap_or("还没有回复").replace('`', "")), 64);
     let paths = "正在读取 Git 改动…";
     let draft = format!("目标：{goal}\n进展：{reply}\n改动：{paths}\n补充：");
     let opened = Instant::now();
@@ -49,8 +52,10 @@ pub fn open(source: Entity<Session>, window: &mut Window, cx: &mut App) {
         };
         view.update_in(cx, |view, window, cx| {
             if view.note.read(cx).value() == draft.as_str() {
+                let focused = view.note.focus_handle(cx).is_focused(window);
                 view.note.update(cx, |input, cx| {
                     input.set_value(format!("目标：{goal}\n进展：{reply}\n改动：{paths}\n补充："), window, cx);
+                    if focused { caret_to_end(input, window, cx); }
                 });
             }
         }).ok()
@@ -64,7 +69,20 @@ pub fn open(source: Entity<Session>, window: &mut Window, cx: &mut App) {
             .bg(color(theme::DIALOG)).shadow(vec![BoxShadow { color: theme::shadow(0.5, 0.16), offset: point(px(0.), unit(24.)),
                 blur_radius: unit(60.), spread_radius: px(0.), inset: false }]).child(view.clone())
     });
-    input.focus_handle(cx).focus(window, cx);
+    input.update(cx, |input, cx| caret_to_end(input, window, cx));
+}
+
+/// Puts the caret after the trailing "补充：" so typing adds to the note, matching the prototype.
+fn caret_to_end(input: &mut TextareaState, window: &mut Window, cx: &mut Context<TextareaState>) {
+    let value = input.value();
+    let row = value.matches('\n').count() as u32;
+    let column = value.rsplit('\n').next().unwrap_or_default().encode_utf16().count() as u32;
+    input.set_cursor_position(Position::new(row, column), window, cx);
+}
+
+/// Each note row is one line; replies often end with or contain line breaks.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -195,7 +213,7 @@ impl Render for HandoffDialog {
                     }
                 }))
         }).collect::<Vec<_>>();
-        v_flex().id("handoff-dialog")
+        v_flex().id("handoff-dialog").key_context(DIALOG_CONTEXT)
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "enter" && (event.keystroke.modifiers.platform || event.keystroke.modifiers.control) {
                     cx.stop_propagation();
@@ -214,7 +232,7 @@ impl Render for HandoffDialog {
                     || format!("{} 正在运行，交接会先停止这次运行。", from.descriptor().label),
                     |(kind, _)| format!("有 1 项{kind}未处理：交接会取消它，不会代你同意或回答。")))
                     .when_some(pending.filter(|(_, command)| !command.is_empty()),
-                        |text, (_, command)| text.child(div().text_size(px(12.)).child(command))))))
+                        |text, (_, command)| text.child(div().font_family(cx.theme().mono_font_family.clone()).text_size(px(12.)).child(command))))))
             .child(div().mt(px(16.)).mb(px(6.)).text_size(px(12.5)).text_color(color(theme::MUTED)).child("接手的 Agent"))
             .child(v_flex().gap(px(6.)).children(choices)
                 .when(empty, |body| body.child(div().px(px(2.)).pt(px(2.)).text_size(px(12.)).text_color(color(theme::FAINT)).child("没有其他能用的 Agent。")))
@@ -232,7 +250,11 @@ impl Render for HandoffDialog {
                         }).child("管理智能体")))))
             .child(h_flex().mt(px(16.)).mb(px(6.)).gap(px(6.)).text_size(px(12.5)).text_color(color(theme::MUTED))
                 .child("交接说明").child(div().text_color(color(theme::FAINT)).child("按可见的对话自动生成，可以改")))
-            .child(div().id("handoff-note-field").h(px(132.)).rounded(px(10.)).border_1()
+            .child(div().id("handoff-note-field")
+                // Like the prototype's plain textarea: Tab leaves the note so the buttons stay reachable.
+                .capture_action(|_: &IndentInline, window, cx| { cx.stop_propagation(); window.focus_next(cx); })
+                .capture_action(|_: &OutdentInline, window, cx| { cx.stop_propagation(); window.focus_prev(cx); })
+                .h(px(132.)).rounded(px(10.)).border_1()
                 .border_color(if self.note.focus_handle(cx).is_focused(window) { focus_border } else { color(theme::LINE) }).bg(color(theme::DIALOG_FIELD))
                 .child(Textarea::new(&self.note).aria_label("交接说明").h(relative(1.)).appearance(false)
                     .px(px(4.)).py(px(2.)).text_size(px(13.)).line_height(relative(1.6))))

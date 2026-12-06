@@ -719,6 +719,31 @@ fn handoff_does_not_grant_codex_automatic_commands_from_pi_prompt_mode(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn handoff_dialog_tab_leaves_note_and_enter_activates_the_focused_button(cx: &mut TestAppContext) {
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        crate::handoff::open(session, window, cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+        assert_ne!(window.find("cancel-handoff").focused(), Some(true));
+        assert_ne!(window.find("confirm-handoff").focused(), Some(true));
+        // The note starts focused; Tab moves on instead of indenting it.
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("cancel-handoff").focused(), Some(true));
+        // Enter reaches the button the user tabbed to, not the dialog's own Confirm.
+        window.press("enter", cx);
+        assert!(!window.has_active_dialog(cx));
+    });
+}
+
+#[gpui_kit::test]
 fn palette_searches_history_from_both_buttons_and_requires_selection(cx: &mut TestAppContext) {
     use agent_core::{ConversationMeta, NativeResume};
 

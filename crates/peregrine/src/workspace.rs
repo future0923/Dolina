@@ -118,6 +118,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(key("cmd-shift-o", "ctrl-shift-o"), OpenOverview, workspace),
         KeyBinding::new("escape", CloseOverview, Some("PeregrineOverview")),
         KeyBinding::new("enter", gpui_kit::NoAction, Some(crate::model_settings::DIALOG_CONTEXT)),
+        KeyBinding::new("enter", gpui_kit::NoAction, Some(crate::handoff::DIALOG_CONTEXT)),
         KeyBinding::new(key("cmd-n", "ctrl-n"), NewChat, workspace),
         KeyBinding::new(key("cmd-t", "ctrl-t"), NewChat, workspace),
         KeyBinding::new(key("cmd-o", "ctrl-o"), OpenProject, workspace),
