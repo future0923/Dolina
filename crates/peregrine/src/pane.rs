@@ -1673,6 +1673,8 @@ impl Pane {
         };
         let model_source = model.as_ref().map(model_source);
         let thinking = state.effort(cx);
+        let show_thinking = state.agent != AgentKind::Gemini
+            || model.as_ref().is_some_and(|model| !model.supported_efforts.is_empty());
         let approval = state.mode();
         let modes = state.descriptor().modes;
         let approval_label = state.descriptor().mode(approval).map_or("", |entry| entry.label);
@@ -1773,7 +1775,7 @@ impl Pane {
                         .hover(|style| style.bg(color(theme::HOVER)))
                         .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(model_name))
                         .when(!narrow, |this| {
-                            this.child(div().flex_none().text_color(color(theme::MUTED)).child(format!("· {}", effort_label(thinking))))
+                            this.when(show_thinking, |this| this.child(div().flex_none().text_color(color(theme::MUTED)).child(format!("· {}", effort_label(thinking)))))
                                 .when_some(model_source, |this, source| {
                                     this.child(div().flex_none().text_size(px(12.)).text_color(color(theme::FAINT)).child(format!("· {source}")))
                                 })
@@ -3702,6 +3704,7 @@ pub(crate) fn listed_models(models: &[Model], hidden: &std::collections::BTreeSe
 
 /// Gateway ids like `qoder/dfmodel` are grouped by their prefix, other models by provider.
 pub(crate) fn model_group(model: &Model) -> String {
+    if model.provider == "gemini" { return "gemini".into(); }
     match model.id.split_once('/') {
         Some((prefix, _)) => prefix.to_string(),
         None => model.provider.clone(),
@@ -3718,6 +3721,7 @@ pub(crate) fn model_display_name(model: &Model) -> String {
 }
 
 pub(crate) fn model_source(model: &Model) -> String {
+    if model.provider == "gemini" { return "Gemini CLI".into(); }
     if model_group(model) == "auto" {
         return "自动路由".into();
     }
@@ -3759,6 +3763,7 @@ pub(crate) fn group_badge(group: &str, label: &str) -> (String, theme::Tone, the
         "trae-cn" => ("T".into(), theme::Tone::new(0x3e3d53, 0xe9e7f7), theme::Tone::new(0xd2d0f5, 0x51487e)),
         "qoder" => ("Q".into(), theme::Tone::new(0x373b40, 0xe7eaf0), theme::Tone::new(0xd6dce3, 0x474d56)),
         "codex" => ("C".into(), theme::Tone::new(0x31433b, 0xe2ede5), theme::Tone::new(0xbbd8c8, 0x3b5e4b)),
+        "gemini" => ("G".into(), theme::Tone::new(0x2d3450, 0xe9ecf9), theme::Tone::new(0xb3c3f5, 0x3f4e80)),
         "yyh" => ("Y".into(), theme::Tone::new(0x4b3431, 0xfae6df), theme::Tone::new(0xedb6a7, 0x89483b)),
         "auto" => ("A".into(), theme::Tone::new(0x373b50, 0xe5eafb), theme::Tone::new(0xbdcafa, 0x405b97)),
         _ => {

@@ -9,10 +9,11 @@ pub enum AgentKind {
     Codex,
     OpenCode,
     Claude,
+    Gemini,
 }
 
 impl AgentKind {
-    pub const ALL: [Self; 4] = [Self::Pi, Self::Codex, Self::OpenCode, Self::Claude];
+    pub const ALL: [Self; 5] = [Self::Pi, Self::Codex, Self::OpenCode, Self::Claude, Self::Gemini];
 
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL
@@ -26,6 +27,7 @@ impl AgentKind {
             AgentKind::Codex => &agent_codex::CODEX,
             AgentKind::OpenCode => &agent_acp::OPENCODE,
             AgentKind::Claude => &agent_claude::CLAUDE,
+            AgentKind::Gemini => &agent_acp::GEMINI,
         }
     }
 
@@ -42,6 +44,7 @@ impl AgentKind {
                 "找不到 OpenCode。安装 OpenCode CLI 或设置 PEREGRINE_OPENCODE_BIN。"
             }
             AgentKind::Claude => "找不到 Claude Code。安装 Claude CLI 或设置 PEREGRINE_CLAUDE_BIN。",
+            AgentKind::Gemini => "找不到 Gemini CLI。安装 Gemini CLI 或设置 PEREGRINE_GEMINI_BIN。",
         }
     }
 
@@ -56,6 +59,7 @@ impl AgentKind {
                 "OpenCode 还没有可用的模型。在终端运行 opencode auth login 登录，或配置服务商。"
             }
             AgentKind::Claude => "Claude Code 还没有可用的模型。请运行 claude auth login 或检查原生服务商配置。",
+            AgentKind::Gemini => "Gemini CLI 还没有可用的模型。请在终端运行 gemini 登录或检查模型配置。",
         }
     }
 }
@@ -110,21 +114,21 @@ impl AgentKind {
                 about: "Anthropic 的编码 Agent，用 Claude 订阅或 API Key 登录",
                 install: Some("npm install -g @anthropic-ai/claude-code"),
             },
+            Self::Gemini => AgentSetup {
+                name: "Gemini CLI",
+                cli: "gemini",
+                mark: "G",
+                bg: 0x2d3450,
+                fg: 0xb3c3f5,
+                about: "使用 Gemini CLI 自己的登录和模型配置",
+                install: Some("npm install -g @google/gemini-cli"),
+            },
         }
     }
 }
 
 /// Catalog entries intentionally have no adapter; discovery cannot make them runnable.
 pub const CANDIDATES: &[AgentSetup] = &[
-    AgentSetup {
-        name: "Gemini CLI",
-        cli: "gemini",
-        mark: "G",
-        bg: 0x2d3450,
-        fg: 0xb3c3f5,
-        about: "Google 的编码 Agent，用 Google 账号或 API Key 登录",
-        install: Some("npm install -g @google/gemini-cli"),
-    },
     AgentSetup {
         name: "Cursor Agent",
         cli: "cursor-agent",

@@ -1952,8 +1952,9 @@ const AGENTS = {
   gemini: {
     name: "Gemini CLI", mark: "G", bg: "#2d3450", fg: "#b3c3f5", group: "available", status: "missing",
     about: "Google 的编码 Agent，用 Google 账号或 API Key 登录",
-    install: "npm install -g @google/gemini-cli", models: [], defaultMode: "ask",
-    modes: { ask: ["逐项确认", "改文件和运行命令前都问你"], edits: ["自动接受编辑", "改文件直接进行，运行命令前问你"], full: ["YOLO", "不再询问"] },
+    install: "npm install -g @google/gemini-cli", login: "gemini", minVersion: "0.72.0",
+    account: "使用 Gemini CLI 自己的登录和模型配置", models: ["gemini"], defaultModel: "gemini/auto", defaultMode: "ask", handoffTarget: false,
+    modes: { ask: ["默认询问", "按 Gemini CLI 默认策略，需要权限时询问"], edits: ["自动接受编辑", "自动批准编辑工具，其他操作仍按 Gemini CLI 策略"], full: ["YOLO", "自动批准工具操作"] },
   },
   opencode: {
     name: "OpenCode", mark: "O", bg: "#38383d", fg: "#d6d6da", group: "installed", status: "ready", version: "2.4.4",
@@ -3225,7 +3226,7 @@ function renderComposer(s) {
   const ag = agentKey(s);
   const agentBtn = q(".agent-btn");
   agentBtn.innerHTML = `${agentMark(ag)}<span class="lbl">${esc(AGENTS[ag].name)}</span>${icon("down", "s chev")}`;
-  agentBtn.title = s.items.length ? `这个对话由 ${AGENTS[ag].name} 运行，点开可以交给其他 Agent` : "选择用哪个 Agent";
+  agentBtn.title = !s.draft && s.items.length ? `这个对话由 ${AGENTS[ag].name} 运行，点开可以交给其他 Agent` : "选择用哪个 Agent";
   const mode = modeOf(s);
   q(".mode-btn").className = `pick mode-btn mode-${mode}`;
   q(".mode-btn").innerHTML = `${icon(MODE_META[mode].icon, "s")}<span class="lbl">${modeLabel(ag, mode)}</span>${icon("down", "s chev")}`;
@@ -3238,8 +3239,9 @@ function renderComposer(s) {
     modelBtn.innerHTML = `<span class="spin"></span><span class="name">读取中</span>`;
   } else {
     const m = picked(s);
-    modelBtn.title = [pickedName(m), state.effort, pickedGroup(m)].join(" · ");
-    modelBtn.innerHTML = `<span class="name">${esc(pickedName(m))}</span><span class="eff">· ${state.effort}</span><span class="mp-source">· ${esc(pickedGroup(m))}</span>${icon("down", "s chev")}`;
+    const effort = ag === "gemini" ? "" : state.effort;
+    modelBtn.title = [pickedName(m), effort, pickedGroup(m)].filter(Boolean).join(" · ");
+    modelBtn.innerHTML = `<span class="name">${esc(pickedName(m))}</span>${effort ? `<span class="eff">· ${effort}</span>` : ""}<span class="mp-source">· ${esc(pickedGroup(m))}</span>${icon("down", "s chev")}`;
   }
   const known = !s.loading;
   const pct = known ? contextPercent(s) : 0;
@@ -4582,7 +4584,8 @@ function sendMessage(s, text, steer = false, queuedFiles = null, parts = null) {
   if (!text && !files) return;
   if (!readsImages(s) && allFiles.some(file => file.kind === "image" && !file.asPath)) return false;
   if (steer && !(s.status === "running" && canSteer(s))) return false;
-  const fix = !s.draft && AGENTS[agentKey(s)].enabled ? agentFix(agentKey(s)) : null;
+  const agent = agentKey(s);
+  const fix = (!s.draft || agent === "gemini") && AGENTS[agent].enabled ? agentFix(agent) : null;
   if (fix) {
     const last = s.items.at(-1);
     if (last?.type === "gate" && last.state !== "ok") { flashItem(s, last); return false; }
@@ -4957,7 +4960,7 @@ function menuEntryHtml(e, index, highlighted = false) {
   const lead = e.mark ? agentMark(e.mark) : e.icon ? icon(e.icon, "s ic") : "";
   return `<button class="mi ${highlighted ? "kb" : ""} ${e.disabled ? "dis" : ""}" data-index="${index}" ${color}>${lead}<div><div>${esc(e.label)}</div>${desc}</div>${trailing}</button>`;
 }
-function showMenu(anchor, entries, onPick) {
+function showMenu(anchor, entries, onPick, focusMenu = false) {
   closeMenu();
   const menu = document.createElement("div");
   menu.className = "menu";
@@ -4975,9 +4978,28 @@ function showMenu(anchor, entries, onPick) {
     if (!btn || btn.classList.contains("dis")) return;
     closeMenu();
     onPick(entries[Number(btn.dataset.index)]);
+    if (focusMenu) anchor.focus({ preventScroll: true });
   });
   anchor.classList.add("open");
   openMenuEl = menu;
+  if (focusMenu) {
+    menu.tabIndex = -1;
+    menu.focus({ preventScroll: true });
+    menu.addEventListener("keydown", ev => {
+      if (ev.isComposing) return;
+      if (ev.key === "Escape") {
+        ev.stopPropagation();
+        closeMenu();
+        anchor.focus({ preventScroll: true });
+      } else if (ev.key === "ArrowUp" || ev.key === "ArrowDown") {
+        ev.preventDefault();
+        const rows = [...menu.querySelectorAll(".mi:not(.dis)")];
+        const index = rows.indexOf(document.activeElement);
+        const forward = ev.key === "ArrowDown";
+        rows[index < 0 ? (forward ? 0 : rows.length - 1) : (index + (forward ? 1 : -1) + rows.length) % rows.length]?.focus();
+      }
+    });
+  }
 }
 
 function modelChangeLabel(before, after) {
@@ -5021,7 +5043,7 @@ function modelMenu(anchor, target = null) {
     <label class="search">${icon("search")}<input aria-label="搜索模型名称或 ID" placeholder="搜索模型名称或 ID…"></label>
     <div class="body"><nav aria-label="模型分组"><div class="caption">模型分组</div></nav>
     <section><div class="colHead"><span>模型名称</span><span>上下文</span></div><div class="rows"></div></section></div>
-    <footer class="footer"><div class="effort">${icon("brain","s")}思考强度<div class="efforts" role="radiogroup" aria-label="思考强度">${EFFORTS.map(e => `<button class="eff-opt ${e === currentEffort() ? "on" : ""}" role="radio" aria-checked="${e === currentEffort()}" data-effort="${e}">${e}</button>`).join("")}</div></div></footer>`;
+    ${ag === "gemini" ? "" : `<footer class="footer"><div class="effort">${icon("brain","s")}思考强度<div class="efforts" role="radiogroup" aria-label="思考强度">${EFFORTS.map(e => `<button class="eff-opt ${e === currentEffort() ? "on" : ""}" role="radio" aria-checked="${e === currentEffort()}" data-effort="${e}">${e}</button>`).join("")}</div></div></footer>`}`;
   const nav = panel.querySelector("nav");
   const list = panel.querySelector(".rows");
   const search = panel.querySelector("input");
@@ -5042,8 +5064,8 @@ function modelMenu(anchor, target = null) {
       for (const m of matches) {
         const active = currentId() === m.id;
         const duplicate = family.some(n => n.id !== m.id && pickedName(n) === pickedName(m));
-        const short = new Intl.NumberFormat("en", {notation:"compact", maximumFractionDigits:1}).format(m.ctx);
-        rows.push(`<button class="model ${active ? "active" : ""}" data-id="${esc(m.id)}" title="${esc(m.id)}"><span class="name">${esc(m.name)}${m.free ? '<span class="free">免费</span>' : ""}${duplicate ? `<em>${esc(m.id.split("/").pop())}</em>` : ""}</span><span class="cap" title="${m.ctx.toLocaleString()} tokens">${short}</span>${active ? icon("check","s check") : ""}</button>`);
+        const short = m.ctx ? new Intl.NumberFormat("en", {notation:"compact", maximumFractionDigits:1}).format(m.ctx) : "—";
+        rows.push(`<button class="model ${active ? "active" : ""}" data-id="${esc(m.id)}" title="${esc(m.id)}"><span class="name">${esc(m.name)}${m.free ? '<span class="free">免费</span>' : ""}${duplicate ? `<em>${esc(m.id.split("/").pop())}</em>` : ""}</span><span class="cap" title="${m.ctx ? m.ctx.toLocaleString() + " tokens" : "未报告上下文上限"}">${short}</span>${active ? icon("check","s check") : ""}</button>`);
       }
     }
     list.innerHTML = rows.join("") || '<div class="empty">没有匹配的模型</div>';
@@ -5070,7 +5092,8 @@ function modelMenu(anchor, target = null) {
     if (row) apply(row.dataset.id);
   };
   search.oninput = renderList;
-  panel.querySelector(".efforts").onclick = ev => {
+  const efforts = panel.querySelector(".efforts");
+  if (efforts) efforts.onclick = ev => {
     const button = ev.target.closest("[data-effort]");
     if (!button || button.dataset.effort === currentEffort()) return;
     if (target) { target.effort = button.dataset.effort; target.onEffort(target.effort); }
@@ -5091,7 +5114,8 @@ function modelMenu(anchor, target = null) {
     const rows = [...list.querySelectorAll(".model")];
     if (!rows.length) return;
     if (ev.key === "Enter" && ev.target === search) {
-      ev.preventDefault(); rows[0].click();
+      ev.preventDefault();
+      if (ag !== "gemini") rows[0].click();
     } else if (["ArrowUp","ArrowDown"].includes(ev.key)) {
       ev.preventDefault();
       const i = rows.indexOf(document.activeElement);
@@ -5121,7 +5145,7 @@ function modeMenu(anchor) {
     state.mode = e.value;
     renderComposer(s);
     toast(`权限模式：${modeLabel(ag, e.value)}`, { icon: MODE_META[e.value].icon });
-  });
+  }, ag === "gemini");
 }
 
 // Before the first message the agent can be switched freely; after that, switching is a handoff to a new stage.
@@ -5129,7 +5153,7 @@ function agentMenu(anchor) {
   const s = current();
   const cur = agentKey(s);
   const manage = { label: "管理智能体…", icon: "cog", manage: true };
-  if (!s.items.length) {
+  if (s.draft || !s.items.length) {
     const entries = [{ header: "用哪个 Agent" }];
     for (const [key, a] of Object.entries(AGENTS)) {
       if (a.group === "installed") entries.push({ label: a.name, mark: key, value: key, checked: key === cur, disabled: !usable(key), desc: !a.enabled ? "已停用" : STATUS_TEXT[a.status] + " · " + a.version, tail: key === agentSettings.defaultAgent && key !== cur ? "默认" : "" });
@@ -5140,7 +5164,7 @@ function agentMenu(anchor) {
     showMenu(anchor, entries, e => {
       if (e.manage) { openPage("settings"); return; }
       switchDraftAgent(s, e.value);
-    });
+    }, cur === "gemini");
     return;
   }
   showMenu(anchor, [
@@ -5156,11 +5180,12 @@ function agentMenu(anchor) {
 
 function switchDraftAgent(s, key) {
   const cur = agentKey(s);
-  if (key === cur || s.items.length) return;
+  if (key === cur || (!s.draft && s.items.length)) return;
   const before = modeOf(s);
+  if (s.draft) s.items = s.items.filter(it => it.type !== "gate");
   s.agent = key;
   s.model = fitModel(key, sessionModel(s));
-  s.mode = fitMode(before, key);
+  s.mode = key === "gemini" ? AGENTS[key].defaultMode : fitMode(before, key);
   renderPane(paneOf(s));
   renderSidebar();
   const lost = s.mode !== before;
@@ -5186,8 +5211,8 @@ function handoffRows(s) {
 
 function handoffDialog(s) {
   const from = agentKey(s);
-  const targets = Object.keys(AGENTS).filter(key => key !== from && usable(key));
-  const others = Object.keys(AGENTS).filter(key => key !== from && !usable(key) && AGENTS[key].group !== "unsupported");
+  const targets = Object.keys(AGENTS).filter(key => key !== from && AGENTS[key].handoffTarget !== false && usable(key));
+  const others = Object.keys(AGENTS).filter(key => key !== from && AGENTS[key].handoffTarget !== false && !usable(key) && AGENTS[key].group !== "unsupported");
   let target = targets.find(usable);
   const busy = isBusy(s);
   const pending = pendingAsk(s);
@@ -6435,8 +6460,11 @@ function filterSessions(anchor) {
 }
 
 const NEXT_REVIEW = [
-  ["slash-commands-pi", "斜杠命令菜单 · 待审核", "输入 / 打开命令菜单：每个命令有自己的图标和颜色，右侧预览说明、参数和用法。方向键或鼠标移动高亮，回车只填入草稿；未选中时回车不发送。"],
-  ["slash-command-picked", "已选命令的草稿 · 待审核", "选中的命令变成输入框开头的图标标签，占位文字提示参数和用途。在开头退格或点标签上的 × 移除；手动输入 /review 加空格也会变成标签；发出后气泡保留同样的标签。"],
+  ["slash-commands-pi", "斜杠命令菜单 · 已审核", "输入 / 打开命令菜单：每个命令有自己的图标和颜色，右侧预览说明、参数和用法。方向键或鼠标移动高亮，回车只填入草稿；未选中时回车不发送。"],
+  ["slash-command-picked", "已选命令的草稿 · 已审核", "选中的命令变成输入框开头的图标标签，占位文字提示参数和用途。在开头退格或点标签上的 × 移除；手动输入 /review 加空格也会变成标签；发出后气泡保留同样的标签。"],
+  ["gemini-ready", "Gemini CLI 新对话 · 已审核", "沿用现有输入区和模型选择。默认权限为「默认询问」；首版不提供规划模式或只读自动化。"],
+  ["gemini-login", "Gemini CLI 需要登录 · 已审核", "保留草稿。在终端运行 gemini 登录后重新检测；检测不会自动发送。"],
+  ["gemini-outdated", "Gemini CLI 版本过旧 · 已审核", "复用升级和重新检测卡，保留草稿。"],
   ["next-paste", "1 · 直接粘贴截图", "在输入框按 ⌘V，或点示例按钮。文字粘贴保持原样，截图只加入草稿。"],
   ["next-rename", "2 · 重命名和归档", "保存名称后从右上角「…」归档，再从侧栏「已归档」恢复。"],
   ["next-search", "3 · 搜索对话正文", "按方向键或点结果，跳到原对话里的命中消息；不默认打开。"],
@@ -6892,7 +6920,7 @@ const ACTIONS = {
     setTimeout(() => {
       it.checking = false;
       AGENTS[it.agent].status = "ready";
-      if (it.fix.cmd === AGENTS[it.agent].install) AGENTS[it.agent].version = "2.4.4";
+      if (it.fix.cmd === AGENTS[it.agent].install) AGENTS[it.agent].version = it.agent === "gemini" ? AGENTS.gemini.minVersion : "2.4.4";
       it.state = "ok";
       refresh(s, it);
       renderComposer(s);
@@ -7487,6 +7515,18 @@ if (location.hash === "#agents-checking") agentSettings.checking = true;
 if (["#opencode-login", "#agents-login"].includes(location.hash)) AGENTS.opencode.status = "login";
 if (["#opencode-outdated", "#agents-outdated"].includes(location.hash)) Object.assign(AGENTS.opencode, { status: "outdated", version: "1.14.0" });
 if (["#opencode-login", "#opencode-outdated", "#slash-commands", "#slash-command-picked", "#plan-bar", "#plan-card"].includes(location.hash)) demoPane("oc");
+if (/^#gemini-(ready|login|outdated|settings-login|settings-outdated)$/.test(location.hash)) {
+  const status = location.hash.endsWith("outdated") ? "outdated" : location.hash.endsWith("login") ? "login" : "ready";
+  pickerGroups.gemini = ["Gemini CLI", "G", "#2d3450", "#b3c3f5"];
+  pickerModels.push(
+    { id: "gemini/auto", group: "gemini", name: "Auto", free: false, ctx: 0, price: null },
+    { id: "gemini/gemini-2.5-pro", group: "gemini", name: "Gemini 2.5 Pro", free: false, ctx: 0, price: null },
+  );
+  Object.assign(AGENTS.gemini, { group: "installed", enabled: true, status, version: status === "outdated" ? "0.66.0" : "0.72.0", bin: "gemini" });
+  const draft = makeDraft("Peregrine");
+  Object.assign(draft, { agent: "gemini", model: AGENTS.gemini.defaultModel, mode: "ask", tabEnter: false });
+  demoPane(draft.id);
+}
 const openOnNewChat = !location.hash;
 if (["#next-rename", "#next-recover", "#next-fork", "#next-handoff"].includes(location.hash)) {
   demoPane("scroll");
@@ -7568,6 +7608,7 @@ if (location.hash.startsWith("#settings-models")) {
   }, 250);
 }
 if (["#agents", "#agents-checking", "#agents-login", "#agents-outdated"].includes(location.hash)) openPage("settings");
+if (["#gemini-settings-login", "#gemini-settings-outdated"].includes(location.hash)) openPage("settings");
 const typeInto = (text, send) => setTimeout(() => {
   const input = focusedEl("textarea.input");
   input.value = text;
@@ -7577,6 +7618,7 @@ const typeInto = (text, send) => setTimeout(() => {
   if (send) submitComposer();
 }, 300);
 if (["#opencode-login", "#opencode-outdated"].includes(location.hash)) typeInto("把握手超时改成可配置，默认 60 秒", true);
+if (["#gemini-login", "#gemini-outdated"].includes(location.hash)) typeInto("先梳理项目结构，不要修改文件", true);
 if (location.hash === "#slash-commands") typeInto("/");
 if (location.hash === "#slash-command-picked") typeInto("/review ");
 if (["#slash-commands-pi", "#slash-commands-pi-empty"].includes(location.hash)) {

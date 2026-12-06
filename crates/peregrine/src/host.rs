@@ -68,7 +68,12 @@ impl AgentRuntime {
                 return runtime;
             }
         }
-        if agent == AgentKind::OpenCode && runtime.version.as_deref().is_some_and(agent_acp::version_too_old) {
+        let outdated = match agent {
+            AgentKind::OpenCode => runtime.version.as_deref().is_some_and(agent_acp::version_too_old),
+            AgentKind::Gemini => runtime.version.as_deref().is_some_and(agent_acp::gemini_version_too_old),
+            _ => false,
+        };
+        if outdated {
             runtime.status = AgentStatus::Outdated;
             return runtime;
         }
@@ -103,17 +108,21 @@ pub struct AgentFix {
 
 impl AgentFix {
     pub fn for_runtime(agent: AgentKind, runtime: &AgentRuntime) -> Option<Self> {
-        if agent != AgentKind::OpenCode { return None; }
+        let (login, outdated, command, minimum) = match agent {
+            AgentKind::OpenCode => ("OpenCode 需要登录", "OpenCode 版本过旧", "opencode auth login", "2.0".to_owned()),
+            AgentKind::Gemini => ("Gemini CLI 需要登录", "Gemini CLI 版本过旧", "gemini", agent_acp::GEMINI_MIN_VERSION.to_owned()),
+            _ => return None,
+        };
         match runtime.status {
             AgentStatus::NeedsLogin => Some(Self {
-                title: "OpenCode 需要登录",
+                title: login,
                 detail: "登录后才能列出模型和开始对话。在终端里登录，回来点「重新检测」。".into(),
-                command: "opencode auth login",
+                command,
                 action: "在终端里登录",
             }),
             AgentStatus::Outdated => Some(Self {
-                title: "OpenCode 版本过旧",
-                detail: format!("Peregrine 需要 OpenCode {}.0 以上，本机是 {}。升级后点「重新检测」。", agent_acp::MIN_MAJOR, runtime.version.as_deref().unwrap_or("未知")),
+                title: outdated,
+                detail: format!("Peregrine 需要 {} {minimum} 以上，本机是 {}。升级后点「重新检测」。", agent.setup().name, runtime.version.as_deref().unwrap_or("未知")),
                 command: agent.setup().install?,
                 action: "在终端里升级",
             }),

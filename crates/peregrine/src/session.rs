@@ -311,7 +311,8 @@ impl Session {
         let old_label = self.descriptor().mode(before).map_or("", |item| item.label);
         let old_description = self.descriptor().mode(before).map(|item| item.description);
         let descriptor = agent.descriptor();
-        let mode = descriptor.mode(before).map_or(descriptor.default_mode, |entry| entry.mode);
+        let mode = if agent == AgentKind::Gemini { descriptor.default_mode }
+            else { descriptor.mode(before).map_or(descriptor.default_mode, |entry| entry.mode) };
         let next = descriptor.mode(mode).expect("agent default mode is declared");
         self.agent = agent;
         self.project_commands = None;
@@ -330,7 +331,9 @@ impl Session {
         self.scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         self.shown = None;
         self.sync(cx);
-        if mode != before {
+        if mode != before && agent == AgentKind::Gemini {
+            Ok(Some(format!("{} 新草稿使用「{}」", descriptor.label, next.label)))
+        } else if mode != before {
             Ok(Some(format!("{} 没有「{}」，改用「{}」", descriptor.label, old_label, next.label)))
         } else if before == PermissionMode::AcceptEdits && old_description != Some(next.description) {
             Ok(Some(format!("{}「{}」：{}", descriptor.label, next.label, next.description)))
@@ -538,6 +541,7 @@ impl Session {
     }
 
     pub fn handoff_mode(&self, target: AgentKind) -> Option<PermissionMode> {
+        if target == AgentKind::Gemini { return None; }
         let descriptor = target.descriptor();
         let would_run_without_asking = self.mode() == PermissionMode::AcceptEdits
             && self.agent != AgentKind::Codex && target == AgentKind::Codex;
@@ -1238,7 +1242,7 @@ impl Session {
             self.launch_timeout = None;
             let draft = message.text.clone();
             if let Err(error) = match err { Some(error) => Err(error), None => self.commit_submission(message, project) } {
-                if self.agent == AgentKind::OpenCode && self.runner.driver().startup_needs_login() {
+                if matches!(self.agent, AgentKind::OpenCode | AgentKind::Gemini) && self.runner.driver().startup_needs_login() {
                     cx.global_mut::<AgentHost>().mark_login_needed(self.agent);
                     self.show_gate(cx);
                 } else {

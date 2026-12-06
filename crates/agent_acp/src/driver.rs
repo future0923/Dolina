@@ -170,6 +170,7 @@ struct Call {
     method: String,
     /// For a config switch: which option.
     config: Option<String>,
+    legacy_value: Option<String>,
     at: u64,
     session: Option<String>,
 }
@@ -235,6 +236,7 @@ pub struct AcpDriver {
     config: Vec<ConfigOption>,
     /// Standard session modes, where the agent has no mode config option.
     session_mode: Option<String>,
+    legacy_models: Option<ConfigOption>,
     want_model: Option<ModelInfo>,
     want_effort: Option<Effort>,
     pending: BTreeMap<String, Pending>,
@@ -336,6 +338,7 @@ impl AcpDriver {
             load_fallback: false,
             config: vec![],
             session_mode: None,
+            legacy_models: None,
             want_model: None,
             want_effort: None,
             pending: BTreeMap::new(),
@@ -428,6 +431,12 @@ impl AcpDriver {
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
         // A restore replays the conversation before the session is set up; the local log has it.
         if !self.restoring && self.bootstrap != Bootstrap::Ready && HISTORY.contains(&kind) {
+            return;
+        }
+        if self.dialect.id == "gemini" && kind == "agent_message_chunk" && !self.state.running
+            && update["content"]["text"].as_str().and_then(|text| text.strip_prefix("[MODE_UPDATE] "))
+                .is_some_and(|mode| matches!(mode, "default" | "autoEdit" | "auto_edit" | "plan" | "yolo"))
+        {
             return;
         }
         match kind {
@@ -669,7 +678,9 @@ impl AcpDriver {
     }
 
     fn option(&self, category: &str) -> Option<&ConfigOption> {
-        self.config.iter().find(|option| option.category == category)
+        self.config.iter().find(|option| option.category == category).or_else(|| {
+            if category == "model" { self.legacy_models.as_ref() } else { None }
+        })
     }
 
     // ---------------------------------------------------------------------
@@ -778,7 +789,7 @@ impl AcpDriver {
                     self.startup_needs_login = true;
                     self.fail_start(format!("{name} 需要登录：{message}"));
                 }
-                "session/new" if error["code"] == -32000 => {
+                "session/new" | "session/resume" | "session/load" if error["code"] == -32000 => {
                     self.startup_needs_login = true;
                     self.fail_start(format!("{name} 需要登录：{message}"));
                 }
@@ -912,6 +923,15 @@ impl AcpDriver {
                 }
                 self.sync_config();
             }
+            "session/set_mode" => {
+                self.session_mode = call.legacy_value;
+            }
+            "session/set_model" => {
+                if let (Some(models), Some(model)) = (&mut self.legacy_models, call.legacy_value) {
+                    models.current = model;
+                    self.sync_config();
+                }
+            }
             _ => {}
         }
         self.settle();
@@ -926,6 +946,16 @@ impl AcpDriver {
             self.config = config;
         }
         self.session_mode = result["modes"]["currentModeId"].as_str().map(str::to_owned);
+        let models = &result["models"];
+        self.legacy_models = models["currentModelId"].as_str().map(|current| ConfigOption {
+            id: "model".into(),
+            category: "model".into(),
+            current: current.to_owned(),
+            options: models["availableModels"].as_array().into_iter().flatten().filter_map(|model| {
+                let id = model["modelId"].as_str()?;
+                Some((id.to_owned(), model["name"].as_str().unwrap_or(id).to_owned()))
+            }).collect(),
+        });
         self.sync_config();
     }
 
@@ -971,7 +1001,7 @@ impl AcpDriver {
                 continue;
             }
             let id = first_id + frames.len() as u64;
-            let frame = match self.option(category) {
+            let frame = match self.config.iter().find(|option| option.category == category) {
                 Some(option) => request(
                     id,
                     "session/set_config_option",
@@ -1110,7 +1140,12 @@ impl AcpDriver {
                 "session/set_model" => Some("model".into()),
                 _ => None,
             };
-            self.calls.insert(id, Call { method: method.to_owned(), config, at,
+            let legacy_value = match method {
+                "session/set_mode" => params["modeId"].as_str().map(str::to_owned),
+                "session/set_model" => params["modelId"].as_str().map(str::to_owned),
+                _ => None,
+            };
+            self.calls.insert(id, Call { method: method.to_owned(), config, legacy_value, at,
                 session: params["sessionId"].as_str().map(str::to_owned) });
         }
         match method {
@@ -1119,11 +1154,6 @@ impl AcpDriver {
             }
             "session/prompt" => self.prompt_sent(at, params),
             "session/cancel" => self.cancel_sent = true,
-            "session/set_mode" => {
-                if let Some(mode) = params["modeId"].as_str() {
-                    self.session_mode = Some(mode.to_owned());
-                }
-            }
             _ => {}
         }
     }
@@ -1309,6 +1339,7 @@ impl ChatDriver for AcpDriver {
                 self.session = None;
                 self.config.clear();
                 self.session_mode = None;
+                self.legacy_models = None;
                 self.load_fallback = false;
                 self.startup_error = None;
                 self.startup_needs_login = false;

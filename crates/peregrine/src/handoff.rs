@@ -105,7 +105,7 @@ impl HandoffDialog {
             _ => {}
         });
         let from = source.read(cx).agent;
-        let target = AgentKind::ALL.into_iter().find(|agent| *agent != from && cx.global::<AgentHost>().usable(*agent));
+        let target = AgentKind::ALL.into_iter().find(|agent| *agent != from && *agent != AgentKind::Gemini && cx.global::<AgentHost>().usable(*agent));
         let observe = cx.observe(&source, |_, _, cx| cx.notify());
         Self { source, note, opened, target, error: String::new(), _input: subscription, _source: observe }
     }
@@ -129,14 +129,14 @@ impl Render for HandoffDialog {
         let from = source.agent;
         let busy = source.status();
         let host = cx.global::<AgentHost>();
-        let choices = AgentKind::ALL.into_iter().filter(|agent| *agent != from && host.usable(*agent))
+        let choices = AgentKind::ALL.into_iter().filter(|agent| *agent != from && *agent != AgentKind::Gemini && host.usable(*agent))
             .map(|agent| {
                 let runtime = host.get(agent);
                 let model = runtime.default_model.as_ref().map(|model|
                     if model.name.is_empty() { model.id.as_str() } else { model.name.as_str() }).unwrap_or("默认模型");
                 (agent, format!("{}{} · 用 {model}", runtime.version.as_ref().map(|version| format!("{version} · ")).unwrap_or_default(), runtime.status.label()))
             }).collect::<Vec<_>>();
-        let unavailable = AgentKind::ALL.into_iter().filter(|agent| *agent != from && !host.usable(*agent))
+        let unavailable = AgentKind::ALL.into_iter().filter(|agent| *agent != from && *agent != AgentKind::Gemini && !host.usable(*agent))
             .map(AgentKind::setup)
             .chain(host.candidates.iter().filter(|(setup, binary)| setup.install.is_some() && binary.is_none()).map(|(setup, _)| *setup))
             .collect::<Vec<_>>();

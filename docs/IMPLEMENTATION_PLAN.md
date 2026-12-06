@@ -1,6 +1,6 @@
 # Peregrine 实现步骤与原型待办
 
-**第三阶段主流程已验收。** Pi / Codex 桌面入口已实现，同项目真实模型在 Mac 原生窗口各自重开并续聊。**第四阶段已完成 OpenCode 首接与界面验收**：同一项目里 Pi、Codex、OpenCode 的真实对话能各自重开续聊（GPUI 无头）。需要登录、版本过旧、斜杠命令列表和计划进度条已按审核后的原型在 Mac 原生窗口验证；Gemini、Kimi 等确认后再接。
+**第三阶段主流程已验收。** Pi / Codex 桌面入口已实现，同项目真实模型在 Mac 原生窗口各自重开并续聊。**第四阶段已接入 OpenCode 和 Gemini CLI**。OpenCode 的登录、版本、斜杠命令和计划进度条已有原生验收记录；Gemini 的真实流式回复与同会话续聊见文末。Kimi 等后续方言尚未接入。
 
 本文是实施和验收清单；存储布局与模块边界以[架构文档](ARCHITECTURE.md)为准，界面以[已审核的统一原型](../design/peregrine-prototype.html)为准。保持 Rust + GPUI。第二阶段不重做侧栏，也不改原型。总览、会话移交、其他 Agent 以及已审原型中尚未落地的细节，一并列在下方待办，不挤占本阶段范围。
 
@@ -62,7 +62,7 @@
 ### 4.0 接入顺序
 
 1. **OpenCode 先接。** Antumi 里它能原生恢复（`session/load`）、整份复制（`session/fork`），模型和思考强度走会话配置项，能完整走一遍 Peregrine「重开后续聊」的主路径；它的免费模型不用登录服务商，便于录制和真实短测。
-2. **Gemini CLI 第二。** 方言最简单，但 Antumi 刻意不用它的原生恢复：0.66.0 的 `session/load` 先应答、再无限期回放历史，没有结束标记（gemini-cli#29707）。用它验证「不能原生恢复」的路径。
+2. **Gemini CLI 第二。** 旧版本的 `session/load` 回放时序不可靠（gemini-cli#29707）；本机 0.72.0 的隔离验证见文末，首版以该版本为基线。
 3. **Kimi Code 第三。** Cursor 这类有私有请求（模型列表、提问、计划）的放到最后。
 
 ### 4.1 补齐共用模型
@@ -114,13 +114,13 @@ Antumi 有、但 Peregrine 第一版不做：向 Agent 注入 Peregrine 自己�
 - [x] **录制 fixture：** 照 Antumi 的录法，用真实 CLI、隔离的配置目录和假密钥，把服务商地址指向本地脚本化模型（可扩展 `dev/mock-openai.mjs`）录下收发帧；也可用 OpenCode 的免费模型录真实回复。替换会话 ID、UUID、临时路径和时间，同目录写一份录制说明，记下 CLI 版本、录法和观察到的差异。
 - [x] **离线驱动测试：** 覆盖流式回复、思考、工具调用、计划、审批允许 / 拒绝、停止时的取消和恢复。逐帧对比聊天条目，验证实时与重放一致，恢复时回放的历史不重复。
 - [x] **模拟边界：** 不支持恢复、`session/resume` 失败退回 `session/load`、不支持附加目录、认证失败、取消后进程不退出被终止、进程中途退出、未知的 `session/update` 类型。
-- [ ] **真实服务商：** 在隔离项目里短测新建、流式回复、一次真实审批、停止。OpenCode 验证原生续聊；Gemini 验证重开后能看到历史、拒绝续聊并说明原因。验收记录注明真实和模拟各覆盖了什么。
+- [ ] **真实服务商：** 在隔离项目里短测新建、流式回复、一次真实审批、停止。OpenCode 已验证原生续聊；Gemini 验证重开后能看到历史，原会话仍在时在同一会话续聊，找不到原会话时不静默新建。验收记录注明真实和模拟各覆盖了什么。
 - [x] **不串、不挡：** 同一项目同时开 Pi、Codex 和 ACP Agent 的对话，退出重开后各自找回，Agent 标记、模型和权限不串；检测不到某个 ACP Agent 时不影响其他 Agent。
 - [ ] **扩展到其他方言：** 后续 Agent 各自只新增方言、适配层和录制 fixture；需要改 `AcpDriver` 通用逻辑时，先回归已有 Agent 的 fixture。
 
 ### 第四阶段进度与验收记录
 
-按 4.0 只接了 OpenCode，到此停下，Gemini、Kimi 等确认后再接。勾选的条目以 OpenCode 为准；「方言与适配层」「真实服务商」「扩展到其他方言」要等其余 Agent 接完才关闭。
+本节记录第四阶段的 OpenCode 首接；Gemini CLI 的后续接入与验收见文末。勾选的条目以 OpenCode 为准，Kimi 等后续方言尚未接入。
 
 - **4.1 共用模型**：[`model.rs`](../crates/agent_core/src/model.rs) 新增 `ItemKind::Todos`（整份替换）和 `Tool` 的 `kind`、`locations`、`diffs`；[`driver.rs`](../crates/agent_core/src/driver.rs) 的 `UserMessage` 增加 `references`，新增 `Record::Queue` 和 `ChatDriver::queues`，[`state.rs`](../crates/agent_core/src/state.rs) 增加 Agent 报告的斜杠命令；[`text.rs`](../crates/agent_core/src/text.rs) 解析 `@` 引用，应用里只把存在的文件作为引用发送。新字段都有默认值，Pi、Codex 的测试和重放不受影响。工具卡沿用现有样式。
 - **4.2 驱动**：[`AcpDriver`](../crates/agent_acp/src/driver.rs) 无 IO，只说协议版本 1，`fs`、`terminal` 均声明为 false。恢复优先 `session/resume`，失败时退回一次 `session/load`；会话丢失时报告原因，不新建会话。就绪前的历史回放不写日志，其余增量都写；`restore` 只读本地日志，即使会话自己的日志从握手之后开始也能完整重建（Peregrine 首条消息时才登记会话，握手记在全局阶段目录）。选项优先用 `configOptions`，切换失败时回到原值。停止时先以取消回复未答复的请求，再发一次 `session/cancel`；[`Session::stop`](../crates/peregrine/src/session.rs) 在 OpenCode 的 3 秒宽限后仍在运行就终止进程，下次发消息时恢复。运行中的消息由驱动排队，停止或进程退出时还给输入框。没有原生只读的 Agent 锁在「逐项询问」，驱动自动拒绝写入请求，Agent 自行切出只读时取消本轮。多目录优先放进 `additionalDirectories`，否则在首条消息前附一段不显示的目录说明。拒绝理由在本轮结束后作为下一条消息发出。
@@ -137,7 +137,7 @@ Antumi 有、但 Peregrine 第一版不做：向 Agent 注入 Peregrine 自己�
   - 停止后进程迟迟不退、被宽限期终止的情形只有驱动层的离线测试，`Session` 的宽限计时没有自动化测试。
   - 只能拿到当前模型的思考强度档位，其他模型切换后才知道。
   - 需要登录和版本过旧没有真实录制。
-  - Gemini、Kimi 还没接。
+  - Kimi 等后续方言还没接；Gemini CLI 的接入见文末。
 
 ## 原型已设计、Rust 尚未完整落地的清单
 
@@ -148,8 +148,8 @@ Antumi 有、但 Peregrine 第一版不做：向 Agent 注入 Peregrine 自己�
 | 编号 / 功能 | 当前缺口 | 怎么验收 |
 | --- | --- | --- |
 | W1 · 全局搜索 / 命令面板 | **已实现**。两处搜索入口和 `⌘K` 打开同一面板，按标题或项目名搜会话索引，合并已打开的会话；显示最近六条匹配及匹配的应用命令。输入框默认聚焦，但不预选结果。 | 两处搜索和快捷键打开同一面板；能打开未在标签栏里的历史，也能新建、关闭标签、拆分、切侧栏/审查、打开命令日志。不默认选中或执行结果。 |
-| W2 · 会话右上角「…」 | **已接入口**。此前原生验收了裸按 Enter 不动作、选中后向右拆分、保留草稿、关闭其他标签及复制真实文件路径。补了无头分屏回归，关闭其他标签只影响目标窗格。重命名和归档仍是占位。 | 保留独立的标签右键菜单。 |
-| W3 · 从指定消息分叉 | **已实现单阶段 Pi 分叉**。基于 Pi 的当前叶节点只复制所选轮次之前的祖先；消息和附件恢复到新草稿。原生验证第一轮和中间轮分叉、新草稿选中且不自动发送、原文件不变及两边独立续聊。其他 Agent 或已交接的多阶段会话暂不开放。 | 重复文字的轮次与已有分支祖先走离线回归；带附件的草稿另验预览。 |
+| W2 · 会话右上角「…」 | **已实现并原生验收**。支持向右拆分、关闭其他标签、复制会话文件路径、重命名和归档。归档后可从侧栏恢复，保留原 Agent 历史。 | 裸按 Enter 不选中菜单操作；关闭其他标签只影响目标窗格；保留独立的标签右键菜单。 |
+| W3 · 从指定消息分叉 | **已实现并原生验收单阶段 Pi / Codex 分叉**。Pi 按当前叶节点复制所选轮次之前的祖先；Codex 按精确的原生轮次分叉。消息与附件回到可编辑草稿，不自动发送；原记录不变，新分支可独立续聊。其他 Agent 和多阶段会话暂不开放。 | 重复文字和既有分支祖先走离线回归；Codex 带图分叉及真实续聊见 2026-12-06 记录。 |
 | W4 · 整份复制的可见反馈 | **已实现单阶段 Pi 整份复制**。原生确认来源说明、侧栏及标签标记、独立 ID、原标签保留和重启后单独打开副本；复制后原会话文件校验值不变。多阶段会话不提供可执行的整份复制，以免只复制最后一段。 | 与 W3 一起回归；确认两份会话互不影响。 |
 | W5 · [排队／引导当前轮](../design/peregrine-prototype.html#steer) | **Pi 和 Codex 已接入原生引导和应用队列**。运行中回车或点发送即排队，空草稿时按钮为停止；`⌘↵` 直接引导。输入框上方的队列可逐条引导、删除、编辑、移到最前，或暂停和恢复自动发送；输入不会重播已有队列行的动画。已有 OpenCode 队列机制不变。 | 开一轮长任务，验证输入不抖、单条引导不新开轮也不影响草稿、暂停后待发条目不丢且不自动发送，恢复后按调整后的顺序发送。 |
 | W6 · 后台完成通知可直达会话 | **已实现**。未展示的会话完成后标记未读并提示；打开总览或设置时，被遮住的对话也算未展示。关闭的后台标签保留到读完，通知可以直接重新打开原会话。 | 非当前会话完成时，点通知回到对应的标签或重开会话；阅读后清掉未读，不抢当前输入焦点。 |
@@ -164,7 +164,7 @@ Antumi 有、但 Peregrine 第一版不做：向 Agent 注入 Peregrine 自己�
 | A2 · [智能体设置](../design/peregrine-prototype.html#agents)和[重新检测](../design/peregrine-prototype.html#agents-checking) | **已实现并走查 Mac 原生窗口**。使用真实路径、版本、登录/模型探测，提供启停、默认、重检和复制安装命令。显式点「在终端里安装」才交给终端，不伪造安装结果；没有驱动的候选项不可运行。安装提示核对了 [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/README.md)、[Codex](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex)、[Claude Code](https://code.claude.com/docs/en/setup#install-with-npm)、[Gemini CLI](https://geminicli.com/docs/get-started/installation/)、[OpenCode](https://opencode.ai/docs) 的上游说明。 | 用真实探测更新分组，完整展示检测中、空和失败状态；停用不妨碍看历史；不让默认指向不可用项。安装命令只在用户明确操作时交给终端；不要把原型右侧的命令日志当交互 shell，也不宣称未接的 Agent 可用。 |
 | A3 · [常规 → 外观](../design/peregrine-prototype.html#settings-general) | **已实现并走查 Mac 原生窗口**。设置里有跟随系统、浅色和深色，`⌘,` 打开设置，Esc 返回对话并保留草稿。 | 切成浅色后可从设置回到跟随系统；重启保留选择，跟随模式下系统改变能实时反映；Esc 返回对话不丢草稿。 |
 | A4 · 设置并发和全局排队 | **已实现**总上限、每类 Agent 上限与 FIFO 等待队列。原生在总上限为 1 时验证了两条独立 Pi 对话的排队与自动开跑；无头回归验证待处理占名额、不同 Agent 受总量与各自限制、启动失败归还草稿。 | 全局队列管多条对话的启动；W5 只管同一对话的后续消息。 |
-| A5 · [三列总览](../design/peregrine-prototype.html#overview) | **主流程已实现**。三列由真实会话状态驱动；`⌘⇧O` 打开，Esc 返回。显示 Agent、项目、耗时、活动和最新回复；有可统计的编辑记录才显示改动行数。直接审批复用原请求，提问跳回对话；并发提示已接 A4。异常退出的待处理卡还没有审核设计。 | 走一遍「等你处理 → 正在干活 → 做完了还没看 → 打开后移走」；审批卡复用同一个请求，不能重复决策；问答跳到原对话；亮暗两色及窄窗检查布局和动效。 |
+| A5 · [三列总览](../design/peregrine-prototype.html#overview) | **已实现**。三列由真实会话状态驱动；`⌘⇧O` 打开，Esc 返回。直接审批复用原请求，提问跳回对话；并发提示已接 A4。[异常退出待处理卡](../design/peregrine-prototype.html#next-failure)已审核并在原生窗口用隔离进程退出验证。 | 异常卡定位原消息，标为已处理不重试、不删除历史；审批卡不重复决策，亮暗两色及窄窗检查布局和动效。 |
 | A6 · [交接](../design/peregrine-prototype.html#handoff)、[运行中交接](../design/peregrine-prototype.html#handoff-busy)、[交接后分段](../design/peregrine-prototype.html#handoff-done) | **已实现**。Pi → OpenCode → Pi 走过模拟原生界面；Pi → Codex → Pi 用真实 CLI 和已配置模型做了无头集成验收，使用同一会话 ID，接手可续聊；交接文件写入失败时不覆盖已有文件，也不换掉原 Agent 或草稿。 | 待审批与权限降级的原生对照仍需补看，不以普通运行交接代替。 |
 | A7 · [交互导览](../design/peregrine-prototype.html#tour) | **暂缓**。按用户决定先不做，应用里不提供入口；原型保留设计记录。 | 恢复时重新审核导览设计后再实现。 |
 
@@ -229,7 +229,7 @@ Codex 带图分叉实机定位并修复了 macOS 后台线程启动进程时继�
 ### 其他入口和检查项
 
 - [设置 → 模型](../design/peregrine-prototype.html#settings-models)原型已审核并接入应用（`crates/peregrine/src/model_settings/`），**已原生验收**。离线配置读写测试和不调用模型的界面测试（隐藏模型、菜单与弹窗裸按 Enter 不触发、Tab 选中的按钮按 Enter 生效、测试后焦点留在弹窗、窄窗、用户在 magpie 地址上添加的供应商可增删改模型）已通过。Mac 原生单窗口在 1440×900 和 900×560 对照了页面、卡片折叠、新对话默认选择器（含搜索与 Esc 只关选择器）、magpie 与自定义供应商菜单、模型菜单（magpie 的编辑/删除置灰）、分组筛选与吸顶、全部隐藏/显示（写隔离 `settings.json` 后还原）、添加/编辑供应商、编辑模型（改价保存写入隔离 `models.json`，焦点回到行菜单）、删除确认（裸 Enter 不删除，取消未删）、关闭后再次打开。真实调用仅 magpie `/v1/models`（70 个模型），写入都在隔离目录，未改用户配置。验收中修正：窄窗 magpie 卡片地址被压成省略号；选择器搜索框缺少聚焦金色边框；用户在 magpie 地址添加的供应商被误判为「magpie 托管」，读取只读且改模型被拒；弹窗输入框文字多了约 10px 内边距。原型内容：以供应商为中心。magpie 这类网关托管的供应商只读，只控制模型是否出现在选择器里和新对话默认；自定义供应商可增删改（Base URL、接口类型、密钥存钥匙串或配置文件、给哪些 Agent 用、测试并获取模型、单个模型增删改），直接写各 Agent 的配置文件（Pi `models.json` / `settings.json`，Codex `config.toml`），改前备份。官方账号（ChatGPT、Pi `/login`、OpenCode）只显示状态并引导登录。
-- **下一项待审核：Pi 斜杠命令候选。** [输入框上方的列表](../design/peregrine-prototype.html#slash-commands-pi) · [没有匹配的命令](../design/peregrine-prototype.html#slash-commands-pi-empty)。OpenCode 已有来自 ACP 的命令列表；Pi 已用本机 RPC 确认可通过 `get_commands` 读出真实候选，不发送提示词、不调用模型。原型演示按前缀过滤、明确选中后只填草稿、裸回车不发送；审核前不接入应用。此功能不等同于全局搜索里的应用命令，也不把 Codex 命令行界面的命令当作 App Server 支持的命令。
+- **斜杠命令已审核、已实现。** [Pi 命令列表](../design/peregrine-prototype.html#slash-commands-pi) · [没有匹配的命令](../design/peregrine-prototype.html#slash-commands-pi-empty) · [选中命令后的草稿标签](../design/peregrine-prototype.html#slash-command-picked)。Pi 用 `get_commands` 发现候选，OpenCode 使用 ACP 命令列表。按前缀过滤，明确选中后只填草稿，裸回车不发送。原生验收见 2026-12-06 记录；不把 Codex 终端命令当作 App Server 支持的命令。
 - 原型中的固定项目名、假 Agent 版本/账号、随机 token、模拟审批计时和提交哈希，只用于展示状态；实现和验收必须用真实数据或明确隔离的测试数据。
 
 **逐项关闭规则：** 每个编号记录实现位置、实机验收结果和还没覆盖的状态。有一点能用就标「部分」，不能仅因入口已出现或构建通过就标完成。新增或修改已审核的交互时，先更新原型再交审核；照已审核的细节实现无需重复审核。
@@ -262,3 +262,11 @@ Codex 带图分叉实机定位并修复了 macOS 后台线程启动进程时继�
 **OpenCode 实时回显复验**：原生截图 `unlocked/native-opencode-stream-{chip,early,later,complete,reopened}.png`，发送与原生会话计数见 `unlocked/opencode-stream-verification.txt`。另单独通过 1 项真实 OpenCode GPUI 回归（`app-opencode-stream2/test.log`）；本次全量离线回归 **144 通过、0 失败**（8 个需独立配置的用例默认跳过，见 `unlocked/opencode-stream-regression.log`）。麦克风未启用。
 
 清单留在仓库；原始截图、日志和隔离运行记录在上述本机临时目录，可能随系统清理失效。目录包含仅供本机使用的测试配置，不应整包分享或提交。
+
+## Gemini CLI 接入与原生验收（2026-12-06）
+
+[新对话与权限](../design/peregrine-prototype.html#gemini-ready) · [需要登录](../design/peregrine-prototype.html#gemini-login) · [版本过旧](../design/peregrine-prototype.html#gemini-outdated)已审核并接入。智能体设置与对话使用已有的检测和提示样式；Gemini 默认使用自身的默认审批策略，不开放规划模式、只读自动化或交接目标。登录和升级都需要用户明确启动，重新检测不会发送草稿。默认模型由 Gemini CLI 的配置决定；应用内可换当前会话的模型，不替 Gemini 写全局模型配置。
+
+- **适配层**：首版最低版本为 0.72.0，使用 Gemini CLI 的 ACP 1 接口。不自动调用登录。模型探测使用独立临时目录，仅读取所需的认证和模型设置，不发送提示词。脚本帧覆盖认证缺失、模型切换确认、初始权限配置失败不发送、原生恢复与本地日志去重。旧 CLI 的恢复回放时序不再作为 0.72.0 的限制。
+- **原生窗口 · 真实模型**：Gemini CLI 0.72.0 连接本机已配置的网关模型 DeepSeek-V4-Flash，不是模拟模型，也不代表直连 Google 模型已验收。使用隔离项目、Gemini 配置副本和新会话。在 1440×900 点窗口看到回复从第 1 行逐步增长到第 8 行，日志记录 628 次文字增量，最终 `end_turn`。关闭标签后从侧栏打开，第一轮历史可见且不重复；第二轮未提供口令，模型仍返回第一轮口令。日志有一次 `session/load`，两次 `session/prompt` 都指向同一个原生会话 ID，两轮均以 `end_turn` 结束。
+- **界面及回归**：同一原生窗口缩到 900×560 点，检查浅色和深色及权限菜单，裸按 Enter 未改变模式。工作区测试 122 项通过；GPUI 测试 67 项通过、8 项专用用例未跑。没有实际登录、升级或触发工具审批。原始截图和日志在本机临时目录 `/private/tmp/peregrine-gemini-native.mkxhbT/`；目录含隔离认证配置，不应整体分享或提交。
