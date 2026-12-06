@@ -294,11 +294,12 @@ impl StageRunner {
                 return Err(Rejection("智能体未运行".into()));
             };
             // On a broken pipe the driver must not pretend the prompt started.
+            let at = now_ms();
             process.write(&frame).map_err(|error| Rejection(error.to_string()))?;
             if let Some(dir) = dir.take() {
                 self.use_log_directory(dir);
             }
-            self.record(Record::Out { at: now_ms(), frame });
+            self.record(Record::Out { at, frame });
         }
         Ok(())
     }

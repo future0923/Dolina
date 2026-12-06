@@ -36,15 +36,15 @@ struct Inner {
 
 impl Process {
     pub fn spawn(spawn: &Spawn) -> std::io::Result<(Process, async_channel::Receiver<Output>)> {
-        let mut child = Command::new(&spawn.program)
-            .args(&spawn.args)
+        let mut command = Command::new(&spawn.program);
+        command.args(&spawn.args)
             .env("PATH", crate::agent_path())
             .envs(spawn.env.iter().map(|(key, value)| (key, value)))
             .current_dir(&spawn.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stderr(Stdio::piped());
+        let mut child = spawn_with_child_signal_delivery(&mut command)?;
 
         let closed = || std::io::Error::new(std::io::ErrorKind::BrokenPipe, "missing pipe");
         let stdin = child.stdin.take().ok_or_else(closed)?;
@@ -109,6 +109,29 @@ impl Process {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn spawn_with_child_signal_delivery(command: &mut Command) -> std::io::Result<Child> {
+    let mut child_signal = 0;
+    let mut previous = 0;
+    let child = unsafe {
+        libc::sigemptyset(&mut child_signal);
+        libc::sigaddset(&mut child_signal, libc::SIGCHLD);
+        let result = libc::pthread_sigmask(libc::SIG_UNBLOCK, &child_signal, &mut previous);
+        if result != 0 {
+            return Err(std::io::Error::from_raw_os_error(result));
+        }
+        let child = command.spawn();
+        libc::pthread_sigmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut());
+        child
+    };
+    child
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn spawn_with_child_signal_delivery(command: &mut Command) -> std::io::Result<Child> {
+    command.spawn()
+}
+
 impl Drop for Inner {
     fn drop(&mut self) {
         // Closing stdin asks the process to exit. Kill it if it is still running.
@@ -156,5 +179,41 @@ fn read_stdout(stdout: impl Read, output: &async_channel::Sender<Output>) {
             }
             Err(error) => log::warn!("unparseable agent output ({error}): {line}"),
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_child_receives_sigchld_from_its_subprocesses() {
+        const PROBE: &str = "PEREGRINE_SIGCHLD_TEST_CHILD";
+        if std::env::var_os(PROBE).is_some() {
+            let mut mask = 0;
+            unsafe {
+                assert_eq!(libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut mask), 0);
+                assert_eq!(libc::sigismember(&mask, libc::SIGCHLD), 0);
+            }
+            return;
+        }
+
+        let mut mask = 0;
+        let mut original = 0;
+        let mut current = 0;
+        unsafe {
+            libc::sigemptyset(&mut mask);
+            libc::sigaddset(&mut mask, libc::SIGCHLD);
+            assert_eq!(libc::pthread_sigmask(libc::SIG_BLOCK, &mask, &mut original), 0);
+        }
+        let child = spawn_with_child_signal_delivery(Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "process::tests::agent_child_receives_sigchld_from_its_subprocesses"])
+            .env(PROBE, "1").stdout(Stdio::piped()).stderr(Stdio::piped()));
+        unsafe {
+            assert_eq!(libc::pthread_sigmask(libc::SIG_SETMASK, &original, &mut current), 0);
+            assert_eq!(libc::sigismember(&current, libc::SIGCHLD), 1);
+        }
+        let output = child.unwrap().wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
     }
 }
