@@ -151,6 +151,7 @@ pub trait ChatDriver: Send {
     fn startup_needs_login(&self) -> bool { false }
     fn plan_stopped(&self, _id: u64) -> bool { false }
     fn items(&self) -> &[ChatItem];
+    fn native_fork_boundary(&self, _id: ItemId) -> Option<&str> { None }
     fn state(&self) -> &ChatState;
     fn activity(&self) -> Activity;
     /// Items added or changed since the last call.

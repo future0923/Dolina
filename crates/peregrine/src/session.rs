@@ -360,15 +360,16 @@ impl Session {
 
 
     pub fn open(summary: &store::SessionSummary, agent: AgentKind, extra_dirs: Vec<PathBuf>, cx: &mut Context<Self>) -> Self {
-        let automation = summary.record.as_ref().and_then(|record| record.automation);
         let options = DriverOptions {
             title: Some(summary.title.clone()),
             resume: if agent.adapter().read_saved_state_on_open() {
                 summary.path().and_then(Path::to_str).map(str::to_owned)
             } else { None },
-            mode: if automation.is_some() { PermissionMode::ReadOnly } else {
-                summary.record.as_ref().and_then(|record| record.handoffs.last()).map_or(agent.descriptor().default_mode, |handoff| handoff.mode)
-            },
+            mode: summary.record.as_ref().and_then(|record| {
+                if record.automation.is_some() { Some(PermissionMode::ReadOnly) }
+                else { record.handoffs.last().map(|handoff| handoff.mode).or(record.fork_mode) }
+            })
+                .unwrap_or(agent.descriptor().default_mode),
         };
         let mut session = Session::with_options(summary.cwd.clone(), agent, options, cx);
         session.extra_dirs = extra_dirs;
@@ -385,6 +386,7 @@ impl Session {
         let has_handoffs = !handoffs.is_empty();
         let has_resume = resume.is_some();
         let queued_first = summary.record.as_ref().is_some_and(|record| record.awaiting_first_prompt);
+        let automation = summary.record.as_ref().and_then(|record| record.automation);
         cx.spawn(async move |this, cx| {
             let (history, stages, archives, queued, automation_run) = cx.background_spawn(async move {
                 let store = store::conversation_store();
@@ -495,7 +497,7 @@ impl Session {
     }
 
     pub(crate) fn fork_prompt_prefix(&self, id: u64) -> Option<Vec<String>> {
-        if self.agent != AgentKind::Pi || self.resume.is_none() || self.loading { return None; }
+        if !self.has_forkable_row(id) { return None; }
         let mut prompts = Vec::new();
         for item in self.runner.driver().items() {
             if let ItemKind::User { text } = &item.kind {
@@ -504,6 +506,10 @@ impl Session {
             }
         }
         None
+    }
+
+    pub(crate) fn codex_fork_turn(&self, id: u64) -> Option<String> {
+        (self.agent == AgentKind::Codex).then(|| self.runner.driver().native_fork_boundary(id).map(str::to_owned)).flatten()
     }
 
     pub(crate) fn fork_source(&self) -> Option<NativeResume> {
@@ -708,7 +714,9 @@ impl Session {
     }
 
     pub(crate) fn has_forkable_row(&self, id: u64) -> bool {
-        self.can_copy_session() && !self.loading
+        (self.can_copy_session() || self.agent == AgentKind::Codex && self.resume.is_some()
+            && self.status() == Status::Idle && self.record.as_ref().is_some_and(|record| record.handoffs.is_empty())
+            && self.runner.driver().native_fork_boundary(id).is_some()) && !self.loading
             && self.runner.driver().item(id).is_some_and(|item| matches!(item.kind, ItemKind::User { .. }))
     }
 

@@ -3,4 +3,4 @@
 mod adapter;
 mod driver;
 
-pub use adapter::{CODEX, CodexAdapter};
+pub use adapter::{CODEX, CodexAdapter, fork_before};

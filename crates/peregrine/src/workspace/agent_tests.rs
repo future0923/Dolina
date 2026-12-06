@@ -334,6 +334,13 @@ fn native_pi_and_codex_steer_queue_and_handoff(cx: &mut TestAppContext) {
             assert_eq!(outgoing[first_at]["method"], "turn/start");
             assert_eq!(outgoing[last_at]["method"], "turn/start");
             assert_eq!(find(&initial), outgoing.iter().position(|frame| frame["method"] == "turn/start").unwrap());
+            window.update(|window, cx| {
+                let state = workspace.read(cx).focused_session(cx).unwrap();
+                let state = state.read(cx);
+                let row = state.items.iter().find(|item| matches!(&item.kind, ItemKind::User { text } if text == &first)).unwrap().id;
+                assert!(!state.has_forkable_row(row), "a handed-off conversation cannot be forked at a native turn");
+                let _ = window;
+            });
         } else {
             assert_eq!(outgoing[steer_at]["streamingBehavior"], "steer");
             assert!(outgoing[first_at]["streamingBehavior"].is_null());

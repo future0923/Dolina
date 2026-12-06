@@ -92,6 +92,8 @@ pub struct ConversationMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_origin: Option<ForkOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_mode: Option<crate::PermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_first_prompt: bool,
@@ -120,6 +122,7 @@ impl ConversationMeta {
             agent,
             resume: None,
             fork_origin: None,
+            fork_mode: None,
             automation: None,
             awaiting_first_prompt: false,
             handoffs: Vec::new(),

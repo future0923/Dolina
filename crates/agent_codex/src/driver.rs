@@ -137,6 +137,7 @@ pub(crate) struct CodexDriver {
     signals: Vec<Signal>,
     /// Provider item IDs, not JSON-RPC request IDs.
     rows: BTreeMap<String, usize>,
+    fork_boundaries: BTreeMap<String, u64>,
     pending: BTreeMap<String, Pending>,
     request_errors: BTreeMap<String, Value>,
     calls: BTreeMap<u64, String>,
@@ -177,6 +178,7 @@ impl CodexDriver {
             changes: vec![],
             signals: vec![],
             rows: BTreeMap::new(),
+            fork_boundaries: BTreeMap::new(),
             pending: BTreeMap::new(),
             request_errors: BTreeMap::new(),
             calls: BTreeMap::new(),
@@ -415,6 +417,13 @@ impl CodexDriver {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn mark_fork_boundary(&mut self, turn: &Value, item: &Value) {
+        let (Some(turn), Some(native)) = (turn.as_str(), item["id"].as_str()) else { return; };
+        if item["type"] == "userMessage" && let Some(row) = self.rows.get(native) {
+            self.fork_boundaries.entry(turn.to_owned()).or_insert(self.items[*row].id);
         }
     }
 
@@ -825,6 +834,9 @@ impl CodexDriver {
                     for item in items {
                         self.item(item, true, at);
                     }
+                    if let Some(first) = items.iter().find(|item| item["type"] == "userMessage") {
+                        self.mark_fork_boundary(&params["turn"]["id"], first);
+                    }
                 }
                 let status = params["turn"]["status"].as_str().unwrap_or("failed");
                 if let Some(error) = params["turn"]["error"]["message"].as_str() {
@@ -832,8 +844,13 @@ impl CodexDriver {
                 }
                 self.finish_turn(at, status);
             }
-            "item/started" => self.item(&params["item"], false, at),
-            "item/completed" => self.item(&params["item"], true, at),
+            "item/started" | "item/completed" => {
+                let first = self.optimistic_user;
+                self.item(&params["item"], method == "item/completed", at);
+                if first.is_some() && self.optimistic_user.is_none() {
+                    self.mark_fork_boundary(&params["turnId"], &params["item"]);
+                }
+            }
             "item/agentMessage/delta"
             | "item/reasoning/summaryTextDelta"
             | "item/reasoning/textDelta"
@@ -1093,6 +1110,9 @@ impl ChatDriver for CodexDriver {
                             for item in items {
                                 self.item(item, true, *at);
                             }
+                            if let Some(first) = items.iter().find(|item| item["type"] == "userMessage") {
+                                self.mark_fork_boundary(&turn["id"], first);
+                            }
                         }
                     }
                 }
@@ -1188,6 +1208,10 @@ impl ChatDriver for CodexDriver {
     }
     fn items(&self) -> &[ChatItem] {
         &self.items
+    }
+
+    fn native_fork_boundary(&self, id: u64) -> Option<&str> {
+        self.fork_boundaries.iter().find_map(|(turn, row)| (*row == id).then_some(turn.as_str()))
     }
     fn state(&self) -> &ChatState {
         &self.state

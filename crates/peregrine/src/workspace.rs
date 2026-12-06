@@ -679,32 +679,48 @@ impl Workspace {
     pub(crate) fn fork_at(&mut self, source: Entity<Session>, row: u64, window: &mut Window, cx: &mut Context<Self>) {
         let state = source.read(cx);
         let (Some(prompts), Some(reference)) = (state.fork_prompt_prefix(row), state.fork_source()) else { return; };
+        let agent = state.agent;
+        let mode = state.mode();
+        let codex = if agent == AgentKind::Codex {
+            let Some(turn) = state.codex_fork_turn(row) else { return; };
+            let Some(binary) = cx.global::<AgentHost>().get(agent).binary.clone() else {
+                window.push_notification("没有找到可用的 Codex", cx);
+                return;
+            };
+            Some((binary, turn))
+        } else { None };
         let title = state.title().to_string();
         let mut record = agent_core::ConversationMeta::new(title.clone(), state.project().to_path_buf(),
-            state.cwd.clone(), AgentKind::Pi.descriptor().id.to_owned(), agent_core::now_ms());
+            state.cwd.clone(), agent.descriptor().id.to_owned(), agent_core::now_ms());
         record.fork_origin = Some(agent_core::ForkOrigin {
             source: state.summary().and_then(|summary| summary.id()), title,
             inherited_turns: prompts.len() - 1, from_message: true,
         });
+        record.fork_mode = Some(mode);
         let draft = prompts.last().cloned().unwrap_or_default();
         let extra_dirs = state.extra_dirs.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(async move {
                 let store = store::conversation_store();
-                let id = record.id.to_string();
-                let path = store.stages(record.id).with_file_name("pi-fork.jsonl");
-                let timestamp = chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).to_rfc3339();
-                agent_pi::fork_before(&reference, &prompts, &path, &id, &timestamp)?;
-                record.resume = Some(agent_core::NativeResume::Provider { id, path: Some(path.clone()) });
-                if let Err(error) = store.create(&record) { std::fs::remove_file(path).ok(); return Err(error); }
+                if let Some((binary, turn)) = codex {
+                    record.resume = Some(agent_codex::fork_before(&binary, &reference, &turn, mode)?);
+                    store.create(&record)?;
+                } else {
+                    let id = record.id.to_string();
+                    let path = store.stages(record.id).with_file_name("pi-fork.jsonl");
+                    let timestamp = chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).to_rfc3339();
+                    agent_pi::fork_before(&reference, &prompts, &path, &id, &timestamp)?;
+                    record.resume = Some(agent_core::NativeResume::Provider { id, path: Some(path.clone()) });
+                    if let Err(error) = store.create(&record) { std::fs::remove_file(path).ok(); return Err(error); }
+                }
                 Ok::<_, std::io::Error>(SessionSummary::from_record(record))
             }).await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(summary) => {
                     let (text, files) = crate::attachments::split(&draft);
                     let session = cx.new(|cx| {
-                        let mut session = Session::open(&summary, AgentKind::Pi, extra_dirs, cx);
-                        session.draft = text.to_owned().into();
+                        let mut session = Session::open(&summary, agent, extra_dirs, cx);
+                        session.draft = crate::mention::restore_references(text.to_owned().into(), &session.cwd, &[]);
                         session.draft_attachments = files;
                         session
                     });
@@ -716,7 +732,10 @@ impl Workspace {
                     }
                     cx.notify();
                 }
-                Err(error) => window.push_notification(format!("无法分叉会话：{error}"), cx),
+                Err(error) => {
+                    log::warn!("message fork failed: {error}");
+                    window.push_notification(format!("无法分叉会话：{error}"), cx)
+                }
             }).ok();
         }).detach();
     }

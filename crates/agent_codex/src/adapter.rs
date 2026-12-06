@@ -127,6 +127,10 @@ struct Probe {
 
 impl Probe {
     fn open(program: &Path) -> Result<Self, String> {
+        Self::with_capabilities(program, false)
+    }
+
+    fn with_capabilities(program: &Path, experimental_api: bool) -> Result<Self, String> {
         let (process, output) =
             Process::spawn(&spawn(program, home())).map_err(|e| e.to_string())?;
         let mut probe = Self {
@@ -137,10 +141,9 @@ impl Probe {
         };
         let id = probe.next;
         probe.next += 1;
-        probe
-            .process
-            .write(&initialize(id))
-            .map_err(|e| e.to_string())?;
+        let mut handshake = initialize(id);
+        handshake["params"]["capabilities"]["experimentalApi"] = json!(experimental_api);
+        probe.process.write(&handshake).map_err(|e| e.to_string())?;
         probe.receive(id)?;
         probe
             .process
@@ -190,6 +193,33 @@ impl Drop for Probe {
     fn drop(&mut self) {
         self.process.shutdown(Duration::from_millis(150));
     }
+}
+
+pub fn fork_before(program: &Path, reference: &NativeResume, turn: &str, mode: PermissionMode) -> io::Result<NativeResume> {
+    let thread = CODEX.resume_argument(reference)?;
+    let mut probe = Probe::with_capabilities(program, true).map_err(io::Error::other)?;
+    let source = probe.call("thread/read", json!({"threadId":thread,"includeTurns":true})).map_err(io::Error::other)?;
+    let prefix = source["thread"]["turns"].as_array()
+        .filter(|_| source["thread"]["id"] == thread)
+        .and_then(|turns| turns.iter().position(|item| item["id"] == turn))
+        .ok_or_else(|| io::Error::other("无法确认原线程和选中的原生轮次"))?;
+    let (sandbox, approval) = match mode {
+        PermissionMode::AcceptEdits => ("workspace-write", "on-request"),
+        PermissionMode::Bypass => ("danger-full-access", "never"),
+        _ => ("read-only", "never"),
+    };
+    let fork = probe.call("thread/fork", json!({
+        "threadId":thread,"beforeTurnId":turn,"deferGoalContinuation":true,"ephemeral":false,
+        "sandbox":sandbox,"approvalPolicy":approval
+    })).map_err(io::Error::other)?;
+    let new = &fork["thread"];
+    let id = new["id"].as_str().filter(|id| *id != thread && uuid::Uuid::parse_str(id).is_ok())
+        .ok_or_else(|| io::Error::other("Codex 没有返回独立的分支线程"))?;
+    if !new["turns"].as_array().is_some_and(|turns| turns.len() == prefix) {
+        return Err(io::Error::other("分支保留的轮次不符，未将它加入会话列表"));
+    }
+    let path = new["path"].as_str().map(PathBuf::from);
+    Ok(NativeResume::Provider { id: id.to_owned(), path })
 }
 
 impl AgentAdapter for CodexAdapter {
