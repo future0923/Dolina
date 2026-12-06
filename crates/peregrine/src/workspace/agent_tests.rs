@@ -2179,3 +2179,277 @@ fn models_provider_dialog_keeps_focus_after_testing(cx: &mut TestAppContext) {
         assert!(window.try_find("ms-provider-dialog").is_none_or(|dialog| !dialog.visible()));
     });
 }
+
+#[gpui_kit::test]
+fn group_setup_switches_in_place_and_fills_from_one_agent(cx: &mut TestAppContext) {
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        let models: Vec<ModelInfo> = ["opus", "gpt", "glm"].map(|id| ModelInfo { provider: "mock".into(), id: id.into(), ..Default::default() }).to_vec();
+        cx.global_mut::<AgentHost>().replace(AgentKind::Pi, AgentRuntime {
+            binary: Some(cwd.path().join("fixture-agent")),
+            status: AgentStatus::Ready,
+            default_model: models.first().cloned(),
+            models,
+            ..Default::default()
+        });
+        cx.global_mut::<AgentHost>().set_fixture_default(AgentKind::Pi);
+    });
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.simulate_resize(gpui_kit::size(px(1440.), px(900.)));
+    let session = window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("gs-board").is_none());
+        window.click("gs-mode-group", cx);
+        workspace.read(cx).focused_session(cx).unwrap()
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("gs-board").visible());
+        let group = session.read(cx).group.as_ref().expect("group mode");
+        let models: Vec<&str> = group.seats.iter().map(|seat| seat.who.model.as_str()).collect();
+        assert_eq!(models, ["opus", "gpt", "glm"]);
+        assert_eq!(group.host_who().unwrap().model, "opus");
+        assert_eq!(group.respondents().map(|seat| seat.who.model.as_str()).collect::<Vec<_>>(), ["gpt", "glm"]);
+        assert!(window.find(("gs-crown", 0usize)).visible());
+        assert!(window.find("gs-add").visible());
+
+        window.press("enter", cx);
+        assert!(session.read(cx).items.is_empty());
+        assert_eq!(session.read(cx).group.as_ref().unwrap().seats.len(), 3);
+        assert!(!session.read(cx).group.as_ref().unwrap().debate);
+
+        window.click("gs-flow-debate", cx);
+        assert!(session.read(cx).group.as_ref().unwrap().debate);
+    });
+    window.simulate_resize(gpui_kit::size(px(900.), px(560.)));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("gs-board").visible());
+        window.click("gs-mode-single", cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(session.read(cx).group.is_none());
+        assert!(window.try_find("gs-board").is_none_or(|board| !board.visible()));
+    });
+}
+
+#[gpui_kit::test]
+fn group_reply_toast_reveals_the_selected_member_in_a_narrow_window(cx: &mut TestAppContext) {
+    use crate::group::{Entry, Group, Seat, Who};
+
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.simulate_resize(gpui_kit::size(px(900.), px(560.)));
+    window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        let mut group = Group::empty();
+        group.seats = (0..5).map(|index| Seat { who: Who {
+            agent: "pi".into(), provider: "fixture".into(), model: format!("model-{index}"),
+            name: format!("Model with a long label {index}"), source: String::new(),
+        }, effort: None }).collect();
+        group.entries.push(Entry::User { id: 1, text: "测试".into(), count: 5 });
+        let member = group.seats[4].who.key();
+        session.update(cx, |session, cx| {
+            session.group = Some(group);
+            session.sync_group_rows(false, cx);
+        });
+        workspace.update(cx, |workspace, cx| {
+            workspace.notify_group_reply(&session, member.clone(), "成员单独回复了你".into(), window, cx);
+        });
+        window.render_frame(cx);
+        window.click("session-toast", cx);
+        assert_eq!(session.read(cx).group.as_ref().unwrap().side.as_deref(), Some(member.as_str()));
+        window.render_frame(cx);
+        let viewport = window.find("gs-tabs").bounds();
+        let selected = window.find(("gs-tab", 3usize)).bounds();
+        assert!(selected.left() >= viewport.left() && selected.right() <= viewport.right());
+    });
+}
+
+#[gpui_kit::test]
+fn group_long_answers_scroll_independently_and_open_a_wider_reader(cx: &mut TestAppContext) {
+    use crate::group::{Answer, Entry, Group, Seat, State, Who};
+
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.simulate_resize(gpui_kit::size(px(1800.), px(900.)));
+    let session = window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        let mut group = Group::empty();
+        group.seats = (0..4).map(|i| Seat { who: Who {
+            agent: "pi".into(), provider: "fixture".into(), model: format!("m{i}"), name: format!("Member {i}"), source: String::new(),
+        }, effort: None }).collect();
+        let answers = group.respondents().enumerate().map(|(i, seat)| Answer {
+            id: i as u64 + 10, who: seat.who.clone(), state: State::Running, phase: "正在回答".into(),
+            text: "这里是一段可滚动的内容。\n\n".repeat(120), error: String::new(),
+            took_ms: None, tokens: None, stance: None,
+        }).collect();
+        group.entries.push(Entry::Round { id: 2, n: 1, debate: false, answers });
+        session.update(cx, |session, cx| { session.group = Some(group); session.sync_group_rows(false, cx); });
+        window.render_frame(cx);
+        session
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        let first = window.find(("gc-tile", 10u64)).bounds();
+        let last = window.find(("gc-tile", 12u64)).bounds();
+        assert_eq!(first.top(), last.top());
+        assert!((first.size.width - last.size.width).abs() <= px(1.));
+        assert!(last.right() - first.left() > px(1080.));
+        assert!(first.size.height > px(500.));
+        let scroll = session.read(cx).group.as_ref().unwrap().answer_scroll(10);
+        let other = session.read(cx).group.as_ref().unwrap().answer_scroll(11).handle;
+        let thread_before = session.read(cx).scroller.read(cx).logical_scroll_top();
+        assert!(scroll.handle.max_offset().y > px(200.));
+        assert!(scroll.at_end());
+        let other_before = other.offset();
+        window.scroll(("gc-answer-body", 10u64), gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., 8.)), cx);
+        window.render_frame(cx);
+        assert!(scroll.paused(), "body={:?}, offset={:?}, max={:?}, pointer={:?}",
+            scroll.handle.bounds(), scroll.handle.offset(), scroll.handle.max_offset(), window.mouse_position());
+        assert_eq!(other.offset(), other_before);
+        assert_eq!(session.read(cx).scroller.read(cx).logical_scroll_top(), thread_before);
+        let pos = scroll.handle.offset();
+        session.update(cx, |session, cx| {
+            if let Entry::Round { answers, .. } = &mut session.group.as_mut().unwrap().entries[0] {
+                answers[0].text.push_str(&"生成时追加新内容。\n\n".repeat(20));
+            }
+            session.sync_group_rows(false, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(scroll.handle.offset(), pos);
+        window.click(("gc-latest", 10u64), cx);
+        assert!(scroll.at_end());
+        window.click(("gc-read", 10u64), cx);
+        window.render_frame(cx);
+        assert!(window.find("gs-feed").visible());
+        let side = window.find("gs-feed").bounds();
+        assert!(side.size.width >= px(620.));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("gs-feed").is_none_or(|reader| !reader.visible()));
+
+        // When the batch finishes, wheel input at a card's edge reaches the
+        // outer transcript, so the round and the summary remain reachable.
+        session.update(cx, |session, cx| {
+            let group = session.group.as_mut().unwrap();
+            if let Entry::Round { answers, .. } = &mut group.entries[0] {
+                for answer in answers { answer.state = State::Done; }
+            }
+            let host = group.host_who().unwrap().clone();
+            let people = group.respondents().map(|seat| seat.who.clone()).collect();
+            group.entries.push(Entry::Summary { id: 3, v: 1, basis: "3 份回答".into(), count: 3, host, people, missing: vec![],
+                state: State::Done, markdown: "**验收总结**\n\n1. 核对整页滚动".into(), legacy: None, error: String::new() });
+            session.sync_group_rows(false, cx);
+            session.scroller.update(cx, |list, cx| { list.scroll_to_item(0, cx); });
+        });
+        window.render_frame(cx);
+        let transcript = session.read(cx).scroller.clone();
+        let before = transcript.read(cx).logical_scroll_top();
+        scroll.handle.set_offset(gpui_kit::point(px(0.), -scroll.handle.max_offset().y));
+        window.scroll(("gc-answer-body", 10u64), gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., -18.)), cx);
+        assert_ne!(transcript.read(cx).logical_scroll_top(), before);
+        transcript.update(cx, |list, cx| { list.scroll_to_item(0, cx); });
+    });
+    window.simulate_resize(gpui_kit::size(px(690.), px(720.)));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        let first = window.find(("gc-tile", 10u64)).bounds();
+        assert!(first.size.width < px(620.));
+        let second = window.find(("gc-tile", 11u64)).bounds();
+        assert!(second.top() >= first.bottom());
+    });
+}
+
+#[gpui_kit::test]
+fn group_host_markdown_renders_while_streaming_without_allowing_handoff(cx: &mut TestAppContext) {
+    use crate::group::{Entry, Group, State, Who};
+
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.simulate_resize(gpui_kit::size(px(1150.), px(700.)));
+    let session = window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        let host = Who::of(AgentKind::Pi, None);
+        let mut group = Group::empty();
+        group.entries.push(Entry::Summary { id: 7, v: 1, basis: "基于 2 份回答".into(), count: 2, host, people: vec![],
+            missing: vec![], state: State::Running, markdown: "# 主持自定标题\n\n> 保留引用和字面格式".into(), legacy: None, error: String::new() });
+        session.update(cx, |session, cx| { session.group = Some(group); session.sync_group_rows(false, cx); });
+        window.render_frame(cx);
+        session
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(("gc-summary-prose", 7u64)).visible());
+        assert!(window.try_find(("gc-execute", 7u64)).is_none());
+
+        session.update(cx, |session, cx| {
+            if let Entry::Summary { markdown, state, .. } = &mut session.group.as_mut().unwrap().entries[0] {
+                markdown.push_str("\n\n- 这条是刚追加的。");
+                *state = State::Done;
+            }
+            session.sync_group_rows(false, cx);
+        });
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(("gc-summary-prose", 7u64)).visible());
+        assert!(window.find(("gc-execute", 7u64)).visible());
+    });
+}
+
+#[gpui_kit::test]
+fn entering_group_seat_scales_without_moving_its_slot(cx: &mut TestAppContext) {
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.simulate_resize(gpui_kit::size(px(1440.), px(900.)));
+    window.update(|window, cx| {
+        cx.set_reduce_motion(false);
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        session.update(cx, |session, cx| {
+            session.set_group_mode(true, cx);
+            let group = session.group.as_mut().unwrap();
+            group.mode_switched = None;
+            group.seat_entered = Some((0, Instant::now() + Duration::from_secs(1)));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let slot = window.find(("gs-slot", 0usize)).bounds();
+        let entering = window.find(("gs-seat", 0usize)).bounds();
+        assert!((entering.size.width - slot.size.width * 0.95).abs() <= px(1.));
+        assert!((entering.size.height - slot.size.height * 0.95).abs() <= px(1.));
+        assert!((entering.center().x - slot.center().x).abs() <= px(1.));
+        assert!((entering.center().y - slot.center().y).abs() <= px(1.));
+
+        session.update(cx, |session, cx| {
+            session.group.as_mut().unwrap().seat_entered = Some((0, Instant::now() - Duration::from_secs(1)));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(window.find(("gs-slot", 0usize)).bounds(), slot);
+        assert_eq!(window.find(("gs-seat", 0usize)).bounds(), slot);
+
+        cx.set_reduce_motion(true);
+        session.update(cx, |session, cx| {
+            session.group.as_mut().unwrap().seat_entered = Some((0, Instant::now() + Duration::from_secs(1)));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(window.find(("gs-seat", 0usize)).bounds(), slot);
+    });
+}

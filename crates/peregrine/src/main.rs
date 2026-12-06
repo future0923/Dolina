@@ -5,6 +5,7 @@ mod attachments;
 mod automation;
 mod commit_dialog;
 mod git;
+mod group;
 mod handoff;
 mod host;
 mod mention;

@@ -355,10 +355,11 @@ impl Workspace {
                 }
                 // A first chat started without a folder moves into the most recent project.
                 let home = store::home_dir();
-                let recent = this.projects.iter().find(|project| project.cwd != home && !project.config.hidden && project.cwd.is_dir());
+                let chats = store::chats_root();
+                let recent = this.projects.iter().find(|project| project.cwd != home && project.cwd != chats && !project.config.hidden && project.cwd.is_dir());
                 if let (Some(session), Some(project)) = (this.initial_session.take(), recent) {
                     session.update(cx, |session, cx| {
-                        if session.items.is_empty() && !session.has_history() {
+                        if session.items.is_empty() && !session.has_history() && session.group.is_none() && !store::is_chat_dir(&session.cwd) {
                             session.cwd = project.cwd.clone();
                             session.extra_dirs = project.config.extra_dirs.clone();
                             session.refresh_branch(cx);
@@ -453,23 +454,26 @@ impl Workspace {
     }
 
     fn add_project(&mut self, cwd: PathBuf) {
+        let cwd = bucket(&cwd);
         if self.project_index(&cwd).is_none() {
             self.projects.insert(0, Project::new(cwd));
         }
     }
 
     fn project_index(&self, cwd: &Path) -> Option<usize> {
-        let owner = store::owning_project(&self.projects, cwd)?;
+        let owner = store::owning_project(&self.projects, &bucket(cwd))?;
         self.projects.iter().position(|p| p.cwd == owner.cwd)
     }
 
     pub fn project_key(&self, key: &Path) -> PathBuf {
+        let key = &bucket(key);
         store::owning_project(&self.projects, key).map_or_else(|| key.to_path_buf(), |project| project.cwd.clone())
     }
 
     pub fn project_dirs(&self) -> Vec<PathBuf> {
         let home = store::home_dir();
-        self.projects.iter().filter(|p| !p.config.hidden && (p.cwd != home || p.config.name.is_some())).map(|p| p.cwd.clone()).collect()
+        let chats = store::chats_root();
+        self.projects.iter().filter(|p| !p.config.hidden && p.cwd != chats && (p.cwd != home || p.config.name.is_some())).map(|p| p.cwd.clone()).collect()
     }
 
     pub fn project_choices(&self) -> Vec<(String, PathBuf)> {
@@ -484,7 +488,7 @@ impl Workspace {
     }
 
     pub fn mention_roots(&self, cwd: &Path) -> Vec<PathBuf> {
-        store::owning_project(&self.projects, cwd).filter(|p| !p.config.hidden && (p.cwd != store::home_dir() || p.config.name.is_some()))
+        store::owning_project(&self.projects, cwd).filter(|p| !p.config.hidden && p.cwd != store::chats_root() && (p.cwd != store::home_dir() || p.config.name.is_some()))
             .map(Project::directories).unwrap_or_default()
     }
 
@@ -611,7 +615,12 @@ impl Workspace {
         };
         let existing = self.open_sessions.iter().find(|session| session.read(cx).matches(summary)).cloned();
         let key = summary.record.as_ref().map_or(summary.cwd.as_path(), |record| record.project.as_path());
-        let session = existing.unwrap_or_else(|| cx.new(|cx| Session::open(summary, agent, self.extra_dirs_for(key, &summary.cwd), cx)));
+        let room = summary.record.as_ref().is_some_and(|record| record.is_room());
+        let session = existing.unwrap_or_else(|| if room {
+            cx.new(|cx| Session::open_room(summary, agent, cx))
+        } else {
+            cx.new(|cx| Session::open(summary, agent, self.extra_dirs_for(key, &summary.cwd), cx))
+        });
         self.open_session(session, window, cx);
     }
 
@@ -625,6 +634,7 @@ impl Workspace {
         let cwd = cwd
             .or_else(|| current.as_ref().map(|session| {
                 let cwd = session.read(cx).project();
+                if store::is_chat_dir(cwd) { return store::new_chat_dir(); }
                 store::owning_project(&self.projects, cwd).filter(|p| !p.config.hidden)
                     .map(|p| p.cwd.clone()).unwrap_or_else(|| cwd.to_path_buf())
             }))
@@ -659,6 +669,20 @@ impl Workspace {
             let id = pane.entity_id();
             self.new_tab_in(id, cwd, window, cx);
         }
+    }
+
+    /// Opens a conversation started from a group chat, optionally sending its first message.
+    pub(crate) fn start_from_group(&mut self, next: Entity<Session>, submit: Option<String>, toast: String, icon: Lucide, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_session(next.clone(), window, cx);
+        if let Some(text) = submit {
+            let key = next.read(cx).project().to_path_buf();
+            let project = self.project_key(&key);
+            let queue = self.should_schedule(&next, cx);
+            if next.update(cx, |session, cx| session.submit(text, crate::session::Submission::Send, project, queue, cx)) {
+                self.session_started(next.clone(), cx);
+            }
+        }
+        self.notify_session(&next, toast, icon, window, cx);
     }
 
     /// Called after a pane sent a prompt: the session now belongs in the sidebar.
@@ -787,7 +811,8 @@ impl Workspace {
     }
 
     fn visible_main_dirs(&self) -> Vec<(PathBuf, String)> {
-        self.projects.iter().filter(|p| !p.config.hidden && (p.cwd != store::home_dir() || p.config.name.is_some()))
+        let chats = store::chats_root();
+        self.projects.iter().filter(|p| !p.config.hidden && p.cwd != chats && (p.cwd != store::home_dir() || p.config.name.is_some()))
             .map(|p| (p.cwd.clone(), p.name())).collect()
     }
 
@@ -1203,6 +1228,9 @@ impl Workspace {
                 }
             }
             SessionEvent::Notify(message) => window.push_notification(message.clone(), cx),
+            SessionEvent::GroupReply { member, message } => {
+                self.notify_group_reply(session, member.clone(), message.clone(), window, cx);
+            }
             SessionEvent::Cloned { source } => self.keep_clone_source_open(session, source, window, cx),
             SessionEvent::HandedOff { target, stage } => {
                 self.notify_handoff(*target, *stage, window, cx);
@@ -1431,7 +1459,8 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.open_project(None, window, cx))))
                 .into_any_element());
         }
-        let mut recent: Vec<AnyElement> = Vec::new();
+        let chats_root = store::chats_root();
+        let mut chat_entries: Vec<(SystemTime, bool, SidebarConversation)> = Vec::new();
         let mut filter_has_matches = false;
         if self.session_filter.active() {
             rows.push(self.session_filter_summary(cx));
@@ -1448,7 +1477,7 @@ impl Workspace {
                 if !live && !stored { continue; }
                 filter_has_matches = true;
             }
-            let flat = (project.cwd == home && project.config.name.is_none()) || project.config.hidden;
+            let flat = project.cwd == chats_root || (project.cwd == home && project.config.name.is_none()) || project.config.hidden;
             let closed = self.collapsed_projects.contains(&project.cwd);
             if !flat {
                 let cwd = project.cwd.clone();
@@ -1508,8 +1537,6 @@ impl Workspace {
                 );
                 if closed { continue; }
             }
-            let target = if flat { &mut recent } else { &mut rows };
-
             let open: Vec<&Entity<Session>> = self
                 .open_sessions
                 .iter()
@@ -1528,8 +1555,13 @@ impl Workspace {
                 (modified, keep_visible, SidebarConversation::Open(session))
             }).chain(stored).collect();
             entries.sort_by(|left, right| right.0.cmp(&left.0));
+            if flat {
+                chat_entries.extend(entries);
+                continue;
+            }
+            let target = &mut rows;
             let count = entries.len();
-            let all = flat || self.expanded_projects.contains(&project.cwd);
+            let all = self.expanded_projects.contains(&project.cwd);
             let mut shown = 0;
             for (index, (_, keep_visible, entry)) in entries.into_iter().enumerate() {
                 if all || index < SIDEBAR_SESSION_LIMIT || keep_visible {
@@ -1556,8 +1588,8 @@ impl Workspace {
                     })).into_any_element());
             }
         }
-        // Chats started outside any project.
-        let outside: Vec<Entity<Session>> = self
+        // Chats without a project, plus conversations started outside any known project.
+        let outside: Vec<&Entity<Session>> = self
             .open_sessions
             .iter()
             .filter(|session| {
@@ -1565,15 +1597,50 @@ impl Workspace {
                 self.project_index(session.project()).is_none() && session.has_history() && !session.archived()
                     && self.session_filter.project_matches(session.project()) && self.session_filter.accepts_live(session)
             })
-            .cloned()
             .collect();
-        for session in &outside {
-            recent.push(self.render_open_row(session, true, window, cx));
-        }
-        if !recent.is_empty() {
-            filter_has_matches = true;
-            rows.push(section_label("最近"));
-            rows.extend(recent);
+        chat_entries.extend(outside.into_iter().map(|session| {
+            let state = session.read(cx);
+            let keep_visible = state.status() != Status::Idle || self.is_visible(session, cx);
+            (state.modified.unwrap_or(SystemTime::UNIX_EPOCH), keep_visible, SidebarConversation::Open(session))
+        }));
+        chat_entries.sort_by(|left, right| right.0.cmp(&left.0));
+        if !chat_entries.is_empty() { filter_has_matches = true; }
+        if self.session_filter.project_matches(&chats_root) && !(self.session_filter.active() && chat_entries.is_empty()) {
+            let mut section: Vec<AnyElement> = vec![h_flex().flex_none().h(px(40.)).pl(px(10.)).pr(px(6.)).pt(px(16.)).pb(px(6.))
+                .child(div().flex_1().text_size(px(12.5)).line_height(px(18.)).text_color(color(theme::MUTED)).child("聊天"))
+                .child(icon_button("new-free-chat", Lucide::SquarePen, 24.).my(px(-5.)).text_color(color(theme::MUTED))
+                    .role(Role::Button).aria_label("新聊天，不关联项目")
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("新聊天，不关联项目").build(window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.new_chat(Some(store::new_chat_dir()), window, cx))))
+                .into_any_element()];
+            if chat_entries.is_empty() {
+                section.push(div().flex_none().pt(px(2.)).px(px(10.)).pb(px(6.)).text_size(px(12.5)).line_height(relative(1.5))
+                    .text_color(color(theme::FAINT)).child("不关联项目的对话放在这里，适合问问题、讨论方案。").into_any_element());
+            }
+            let count = chat_entries.len();
+            let all = self.expanded_projects.contains(&chats_root);
+            let mut shown = 0;
+            for (index, (_, keep_visible, entry)) in chat_entries.into_iter().enumerate() {
+                if all || index < SIDEBAR_SESSION_LIMIT || keep_visible {
+                    section.push(match entry {
+                        SidebarConversation::Open(session) => self.render_open_row(session, true, window, cx),
+                        SidebarConversation::Stored(summary) => self.render_stored_row(summary, true, window, cx),
+                    });
+                    shown += 1;
+                }
+            }
+            if count > SIDEBAR_SESSION_LIMIT && (all || count > shown) {
+                let cwd = chats_root.clone();
+                section.push(h_flex().id("more-chats").h(px(30.)).flex_none().pl(px(36.))
+                    .rounded(px(9.)).text_size(px(13.)).text_color(color(theme::MUTED)).cursor_pointer()
+                    .hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT_2)))
+                    .child(if all { "收起".to_string() } else { format!("展开其余 {} 个", count - shown) })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded_projects.remove(&cwd) { this.expanded_projects.insert(cwd.clone()); }
+                        cx.notify();
+                    })).into_any_element());
+            }
+            rows.splice(0..0, section);
         }
         if self.session_filter.active() && !filter_has_matches {
             rows.push(div().pl(px(12.)).py(px(8.)).text_size(px(13.)).text_color(color(theme::FAINT))
@@ -1799,7 +1866,8 @@ impl Workspace {
         let target = session.clone();
         session_row(("open-session", session.entity_id().as_u64()), title,
             SidebarRow { flat, on: focused, shown: visible && !focused, meta, activity, agent:Some(state.agent),
-                forked: state.fork_origin().is_some(), automation: state.automation_id().is_some() }, window, cx)
+                forked: state.fork_origin().is_some(), automation: state.automation_id().is_some(),
+                room: state.group.is_some(), from_group: state.from_group().map(|origin| origin.title.clone()) }, window, cx)
             .when(shown < 1., |this| {
                 let base = color(if focused { theme::RAISED_2 } else { theme::SIDE });
                 this.relative().left(px((shown - 1.) * 8.)).opacity(shown).bg(base.blend(alpha(theme::ACCENT, 0.14 * (1. - shown))))
@@ -1816,6 +1884,8 @@ impl Workspace {
         session_row(id, summary.title.clone().into(), SidebarRow {
             forked: summary.record.as_ref().is_some_and(|record| record.fork_origin.is_some()),
             automation: summary.record.as_ref().is_some_and(|record| record.automation.is_some()),
+            room: summary.record.as_ref().is_some_and(|record| record.is_room()),
+            from_group: summary.record.as_ref().and_then(|record| record.from_group.as_ref()).map(|origin| origin.title.clone()),
             flat, agent:AgentKind::from_id(summary.agent()), meta: Some(session_time(summary.modified)), ..SidebarRow::default()
         }, window, cx)
             .on_click(cx.listener(move |this, _, window, cx| this.open_stored(&target, window, cx)))
@@ -2059,8 +2129,9 @@ impl Workspace {
     }
 }
 
-fn section_label(text: &'static str) -> AnyElement {
-    div().flex_none().pt(px(16.)).pb(px(6.)).px(px(10.)).text_size(px(12.5)).text_color(color(theme::MUTED)).child(text).into_any_element()
+/// Chats without a project share one bucket in the sidebar and history.
+fn bucket(cwd: &Path) -> PathBuf {
+    if store::is_chat_dir(cwd) { store::chats_root() } else { cwd.to_path_buf() }
 }
 
 fn project_card_row(id: impl Into<ElementId>, icon: Lucide) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -2180,6 +2251,10 @@ struct SidebarRow {
     agent: Option<AgentKind>,
     forked: bool,
     automation: bool,
+    /// A group chat, marked with the group glyph instead of an Agent.
+    room: bool,
+    /// The group chat this conversation was started from.
+    from_group: Option<String>,
     flat: bool,
     on: bool,
     shown: bool,
@@ -2192,7 +2267,7 @@ struct SidebarRow {
 fn session_row(
     id: impl Into<ElementId>, title: SharedString, row: SidebarRow, window: &mut Window, cx: &mut App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let SidebarRow { agent, forked, automation, flat, on, shown, meta, activity } = row;
+    let SidebarRow { agent, forked, automation, room, from_group, flat, on, shown, meta, activity } = row;
     let id = id.into();
     let state = window.use_keyed_state(id.clone(), cx, |_, _| TitleHover::default());
     let hover = state.read(cx);
@@ -2215,8 +2290,15 @@ fn session_row(
         }
     }
     let measure = state.clone();
-    let badge = || agent.map(|kind| agents::mark(kind.setup(), 16.).opacity(0.85))
-        .unwrap_or_else(|| div().size(px(16.)).flex_none());
+    let badge = || if room { crate::pane::group_view::group_mark(16.) } else {
+        agent.map(|kind| agents::mark(kind.setup(), 16.).opacity(0.85)).unwrap_or_else(|| div().size(px(16.)).flex_none())
+    };
+    let from_mark = from_group.map(|title| {
+        let tip = format!("来自群聊「{title}」");
+        div().id(SharedString::from(format!("from-group-{id}"))).flex_none().text_color(color(theme::SLATE))
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .child(Icon::new(Lucide::Users).size(px(12.)))
+    });
     let text = div().on_children_prepainted(move |children, _, cx| {
         if let Some(bounds) = children.first() { measure.read(cx).width.set(bounds.size.width); }
     })
@@ -2253,6 +2335,7 @@ fn session_row(
         .child(h_flex().w_full().h(px(20.)).flex_none().gap(px(8.))
             .when(flat, |line| line.child(badge().ml(px(-2.))))
             .when(forked, |line| line.child(Icon::new(Lucide::GitFork).size(px(12.)).text_color(color(theme::SLATE))))
+            .children(from_mark)
             .when(automation, |line| line.child(Icon::new(Lucide::Clock).size(px(11.)).text_color(color(theme::FAINT))))
             .child(text)
             .when_some(meta, |line, meta| line.child(div().flex_none().child(meta))))

@@ -212,8 +212,8 @@
 
   .thread { flex: 1; overflow-y: auto; overflow-x: hidden; }
   .col {
-    width: min(var(--chat-width), calc(100cqw - 2 * var(--chat-gutter)));
-    margin-inline-start: max(var(--chat-gutter), calc((100cqw - var(--chat-width)) / 2));
+    width: min(var(--chat-width), calc(100cqw - var(--side, 0px) - 2 * var(--chat-gutter)));
+    margin-inline-start: max(var(--chat-gutter), calc((100cqw - var(--side, 0px) - var(--chat-width)) / 2));
     padding-block: 14px 28px;
     display: flex; flex-direction: column; gap: 16px;
   }
@@ -1484,6 +1484,257 @@
   .seg-pick button:hover { color: var(--text); }
   .seg-pick button.on { background: var(--raised-2); color: var(--text); }
   [data-theme="light"] .seg-pick button.on { background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.1); }
+
+  /* Chats and group chats. A chat has no project; a group chat asks several members, then the host sums up. */
+  .am.grp { background: var(--raised-2); color: var(--text-2); }
+  .am.grp .i { width: 11px; height: 11px; stroke-width: 2.2; }
+  .am-stack { display: inline-flex; align-items: center; }
+  .am-stack .am { box-shadow: 0 0 0 2px var(--main); }
+  .am-stack .am + .am { margin-left: -3px; }
+  .am-stack .am.more { background: var(--raised-2); color: var(--muted); font-size: 9.5px; }
+  .composer .am-stack .am { box-shadow: 0 0 0 2px var(--raised); }
+  .side-chat-note { color: var(--faint); font-size: 12.5px; padding: 2px 10px 6px; line-height: 1.5; }
+
+  .hero .where .free { color: var(--faint); }
+
+  /* New conversation: one switch between a single chat and a group, then the group's seats. */
+  .gs-mode { position: relative; display: inline-grid; grid-template-columns: 1fr 1fr; padding: 3px; border-radius: 11px; background: var(--well); border: 1px solid var(--line-soft); }
+  .gs-mode button { position: relative; z-index: 1; height: 28px; min-width: 86px; padding: 0 14px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; color: var(--muted); transition: color .2s; }
+  .gs-mode button:hover { color: var(--text-2); }
+  .gs-mode button.on { color: var(--text); }
+  .gs-mode button:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 1px; }
+  .gs-mode .thumb { position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px); border-radius: 8px; background: var(--raised-2); box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .26s var(--ease); }
+  .gs-mode.grp .thumb { transform: translateX(100%); }
+  .pane.empty.grp > .thread { padding-top: max(28px, 7vh); }
+  .pane.empty.grp .hero { gap: 12px; }
+
+  .gs-board { display: flex; flex-direction: column; gap: 10px; text-align: left; animation: boardIn .32s var(--ease) both; }
+  .gs-board:focus { outline: none; }
+  @keyframes boardIn { from { opacity: 0; transform: translateY(-6px); } }
+  .gs-head { display: flex; align-items: center; gap: 8px; min-height: 26px; color: var(--faint); font-size: 12.5px; padding-left: 2px; }
+  .gs-head b { color: var(--text-2); font-weight: 500; }
+  .gs-head .b .i { width: 14px; height: 14px; }
+  .gs-seats { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+  .gs-host-row { display: grid; grid-template-columns: minmax(180px, 240px) 1fr; align-items: center; gap: 12px; }
+  .gs-host-row > p { color: var(--faint); font-size: 12.5px; line-height: 1.55; }
+  .gs-seat { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 10px 8px 10px 12px; border-radius: 12px; background: var(--lane); border: 1px solid var(--line-soft); transition: border-color .15s, background .2s, box-shadow .3s; min-width: 0; }
+  .gs-seat:hover { border-color: var(--line); }
+  .gs-seat.host { border-color: rgba(242,179,61,.38); background: linear-gradient(180deg, rgba(242,179,61,.07), rgba(242,179,61,0) 70%), var(--lane); }
+  .gs-seat.enter { animation: seatIn .3s var(--ease); }
+  @keyframes seatIn { from { opacity: 0; transform: scale(.95); } }
+  .gs-board.flash .gs-seat { animation: seatFlash 1.1s ease; }
+  @keyframes seatFlash { 0%, 45% { box-shadow: 0 0 0 3px rgba(242,179,61,.22); } }
+  .gs-top { display: flex; align-items: center; gap: 2px; min-width: 0; height: 26px; }
+  .gs-agent { display: inline-flex; align-items: center; gap: 8px; height: 26px; padding: 0 6px 0 2px; margin-left: -2px; border-radius: 7px; font-size: 13.5px; font-weight: 500; color: var(--text); min-width: 0; overflow: hidden; white-space: nowrap; transition: background .15s; }
+  .gs-agent:hover, .gs-agent.open { background: var(--hover); }
+  .gs-agent > .i { color: var(--faint); width: 12px; height: 12px; }
+  .gs-crown { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 10px; font-size: 11px; color: var(--accent-text); background: rgba(242,179,61,.12); white-space: nowrap; flex: none; }
+  .gs-agent > span { overflow: hidden; text-overflow: ellipsis; }
+  .gs-sethost, .gs-x { width: 0; height: 22px; flex: none; overflow: hidden; color: var(--faint); opacity: 0; transition: width .15s var(--ease), opacity .15s, background .15s, color .15s; }
+  .gs-seat:hover .gs-sethost, .gs-seat:focus-within .gs-sethost, .gs-seat:hover .gs-x, .gs-seat:focus-within .gs-x { width: 22px; opacity: 1; }
+  .gs-sethost:hover { color: var(--accent-text); }
+  .gs-x:disabled { visibility: hidden; }
+  .gs-model { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 28px 6px 10px; position: relative; border-radius: 9px; background: var(--well); border: 1px solid var(--line-soft); text-align: left; min-width: 0; margin-right: 4px; transition: border-color .15s; }
+  .gs-model:hover, .gs-model.open { border-color: var(--bd-hover); }
+  .gs-model .nm { max-width: 100%; font-size: 13px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gs-model .src { max-width: 100%; font-size: 11.5px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gs-model > .i { position: absolute; right: 8px; top: 50%; margin-top: -6px; width: 12px; height: 12px; color: var(--faint); }
+  .gs-add { min-height: 104px; border-radius: 12px; border: 1px dashed var(--line); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--muted); font-size: 13px; transition: border-color .15s, color .15s, background .15s; }
+  .gs-add small { font-size: 11.5px; color: var(--faint); }
+  .gs-add:hover, .gs-add.open { border-color: var(--bd-hover); color: var(--text-2); background: var(--hover); }
+  .gs-flow { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .gs-flow button { text-align: left; padding: 10px 12px; border-radius: 11px; border: 1px solid var(--line-soft); background: var(--lane); display: flex; flex-direction: column; gap: 7px; transition: border-color .15s, background .15s; }
+  .gs-flow button:hover { border-color: var(--line); }
+  .gs-flow button.on { border-color: rgba(242,179,61,.55); background: rgba(242,179,61,.05); }
+  .gs-flow b { font-weight: 500; font-size: 13px; color: var(--text); display: flex; align-items: center; gap: 8px; }
+  .gs-flow b::before { content: ""; width: 12px; height: 12px; border-radius: 50%; box-sizing: border-box; border: 1.5px solid var(--faint); flex: none; transition: border .15s; }
+  .gs-flow button.on b::before { border: 4px solid var(--accent); }
+  .gs-steps { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding-left: 20px; font-size: 11.5px; color: var(--faint); }
+  .gs-steps i { font-style: normal; height: 19px; padding: 0 7px; border-radius: 5px; display: inline-flex; align-items: center; background: var(--raised); color: var(--muted); }
+  .gs-steps .i { width: 11px; height: 11px; }
+  .gs-ro { display: flex; align-items: center; gap: 7px; color: var(--faint); font-size: 12px; padding-left: 2px; }
+  .gs-board button:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 1px; }
+  @container pane (max-width: 560px) {
+    .gs-flow { grid-template-columns: 1fr; }
+    .gs-seats { grid-template-columns: 1fr 1fr; }
+    .gs-host-row { grid-template-columns: 1fr; gap: 5px; }
+  }
+  .dialog.gs-dialog { width: 780px; max-width: calc(100vw - 32px); }
+  .gs-dialog .gs-board { animation: none; margin-top: 14px; }
+  .gs-dialog .gs-note { color: var(--faint); font-size: 12px; line-height: 1.5; }
+
+  .user-row.gc-to-row { flex-direction: column; align-items: flex-end; gap: 5px; }
+  .gc-aud { display: inline-flex; align-items: center; gap: 6px; color: var(--faint); font-size: 12px; padding-right: 4px; }
+  .gc-aud .am { width: 14px; height: 14px; font-size: 9px; border-radius: 4px; }
+
+  /* Compare in the whole conversation pane; each card has its own reading viewport. */
+  .pane.grp:not(.empty) > .thread { container: group-thread / size; min-height: 0; }
+  .grp:not(.empty) .thread > .col { width: calc(100% - 2 * var(--chat-gutter)); margin-inline: var(--chat-gutter); }
+  .grp .gc-sum, .grp .gc-old { width: 100%; max-width: 840px; align-self: center; }
+  .gc-round { display: flex; flex-direction: column; gap: 10px; scroll-margin-top: 12px; }
+  .gc-rh { display: flex; align-items: center; gap: 8px; min-height: 28px; color: var(--faint); font-size: 12.5px; }
+  .gc-rh .ttl { color: var(--text-2); font-weight: 500; font-size: 13px; white-space: nowrap; }
+  .gc-rh .sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gc-rh .b { flex: none; }
+  .gc-sum button:focus-visible, .gc-tile button:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 1px; }
+  .gc-tiles { --cols: var(--count); display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, max(270px, calc((100% - (var(--cols) - 1) * 12px) / var(--cols)))), 1fr)); gap: 12px; }
+  @container group-thread (max-width: 1179px) {
+    .gc-tiles[data-count="4"] { --cols: 2; }
+  }
+  @container group-thread (max-width: 1461px) {
+    .gc-tiles[data-count="5"] { --cols: 3; }
+  }
+  .gc-tile { height: max(180px, calc(100cqh - 78px)); min-width: 0; display: flex; flex-direction: column; gap: 9px; padding: 14px 16px 10px; border-radius: 12px; background: var(--lane); border: 1px solid var(--line-soft); transition: border-color .15s, background .15s, box-shadow .2s; }
+  .gc-tile:hover { border-color: var(--line); background: var(--raised); }
+  .gc-tile.on { border-color: rgba(242,179,61,.6); box-shadow: 0 0 0 3px rgba(242,179,61,.1); }
+  .gc-tile.failed { border-color: rgba(234,107,99,.35); }
+  .gc-th { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .gc-th .who { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+  .gc-th .nm { font-size: 13.5px; font-weight: 500; color: var(--text); white-space: nowrap; }
+  .gc-th .md { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gc-tb { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; overflow-anchor: none; padding: 4px 8px 5px 0; }
+  .gc-tb:focus-visible, .gs-feed:focus-visible { outline: 1px solid var(--accent-text); outline-offset: -1px; border-radius: 3px; }
+  .gc-tb::-webkit-scrollbar, .gs-feed::-webkit-scrollbar { width: 8px; }
+  .gc-tb::-webkit-scrollbar-thumb, .gs-feed::-webkit-scrollbar-thumb { background: var(--faint); border: 2px solid transparent; background-clip: padding-box; border-radius: 6px; }
+  .gc-prev { overflow-wrap: anywhere; }
+  .gc-prev.ph { color: var(--faint); }
+  .gc-tf { display: flex; align-items: center; gap: 8px; min-height: 24px; font-size: 12px; color: var(--faint); white-space: nowrap; }
+  .gc-tf .gc-st { margin-left: 0; }
+  .gc-read, .gc-latest { flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 24px; border-radius: 6px; padding: 0 4px; color: var(--muted); transition: color .15s, background .15s; }
+  .gc-read:hover, .gc-latest:hover { color: var(--text); background: var(--hover); }
+  .gc-latest { color: var(--accent-text); }
+  .gc-latest[hidden] { display: none; }
+  .gc-dmb { display: inline-flex; align-items: center; gap: 4px; height: 19px; padding: 0 7px; border-radius: 10px; background: var(--raised-2); color: var(--muted); font-size: 11px; }
+  .gc-dmb.pend { color: var(--accent-text); background: rgba(242,179,61,.12); }
+  .gc-dmb .spin { width: 9px; height: 9px; }
+  .gc-tiles { animation: fade .22s ease; }
+  .no-anim .gc-tiles { animation: none; }
+  @container group-thread (max-width: 560px) {
+    .gc-rh .sub { display: none; }
+  }
+  .gc-tag { height: 18px; padding: 0 6px; border-radius: 9px; font-size: 11px; display: inline-flex; align-items: center; white-space: nowrap; flex: none; }
+  .gc-tag.host { color: var(--accent-text); background: rgba(242,179,61,.12); }
+  .gc-tag.shift { color: var(--blue); background: rgba(91,156,245,.12); }
+  .gc-tag.add { color: var(--green); background: rgba(87,199,139,.12); }
+  .gc-tag.hold { color: var(--orange); background: rgba(240,138,75,.12); }
+  .gc-st { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--faint); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; flex: none; }
+  .gc-st.run { color: var(--muted); }
+  .gc-st.run .spin { width: 11px; height: 11px; }
+  .gc-st.bad { color: var(--red); }
+  .gc-text { display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 1.7; color: var(--text-2); user-select: text; }
+  .gc-text:empty { display: none; }
+  .gc-err { color: var(--text-2); font-size: 13px; line-height: 1.6; }
+
+  .gc-sum { padding: 16px 0 6px; display: flex; flex-direction: column; gap: 16px; scroll-margin-top: 12px; }
+  .gc-sh { display: flex; align-items: center; gap: 9px; font-size: 12px; color: var(--muted); min-width: 0; }
+  .gc-sh .host-mark { width: 26px; height: 26px; display: grid; place-items: center; flex: none; color: var(--accent-text); background: rgba(242,179,61,.10); border-radius: 8px; }
+  .gc-sh .host-mark > .i { width: 14px; height: 14px; }
+  .gc-sh b { color: var(--text-2); font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .gc-sh .v { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .gc-sh .by { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--muted); font-size: 12px; flex: none; }
+  .gc-prose { font-size: 15px; color: var(--text); line-height: 1.8; user-select: text; overflow-wrap: anywhere; }
+  .gc-prose > * { margin: 0; }
+  .gc-prose > * + * { margin-top: 12px; }
+  .gc-prose h1, .gc-prose h2 { font-size: 23px; line-height: 1.4; font-weight: 650; }
+  .gc-prose h3, .gc-prose h4, .gc-prose h5, .gc-prose h6 { font-size: 16px; font-weight: 650; line-height: 1.45; margin-top: 20px; }
+  .gc-prose h1:first-child, .gc-prose h2:first-child, .gc-prose h3:first-child { margin-top: 0; }
+  .gc-prose strong { font-weight: 650; }
+  .gc-prose ul, .gc-prose ol { padding-inline-start: 1.5em; }
+  .gc-prose li + li { margin-top: 4px; }
+  .gc-prose li::marker { color: var(--muted); }
+  .gc-prose blockquote { padding: 2px 0 2px 13px; color: var(--text-2); border-left: 2px solid var(--bd-hover); }
+  .gc-table { overflow-x: auto; border: 1px solid var(--line-soft); border-radius: 9px; scrollbar-width: thin; }
+  .gc-table:focus-visible, .gc-prose pre:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 2px; }
+  .gc-table table { border-collapse: collapse; width: 100%; font-size: 13.5px; line-height: 1.55; color: var(--text-2); }
+  .gc-table th, .gc-table td { min-width: 95px; text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  .gc-table th { background: var(--lane); font-weight: 600; color: var(--text); }
+  .gc-table tr:last-child td { border-bottom: 0; }
+  .gc-prose pre { background: var(--well); border: 1px solid var(--line-soft); border-radius: 9px; padding: 10px 12px; overflow-x: auto; color: var(--text-2); font: 13px/1.6 "Plex Mono", monospace; }
+  .gc-prose hr { border: 0; border-top: 1px solid var(--line-soft); }
+  .gc-miss { display: flex; align-items: center; gap: 6px; color: var(--accent-text); font-size: 12.5px; }
+  .gc-miss .i { flex: none; }
+  .gc-sf { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; border-top: 1px solid var(--line-soft); padding-top: 10px; }
+  .gc-sf .b .i { width: 14px; height: 14px; }
+  .gc-wait { display: flex; flex-direction: column; gap: 10px; padding-bottom: 4px; }
+  .gc-wait .ln { font-size: 13.5px; }
+  .gc-sk { display: flex; flex-direction: column; gap: 8px; }
+  .gc-sk i { display: block; height: 10px; border-radius: 5px; background: linear-gradient(90deg, var(--raised) 0%, var(--raised-2) 50%, var(--raised) 100%); background-size: 300% 100%; animation: shimmer 1.6s linear infinite; }
+  .gc-old { display: flex; align-items: center; gap: 8px; color: var(--faint); font-size: 12.5px; padding: 0 2px; }
+  .gc-old > .i { color: var(--faint); }
+  .gc-sum.old .host-mark { color: var(--muted); background: var(--lane); }
+  @container group-thread (max-width: 560px) {
+    .gc-sh .by > span:not(.am) { display: none; }
+    .gc-sf .grow { display: none; }
+    .gc-prose h1, .gc-prose h2 { font-size: 20px; }
+  }
+
+  .gc-pend { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 10px; border-radius: 9px; background: rgba(242,179,61,.07); color: var(--accent-text); font-size: 12.5px; }
+  .gc-pend > span { flex: 1; min-width: 0; }
+
+  /* One member at a time: the full answers and a private line, beside the group thread. */
+  @property --side { syntax: "<length>"; inherits: true; initial-value: 0px; }
+  .pane > .thread, .pane > .composer-wrap { --side: 0px; transition: --side .3s var(--ease); }
+  .pane.side-open > .thread, .pane.side-open > .composer-wrap { --side: min(680px, 48cqw); }
+  .pane > .thread { margin-right: var(--side); }
+  .pane > .composer-wrap { padding-right: calc(var(--chat-gutter) + var(--side)); }
+  .gc-side { position: absolute; top: 52px; right: 0; bottom: 0; width: min(680px, 48%); max-width: 100%; z-index: 12; display: flex; flex-direction: column; background: #19191a; border-left: 1px solid var(--line); transform: translateX(100%); opacity: 0; visibility: hidden; transition: transform .3s var(--ease), opacity .2s, visibility 0s .3s; }
+  .pane.side-open .gc-side { transform: none; opacity: 1; visibility: visible; transition: transform .3s var(--ease), opacity .2s, visibility 0s; }
+  @container pane (max-width: 979px) {
+    .pane.side-open > .thread, .pane.side-open > .composer-wrap { --side: 0px; }
+    .gc-side { width: min(680px, 100%); box-shadow: -12px 0 30px #0006; }
+  }
+  .gs-shead { height: 46px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 10px; border-bottom: 1px solid var(--line-soft); }
+  .gs-tabs { flex: 1; min-width: 0; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+  .gs-tabs::-webkit-scrollbar { display: none; }
+  .gs-tabs button { height: 30px; flex: none; padding: 0 9px 0 6px; border-radius: 8px; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); white-space: nowrap; transition: background .15s, color .15s; }
+  .gs-tabs button:hover { background: var(--hover); color: var(--text-2); }
+  .gs-tabs button.on { background: var(--raised-2); color: var(--text); }
+  .gs-tabs button.gone { opacity: .55; }
+  .gs-tabs .spin { width: 10px; height: 10px; }
+  .gs-tabs .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .gs-who { flex: none; display: flex; align-items: center; gap: 10px; padding: 12px 14px 8px 16px; }
+  .gs-who .t { min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+  .gs-who b { font-size: 14px; font-weight: 600; color: var(--text); }
+  .gs-who .t span { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gs-who .b .i { width: 14px; height: 14px; }
+  .gs-feed { position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; scrollbar-gutter: stable; padding: 6px 16px 18px; display: flex; flex-direction: column; gap: 16px; }
+  .gs-swap .gs-who, .gs-swap .gs-feed { animation: sideSwap .22s var(--ease); }
+  @keyframes sideSwap { from { opacity: 0; transform: translateX(6px); } }
+  .gs-ans { display: flex; flex-direction: column; gap: 6px; border-radius: 8px; }
+  .gs-ans.flash { animation: flash 1.4s ease; margin: -6px -8px; padding: 6px 8px; }
+  .gs-lbl { display: flex; align-items: center; gap: 8px; min-height: 22px; font-size: 12px; color: var(--faint); }
+  .gs-lbl .ttl { color: var(--text-2); font-weight: 500; }
+  .gs-lbl .icon-btn { width: 22px; height: 22px; color: var(--faint); opacity: 0; transition: opacity .15s; }
+  .gs-ans:hover .gs-lbl .icon-btn, .gs-lbl .icon-btn:focus-visible { opacity: 1; }
+  .gs-meta { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .gs-meta .spin { width: 10px; height: 10px; }
+  .gs-pendtag { color: var(--accent-text); }
+  .gs-ans.dm { padding-left: 12px; border-left: 2px solid var(--line); border-radius: 0; }
+  .gs-me { display: flex; justify-content: flex-end; }
+  .gs-me .user { max-width: 88%; padding: 8px 13px; border-radius: 15px; font-size: 13.5px; }
+  .gs-empty { color: var(--faint); font-size: 13px; padding: 24px 0; text-align: center; }
+  .gs-compose { flex: none; padding: 8px 12px 12px; }
+  .gs-box { display: flex; align-items: flex-end; gap: 8px; padding: 7px 7px 7px 13px; border-radius: 16px; background: var(--raised); border: 1px solid var(--line); transition: border-color .2s; }
+  .gs-box:focus-within { border-color: var(--bd-hover); }
+  .gs-input { flex: 1; min-width: 0; height: 28px; max-height: 160px; padding: 4px 0; resize: none; border: 0; outline: none; background: none; color: var(--text); font: inherit; font-size: 13.5px; line-height: 1.5; overflow-y: hidden; }
+  .gs-input::placeholder { color: var(--faint); }
+  .gs-box .send { width: 28px; height: 28px; flex: none; }
+  .gs-box .send .i { width: 15px; height: 15px; }
+  .gs-hint { display: flex; align-items: center; gap: 6px; margin: 7px 4px 0; font-size: 11.5px; color: var(--faint); }
+  .gc-side button:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 1px; }
+  [data-theme="light"] .gc-side { background: #fbfbfc; }
+  [data-theme="light"] .gs-mode .thumb { box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+  .mention .mi.member .md { color: var(--faint); font-size: 12px; margin-left: auto; }
+
+  .gx-target { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 11px; background: var(--well); border: 1px solid var(--line); font-size: 13.5px; }
+  .gx-target .mt { color: var(--muted); font-size: 12px; }
+  .gx-projects { display: flex; flex-wrap: wrap; gap: 6px; }
+  .gx-projects button { height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised); display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); }
+  .gx-projects button:hover { border-color: var(--bd-hover); }
+  .gx-projects button.on { border-color: rgba(242,179,61,.6); color: var(--text); background: rgba(242,179,61,.06); }
+  .gx-projects button:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 1px; }
+  .dialog.gx .hf-note { height: 168px; }
+  [data-theme="light"] .gc-split { background: var(--lane); }
 </style>
 </head>
 <body>
@@ -1557,6 +1808,10 @@
   <symbol id="grid" viewBox="0 0 24 24"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></symbol>
   <symbol id="refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M8 16H3v5"/></symbol>
   <symbol id="swap" viewBox="0 0 24 24"><path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/></symbol>
+  <symbol id="users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+  <symbol id="message" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></symbol>
+  <symbol id="rows" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/></symbol>
+  <symbol id="columns" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/></symbol>
   <symbol id="bot" viewBox="0 0 24 24"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></symbol>
   <symbol id="sliders" viewBox="0 0 24 24"><path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M2 14h4"/><path d="M10 8h4"/><path d="M18 16h4"/></symbol>
   <symbol id="keyboard" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="5" rx="2"/><path d="M6 9h.01"/><path d="M10 9h.01"/><path d="M14 9h.01"/><path d="M18 9h.01"/><path d="M7 15h10"/></symbol>
@@ -2248,9 +2503,10 @@ function sessionRow(s, flat) {
   const classes = ["session", flat ? "flat" : "", isFocused(s) ? "on" : isActive(s) ? "vis" : "", s.justAdded ? "enter" : "", live ? "two" : "", s.status === "approval" ? "wait-row" : ""].join(" ");
   s.justAdded = false;
   const forkMark = s.forkOf ? `<span class="fk" title="从「${esc(s.forkOf)}」分叉">${icon("fork", "xs")}</span>` : "";
+  const groupFrom = s.fromGroup ? `<span class="fk" title="来自群聊「${esc(s.fromGroup)}」">${icon("users", "xs")}</span>` : "";
   const autoMark = s.auto ? `<span class="auto-mk" title="自动化：${esc(autoJob(s.auto)?.name || s.title)}">${icon("clock", "xs")}</span>` : "";
   const activity = live ? `<span class="act"><span class="what">${esc(s.activity)}</span><span class="took" data-sid="${s.id}">${elapsedText(s)}</span></span>` : "";
-  return `<button class="${classes}" data-act="open" data-id="${s.id}">${agentMark(agentKey(s))}${forkMark}${autoMark}<span class="t"><span class="tx">${esc(s.title)}</span></span>${meta}${activity}</button>`;
+  return `<button class="${classes}" data-act="open" data-id="${s.id}">${isGroup(s) ? groupMark(s) : agentMark(agentKey(s))}${forkMark}${groupFrom}${autoMark}<span class="t"><span class="tx">${esc(s.title)}</span></span>${meta}${activity}</button>`;
 }
 
 function elapsedText(s) {
@@ -2266,7 +2522,19 @@ function setActivity(s, text) {
 }
 
 function renderSidebar() {
-  let html = `<div class="label lead"><span class="grow">项目</span><button class="icon-btn" data-act="add-project" title="打开项目… ⌘O">${icon("folder-plus", "s")}</button></div>`;
+  let html = "";
+  const chatsFirst = () => {
+    const chats = sessions.filter(s => !s.project && show(s));
+    if (filtered && !chats.length) return;
+    html += `<div class="label lead"><span class="grow">聊天</span><button class="icon-btn" data-act="new-chat" data-project="" title="新聊天，不关联项目">${icon("pen", "s")}</button></div>`;
+    if (!chats.length) { html += `<div class="side-chat-note">不关联项目的对话放在这里，适合问问题、讨论方案。</div>`; return; }
+    const all = sidebarUi.expanded.has("");
+    const shown = all ? chats : chats.filter((s, i) => i < SIDEBAR_LIMIT || isBusy(s) || isActive(s));
+    html += shown.map(s => sessionRow(s, true)).join("");
+    if (all && chats.length > SIDEBAR_LIMIT) html += `<button class="side-more" data-act="more-sessions" data-project="">收起</button>`;
+    else if (shown.length < chats.length) html += `<button class="side-more" data-act="more-sessions" data-project="">展开其余 ${chats.length - shown.length} 个</button>`;
+  };
+  html += `<div class="label lead"><span class="grow">项目</span><button class="icon-btn" data-act="add-project" title="打开项目… ⌘O">${icon("folder-plus", "s")}</button></div>`;
   const filtered = sidebarUi.status !== "all" || !!sidebarUi.project;
   const show = s => !s.archived && (!sidebarUi.project || s.project === sidebarUi.project) &&
     (sidebarUi.status === "all" || (sidebarUi.status === "running" ? s.status === "running" : sidebarUi.status === "auto" ? !!s.auto : s.unread));
@@ -2297,8 +2565,12 @@ function renderSidebar() {
     if (all && list.length > SIDEBAR_LIMIT) html += `<button class="side-more" data-act="more-sessions" data-project="${p.name}">收起</button>`;
     else if (shown.length < list.length) html += `<button class="side-more" data-act="more-sessions" data-project="${p.name}">展开其余 ${list.length - shown.length} 个</button>`;
   }
-  const recent = sessions.filter(s => !s.project && show(s));
-  if (recent.length) html += `<div class="label">最近</div>` + recent.map(s => sessionRow(s, true)).join("");
+  if (!sidebarUi.project) {
+    const projectsHtml = html;
+    html = "";
+    chatsFirst();
+    html += projectsHtml;
+  }
   if (filtered && !sessions.some(show)) html += '<div class="side-note">没有符合条件的对话</div>';
   const archiveCount = sessions.filter(s => s.archived).length;
   html += `<button class="row flat" data-act="show-archive">${icon("archive", "ic")}<span class="grow">已归档</span>${archiveCount ? `<span class="meta">${archiveCount}</span>` : ""}</button>`;
@@ -2465,8 +2737,14 @@ function closeMention() {
 }
 function drawMention() {
   const { el, hits, dirs, sel } = mention;
-  el.innerHTML = `<div class="mh">引用文件 · 在 ${dirs} 个目录里找</div>` + (hits.length
-    ? hits.map((f, i) => {
+  const people = hits.filter(f => f.member);
+  const files = hits.filter(f => !f.member);
+  const memberRows = people.length ? `<div class="mh">单独聊 · 在右侧打开这一位</div>` + people.map((f, i) =>
+    `<button class="mi member ${i === sel ? "kb" : ""}" data-i="${i}">${agentMark(f.member.agent)}<span class="fn">${esc(AGENTS[f.member.agent].name)}</span><span class="md">${esc(modelName(f.member.model))}</span></button>`).join("") : "";
+  if (people.length && !dirs) { el.innerHTML = memberRows; return; }
+  el.innerHTML = memberRows + `<div class="mh">引用文件 · 在 ${dirs} 个目录里找</div>` + (files.length
+    ? files.map((f, k) => {
+      const i = k + people.length;
       const name = f.rel.split("/").pop();
       const parent = f.rel.slice(0, -name.length).replace(/\/$/, "");
       return `<button class="mi ${i === sel ? "kb" : ""}" data-i="${i}">${icon("file", "s ic")}<span class="fn">${esc(name)}</span><span class="rel mono">${esc(parent)}</span><span class="where">${icon("folder", "xs")}${esc(folderName(f.dir))}</span></button>`;
@@ -2477,7 +2755,10 @@ function updateMention(input) {
   const before = input.value.slice(0, input.selectionStart);
   const m = before.match(/(^|\s)@([^\s@]*)$/);
   if (!m) { closeMention(); return; }
-  const { dirs, hits } = mentionFiles(current(), m[2]);
+  const { dirs, hits: fileHits } = mentionFiles(current(), m[2]);
+  const q = m[2].toLowerCase();
+  const people = isGroup(current()) ? current().group.members.filter(x => !q || AGENTS[x.agent].name.toLowerCase().includes(q) || modelName(x.model).toLowerCase().includes(q)).map(member => ({ member })) : [];
+  const hits = [...people, ...fileHits];
   if (!mention) {
     const el = document.createElement("div");
     el.className = "menu mention";
@@ -2499,6 +2780,16 @@ function updateMention(input) {
 function pickMention(i) {
   const f = mention?.hits[i];
   if (!f) return;
+  if (f.member) {
+    const { input, start } = mention;
+    const s = current();
+    input.value = s.text = input.value.slice(0, start) + input.value.slice(input.selectionStart);
+    input.selectionStart = input.selectionEnd = start;
+    closeMention();
+    autosize(input);
+    openSide(s, memberKey(f.member), null, true);
+    return;
+  }
   const { input, start } = mention;
   const ref = `@${f.main ? f.rel : `${f.dir}/${f.rel}`} `;
   const s = current();
@@ -2984,6 +3275,9 @@ function renderAskLine(it) {
 }
 
 function renderItem(it, s) {
+  if (it.type === "user" && (it.count || it.to)) return renderGroupUser(it, s);
+  if (it.type === "round") return renderRound(it, s);
+  if (it.type === "summary") return renderSummary(it, s);
   if (it.type === "user") {
     const files = it.files?.length ? `<div class="sent-atts">${it.files.map((file, index) => attTile(file, { scope: it.id, index })).join("")}</div>` : "";
     const bubble = it.text ? `<div class="user">${inlineRefs(it.text, it.parts, agentKey(s))}</div>` : "";
@@ -3127,6 +3421,16 @@ const SUGGESTIONS = [
   ["check-circle", "给最近改动的模块补单元测试并跑通"],
   ["edit", "把 README 的安装步骤更新到最新版本"],
 ];
+const CHAT_SUGGESTIONS = [
+  ["help", "解释 Rust 里 Pin 和 Unpin 的区别"],
+  ["text", "帮我把这段需求整理成验收标准"],
+  ["sparkle", "列出本地优先应用常见的同步方案"],
+];
+const GROUP_SUGGESTIONS = [
+  ["swap", "比较两种方案的取舍，给出推荐"],
+  ["target", "分析这个 bug 的根因，给修复方案"],
+  ["eye", "评审这份设计，指出风险和遗漏"],
+];
 
 function renderThread(s) {
   const p = paneOf(s);
@@ -3135,13 +3439,18 @@ function renderThread(s) {
   const col = el.querySelector(".col");
   const empty = s.items.length === 0;
   el.classList.toggle("empty", empty);
+  el.classList.toggle("grp", isGroup(s));
   if (empty) {
     col.innerHTML = `<div class="hero it">
       <svg width="40" height="40" viewBox="0 0 24 24"><path d="M2 9.5 12 4l10 5.5-6.2-.6L12 20l-3.8-11.1z" fill="#f2b33d"/></svg>
-      <h1>要做什么？</h1>
-      <div class="where">在 <button class="b" data-act="project-menu">${icon("folder", "s")}${esc(s.project)}${icon("down", "s")}</button> 的 <span class="branch mono">${icon("branch", "s")}${esc(s.branch)}</span> 分支上工作</div>
-    </div>`;
-    el.querySelector(".suggest-wrap").innerHTML = `<div class="suggest">${SUGGESTIONS.map(([ic, text]) => `<button data-act="suggest" data-text="${text}">${icon(ic, "ic")}<div>${text}</div></button>`).join("")}</div>`;
+      <h1>${isGroup(s) ? "要讨论什么？" : s.project ? "要做什么？" : "要聊什么？"}</h1>
+      ${modeSwitch(s)}
+      ${s.project
+        ? `<div class="where">在 <button class="b" data-act="project-menu">${icon("folder", "s")}${esc(s.project)}${icon("down", "s")}</button> 的 <span class="branch mono">${icon("branch", "s")}${esc(s.branch)}</span> 分支上${isGroup(s) ? "讨论 · 成员只读" : "工作"}</div>`
+        : `<div class="where"><button class="b" data-act="project-menu" title="选一个项目，或保持不关联">${icon("message", "s")}不关联项目${icon("down", "s")}</button><span class="free">${isGroup(s) ? "成员只读，" : ""}在独立的空目录里运行，不读写你的项目</span></div>`}
+    </div>${isGroup(s) ? seatsHtml(s) : ""}`;
+    const ideas = isGroup(s) ? GROUP_SUGGESTIONS : s.project ? SUGGESTIONS : CHAT_SUGGESTIONS;
+    el.querySelector(".suggest-wrap").innerHTML = `<div class="suggest">${ideas.map(([ic, text]) => `<button data-act="suggest" data-text="${text}">${icon(ic, "ic")}<div>${text}</div></button>`).join("")}</div>`;
   } else {
     el.querySelector(".suggest-wrap").innerHTML = "";
     col.classList.add("no-anim");
@@ -3162,18 +3471,23 @@ function scrollDown(s) {
 
 // All thread mutations go through push/refresh/removeItem so background sessions
 // keep updating their data while only the visible session touches the DOM.
+function readingAnAnswer(s, it) {
+  const round = it.type === "summary" && lastRound(s);
+  return Boolean(round && inPane(s, `[data-item="${round.id}"] .gc-tb[data-paused]`));
+}
 function push(s, it) {
   s.items.push(it);
   if (!isActive(s)) return;
   if (s.items.length === 1) { renderPane(paneOf(s)); return; }
-  const stick = nearBottom(s);
+  const stick = nearBottom(s) && !readingAnAnswer(s, it);
   inPane(s, ".col").insertAdjacentHTML("beforeend", renderItem(it, s));
-  if (stick) scrollDown(s);
+  if (stick && it.type === "round") inPane(s, `[data-item="${it.id}"]`)?.scrollIntoView({ block: "start" });
+  else if (stick) scrollDown(s);
 }
 function refresh(s, it) {
   const el = inPane(s, `[data-item="${it.id}"]`);
   if (!el) return;
-  const stick = nearBottom(s);
+  const stick = nearBottom(s) && !readingAnAnswer(s, it);
   el.outerHTML = renderItem(it, s);
   const fresh = inPane(s, `[data-item="${it.id}"]`);
   if (fresh) fresh.style.animation = "none";
@@ -3207,8 +3521,8 @@ function renderTabs(p) {
   el.querySelector(".tabs").innerHTML = p.tabs.map(id => {
     const s = findSession(id);
     const title = s.items.length ? s.title : "新对话";
-    const where = s.project ? `${s.project}${s.branch ? " · " + s.branch : ""}` : "最近";
-    const by = AGENTS[agentKey(s)].name;
+    const where = chatWhere(s);
+    const by = isGroup(s) ? `群聊 · ${s.group.members.length} 位成员` : AGENTS[agentKey(s)].name;
     const classes = ["ptab", id === p.active ? "on" : "", s.tabEnter ? "enter" : ""].join(" ");
     s.tabEnter = false;
     return `<div class="${classes}" draggable="true" data-act="tab-open" data-id="${id}" data-pane="${p.id}" title="${esc(title)}\n${esc(where)} · ${esc(by)}">${tabMark(s)}<span class="t">${esc(title)}</span><button class="x" data-act="tab-close" data-id="${id}" data-pane="${p.id}" title="关闭 ⌘W">${icon("x", "xs")}</button></div>`;
@@ -3229,13 +3543,17 @@ function renderComposer(s) {
   const q = selector => el.querySelector(selector);
   const ag = agentKey(s);
   const agentBtn = q(".agent-btn");
-  agentBtn.innerHTML = `${agentMark(ag)}<span class="lbl">${esc(AGENTS[ag].name)}</span>${icon("down", "s chev")}`;
-  agentBtn.title = !s.draft && s.items.length ? `这个对话由 ${AGENTS[ag].name} 运行，点开可以交给其他 Agent` : "选择用哪个 Agent";
-  const mode = modeOf(s);
+  const group = isGroup(s);
+  agentBtn.innerHTML = group
+    ? `${memberStack(s.group.members)}<span class="lbl">${s.group.members.length} 位成员</span>${icon("down", "s chev")}`
+    : `${agentMark(ag)}<span class="lbl">${esc(AGENTS[ag].name)}</span>${icon("down", "s chev")}`;
+  agentBtn.title = group ? `群聊成员：${s.group.members.map(memberLabel).join("、")}` : !s.draft && s.items.length ? `这个对话由 ${AGENTS[ag].name} 运行，点开可以交给其他 Agent` : "选择用哪个 Agent";
+  const mode = group ? "read" : modeOf(s);
   q(".mode-btn").className = `pick mode-btn mode-${mode}`;
-  q(".mode-btn").innerHTML = `${icon(MODE_META[mode].icon, "s")}<span class="lbl">${modeLabel(ag, mode)}</span>${icon("down", "s chev")}`;
-  q(".mode-btn").title = `${AGENTS[ag].name} · ${modeLabel(ag, mode)}`;
+  q(".mode-btn").innerHTML = group ? `${icon("lock", "s")}<span class="lbl">成员只读</span>${icon("down", "s chev")}` : `${icon(MODE_META[mode].icon, "s")}<span class="lbl">${modeLabel(ag, mode)}</span>${icon("down", "s chev")}`;
+  q(".mode-btn").title = group ? "群聊成员只读，不改动任何东西" : `${AGENTS[ag].name} · ${modeLabel(ag, mode)}`;
   const modelBtn = q(".model-btn");
+  modelBtn.style.display = group ? "none" : "";
   modelBtn.classList.toggle("loading", !!s.loading);
   modelBtn.disabled = !!s.loading;
   if (s.loading) {
@@ -3254,7 +3572,7 @@ function renderComposer(s) {
   const label = known ? `${s.ctxEstimated ? "~" : ""}${percentLabel(pct)}` : "–";
   q(".ctx").innerHTML = `<span class="ring" style="background:conic-gradient(${ringColor} 0 ${arc}%, var(--track) ${arc}% 100%)"></span><span class="tok">${label}</span>`;
   q(".ctx").title = known ? `上下文 ${label} · ${fmtTokens(contextTokens(s))} / ${fmtTokens(modelInfo(s).window)}` : "正在读取上下文用量";
-  q(".ctx").style.visibility = s.items.length ? "visible" : "hidden";
+  q(".ctx").style.visibility = s.items.length && !group ? "visible" : "hidden";
   const send = q(".send");
   const hasDraft = (q("textarea.input").value.trim().length > 0 || s.attachments?.length) && !blockedAttachments(s).length;
   if (isBusy(s) && !hasDraft) {
@@ -3270,6 +3588,8 @@ function renderComposer(s) {
   }
   let placeholder = "补充要求，@ 引用文件，/ 调用命令";
   if (!s.items.length) placeholder = "描述任务，@ 引用文件，/ 调用命令";
+  if (group) placeholder = s.items.length ? "继续问答题成员 · 点「查看全文」或 @ 某位，可以单独聊" : `描述要讨论的方案或问题，成员会${s.group.debate ? "各自回答、互相回应，再由主持人总结" : "各自回答，再由主持人总结"}`;
+  else if (!s.project && !s.items.length) placeholder = "随便问点什么";
   if (s.status === "running") placeholder = "运行中，回车把消息加入队列";
   if (state.recording && p.id === state.focus) placeholder = "正在听…";
   const cmdPicked = s.cmd && findCommand(ag, s.cmd);
@@ -3588,7 +3908,7 @@ const statusTime = seconds => {
 function hintHtml(s) {
   const where = s.project
     ? `<span class="where" title="${esc(s.project)} · ${esc(s.branch || "")}">${icon("branch", "xs")}<span class="mono">${esc(s.branch || s.project)}</span></span>`
-    : `<span class="where">${icon("folder", "xs")}未关联项目</span>`;
+    : `<span class="where">${icon("message", "xs")}不关联项目</span>`;
   const live = s.live;
   const running = s.status === "running";
   const total = live ? (Date.now() - live.start) / 1000 : s.last?.total;
@@ -3622,6 +3942,9 @@ function renderHint(s) {
     const next = document.createElement("template");
     next.innerHTML = markup;
     const nextButton = next.content.querySelector(".stats");
+    const where = row.querySelector(".where");
+    const nextWhere = next.content.querySelector(".where");
+    if (where && nextWhere && where.outerHTML !== nextWhere.outerHTML) where.replaceWith(nextWhere);
     const slots = ".round, .metric, .amount";
     const nextSlots = nextButton.querySelectorAll(slots);
     active.querySelectorAll(slots).forEach((slot, index) => {
@@ -3852,7 +4175,7 @@ function lastRun(s) {
 function renderCard(s) {
   const card = inPane(s, ".card");
   if (!card) return;
-  const visible = s.items.length > 0 && Boolean(s.branch);
+  const visible = s.items.length > 0 && Boolean(s.branch) && !isGroup(s);
   card.classList.toggle("hide", !visible);
   if (!visible) return;
   const files = s.files;
@@ -3951,6 +4274,7 @@ function renderPane(p) {
   renderThread(s);
   renderComposer(s);
   renderCard(s);
+  renderSide(s);
 }
 // Everything except the thread, which updates itself item by item.
 function renderStatus() {
@@ -4155,6 +4479,11 @@ function stopSession(s) {
     }
     if ((it.type === "approval" || it.type === "ask") && it.state === "pending") { it.state = "cancelled"; refresh(s, it); }
     if (it.type === "think") removeItem(s, it);
+    if (it.type === "round" && it.answers.some(a => a.status === "running")) {
+      it.answers.forEach(a => { if (a.status === "running") a.status = "stopped"; });
+      refresh(s, it);
+    }
+    if (it.type === "summary" && it.status === "running") removeItem(s, it);
   }
   if (s.streamingItem) {
     s.streamingItem.streaming = false;
@@ -4389,6 +4718,7 @@ function paneHtml(p) {
       <div class="hint-row"></div>
     </div>
     <div class="suggest-wrap"></div>
+    <aside class="gc-side" aria-label="成员" inert></aside>
     <div class="card"></div>
     <div class="drop-zone" hidden><div class="hl"></div></div>
   </section>`;
@@ -4483,8 +4813,10 @@ function activateTab(p, id) {
   renderReview();
 }
 
+// No argument keeps the old default (first project); null or "" asks for a chat without a project.
 function makeDraft(projectName) {
-  const p = PROJECTS.find(x => x.name === projectName) || PROJECTS[0] || { name: null, branch: null };
+  const none = { name: null, branch: null };
+  const p = projectName === undefined ? PROJECTS[0] || none : projectName ? PROJECTS.find(x => x.name === projectName) || none : none;
   const agent = agentSettings.defaultAgent;
   const draft = { id: uid(), draft: true, project: p.name, branch: p.branch, title: "", items: [], files: [], ctx: 0, status: "idle", time: "刚刚", tabEnter: true, agent, model: fitModel(agent, state.model), loaded: true };
   drafts.push(draft);
@@ -4555,11 +4887,11 @@ function splitPane(target = focusedPane(), id = target.active, side = "right") {
 
 function newChat(projectName) {
   const s = current();
-  const project = projectName || s?.project;
+  const project = projectName !== undefined ? projectName : s ? s.project : undefined;
   const p = focusedPane();
   // An untouched new chat in this pane is reused instead of piling up empty tabs.
   if (s?.draft && !focusedEl("textarea.input").value.trim()) {
-    const target = PROJECTS.find(x => x.name === project) || PROJECTS[0] || { name: null, branch: null };
+    const target = project ? PROJECTS.find(x => x.name === project) || { name: null, branch: null } : { name: null, branch: null };
     s.project = target.name;
     s.branch = target.branch;
     renderPane(p);
@@ -4589,7 +4921,7 @@ function sendMessage(s, text, steer = false, queuedFiles = null, parts = null) {
   if (!readsImages(s) && allFiles.some(file => file.kind === "image" && !file.asPath)) return false;
   if (steer && !(s.status === "running" && canSteer(s))) return false;
   const agent = agentKey(s);
-  const fix = (!s.draft || agent === "gemini") && AGENTS[agent].enabled ? agentFix(agent) : null;
+  const fix = !isGroup(s) && (!s.draft || agent === "gemini") && AGENTS[agent].enabled ? agentFix(agent) : null;
   if (fix) {
     const last = s.items.at(-1);
     if (last?.type === "gate" && last.state !== "ok") { flashItem(s, last); return false; }
@@ -4621,8 +4953,14 @@ function sendMessage(s, text, steer = false, queuedFiles = null, parts = null) {
   s.ctx = Math.min(96, (s.ctx || 4) + 7 + Math.floor(Math.random() * 5));
   s.ctxEstimated = false;
   if (!queuedFiles) s.attachments = [];
+  if (isGroup(s)) {
+    push(s, { id: uid(), type: "user", text, ...(files ? { files } : {}), ...refs, count: respondents(s).length });
+    groupTurn(s, text || "看看这些附件");
+    return;
+  }
   push(s, files ? { id: uid(), type: "user", text, files, ...refs } : { id: uid(), type: "user", text, ...refs });
-  agentTurn(s, text || "看看这些附件");
+  if (!s.project) chatTurn(s, text || "看看这些附件");
+  else agentTurn(s, text || "看看这些附件");
 }
 
 function submitComposer(steer = false) {
@@ -5142,6 +5480,10 @@ function modelMenu(anchor, target = null) {
 
 function modeMenu(anchor) {
   const s = current();
+  if (isGroup(s)) {
+    showMenu(anchor, [{ header: "群聊成员只读" }, { info: "成员可以读文件、搜索、跑只读命令，不改文件，也不需要你审批。要动手时，在总结上点「交给 Agent 执行」，开一个有权限的单聊。" }], () => {});
+    return;
+  }
   const ag = agentKey(s);
   const entries = [{ header: `${AGENTS[ag].name} 的权限模式` }, ...Object.entries(AGENTS[ag].modes).map(([key, [label, desc]]) => ({ label, desc, icon: MODE_META[key].icon, color: MODE_META[key].color, value: key, checked: key === modeOf(s) }))];
   showMenu(anchor, entries, e => {
@@ -5155,6 +5497,7 @@ function modeMenu(anchor) {
 // Before the first message the agent can be switched freely; after that, switching is a handoff to a new stage.
 function agentMenu(anchor) {
   const s = current();
+  if (isGroup(s)) { editMembers(s); return; }
   const cur = agentKey(s);
   const manage = { label: "管理智能体…", icon: "cog", manage: true };
   if (s.draft || !s.items.length) {
@@ -7068,10 +7411,11 @@ const ACTIONS = {
     renderComposer(current());
   }),
   "project-menu": (d, target) => {
-    const entries = PROJECTS.map(p => ({ label: p.name, icon: "folder", value: p.name, checked: p.name === current().project }));
+    const entries = [{ label: "不关联项目", icon: "message", desc: "在独立的空目录里运行，适合问问题、讨论方案", value: "", checked: !current().project }, { sep: true }];
+    entries.push(...PROJECTS.map(p => ({ label: p.name, icon: "folder", value: p.name, checked: p.name === current().project })));
     entries.push({ sep: true }, { label: "打开文件夹…", icon: "plus", value: null });
     showMenu(target, entries, e => {
-      if (e.value) newChat(e.value);
+      if (e.value != null) newChat(e.value);
       else addProject(name => newChat(name));
     });
   },
@@ -7386,6 +7730,1042 @@ for (const s of sessions) {
     if (it.useSessionFiles) it.list = s.files.map(f => ({ path: f.path, add: fileAdd(f), del: fileDel(f) }));
   }
 }
+/* ---------- chats and group chats ---------- */
+// A chat has no project: the agent runs in its own empty folder. Group respondents answer
+// independently and optionally respond to each other; the separate host only writes the summary.
+// Acting on a summary always happens in a separate single chat.
+const GROUP_MAX = 6; // up to five respondents in addition to the host
+const GROUP_MIN = 3;
+const PI_MODELS = ["Claude Opus 5.5", "Claude Sonnet 5", "GPT-6.2", "GLM-5.3", "DeepSeek V4.1"];
+const modelName = id => { const m = pickerModels.find(x => x.id === id); return m ? pickedName(m) : id; };
+const memberLabel = m => `${AGENTS[m.agent].name} · ${modelName(m.model)}`;
+const isGroup = s => Boolean(s?.group);
+const hostOf = s => s.group.members[s.group.host];
+const respondents = s => s.group.members.filter((_, i) => i !== s.group.host);
+const sameMember = (a, b) => a.agent === b.agent && a.model === b.model;
+const memberModels = key => key === "pi" ? PI_MODELS : pickerModels.filter(m => allowsModel(key, m.id)).slice(0, 6).map(m => m.id);
+const groupMark = s => `<span class="am grp" title="群聊：${esc(s.group.members.map(memberLabel).join("、"))}">${icon("users", "xs")}</span>`;
+const memberStack = (members, max = 3) => `<span class="am-stack">${members.slice(0, max).map(m => agentMark(m.agent)).join("")}${members.length > max ? `<span class="am more">+${members.length - max}</span>` : ""}</span>`;
+const shortModel = id => modelName(id).replace(/（.*）$/, "").replace(/^(Claude|Gemini) /, "");
+const paras = text => text.split("\n\n").map(p => {
+  const heading = p.match(/^\*\*([^\n]+)\*\*$/);
+  return heading ? `<p><strong>${fmt(heading[1])}</strong></p>` : `<p>${fmt(p)}</p>`;
+}).join("");
+const chatWhere = s => s.project ? `${s.project}${s.branch ? " · " + s.branch : ""}` : "聊天 · 不关联项目";
+
+function defaultMembers(s) {
+  const first = { agent: agentKey(s), model: sessionModel(s) };
+  const others = Object.keys(AGENTS).filter(k => usable(k) && k !== first.agent).map(k => ({ agent: k, model: AGENTS[k].defaultModel }));
+  return [first, ...others].slice(0, 3);
+}
+function makeGroup(s) {
+  s.group = { members: defaultMembers(s), host: 0, debate: false };
+  s.agent = hostOf(s).agent;
+  s.model = hostOf(s).model;
+  s.items = s.items.filter(it => it.type !== "gate");
+  renderPane(paneOf(s));
+  renderSidebar();
+}
+function ungroup(s) {
+  const host = hostOf(s);
+  delete s.group;
+  s.agent = host.agent;
+  s.model = host.model;
+  s.mode = fitMode(state.mode, host.agent);
+  renderPane(paneOf(s));
+  renderSidebar();
+}
+const syncHost = s => { s.agent = hostOf(s).agent; s.model = hostOf(s).model; };
+
+/* setup: the new-conversation switch and one seat per member */
+const memberKey = m => `${m.agent}|${m.model}`;
+const sameSeat = (a, b) => a.agent === b.agent && modelName(a.model) === modelName(b.model);
+const modelSource = id => { const m = pickerModels.find(x => x.id === id); return m ? pickedGroup(m) : ""; };
+const GROUP_PRESETS = [
+  { name: "三家对比", members: [{ agent: "pi", model: "Claude Opus 5.5" }, { agent: "codex", model: "codex/gpt-6.2-sol" }, { agent: "opencode", model: "opencode/big-pickle" }, { agent: "pi", model: "GLM-5.3" }] },
+  { name: "只比模型", members: [{ agent: "pi", model: "Claude Opus 5.5" }, { agent: "pi", model: "GPT-6.2" }, { agent: "pi", model: "GLM-5.3" }] },
+  { name: "两位快速对照", members: [{ agent: "pi", model: "Claude Opus 5.5" }, { agent: "codex", model: "codex/gpt-6.2-sol" }, { agent: "opencode", model: "opencode/big-pickle" }] },
+];
+function freeModel(g, key, skip = -1) {
+  const taken = g.members.filter((m, i) => i !== skip && m.agent === key).map(m => modelName(m.model));
+  return [AGENTS[key].defaultModel, ...memberModels(key)].find(id => !taken.includes(modelName(id)));
+}
+function modeSwitch(s) {
+  const group = isGroup(s);
+  return `<div class="gs-mode ${group ? "grp" : ""}" role="group" aria-label="对话方式"><span class="thumb"></span>
+    <button class="${group ? "" : "on"}" data-act="gs-mode" data-v="single" aria-pressed="${!group}" title="一个 Agent 回答">${icon("message", "s")}单聊</button>
+    <button class="${group ? "on" : ""}" data-act="gs-mode" data-v="group" aria-pressed="${group}" title="同一个问题问几个 Agent 和模型，再由主持人总结">${icon("users", "s")}群聊</button>
+  </div>`;
+}
+function seatsHtml(s, enter = -1) {
+  const g = s.group;
+  const full = g.members.length >= GROUP_MAX;
+  const few = g.members.length <= GROUP_MIN;
+  const seats = g.members.map((m, i) => {
+    const host = i === g.host;
+    const src = [modelSource(m.model), `思考 ${m.effort || state.effort}`].filter(Boolean).join(" · ");
+    return `<div class="gs-seat ${host ? "host" : ""} ${i === enter ? "enter" : ""}" data-i="${i}">
+      <div class="gs-top">
+        <button class="gs-agent" data-act="gs-agent" data-sid="${s.id}" data-i="${i}" title="换 Agent">${agentMark(m.agent, "md")}<span>${esc(AGENTS[m.agent].name)}</span>${icon("down", "xs")}</button>
+        <span class="grow"></span>
+        ${host ? `<span class="gs-crown">${icon("sparkle", "xs")}只总结</span>` : `<button class="icon-btn gs-sethost" data-act="gs-host" data-sid="${s.id}" data-i="${i}" title="交换角色：这位只总结，原主持改为回答" aria-label="与主持交换角色">${icon("sparkle", "xs")}</button><button class="icon-btn gs-x" data-act="gs-remove" data-sid="${s.id}" data-i="${i}" title="${few ? "至少保留 2 位答题成员" : "移出群聊"}" ${few ? "disabled" : ""}>${icon("x", "xs")}</button>`}
+      </div>
+      <button class="gs-model" data-act="gs-model" data-sid="${s.id}" data-i="${i}" title="换模型和思考强度"><span class="nm">${esc(modelName(m.model))}</span><span class="src">${esc(src)}</span>${icon("down", "xs")}</button>
+    </div>`;
+  });
+  const add = full ? "" : `<button class="gs-add" data-act="gs-add" data-sid="${s.id}">${icon("plus", "s")}<span>添加成员</span><small>同一个 Agent 可以换模型再加</small></button>`;
+  const flow = (debate, title, steps) => `<button class="${g.debate === debate ? "on" : ""}" data-act="gs-flow" data-sid="${s.id}" data-v="${debate ? 1 : 0}" aria-pressed="${g.debate === debate}"><b>${title}</b><span class="gs-steps">${steps.map(t => `<i>${t}</i>`).join(icon("right", "xs"))}</span></button>`;
+  return `<div class="gs-board" data-sid="${s.id}" tabindex="-1" aria-label="群聊成员">
+    <div class="gs-head"><b>主持人</b><span class="grow"></span><button class="b ghost sm" data-act="gs-preset" data-sid="${s.id}">${icon("users", "s")}常用组合${icon("down", "xs")}</button></div>
+    <div class="gs-host-row">${seats[g.host]}<p>不参与回答或互评。讨论结束后，主持人整理共识、分歧和下一步建议。</p></div>
+    <div class="gs-head"><span>答题成员 <b>${g.members.length - 1}</b> / ${GROUP_MAX - 1}</span></div>
+    <div class="gs-seats">${seats.filter((_, i) => i !== g.host).join("")}${add}</div>
+    <div class="gs-flow" role="group" aria-label="每轮回答之后">${flow(false, "各自回答，直接总结", ["各自回答", "主持人总结"])}${flow(true, "先互相回应，再总结", ["各自回答", "互相回应", "主持人总结"])}</div>
+    <div class="gs-ro">${icon("lock", "xs")}成员只读：可以读文件、搜索、跑只读命令，不改任何东西。要动手时，在总结上点「交给 Agent 执行」。</div>
+  </div>`;
+}
+function redrawSeats(s, focusSel, enter) {
+  syncHost(s);
+  document.querySelectorAll(`.gs-board[data-sid="${s.id}"]`).forEach(board => {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = seatsHtml(s, enter);
+    const next = tpl.content.firstElementChild;
+    next.style.animation = "none";
+    board.replaceWith(next);
+    if (focusSel) next.querySelector(focusSel)?.focus({ preventScroll: true });
+  });
+  if (isActive(s)) { renderComposer(s); renderSidebar(); }
+}
+// Before the first message the seats sit on the page; afterwards the same seats open in a dialog.
+function editMembers(s) {
+  if (!s.items.length) {
+    const board = inPane(s, ".gs-board");
+    if (!board) return;
+    board.classList.remove("flash");
+    board.offsetWidth;
+    board.classList.add("flash");
+    board.focus({ preventScroll: true });
+    return;
+  }
+  const { el, close } = overlay(`<section class="dialog gs-dialog" role="dialog" aria-modal="true" aria-labelledby="gs-title" tabindex="-1">
+    <h3 id="gs-title">${icon("users")}群聊成员</h3>
+    ${seatsHtml(s)}
+    <div class="foot"><span class="gs-note">改动从下一条消息开始生效；新成员会先读最新总结再回答。</span><span class="grow"></span><button class="b primary" data-x="done">完成</button></div>
+  </section>`);
+  el.querySelector(".gs-board").style.animation = "none";
+  el.querySelector('[data-x="done"]').onclick = close;
+  el.querySelector(".dialog").focus({ preventScroll: true });
+}
+
+/* thread items */
+function renderGroupUser(it, s) {
+  const files = it.files?.length ? `<div class="sent-atts">${it.files.map((file, index) => attTile(file, { scope: it.id, index })).join("")}</div>` : "";
+  const bubble = it.text ? `<div class="user">${inlineRefs(it.text, it.parts, agentKey(s))}</div>` : "";
+  const aud = `${icon("users", "xs")}发给 ${it.count} 位成员`;
+  return `<div class="it user-row gc-to-row" data-item="${it.id}">
+    <div class="user-row">
+      <div class="msg-tools"><button class="icon-btn" data-act="copy-msg" data-id="${it.id}" title="复制">${icon("copy", "s")}</button></div>
+      ${files ? `<div class="user-col">${files}${bubble}</div>` : bubble}
+    </div>
+    <span class="gc-aud">${aud}</span>
+  </div>`;
+}
+function roundTitle(it) {
+  if (it.kind === "debate") return [`第 ${it.n} 轮 · 互相回应`, "每位成员读完其他人上一轮的回答再答"];
+  return [`第 ${it.n} 轮 · 各自回答`, `${it.answers.length} 位成员互不可见`];
+}
+function roundHead(it) {
+  const [title, sub] = roundTitle(it);
+  const running = it.answers.some(a => a.status === "running");
+  const done = it.answers.filter(a => a.status === "done").length;
+  const early = running && done >= 1;
+  return `<span class="ttl">${title}</span><span class="sub">${sub}</span><span class="grow"></span>
+    ${early ? `<button class="b ghost sm" data-act="gc-sum-now" data-id="${it.id}" title="停止还在回答的成员，用已完成的 ${done} 份回答总结">不等了，先总结</button>` : ""}`;
+}
+function answerStatus(a) {
+  if (a.status === "running") return `<span class="gc-st run"><span class="spin"></span>${esc(a.phase || "正在思考")}</span>`;
+  if (a.status === "failed") return `<span class="gc-st bad">${icon("x", "xs")}没有完成</span>`;
+  if (a.status === "skipped") return `<span class="gc-st">已跳过</span>`;
+  if (a.status === "stopped") return `<span class="gc-st">已停止</span>`;
+  return `<span class="gc-st" title="耗时 · 输出">${esc(a.took)} · ${esc(a.tokens)}</span>`;
+}
+const lastRound = s => s.items.filter(x => x.type === "round").at(-1);
+// Equal-sized cards can all be read without opening the wider reader and private line.
+function renderTile(it, a, i, s) {
+  const key = memberKey(a);
+  const stance = a.stance ? `<span class="gc-tag ${a.stance[0]}">${esc(a.stance[1])}</span>` : "";
+  const body = a.status === "failed" ? `<p class="gc-err">${esc(a.error)}</p>`
+    : `<div class="gc-text gc-prev ${a.text ? "" : "ph"}">${a.text ? streamingHtml(a.text, a.status === "running")
+      : a.status === "running" ? `<span class="shimmer">${esc(a.phase || "排队中")}…</span>` : "没有回答"}</div>`;
+  const dms = s.group && lastRound(s) === it ? dmOf(s, key) : [];
+  const asked = dms.filter(m => m.role === "me").length;
+  const pending = dms.some(m => m.role === "agent" && m.status === "done" && !m.merged);
+  const talking = dms.some(m => m.status === "running");
+  const badge = asked ? `<span class="gc-dmb ${pending ? "pend" : ""}" title="${pending ? "单独聊过，有回复还没进总结" : `单独聊过 ${asked} 次`}">${talking ? '<span class="spin"></span>' : icon("message", "xs")}${asked}</span>` : "";
+  const tail = a.status === "failed" ? `<button class="b sm" data-act="gc-retry" data-id="${it.id}" data-i="${i}">${icon("refresh", "s")}重试</button>` : `<button class="gc-read" data-act="gc-open" data-id="${it.id}" data-i="${i}" aria-label="查看全文：${esc(memberLabel(a))}">查看全文${icon("right", "xs")}</button>`;
+  return `<article class="gc-tile ${a.status} ${s.side === key ? "on" : ""}" data-m="${i}" data-k="${esc(key)}">
+    <div class="gc-th">${agentMark(a.agent, "md")}<div class="who"><span class="nm">${esc(AGENTS[a.agent].name)}</span><span class="md">${esc(modelName(a.model))}</span></div>${stance}</div>
+    <div class="gc-tb" role="region" tabindex="0" aria-label="${esc(memberLabel(a))}的回答">${body}</div>
+    <div class="gc-tf">${answerStatus(a)}<span class="grow"></span>${badge}<button class="gc-latest" data-act="gc-latest" hidden title="回到回答末尾">${icon("down", "xs")}回到最新</button>${tail}</div>
+  </article>`;
+}
+function renderRound(it, s) {
+  const n = it.answers.length;
+  return `<div class="it gc-round" data-item="${it.id}">
+    <div class="gc-rh">${roundHead(it)}</div>
+    <div class="gc-tiles" data-count="${n}" style="--count:${n}">${it.answers.map((a, i) => renderTile(it, a, i, s)).join("")}</div>
+  </div>`;
+}
+// A summary is authored as prose, just like a reply, not as a set of display
+// fields. This local review renderer covers the blocks used in the examples;
+// raw HTML is never interpreted.
+function summaryInline(text) {
+  return text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/).map((part, i) => {
+    if (i % 2 === 0) return esc(part);
+    if (part.startsWith("`")) return `<code class="inline">${esc(part.slice(1, -1))}</code>`;
+    if (part.startsWith("**")) return `<strong>${esc(part.slice(2, -2))}</strong>`;
+    return `<em>${esc(part.slice(1, -1))}</em>`;
+  }).join("");
+}
+function summaryProse(source) {
+  const lines = source.trim().split(/\r?\n/);
+  const blocks = [];
+  const rows = line => line.trim().replace(/^\||\|$/g, "").split("|").map(cell => cell.trim());
+  const lineIsTable = index => lines[index]?.includes("|") && lines[index + 1]?.includes("|")
+    && rows(lines[index + 1]).every(cell => /^:?-{3,}:?$/.test(cell));
+  const list = line => line?.match(/^\s*(?:([-+*])|(\d+)[.)])\s+(.+)$/);
+  const blockStart = (line, i) => /^(?:#{1,6}\s|>\s?|```|---\s*$)/.test(line) || list(line) || lineIsTable(i);
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i].trim();
+    if (!line) { i++; continue; }
+    if (line.startsWith("```")) {
+      const code = [];
+      for (i++; i < lines.length && !lines[i].trim().startsWith("```"); i++) code.push(lines[i]);
+      i++;
+      blocks.push(`<pre tabindex="0" aria-label="代码"><code>${esc(code.join("\n"))}</code></pre>`);
+    } else if (/^#{1,6}\s/.test(line)) {
+      const [_, rank, title] = line.match(/^(#{1,6})\s+(.+)$/);
+      const level = Math.min(6, Math.max(2, rank.length));
+      blocks.push(`<h${level}>${summaryInline(title)}</h${level}>`);
+      i++;
+    } else if (line.startsWith(">")) {
+      const quote = [];
+      while (lines[i]?.trim().startsWith(">")) quote.push(lines[i++].trim().replace(/^>\s?/, ""));
+      blocks.push(`<blockquote>${quote.map(summaryInline).join("<br>")}</blockquote>`);
+    } else if (/^---+$/.test(line)) {
+      blocks.push("<hr>");
+      i++;
+    } else if (lineIsTable(i)) {
+      const headers = rows(lines[i]);
+      const body = [];
+      i += 2;
+      while (lines[i]?.trim().includes("|") && rows(lines[i]).length === headers.length) body.push(rows(lines[i++]));
+      const cells = (values, tag) => values.map(cell => `<${tag}${tag === "th" ? ' scope="col"' : ""}>${summaryInline(cell)}</${tag}>`).join("");
+      blocks.push(`<div class="gc-table" role="region" tabindex="0" aria-label="对照表"><table><thead><tr>${cells(headers, "th")}</tr></thead><tbody>${body.map(row => `<tr>${cells(row, "td")}</tr>`).join("")}</tbody></table></div>`);
+    } else if (list(line)) {
+      const first = list(line);
+      const tag = first[2] ? "ol" : "ul";
+      const items = [];
+      for (let next; (next = list(lines[i])) && Boolean(next[2]) === Boolean(first[2]); i++) items.push(next[3]);
+      blocks.push(`<${tag}${first[2] ? ` start="${Number(first[2])}"` : ""}>${items.map(item => `<li>${summaryInline(item)}</li>`).join("")}</${tag}>`);
+    } else {
+      const paragraph = [line];
+      for (i++; lines[i]?.trim() && !blockStart(lines[i].trim(), i); i++) paragraph.push(lines[i].trim());
+      blocks.push(`<p>${paragraph.map(summaryInline).join("<br>")}</p>`);
+    }
+  }
+  return blocks.join("");
+}
+// Older summaries still keep the saved text and attribution without needing
+// to run the host again. The new summary path uses the host's Markdown as-is.
+function summarySource(it) {
+  if (it.markdown != null) return it.markdown;
+  const d = it.data || {};
+  const labels = ids => ids.map(i => it.people[i]).filter(Boolean).map(memberLabel).join("、");
+  return [d.conclusion, ...(d.agree || []).map(([text, who]) => `- ${text}${who.length ? `（${labels(who)}）` : ""}`),
+    ...(d.split || []).flatMap(item => [`### ${item.point}`, ...item.sides.map(([who, text]) => `- ${labels(who)}：${text}`), item.call]),
+    (d.steps || []).map((step, i) => `${i + 1}. ${step}`).join("\n"),
+    ...(d.ask || []).map(q => `> ${q}`)].filter(Boolean).join("\n\n").replace(/\n\n(- )/g, "\n$1");
+}
+function renderSummary(it, s) {
+  const latest = s.items.filter(x => x.type === "summary").at(-1) === it;
+  if (!latest && !it.open) {
+    return `<div class="it gc-old" data-item="${it.id}">${icon("sparkle", "xs")}<span>第 ${it.v} 版总结 · 已被新版本取代</span><button class="b ghost sm" data-act="gc-old" data-id="${it.id}">查看</button></div>`;
+  }
+  const by = `<span class="by" aria-label="${esc(memberLabel(it.host))}" title="${esc(memberLabel(it.host))}">${agentMark(it.host.agent)}<span>${esc(memberLabel(it.host))}</span></span>`;
+  const head = `<header class="gc-sh"><span class="host-mark">${icon("sparkle", "s")}</span><b>主持总结</b><span class="v" title="第 ${it.v} 版 · ${esc(it.basis)}">第 ${it.v} 版 · ${esc(it.basis)}</span><span class="grow"></span>${by}${latest ? "" : `<button class="b ghost sm" data-act="gc-old" data-id="${it.id}">收起</button>`}</header>`;
+  if (it.status === "running") {
+    return `<section class="it gc-sum" data-item="${it.id}" aria-busy="true">${head}<div class="gc-wait"><span class="ln shimmer" role="status">正在整理这轮讨论…</span><div class="gc-sk" aria-hidden="true"><i style="width:88%"></i><i style="width:56%"></i></div></div></section>`;
+  }
+  const P = it.people;
+  const missing = it.missing?.length ? `<div class="gc-miss">${icon("warn", "xs")}${esc(it.missing.map(i => memberLabel(P[i])).join("、"))} 没有完成，这版总结没有纳入</div>` : "";
+  const questions = it.questions || it.data?.ask || [];
+  const pend = latest && s.group ? pendingDms(s) : [];
+  const who = [...new Set(pend.map(p => `${AGENTS[p.member.agent].name} · ${shortModel(p.member.model)}`))];
+  const pendHtml = pend.length ? `<div class="gc-pend">${icon("message", "s")}<span>${esc(who.join("、"))} 的 ${pend.length} 条单独回复还没进总结</span><button class="b sm" data-act="gc-merge" data-id="${it.id}">更新总结</button></div>` : "";
+  const foot = latest ? `<footer class="gc-sf">
+      <button class="b ghost sm" data-act="gc-debate" data-id="${it.id}" title="每位成员读完其他人的回答，再答一轮">${icon("refresh", "s")}再讨论一轮</button>
+      <button class="b ghost sm" data-act="gc-continue" data-id="${it.id}" title="带着总结，和一位成员单聊">${icon("message", "s")}转成单聊继续</button>
+      ${questions.length ? `<button class="b ghost sm" data-act="gc-reply" data-id="${it.id}">回答…</button>` : ""}
+      <span class="grow"></span>
+      <button class="b sm primary" data-act="gc-execute" data-id="${it.id}">${icon("play", "s")}交给 Agent 执行…</button>
+    </footer>` : "";
+  return `<section class="it gc-sum ${latest ? "" : "old"}" data-item="${it.id}">${head}${missing}<div class="gc-prose">${summaryProse(summarySource(it))}</div>${pendHtml}${foot}</section>`;
+}
+
+/* seeded conversations */
+const GM = {
+  opus: { agent: "pi", model: "Claude Opus 5.5" },
+  sol: { agent: "codex", model: "codex/gpt-6.2-sol" },
+  pickle: { agent: "opencode", model: "opencode/big-pickle" },
+  glm: { agent: "pi", model: "GLM-5.3" },
+  writer: { agent: "pi", model: "Claude Sonnet 5" },
+};
+const answer = (m, text, took, tokens, extra = {}) => ({ ...m, status: "done", text, took, tokens, open: false, ...extra });
+const gbug = {
+  id: "gbug", project: "kestrel-db", branch: "main", title: "导出 CSV 偶发少行的根因", time: "12 分钟前", ctx: 21, status: "idle", files: [], loaded: true,
+  agent: "pi", model: GM.writer.model, mode: "read",
+  group: { members: [GM.writer, GM.opus, GM.sol, GM.pickle], host: 0, debate: false },
+  items: [
+    { id: uid(), type: "user", text: "导出大表为 CSV 时偶尔少最后几百行，没有任何报错。帮我找根因并给修复方案，代码在 src/export/csv.rs。", count: 3 },
+    { id: uid(), type: "round", kind: "first", n: 1, view: "list", answers: [
+      answer(GM.opus, "根因是 `CsvWriter` 里的 `BufWriter` 在结束时没有显式 `flush()`。`export_table` 在缓冲区被 Drop 之前就返回了 `Ok`，最后一块（默认 8 KB）依赖 Drop 刷写，而 Drop 里的写错误会被直接吞掉。导出到网络盘或磁盘快满时更容易触发。\n\n建议在 `finish()` 里显式 `flush()?`，把错误交给调用方；再补一条测试，用一个在最后一次写入时报错的 Writer 来模拟。", "41 秒", "18.2k"),
+      answer(GM.sol, "同意缓冲区没刷写是直接原因，但我还看到第二个问题：`stream_rows` 用 `select!` 同时等取消信号和下一批行，命中取消分支时直接 `break`，已经取到的那一批没有写出去，函数却照常返回成功。用户切走标签页会触发取消，所以“偶发”和操作习惯有关。\n\n建议两处一起修：显式 `flush()?`；取消时要么写完当前批再退出，要么明确返回“已取消”，不要报成功。", "1 分 12 秒", "26.5k"),
+      answer(GM.pickle, "从提交历史看，问题是 `3f2a91c` 把 `File` 换成 `BufWriter` 之后才出现的，这和缓冲区没刷写的判断吻合。缺的行数都对应不到 8 KB 的数据量。\n\n我没有在相关 issue 的日志里看到取消事件，取消可能不是这次报告的原因。建议先修 flush，再在导出结束后校验写出的行数，和查询结果不一致时提示用户。", "58 秒", "21.0k"),
+    ] },
+    { id: uid(), type: "summary", status: "done", v: 1, basis: "基于第 1 轮 3 份回答", count: 3, host: GM.writer, people: [GM.opus, GM.sol, GM.pickle],
+      markdown: [
+        "## 为什么偏偏少最后几百行？",
+        "三位都指向同一处：`BufWriter` 在结束时没有显式 `flush()`。最后一块数据还在缓冲区，而 Drop 又会吞掉刷写错误，于是界面收到的是成功。",
+        "**先修能解释这次现象的路径。** 在 `CsvWriter::finish()` 里显式 `flush()?`，并用一个只在最后一次写入失败的 Writer 补回归测试。",
+        "Codex 还发现取消分支会直接跳出并报成功；OpenCode 在这次日志里没找到取消事件。它值得另补测试，但不用把它当成这次丢行的根因。",
+        "> 要一起修取消分支的话，先确认：已经写出的部分文件要保留，还是删掉？",
+      ].join("\n\n"),
+      questions: ["取消导出时，已经写出的部分文件保留还是删掉？"],
+    },
+  ],
+};
+const gplanPeople = [GM.opus, GM.sol, GM.glm];
+const gplan = {
+  id: "gplan", project: null, branch: null, title: "本地优先同步方案选型", time: "1 小时前", ctx: 34, status: "idle", files: [], loaded: true,
+  agent: "pi", model: GM.writer.model, mode: "read",
+  group: { members: [GM.writer, ...gplanPeople], host: 0, debate: true },
+  items: [
+    { id: uid(), type: "user", text: "个人笔记 App 想做本地优先、多设备同步。CRDT（Automerge）和“服务端为准 + 操作日志”两条路怎么选？团队 2 个人。", count: 3 },
+    { id: uid(), type: "round", kind: "first", n: 1, view: "compare", answers: [
+      answer(GM.opus, "倾向操作日志 + 服务端排序。2 个人的团队，CRDT 的文档模型、存储增长和调试成本都偏高。\n\n笔记冲突大多发生在同一段落：按段落“最后写入为准”，再保留一份冲突副本，用户能理解，实现也简单。", "38 秒", "9.8k"),
+      answer(GM.sol, "倾向 Automerge。长时间离线、多设备同时编辑是笔记 App 的常态，服务端排序在离线合并时要自己写冲突处理，最后还是在造半个 CRDT。\n\nAutomerge 3 的存储已经压缩得不错，常见笔记的体积不是问题。", "44 秒", "11.3k"),
+      answer(GM.glm, "先别二选一：同步层用操作日志，只有正文字段用 CRDT。标签、文件夹这些元数据冲突很少，服务端为准就够。\n\n这样 CRDT 的复杂度只圈在一个字段里，排查问题也容易。", "29 秒", "7.6k"),
+    ] },
+    { id: uid(), type: "summary", status: "done", v: 1, basis: "基于第 1 轮 3 份回答", count: 3, host: GM.writer, people: gplanPeople, data: {
+      conclusion: "分歧明显：两位倾向不同方向，第三位提出混合方案。建议再讨论一轮，请各自回应混合方案。",
+      agree: [["元数据（标签、文件夹）冲突少，服务端为准就够", [0, 1, 2]]],
+      split: [{ point: "正文怎么合并？", sides: [[[0], "按段落最后写入为准，保留冲突副本"], [[1], "整篇用 Automerge"], [[2], "只有正文字段用 CRDT"]], call: "混合方案可能兼顾两边，需要另外两位回应后再定。" }],
+      steps: [], ask: [],
+    } },
+    { id: uid(), type: "round", kind: "debate", n: 2, view: "list", answers: [
+      answer(GM.opus, "接受混合方案。我原先担心的成本主要在元数据和存储，只让正文用 CRDT，就把复杂度圈在了一个字段里。\n\n保留一点：冲突副本仍然值得做，作为 CRDT 合并结果不符合预期时的退路。", "31 秒", "8.1k", { stance: ["shift", "改变看法"] }),
+      answer(GM.sol, "同意混合方案，补两条落地细节：正文用 Automerge Text 而不是 Yjs，避免两套序列化；操作日志里只存正文变更块的哈希，不重复存内容。", "27 秒", "6.9k", { stance: ["add", "补充"] }),
+      answer(GM.glm, "坚持原方案，并回应 Claude 的冲突副本：CRDT 合并后不再有“冲突”，副本只会让用户困惑。更好的退路是版本历史，可以回到任意时刻。", "22 秒", "5.2k", { stance: ["hold", "坚持"] }),
+    ] },
+    { id: uid(), type: "summary", status: "done", v: 2, basis: "基于 2 轮讨论", count: 3, host: GM.writer, people: gplanPeople,
+      markdown: [
+        "## 正文用 CRDT，其他字段先不跟",
+        "对两人团队，我建议把自动合并留在最需要它的地方：**只有正文用 Automerge Text，其余走操作日志。**",
+        "| 对象 | 怎么同步 | 为什么 |\n| --- | --- | --- |\n| 标题、标签、文件夹 | 操作日志 + 服务端排序 | 冲突少，出错容易追溯 |\n| 笔记正文 | Automerge Text | 两台设备同时离线编辑也能合并 |",
+        "### 先用一个场景验收",
+        "1. 同一篇笔记在两台设备离线修改正文，再上线同步。\n2. 确认两边编辑都保留，并能在版本历史里找回合并前的内容。",
+        "*冲突副本先不做。* 目前意见没有完全一致，先看版本历史是不是足够。",
+      ].join("\n\n"),
+    },
+  ],
+};
+const chatPin = {
+  id: "chatpin", project: null, branch: null, title: "什么时候需要 Pin", time: "3 小时前", ctx: 6, tokens: 4200, status: "idle", files: [], loaded: true, agent: "codex", model: "codex/gpt-6.2-sol",
+  items: [
+    { id: uid(), type: "user", text: "Rust 里什么时候需要 Pin？" },
+    { id: uid(), type: "say", text: "当一个值可能指向自己内部的数据时。`async fn` 生成的 Future 在 `.await` 之间会保存对自身局部变量的引用，被移动后这些引用就失效，所以 `poll` 要求 `Pin<&mut Self>`。平时写业务代码，用 `Box::pin` 或 `tokio::pin!` 就够了。" },
+  ],
+};
+sessions.splice(1, 0, gbug);
+sessions.splice(sessions.findIndex(s => s.id === "jsonl"), 0, gplan, chatPin);
+
+/* the simulated run */
+// A chat without a project has no files to read; the agent just answers.
+function chatTurn(s, text) {
+  const short = shortText(text);
+  return runTurn(s, async r => {
+    await think(s, r, 900);
+    await stream(s, r, `关于「${short}」：先给结论，再说原因。这个对话没有关联项目，我不会读写任何文件；需要结合代码看时，可以在上方切到某个项目，或把要点交给项目里的对话。`);
+  });
+}
+const GC_PHASES = ["正在读代码", "正在搜索", "正在思考"];
+function cannedAnswers(short, project) {
+  const where = project ? "我读了相关代码，" : "";
+  return [
+    `先说结论：「${short}」可以拆成两步——先确认现状，再做最小改动。${where}关键是边界条件没被覆盖：输入为空、并发进入、中途取消。\n\n建议先补一条能稳定复现的测试，再改实现。改动集中在一个模块里，风险可控。`,
+    `我的看法不太一样：问题不在实现本身，而在约定不清楚。「${short}」涉及的调用方有两种用法，一种默认立即完成，一种允许延迟。\n\n建议先把约定写清楚，文档和类型都体现出来，再按约定修实现。否则修了这一处，另一种用法还会出问题。`,
+    `补充一个容易忽略的角度：可观测性。现在出问题时没有足够信息定位，这类问题下次还会靠猜。\n\n建议改动的同时加两条日志和一个计数指标，上线一周后回看。实现顺序上，我同意先补测试。`,
+    `从风险看，「${short}」最怕的是改完以后行为悄悄变了。建议先列出现有行为，用测试固定下来，再动手。`,
+    `我倾向先做一个最小可行的版本验证方向，再决定要不要投入完整方案。`,
+  ];
+}
+const DEBATE = [
+  [["add", "补充"], "同意先补测试。补一点：约定那部分可以和测试一起写，测试名直接写清楚期望行为，就不用另外维护文档。"],
+  [["shift", "改变看法"], "读完其他回答，我同意先补测试再改。约定问题仍然存在，但可以放到下一步，不阻塞这次修复。"],
+  [["hold", "坚持"], "仍然坚持把可观测性放进这次改动：没有日志，测试覆盖不到的情况上线后还是无从查起。"],
+  [["add", "补充"], "补充：测试要覆盖取消和并发两种情况。"],
+  [["shift", "改变看法"], "接受分两步做的建议。"],
+];
+function cannedSummary(short, debate) {
+  if (!debate) return `**先把「${short}」变成一条可复现的测试，再改实现。** 调用约定不用单独排期，直接用测试说明边界。这次先不改调用方，除非测试证明它也是问题的一部分。`;
+  return [
+    "## 先复现，再修，别同时重写调用方",
+    `两轮讨论后，对「${short}」只剩顺序上的分歧。把调用约定写在测试名和类型签名里，不用单独维护一份文档。`,
+    "1. 补一条稳定复现的测试。\n2. 在对应模块做最小改动，再用同一条测试验收。",
+    "> 如果改动会改变调用方可观察到的行为，先确认兼容范围，再决定是否一起改。",
+  ].join("\n\n");
+}
+function drawRound(s, round, i) {
+  const el = inPane(s, `[data-item="${round.id}"]`);
+  if (el) {
+    el.querySelector(".gc-rh").innerHTML = roundHead(round);
+    if (i != null) redrawTile(el, round, i, s);
+  }
+  if (s.side && (i == null || memberKey(round.answers[i]) === s.side)) renderSide(s);
+  else if (s.side) drawSideTabs(s);
+}
+const atAnswerEnd = body => body.scrollHeight - body.clientHeight - body.scrollTop <= 8;
+function syncAnswerScroll(body) {
+  const tile = body.closest(".gc-tile");
+  const paused = !atAnswerEnd(body) && (tile.classList.contains("running") || body.hasAttribute("data-paused"));
+  body.toggleAttribute("data-paused", paused);
+  tile.querySelector(".gc-latest").hidden = !paused;
+}
+document.addEventListener("scroll", ev => {
+  if (ev.target.matches?.(".gc-tb")) syncAnswerScroll(ev.target);
+}, true);
+function redrawTile(el, round, i, s) {
+  const selector = `.gc-tile[data-m="${i}"]`;
+  const tile = el.querySelector(selector);
+  if (!tile) return;
+  const body = tile.querySelector(".gc-tb");
+  const top = body.scrollTop;
+  const paused = body.hasAttribute("data-paused");
+  const follow = tile.classList.contains("running") && atAnswerEnd(body);
+  const active = tile.contains(document.activeElement) ? document.activeElement : null;
+  const focus = active?.dataset.act || "";
+  tile.outerHTML = renderTile(round, round.answers[i], i, s);
+  const next = el.querySelector(selector);
+  const region = next.querySelector(".gc-tb");
+  region.scrollTop = follow ? region.scrollHeight : top;
+  region.toggleAttribute("data-paused", paused);
+  syncAnswerScroll(region);
+  if (active) {
+    const target = focus && next.querySelector(`[data-act="${focus}"]:not([hidden])`);
+    (target || region).focus({ preventScroll: true });
+  }
+}
+async function streamAnswer(s, r, round, i, text) {
+  const a = round.answers[i];
+  const started = Date.now();
+  await r.wait(300 + i * 280);
+  for (const phase of [GC_PHASES[i % 3], "正在思考"]) {
+    if (a.status !== "running") return;
+    a.phase = phase;
+    drawRound(s, round, i);
+    await r.wait(700 + Math.random() * 900);
+  }
+  if (a.status !== "running") return;
+  a.phase = "正在回答";
+  drawRound(s, round, i);
+  // The reading review starts with a body tall enough to scroll, then continues with simulated output.
+  const review = GC_DEMO === "group-reading-live" && round.n === 1 && i === 0;
+  for (let k = 0; k < text.length;) {
+    if (a.status !== "running") return;
+    const step = review && k === 0 ? 650 : 2 + Math.floor(Math.random() * 4);
+    k += step;
+    a.text = text.slice(0, k);
+    if (s.live) { s.live.first = s.live.first || Date.now(); s.live.out += step * 1.4; }
+    const prev = inPane(s, `[data-item="${round.id}"] .gc-tile[data-m="${i}"] .gc-prev`);
+    if (prev) {
+      const body = prev.closest(".gc-tb");
+      const follow = atAnswerEnd(body);
+      prev.classList.remove("ph");
+      prev.innerHTML = streamingHtml(a.text, true);
+      if (follow) body.scrollTop = body.scrollHeight;
+      syncAnswerScroll(body);
+    }
+    if (s.side === memberKey(a)) streamSide(s, `[data-ans="${round.id}"]`, a.text);
+    await r.wait(22 + Math.random() * 30);
+  }
+  a.status = "done";
+  const secs = Math.round((Date.now() - started) / 1000);
+  a.took = `${secs} 秒`;
+  a.tokens = `${(text.length * 0.09 + 4).toFixed(1)}k`;
+  drawRound(s, round, i);
+  const done = round.answers.filter(x => x.status === "done").length;
+  setActivity(s, `${done}/${round.answers.length} 位已回答`);
+}
+async function runRound(s, r, round, texts) {
+  setActivity(s, `0/${round.answers.length} 位已回答`);
+  await Promise.all(round.answers.map((_, i) => streamAnswer(s, r, round, i, texts[i])));
+}
+async function summarize(s, r, rounds, short) {
+  const last = rounds.at(-1);
+  const people = last.answers.map(a => ({ agent: a.agent, model: a.model }));
+  const ok = last.answers.map((a, i) => (a.status === "done" ? i : -1)).filter(i => i >= 0);
+  const missing = last.answers.map((a, i) => (a.status === "done" ? -1 : i)).filter(i => i >= 0);
+  const v = s.items.filter(x => x.type === "summary").length + 1;
+  const dms = s.group ? Object.values(s.group.dm || {}).flat().filter(m => m.role === "agent" && m.merged).length : 0;
+  const basis = (rounds.length > 1 || last.kind === "debate" ? `基于 ${rounds.length} 轮讨论` : `基于第 ${last.n} 轮 ${ok.length} 份回答`) + (dms ? ` + ${dms} 条单独回复` : "");
+  const it = { id: uid(), type: "summary", status: "running", v, basis, count: ok.length, dms, host: { ...hostOf(s) }, people, missing };
+  const older = s.items.filter(x => x.type === "summary");
+  push(s, it);
+  for (const old of older) { old.open = false; refresh(s, old); }
+  setActivity(s, "主持人正在总结");
+  await r.wait(2000);
+  it.markdown = cannedSummary(short, last.kind === "debate");
+  it.status = "done";
+  refresh(s, it);
+}
+const shortText = text => (text.length > 16 ? text.slice(0, 16) + "…" : text);
+function groupTurn(s, text) {
+  const g = s.group;
+  const short = shortText(text);
+  const people = respondents(s).map(m => ({ agent: m.agent, model: m.model }));
+  const n = s.items.filter(x => x.type === "round").length + 1;
+  const round = { id: uid(), type: "round", kind: "first", n, answers: people.map(m => ({ ...m, status: "running", text: "", phase: "排队中" })) };
+  push(s, round);
+  const canned = cannedAnswers(short, s.project);
+  if (GC_DEMO === "group-reading-live" && n === 1) canned[0] += "\n\n" + readingExample;
+  return runTurn(s, async r => {
+    await runRound(s, r, round, people.map((_, i) => canned[i % canned.length]));
+    const rounds = [round];
+    if (g.debate && round.answers.filter(a => a.status === "done").length > 1) rounds.push(await debateRound(s, r, round));
+    await summarize(s, r, rounds, short);
+  });
+}
+async function debateRound(s, r, prev) {
+  const n = prev.n + 1;
+  const ready = prev.answers.filter(a => a.status === "done");
+  const round = { id: uid(), type: "round", kind: "debate", n, view: prev.view, answers: ready.map((m, i) => ({ agent: m.agent, model: m.model, status: "running", text: "", phase: "正在读其他回答", stance: null })) };
+  push(s, round);
+  await runRound(s, r, round, round.answers.map((_, i) => DEBATE[i % DEBATE.length][1]));
+  round.answers.forEach((a, i) => { if (a.status === "done") a.stance = DEBATE[i % DEBATE.length][0]; });
+  refresh(s, round);
+  return round;
+}
+function discussAgain(s) {
+  if (isBusy(s)) { toast("这一轮还没结束", { kind: "warn", icon: "users" }); return; }
+  const prev = s.items.filter(x => x.type === "round").at(-1);
+  const first = s.items.filter(x => x.type === "user").at(-1);
+  const short = shortText(first?.text || s.title);
+  push(s, { id: uid(), type: "note", icon: "refresh", text: `你发起了第 ${prev.n + 1} 轮：每位成员先读其他人的回答，再回应` });
+  runTurn(s, async r => {
+    const round = await debateRound(s, r, prev);
+    await summarize(s, r, [prev, round], short);
+  });
+}
+
+/* one member at a time: the full answers and a private line, beside the group thread */
+const dmOf = (s, key) => ((s.group.dm ||= {})[key] ||= []);
+function sideMembers(s) {
+  const list = respondents(s).map(m => ({ agent: m.agent, model: m.model }));
+  for (const it of s.items) for (const a of it.answers || []) if (!list.some(m => memberKey(m) === memberKey(a))) list.push({ agent: a.agent, model: a.model, gone: true });
+  return list;
+}
+const seatOf = (s, key) => sideMembers(s).find(m => memberKey(m) === key);
+function pendingDms(s) {
+  return Object.entries(s.group.dm || {}).flatMap(([key, list]) => list.filter(m => m.role === "agent" && m.status === "done" && !m.merged).map(m => ({ key, m, member: seatOf(s, key) }))).filter(p => p.member);
+}
+function memberBusy(s, key) {
+  const round = lastRound(s);
+  return Boolean(round?.answers.some(a => memberKey(a) === key && a.status === "running") || dmOf(s, key).some(m => m.status === "running"));
+}
+function sideTabsHtml(s) {
+  return sideMembers(s).map(m => {
+    const key = memberKey(m);
+    const on = key === s.side;
+    const fresh = dmOf(s, key).some(x => x.unseen);
+    return `<button role="tab" aria-selected="${on}" class="${on ? "on" : ""} ${m.gone ? "gone" : ""}" data-act="gc-side" data-k="${esc(key)}" title="${esc(memberLabel(m))}${m.gone ? "（已移出群聊）" : ""}">${agentMark(m.agent)}<span>${esc(shortModel(m.model))}</span>${memberBusy(s, key) ? '<span class="spin"></span>' : fresh ? '<span class="dot"></span>' : ""}</button>`;
+  }).join("");
+}
+const streamingHtml = (text, running) => text ? (running ? paras(text).replace(/<\/p>$/, '<span class="caret"></span></p>') : paras(text)) : "";
+function sideAnswer(it, a) {
+  const [title] = roundTitle(it);
+  const stance = a.stance ? `<span class="gc-tag ${a.stance[0]}">${esc(a.stance[1])}</span>` : "";
+  const meta = a.status === "running" ? `<span class="spin"></span>${esc(a.phase || "正在思考")}` : a.status === "done" ? `${esc(a.took)} · ${esc(a.tokens)}` : { failed: "没有完成", skipped: "已跳过", stopped: "已停止" }[a.status];
+  const copy = a.status === "done" ? `<button class="icon-btn" data-act="gc-copy" data-id="${it.id}" title="复制">${icon("copy", "s")}</button>` : "";
+  const body = a.status === "failed" ? `<p class="gc-err">${esc(a.error)}</p>` : `<div class="gc-text">${streamingHtml(a.text, a.status === "running")}</div>`;
+  return `<section class="gs-ans" data-ans="${it.id}"><div class="gs-lbl"><span class="ttl">${title}</span>${stance}<span class="grow"></span><span class="gs-meta">${meta}</span>${copy}</div>${body}</section>`;
+}
+function sideDm(m) {
+  if (m.role === "me") return `<div class="gs-me"><div class="user">${esc(m.text)}</div></div>`;
+  const running = m.status === "running";
+  const meta = running ? `<span class="spin"></span>${esc(m.phase)}` : `${esc(m.took)} · ${esc(m.tokens)}`;
+  const tag = !running && !m.merged ? `<span class="gs-pendtag">未进总结</span>` : "";
+  const copy = running ? "" : `<button class="icon-btn" data-act="gc-copy" data-id="${m.id}" title="复制">${icon("copy", "s")}</button>`;
+  return `<section class="gs-ans dm" data-dm="${m.id}"><div class="gs-lbl"><span class="ttl">单独回复</span>${tag}<span class="grow"></span><span class="gs-meta">${meta}</span>${copy}</div><div class="gc-text">${streamingHtml(m.text, running)}</div></section>`;
+}
+// Round answers and private messages in the order they happened.
+function sideFeedHtml(s) {
+  const rows = [];
+  s.items.forEach((it, index) => {
+    const a = it.type === "round" && it.answers.find(x => memberKey(x) === s.side);
+    if (a) rows.push([index, sideAnswer(it, a)]);
+  });
+  dmOf(s, s.side).forEach((m, k) => rows.push([m.at - 0.5 + k / 1000, sideDm(m)]));
+  return rows.sort((x, y) => x[0] - y[0]).map(row => row[1]).join("") || `<div class="gs-empty">这一位还没有回答</div>`;
+}
+function sideHtml(s) {
+  const m = seatOf(s, s.side);
+  const name = AGENTS[m.agent].name;
+  const host = !m.gone && sameMember(m, hostOf(s));
+  const draft = s.group.drafts?.[s.side] || "";
+  const box = `<div class="gs-box"><textarea class="gs-input" rows="1" placeholder="单独问 ${esc(name)}…" aria-label="单独发给 ${esc(memberLabel(m))}">${esc(draft)}</textarea><button class="send" data-act="gc-dm-send" title="发送 ⏎" ${draft.trim() ? "" : "disabled"}><svg class="i" style="stroke-width:2.2"><use href="#up"/></svg></button></div>`;
+  const compose = m.gone
+    ? `<div class="gs-hint">${icon("users", "xs")}这一位已移出群聊，只能查看之前的回答</div>`
+    : `${box}<div class="gs-hint">${icon("lock", "xs")}只发给这一位，其他成员看不到；回复不会自动进总结</div>`;
+  return `<header class="gs-shead"><div class="gs-tabs" role="tablist" aria-label="成员">${sideTabsHtml(s)}</div><button class="icon-btn" data-act="gc-side-close" title="关闭 Esc">${icon("x", "s")}</button></header>
+    <div class="gs-who">${agentMark(m.agent, "md")}<div class="t"><b>${esc(name)}</b><span>${esc(modelName(m.model))}</span></div>${host ? `<span class="gc-tag host">主持</span>` : ""}<span class="grow"></span><button class="b ghost sm" data-act="gc-side-single" title="带着群聊记录，和这一位开一个单聊">${icon("message", "s")}转成单聊</button></div>
+    <div class="gs-feed" role="region" tabindex="0" aria-label="全文和单独对话">${sideFeedHtml(s)}</div>
+    <footer class="gs-compose">${compose}</footer>`;
+}
+/* side panel: rendering */
+const sizeDm = input => { input.style.height = "28px"; input.style.height = `${Math.min(160, input.scrollHeight)}px`; input.style.overflowY = input.scrollHeight > 160 ? "auto" : "hidden"; };
+function renderSide(s, opts = {}) {
+  const p = paneOf(s);
+  if (!p) return;
+  const el = paneEl(p);
+  const side = el.querySelector(".gc-side");
+  const open = Boolean(isGroup(s) && s.side && s.items.length && seatOf(s, s.side));
+  el.classList.toggle("side-open", open);
+  el.querySelectorAll(".gc-tile").forEach(tile => tile.classList.toggle("on", open && tile.dataset.k === s.side));
+  side.inert = !open;
+  if (!open) return;
+  dmOf(s, s.side).forEach(m => { m.unseen = false; });
+  if (opts.full || side.dataset.sid !== s.id || side.dataset.k !== s.side) {
+    side.dataset.sid = s.id;
+    side.dataset.k = s.side;
+    side.classList.toggle("gs-swap", Boolean(opts.anim));
+    side.innerHTML = sideHtml(s);
+    const input = side.querySelector(".gs-input");
+    if (input) sizeDm(input);
+    const feed = side.querySelector(".gs-feed");
+    const target = opts.to && feed.querySelector(`[data-ans="${opts.to}"]`);
+    if (target) { feed.scrollTop = Math.max(0, target.offsetTop - 8); target.classList.add("flash"); }
+    else feed.scrollTop = feed.scrollHeight;
+    return;
+  }
+  drawSideTabs(s);
+  const feed = side.querySelector(".gs-feed");
+  const top = feed.scrollTop;
+  const stick = feed.scrollHeight - top - feed.clientHeight < 24;
+  feed.innerHTML = sideFeedHtml(s);
+  feed.scrollTop = stick ? feed.scrollHeight : top;
+}
+function drawSideTabs(s) {
+  const tabs = inPane(s, ".gc-side .gs-tabs");
+  if (!tabs || !s.side) return;
+  const focused = tabs.contains(document.activeElement) ? document.activeElement.dataset.k : null;
+  tabs.innerHTML = sideTabsHtml(s);
+  if (focused) [...tabs.children].find(b => b.dataset.k === focused)?.focus({ preventScroll: true });
+}
+function streamSide(s, sel, text) {
+  const feed = inPane(s, ".gc-side .gs-feed");
+  const body = feed?.querySelector(`${sel} .gc-text`);
+  if (!body) return;
+  const stick = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 24;
+  body.innerHTML = streamingHtml(text, true);
+  if (stick) feed.scrollTop = feed.scrollHeight;
+}
+function refreshTiles(s) {
+  const round = lastRound(s);
+  const el = round && inPane(s, `[data-item="${round.id}"]`);
+  if (!el) return;
+  round.answers.forEach((_, i) => redrawTile(el, round, i, s));
+}
+function openSide(s, key, roundId, typing = true) {
+  const switching = Boolean(s.side) && s.side !== key;
+  s.side = key;
+  renderSide(s, { full: true, to: roundId, anim: switching });
+  if (typing) inPane(s, ".gc-side .gs-input")?.focus({ preventScroll: true });
+  else inPane(s, roundId ? ".gc-side .gs-feed" : ".gc-side .gs-tabs .on")?.focus({ preventScroll: true });
+}
+function closeSide(s) {
+  const key = s.side;
+  s.side = null;
+  renderSide(s);
+  const tiles = paneOf(s) ? [...paneEl(paneOf(s)).querySelectorAll(".gc-tile")].filter(tile => tile.dataset.k === key) : [];
+  (tiles.at(-1)?.querySelector(".gc-read") || focusedEl("textarea.input"))?.focus({ preventScroll: true });
+}
+
+/* side panel: private messages */
+function dmText(s, key, text) {
+  if (s.id === "gbug" && key === memberKey(GM.sol) && /取消|哪一行|调用方/.test(text)) return "在 `stream_rows` 第 88 行：`_ = cancel.cancelled() => break`。改成返回 `ExportError::Cancelled` 后，只有两个调用方要处理：导出对话框和自动化里的定时导出。\n\n导出对话框现在把所有 `Err` 都显示成“导出失败”，需要单独处理 Cancelled，显示“已取消”；定时导出把 Cancelled 记成跳过即可。";
+  return `单独回答你：「${shortText(text)}」\n\n我在群里的判断不变，这里展开一点：先找一个能稳定复现的最小场景，写成测试固定下来；再只改一个模块，改完跑一遍原有测试，确认没有副作用。\n\n需要的话，我可以把每一步要改的位置列出来。`;
+}
+// A private message runs on its own: it never blocks the group, and several can run at once.
+function sendDm(s, key, text) {
+  const list = dmOf(s, key);
+  const at = s.items.length;
+  list.push({ id: uid(), role: "me", text, at });
+  const reply = { id: uid(), role: "agent", text: "", status: "running", phase: "正在读群聊记录", at, merged: false };
+  list.push(reply);
+  (s.group.drafts ||= {})[key] = "";
+  renderSide(s);
+  refreshTiles(s);
+  const full = dmText(s, key, text);
+  const started = Date.now();
+  let shown = 0;
+  const finish = () => {
+    reply.text = full;
+    reply.status = "done";
+    reply.took = `${Math.max(1, Math.round((Date.now() - started) / 1000))} 秒`;
+    reply.tokens = `${(full.length * 0.09 + 3).toFixed(1)}k`;
+    if (s.side !== key || !isActive(s)) {
+      reply.unseen = true;
+      toast(`${esc(memberLabel(seatOf(s, key)))} 单独回复了你`, { icon: "message", onClick: () => { if (!isActive(s)) openSession(s.id); openSide(s, key, null); } });
+    }
+    renderSide(s);
+    refreshTiles(s);
+    const sum = s.items.filter(x => x.type === "summary").at(-1);
+    if (sum?.status === "done") refresh(s, sum);
+  };
+  const tick = () => {
+    shown += 2 + Math.floor(Math.random() * 4);
+    reply.text = full.slice(0, shown);
+    if (s.side === key) streamSide(s, `[data-dm="${reply.id}"]`, reply.text);
+    if (shown < full.length) setTimeout(tick, 22 + Math.random() * 28);
+    else finish();
+  };
+  setTimeout(() => {
+    reply.phase = "正在回答";
+    if (s.side === key) renderSide(s);
+    tick();
+  }, 1200);
+}
+function submitDm(s) {
+  const input = inPane(s, ".gc-side .gs-input");
+  const text = input?.value.trim();
+  if (!text) return;
+  input.value = "";
+  sizeDm(input);
+  inPane(s, '.gc-side [data-act="gc-dm-send"]').disabled = true;
+  sendDm(s, s.side, text);
+  input.focus({ preventScroll: true });
+}
+document.addEventListener("input", ev => {
+  if (!ev.target.matches?.(".gs-input")) return;
+  const side = ev.target.closest(".gc-side");
+  const s = findSession(side.dataset.sid);
+  (s.group.drafts ||= {})[side.dataset.k] = ev.target.value;
+  side.querySelector('[data-act="gc-dm-send"]').disabled = !ev.target.value.trim();
+  sizeDm(ev.target);
+});
+window.addEventListener("keydown", ev => {
+  const side = ev.target.closest?.(".gc-side");
+  if (!side || side.inert) return;
+  const s = findSession(side.dataset.sid);
+  if (ev.key === "Escape" && !openMenuEl) { ev.preventDefault(); ev.stopPropagation(); closeSide(s); return; }
+  if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && ev.target.matches(".gs-input")) { ev.preventDefault(); ev.stopPropagation(); submitDm(s); }
+}, true);
+
+/* turning a summary into work */
+function summaryNote(it, s) {
+  return `来自群聊「${s.title}」的第 ${it.v} 版总结（${memberLabel(it.host)} 整理）。\n\n${summarySource(it)}`;
+}
+function executeDialog(s, it) {
+  const targets = Object.keys(AGENTS).filter(usable);
+  let target = targets.includes(it.host.agent) ? it.host.agent : targets[0];
+  let project = s.project;
+  const { el, close } = overlay(`<section class="dialog hf gx" role="dialog" aria-modal="true" aria-labelledby="gx-title" tabindex="-1">
+    <h3 id="gx-title">${icon("play")}交给 Agent 执行</h3>
+    <div class="hf-body"><div class="sub">按这版总结开一个新的单聊，由一位 Agent 在项目里动手。群聊保持只读，不受影响。</div>
+      <div class="field"><label>在哪个项目${s.project ? "" : `<span class="aside">这个群聊没有关联项目，选一个</span>`}</label><div class="gx-projects" id="gxProjects"></div></div>
+      <div class="field"><label>执行的 Agent</label><div class="ao-list" id="gxTargets"></div></div>
+      <div class="field"><label>执行说明<span class="aside">按总结生成，可以改</span></label><textarea class="hf-note" id="gxNote" spellcheck="false"></textarea>
+        <div class="hint" id="gxHint"></div></div></div>
+    <div class="foot"><button class="b ghost" data-x="cancel">取消</button><button class="b primary" data-x="ok">开始执行 <span class="k">⌘⏎</span></button></div>
+  </section>`);
+  el.querySelector("#gxNote").value = summaryNote(it, s);
+  const sync = () => {
+    el.querySelector("#gxProjects").innerHTML = PROJECTS.map(p => `<button class="${p.name === project ? "on" : ""}" data-p="${esc(p.name)}" aria-pressed="${p.name === project}">${icon("folder", "s")}${esc(p.name)}</button>`).join("");
+    el.querySelector("#gxTargets").innerHTML = targets.map(key => {
+      const a = AGENTS[key];
+      const model = key === it.host.agent ? it.host.model : a.defaultModel;
+      return `<button class="ao ${key === target ? "on" : ""}" data-k="${key}">${agentMark(key, "md")}<div><div class="nm">${esc(a.name)}</div><div class="mt">${esc(`${modelName(model)} · ${AGENTS[key].modes[fitMode(state.mode, key)][0]}`)}${key === it.host.agent ? " · 本群主持人" : ""}</div></div><span class="radio"></span></button>`;
+    }).join("");
+    el.querySelector("#gxHint").innerHTML = project ? `新对话在 ${esc(project)} 里按「${esc(modeLabel(target, fitMode(state.mode, target)))}」运行，可以在新对话里改。` : "先选一个项目。";
+    el.querySelector('[data-x="ok"]').disabled = !project;
+  };
+  sync();
+  el.querySelector("#gxProjects").addEventListener("click", ev => { const b = ev.target.closest("[data-p]"); if (b) { project = b.dataset.p; sync(); el.querySelector(`[data-p="${CSS.escape(project)}"]`)?.focus(); } });
+  el.querySelector("#gxTargets").addEventListener("click", ev => { const b = ev.target.closest(".ao"); if (b) { target = b.dataset.k; sync(); el.querySelector(`.ao[data-k="${target}"]`)?.focus(); } });
+  const confirm = () => {
+    if (!project) return;
+    const text = el.querySelector("#gxNote").value.trim();
+    close();
+    const p = PROJECTS.find(x => x.name === project);
+    const run = { id: uid(), project, branch: p.branch, title: `执行：${s.title}`.slice(0, 22), time: "刚刚", ctx: 4, status: "idle", files: [], loaded: true, agent: target,
+      model: target === it.host.agent ? it.host.model : AGENTS[target].defaultModel, mode: fitMode(state.mode, target), fromGroup: s.title, items: [], justAdded: true };
+    sessions.unshift(run);
+    push(s, { id: uid(), type: "note", icon: "play", text: `已交给 ${AGENTS[target].name} 在 ${project} 执行，见侧栏「${run.title}」` });
+    openSession(run.id);
+    sendMessage(run, text);
+    toast(`已在 ${esc(project)} 开始执行`, { icon: "play" });
+  };
+  el.querySelector('[data-x="cancel"]').onclick = close;
+  el.querySelector('[data-x="ok"]').onclick = confirm;
+  el.addEventListener("keydown", ev => { if (ev.key === "Enter" && ev.metaKey) { ev.preventDefault(); confirm(); } });
+  el.querySelector(".dialog").focus({ preventScroll: true });
+}
+function continueSingle(s, m, note) {
+  const p = PROJECTS.find(x => x.name === s.project);
+  const next = { id: uid(), project: s.project, branch: p?.branch || null, title: s.title, time: "刚刚", ctx: 6, status: "idle", files: [], loaded: true,
+    agent: m.agent, model: m.model, mode: fitMode(state.mode, m.agent), fromGroup: s.title, justAdded: true,
+    items: [{ id: uid(), type: "note", icon: "users", text: note }] };
+  sessions.unshift(next);
+  openSession(next.id);
+  renderSidebar();
+  focusedEl("textarea.input")?.focus();
+  toast(`和 ${esc(memberLabel(m))} 单聊继续`, { icon: "message" });
+}
+
+Object.assign(ACTIONS, {
+  "gs-mode": d => {
+    const s = current();
+    const group = d.v === "group";
+    if (group === isGroup(s) || s.items.length) return;
+    const col = inPane(s, ".col");
+    col.classList.add("no-anim");
+    if (group) makeGroup(s); else ungroup(s);
+    const sw = inPane(s, ".gs-mode");
+    sw.classList.toggle("grp", !group);
+    sw.offsetWidth;
+    sw.classList.toggle("grp", group);
+    sw.querySelector(`[data-v="${d.v}"]`).focus({ preventScroll: true });
+    requestAnimationFrame(() => col.classList.remove("no-anim"));
+  },
+  "gs-agent": (d, target) => {
+    const s = findSession(d.sid);
+    const g = s.group;
+    const i = Number(d.i);
+    const m = g.members[i];
+    const entries = Object.entries(AGENTS).filter(([, a]) => a.group === "installed").map(([key, a]) => {
+      const model = key === m.agent ? m.model : freeModel(g, key, i);
+      return { label: a.name, mark: key, value: key, checked: key === m.agent, disabled: !usable(key) || !model, desc: !usable(key) ? "不可用" : model ? modelName(model) : "可选模型都已在群里" };
+    });
+    showMenu(target, [{ header: "换成哪个 Agent" }, ...entries], e => {
+      if (e.value === m.agent) return;
+      Object.assign(m, { agent: e.value, model: freeModel(g, e.value, i) });
+      redrawSeats(s, `[data-act="gs-agent"][data-i="${i}"]`);
+    }, true);
+  },
+  "gs-model": (d, target) => {
+    const s = findSession(d.sid);
+    const g = s.group;
+    const i = Number(d.i);
+    const m = g.members[i];
+    modelMenu(target, {
+      agent: m.agent, groups: msGroupsFor(m.agent), model: m.model, effort: m.effort || state.effort,
+      via: `${agentMark(m.agent)}${esc(AGENTS[m.agent].name)} · 群聊成员`,
+      onModel: id => {
+        if (g.members.some((x, k) => k !== i && sameSeat(x, { agent: m.agent, model: id }))) { toast(`${esc(memberLabel({ agent: m.agent, model: id }))} 已在群里`, { kind: "warn", icon: "users" }); return; }
+        m.model = id;
+        redrawSeats(s, `[data-act="gs-model"][data-i="${i}"]`);
+      },
+      onEffort: effort => {
+        m.effort = effort;
+        const src = target.querySelector(".src");
+        if (src) src.textContent = [modelSource(m.model), `思考 ${effort}`].filter(Boolean).join(" · ");
+      },
+    });
+  },
+  "gs-host": d => {
+    const s = findSession(d.sid);
+    s.group.host = Number(d.i);
+    redrawSeats(s, `[data-act="gs-agent"][data-i="${d.i}"]`);
+  },
+  "gs-remove": d => {
+    const s = findSession(d.sid);
+    const g = s.group;
+    const i = Number(d.i);
+    if (g.members.length <= GROUP_MIN || g.host === i) return;
+    g.members.splice(i, 1);
+    if (g.host === i) g.host = 0; else if (g.host > i) g.host--;
+    redrawSeats(s, `[data-act="gs-add"]`);
+  },
+  // Pick the agent, then the model picker opens on the new seat straight away.
+  "gs-add": (d, target) => {
+    const s = findSession(d.sid);
+    const g = s.group;
+    const entries = Object.entries(AGENTS).filter(([, a]) => a.group === "installed").map(([key, a]) => {
+      const model = freeModel(g, key);
+      return { label: a.name, mark: key, value: key, disabled: !usable(key) || !model, desc: !usable(key) ? "不可用" : model ? `先用 ${modelName(model)}，接着选模型` : "可选模型都已在群里" };
+    });
+    showMenu(target, [{ header: "添加哪个 Agent" }, ...entries], e => {
+      g.members.push({ agent: e.value, model: freeModel(g, e.value) });
+      const i = g.members.length - 1;
+      redrawSeats(s, `[data-act="gs-model"][data-i="${i}"]`, i);
+      const btn = document.querySelector(`.gs-board[data-sid="${s.id}"] [data-act="gs-model"][data-i="${i}"]`);
+      if (btn) setTimeout(() => ACTIONS["gs-model"]({ sid: s.id, i: String(i) }, btn), 160);
+    }, true);
+  },
+  "gs-preset": (d, target) => {
+    const s = findSession(d.sid);
+    showMenu(target, [{ header: "常用组合" }, ...GROUP_PRESETS.map(p => ({ label: p.name, icon: "users", desc: p.members.map(m => `${AGENTS[m.agent].name} ${shortModel(m.model)}`).join(" · "), value: p }))], e => {
+      s.group.members = e.value.members.map(m => ({ ...m }));
+      s.group.host = 0;
+      redrawSeats(s, `[data-act="gs-preset"]`);
+      const board = document.querySelector(`.gs-board[data-sid="${s.id}"]`);
+      board?.classList.add("flash");
+    }, true);
+  },
+  "gs-flow": d => {
+    const s = findSession(d.sid);
+    s.group.debate = d.v === "1";
+    redrawSeats(s, `[data-act="gs-flow"][data-v="${d.v}"]`);
+  },
+  "gc-open": d => {
+    const s = current();
+    const it = s.items.find(x => x.id === d.id);
+    openSide(s, memberKey(it.answers[Number(d.i)]), it.id, false);
+  },
+  "gc-latest": (_, target) => {
+    const body = target.closest(".gc-tile").querySelector(".gc-tb");
+    body.focus({ preventScroll: true });
+    body.scrollTop = body.scrollHeight;
+    syncAnswerScroll(body);
+  },
+  "gc-side": d => {
+    const s = current();
+    if (d.k === s.side) return;
+    openSide(s, d.k, null, false);
+  },
+  "gc-side-close": () => closeSide(current()),
+  "gc-dm-send": () => submitDm(current()),
+  "gc-side-single": () => {
+    const s = current();
+    const m = seatOf(s, s.side);
+    continueSingle(s, m, `从群聊「${s.title}」接着聊。${AGENTS[m.agent].name} 已读过群聊记录、最新总结和你们的单独对话。`);
+  },
+  "gc-copy": d => {
+    const s = current();
+    const it = s.items.find(x => x.id === d.id);
+    const text = it ? it.answers.find(a => memberKey(a) === s.side)?.text : dmOf(s, s.side).find(m => m.id === d.id)?.text;
+    navigator.clipboard?.writeText(text || "").catch(() => {});
+    toast("已复制", { icon: "copy" });
+  },
+  "gc-continue": (d, target) => {
+    const s = current();
+    const it = s.items.find(x => x.id === d.id);
+    const members = isGroup(s) ? s.group.members : it.people;
+    showMenu(target, [{ header: "带着这版总结，和谁继续" }, ...members.map((m, i) => ({ label: AGENTS[m.agent].name, desc: modelName(m.model) + (isGroup(s) && i === s.group.host ? " · 主持人" : ""), mark: m.agent, value: m }))],
+      e => continueSingle(s, e.value, `从群聊「${s.title}」接着聊。${AGENTS[e.value.agent].name} 已读过群聊记录和第 ${it.v} 版总结。`));
+  },
+  "gc-execute": d => { const s = current(); executeDialog(s, s.items.find(x => x.id === d.id)); },
+  "gc-debate": () => discussAgain(current()),
+  "gc-reply": (d, target) => {
+    const s = current();
+    const it = s.items.find(x => x.id === d.id);
+    const questions = it.questions || it.data?.ask || [];
+    const reply = q => {
+      const input = focusedEl("textarea.input");
+      input.value = `关于「${q.replace(/[？?]$/, "")}」：`;
+      s.text = input.value;
+      autosize(input);
+      renderComposer(s);
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    };
+    if (questions.length === 1) reply(questions[0]);
+    else if (questions.length > 1) showMenu(target, [{ header: "回答哪一个问题？" }, ...questions.map(q => ({ label: q, value: q }))], e => reply(e.value), true);
+  },
+  "gc-old": d => { const s = current(); const it = s.items.find(x => x.id === d.id); it.open = !it.open; refresh(s, it); },
+  "gc-sum-now": d => {
+    const s = current();
+    const it = s.items.find(x => x.id === d.id);
+    it.answers.forEach((a, i) => { if (a.status === "running") { a.status = "skipped"; a.text = ""; drawRound(s, it, i); } });
+    drawRound(s, it);
+  },
+  "gc-retry": d => {
+    const s = current();
+    const it = s.items.find(x => x.id === d.id);
+    const i = Number(d.i);
+    Object.assign(it.answers[i], { status: "running", text: "", phase: "排队中", error: null });
+    drawRound(s, it, i);
+    const canned = cannedAnswers(shortText(s.title), s.project);
+    runTurn(s, r => runRound(s, r, it, it.answers.map((_, k) => (k === i ? canned[i % canned.length] : ""))));
+  },
+  "gc-merge": d => {
+    const s = current();
+    if (isBusy(s)) { toast("这一轮还没结束", { kind: "warn", icon: "users" }); return; }
+    pendingDms(s).forEach(p => { p.m.merged = true; });
+    const it = s.items.find(x => x.id === d.id);
+    if (it) refresh(s, it);
+    refreshTiles(s);
+    if (s.side) renderSide(s, { full: true });
+    runTurn(s, r => summarize(s, r, s.items.filter(x => x.type === "round"), shortText(s.title)));
+  },
+});
+
+/* review entry points for this design */
+const GC_DEMO = location.hash.match(/^#(chat|group-[a-z-]+)$/)?.[1];
+const readingExample = [
+  ["为什么只会少最后一段", "写入路径按批把行转换成 CSV。大部分内容已经写到文件，最后一个未填满的缓冲区却只留在内存里。正常关闭时常常看不出差别，所以简单的导出成功用例测不出来。"],
+  ["最小复现", "在测试中给写入器一份超过一个缓冲区的输入，让前面几次写入成功，只让最后一次刷写返回错误。分别记录已从数据库取出的行数、编码成功的行数、最终提交给写入器的行数。"],
+  ["排除其他路径", "先关闭取消信号和自动归档，把样本限制为一个写入端。确认普通错误能传到调用方后，再分别打开取消与归档，防止两个异常被归到一个原因。"],
+  ["修复顺序", "第一步在结束路径显式调用 flush 并处理返回值；第二步把“已取消”和“写入失败”分开通知；最后在导出结果里核对行数，不在同一个改动里重写查询层。"],
+  ["取消时的用户体验", "用户主动取消不等于写入成功。界面应该保留明确的取消状态，且不把半成品作为成功结果展示；是否保留半成品，需要看已有文件行为和用户预期。"],
+  ["验证矩阵", "用一行、恰好一个缓冲区、比一个缓冲区多一行三组输入，分别跑正常磁盘、最后一次写失败、用户提前取消。不要只用最终看到的文件大小判断是否成功。"],
+  ["并发边界", "在读取下一批时触发取消，检查当前批是否交给写入端。明确区分已经提交、还在编码和已经刷入文件的批次，避免取消和写错误互相掩盖。"],
+  ["如何分批上线", "显式刷写可以单独进入第一个修复；取消路径随后补齐。如果必须同一版发布，保留两个单独的测试和变更说明，出问题时容易定位。"],
+  ["可观察性", "在最终状态只记录导出行数、取消原因和错误类别，不记录 CSV 的原始内容。用这三个信号区分后台取消、网络磁盘断开和最后一批写入失败。"],
+  ["验收标准", "正常运行时，导出行数与输入一致；模拟刷写失败时明确显示失败；取消时不显示成功。最后重复十次对照，确保结果不受批大小影响。"],
+].map(([title, detail], i) => `**${i + 1}. ${title}**\n\n${detail}`).join("\n\n");
+function gcDraft(project, group) {
+  const draft = makeDraft(project);
+  draft.tabEnter = false;
+  if (group) {
+    draft.group = { members: defaultMembers(draft), host: 0, debate: false };
+    syncHost(draft);
+  }
+  return draft;
+}
+if (GC_DEMO) {
+  let active = "gbug";
+  if (GC_DEMO === "chat") active = gcDraft(null, false).id;
+  if (["group-new", "group-running", "group-reading-live"].includes(GC_DEMO)) active = gcDraft("kestrel-db", true).id;
+  if (GC_DEMO === "group-setup") active = gcDraft("kestrel-db", false).id;
+  if (GC_DEMO === "group-chat-new") active = gcDraft(null, true).id;
+  if (["group-debate", "group-execute-chat", "group-summary-compare"].includes(GC_DEMO)) active = "gplan";
+  if (GC_DEMO === "group-summary-short") {
+    const summary = gbug.items[2];
+    summary.markdown = "**先补显式刷写和失败测试，不动其他逻辑。** 三位都指出最后一块缓冲数据没有可靠写入。取消分支另开一项处理，不把两个问题混在同一修复里。";
+    summary.questions = [];
+  }
+  if (GC_DEMO === "group-reading") {
+    const answers = gbug.items[1].answers;
+    answers[0].text += "\n\n" + readingExample;
+    answers[1].text += "\n\n" + readingExample.split("\n\n").slice(6).join("\n\n");
+  }
+  if (GC_DEMO === "group-failed") {
+    Object.assign(gbug.items[1].answers[2], { status: "failed", text: "", error: "OpenCode 在回答过程中退出（退出码 1）。其他成员的回答不受影响，可以单独重试这一位。" });
+    Object.assign(gbug.items[2], { missing: [2], basis: "基于第 1 轮 2 份回答", count: 2 });
+    gbug.items[2].markdown = "**先把导出结束时的刷写失败传给界面。** 两份完成的回答都支持显式调用 `flush()?`；Codex 提出的取消分支可以单独验证。";
+  }
+  if (GC_DEMO === "group-side" || GC_DEMO === "group-direct") {
+    const at = gbug.items.length;
+    gbug.group.dm = { [memberKey(GM.sol)]: [
+      { id: uid(), role: "me", text: "取消分支具体在哪一行？改成返回 Cancelled 会影响哪些调用方？", at },
+      { id: uid(), role: "agent", status: "done", merged: false, at, took: "26 秒", tokens: "7.4k", text: "在 `stream_rows` 第 88 行：`_ = cancel.cancelled() => break`。改成返回 `ExportError::Cancelled` 后，只有两个调用方要处理：导出对话框和自动化里的定时导出。\n\n导出对话框现在把所有 `Err` 都显示成“导出失败”，需要单独处理 Cancelled，显示“已取消”；定时导出把 Cancelled 记成跳过即可。" },
+    ] };
+  }
+  state.panes = [{ id: "p1", tabs: [...new Set(["scroll", active])], active, grow: 1, dock: null }];
+}
+
 const seedActivity = (id, text, secondsAgo) => {
   const s = sessions.find(x => x.id === id);
   s.activity = text;
@@ -7696,6 +9076,32 @@ if (location.hash === "#commit-safety-review" || location.hash.startsWith("#comm
   commitDialog({ "#commit-ai": "generating", "#commit-ai-failed": "failed" }[location.hash] || "");
   if (location.hash === "#commit-ai-failed") setTimeout(() => document.querySelector('.dialog [data-x="gen"]')?.click(), 300);
 }
+if (GC_DEMO === "group-new" || GC_DEMO === "group-chat-new") setTimeout(() => editMembers(current()), 300);
+if (GC_DEMO === "group-setup") setTimeout(() => focusedEl("textarea.input")?.focus(), 300);
+if (GC_DEMO === "group-side" || GC_DEMO === "group-direct") setTimeout(() => openSide(current(), memberKey(GM.sol), null, false), 300);
+if (GC_DEMO === "group-reading") inPane(current(), ".gc-round")?.scrollIntoView({ block: "start" });
+if (["group-summary", "group-summary-short", "group-summary-compare"].includes(GC_DEMO)) {
+  const latest = current().items.filter(it => it.type === "summary").at(-1);
+  inPane(current(), `[data-item="${latest.id}"]`)?.scrollIntoView({ block: "start" });
+}
+if (GC_DEMO === "group-running" || GC_DEMO === "group-reading-live") setTimeout(() => {
+  const input = focusedEl("textarea.input");
+  input.value = "导出 CSV 偶尔少最后几百行，没有报错，帮我找根因";
+  autosize(input);
+  submitComposer();
+}, 300);
+if (GC_DEMO === "group-mention") setTimeout(() => {
+  const input = focusedEl("textarea.input");
+  input.focus();
+  input.value = "@";
+  input.setSelectionRange(1, 1);
+  updateMention(input);
+}, 300);
+if (GC_DEMO === "group-execute" || GC_DEMO === "group-execute-chat") setTimeout(() => {
+  const s = current();
+  executeDialog(s, s.items.filter(x => x.type === "summary").at(-1));
+}, 300);
+if (GC_DEMO === "chat") setTimeout(() => focusedEl("textarea.input")?.focus(), 300);
 </script>
 </body>
 </html>

@@ -134,6 +134,7 @@ pub enum SessionEvent {
     /// Messages pulled back out of the agent's queue by "stop", for the composer.
     RestoreDraft(String),
     Notify(SharedString),
+    GroupReply { member: String, message: String },
     /// Title, file, status, or model changed: the sidebar should redraw.
     Updated,
     /// A run ended on its own (not stopped by the user).
@@ -179,6 +180,15 @@ pub struct Session {
     pub draft_attachments: Vec<Attachment>,
     pub(crate) project_commands: Option<(PathBuf, Vec<AgentCommand>)>,
     record: Option<ConversationMeta>,
+    /// Set on a group chat: the members, rounds and summaries live here.
+    pub(crate) group: Option<crate::group::Group>,
+    /// Written into the record when this conversation first registers.
+    pub(crate) link: Option<agent_core::GroupLink>,
+    pub(crate) origin_group: Option<agent_core::GroupOrigin>,
+    /// A group chat's record, sent ahead of the first message of a single chat continued from it.
+    carry: Option<String>,
+    /// The title a continued or executing chat registers with, instead of its first line.
+    title_hint: Option<String>,
     resume: Option<NativeResume>,
     native_observed: bool,
     recovery_error: Option<String>,
@@ -262,6 +272,11 @@ impl Session {
             draft_attachments: Vec::new(),
             project_commands: None,
             record: None,
+            group: None,
+            link: None,
+            origin_group: None,
+            carry: None,
+            title_hint: None,
             resume: None,
             native_observed: false,
             recovery_error: None,
@@ -300,7 +315,95 @@ impl Session {
     }
 
     pub fn can_pick_agent(&self) -> bool {
-        !self.has_history() && self.pending_launch.is_none() && !self.runner.has_process() && self.turns() == 0
+        self.group.is_none() && !self.has_history() && self.pending_launch.is_none() && !self.runner.has_process() && self.turns() == 0
+    }
+
+    /// One member of a group chat: it only reads, in the group's folder, and never shows in the sidebar.
+    pub(crate) fn member(cwd: PathBuf, agent: AgentKind, room: Option<agent_core::ConversationId>, cx: &mut Context<Self>) -> Self {
+        let options = DriverOptions { title: None, resume: None, mode: crate::group::member_mode(agent) };
+        let mut session = Session::with_options(cwd, agent, options, cx);
+        session.link = room.map(|room| agent_core::GroupLink::Member { room });
+        session
+    }
+
+    /// A stored member, reopened to continue its native session.
+    pub(crate) fn reopen_member(summary: &store::SessionSummary, agent: AgentKind, cx: &mut Context<Self>) -> Self {
+        let mut session = Session::open(summary, agent, Vec::new(), cx);
+        session.link = summary.record.as_ref().and_then(|record| record.group.clone());
+        session.set_approval(crate::group::member_mode(agent), cx);
+        session
+    }
+
+    /// A stored group chat. Its members start again only when a message needs them.
+    pub(crate) fn open_room(summary: &store::SessionSummary, agent: AgentKind, cx: &mut Context<Self>) -> Self {
+        let options = DriverOptions { title: Some(summary.title.clone()), resume: None, mode: crate::group::member_mode(agent) };
+        let mut session = Session::with_options(summary.cwd.clone(), agent, options, cx);
+        session.record.clone_from(&summary.record);
+        session.modified = Some(summary.modified);
+        let saved = summary.id().map(|id| crate::group::load(&store::conversation_store().group_file(id)));
+        session.group = Some(match saved {
+            Some(Ok(saved)) => crate::group::Group::restore(saved),
+            Some(Err(error)) => {
+                cx.emit(SessionEvent::Notify(format!("无法读取群聊记录：{error}").into()));
+                crate::group::Group::empty()
+            }
+            None => crate::group::Group::empty(),
+        });
+        let rows = session.group.as_ref().map_or(0, |group| group.entries.len());
+        session.scroller.update(cx, |scroller, cx| scroller.reset(rows, cx));
+        session
+    }
+
+    /// A single chat that starts from a group chat: executing its summary, or continuing with one member.
+    pub(crate) fn from_group_chat(cwd: PathBuf, agent: AgentKind, title: String, origin: agent_core::GroupOrigin,
+        carry: Option<String>, note: Option<String>, cx: &mut Context<Self>) -> Self {
+        let options = DriverOptions { title: Some(title.clone()), resume: None, mode: agent.descriptor().default_mode };
+        let mut session = Session::with_options(cwd, agent, options, cx);
+        session.origin_group = Some(origin);
+        session.carry = carry;
+        session.title_hint = Some(title);
+        if let Some(note) = note {
+            session.runner.note(Level::Info, note);
+            session.sync(cx);
+        }
+        session
+    }
+
+    /// Register a group chat before its first round starts.
+    pub(crate) fn register_room(&mut self, title: String, project: PathBuf) -> Result<agent_core::ConversationId, String> {
+        if let Some(record) = &self.record { return Ok(record.id); }
+        let mut record = ConversationMeta::new(title, project, self.cwd.clone(), self.descriptor().id.to_string(), agent_core::now_ms());
+        record.group = Some(agent_core::GroupLink::Room);
+        store::conversation_store().create(&record).map_err(|error| format!("无法登记群聊：{error}"))?;
+        self.record = Some(record);
+        self.modified = Some(SystemTime::now());
+        Ok(self.record.as_ref().map(|record| record.id).expect("registered"))
+    }
+
+    /// Keep a group chat's record current after a round.
+    pub(crate) fn touch_room(&mut self, cx: &mut Context<Self>) {
+        self.modified = Some(SystemTime::now());
+        let Some(old) = &self.record else { return };
+        let mut updated = old.clone();
+        updated.agent = self.descriptor().id.to_string();
+        updated.updated_at = agent_core::now_ms();
+        match store::conversation_store().update(&updated) {
+            Ok(()) => self.record = Some(updated),
+            Err(error) => log::warn!("could not update group chat {}: {error}", old.id),
+        }
+        cx.emit(SessionEvent::Updated);
+    }
+
+    pub(crate) fn from_group(&self) -> Option<&agent_core::GroupOrigin> {
+        self.record.as_ref().and_then(|record| record.from_group.as_ref()).or(self.origin_group.as_ref())
+    }
+
+    /// The latest error the agent reported, to explain a member that did not answer.
+    pub(crate) fn last_error(&self) -> Option<String> {
+        self.failures.last().map(|failure| failure.detail.clone()).or_else(|| self.items.iter().rev().find_map(|item| match &item.kind {
+            ItemKind::Notice { text, level: Level::Error } => Some(text.clone()),
+            _ => None,
+        }))
     }
 
     pub fn pick_agent(&mut self, agent: AgentKind, cx: &mut Context<Self>) -> Result<Option<String>, String> {
@@ -479,8 +582,11 @@ impl Session {
         if let Some(title) = self.record.as_ref().and_then(ConversationMeta::custom_title) {
             return title.to_owned().into();
         }
-        if let Some(record) = self.record.as_ref().filter(|record| !record.handoffs.is_empty()) {
+        if let Some(record) = self.record.as_ref().filter(|record| !record.handoffs.is_empty() || record.from_group.is_some()) {
             return record.title.clone().into();
+        }
+        if let Some(title) = &self.title_hint {
+            return title.clone().into();
         }
         self.state().title.as_ref().filter(|title| !attachments::is_bundle_title(title))
             .or_else(|| self.record.as_ref().map(|record| &record.title))
@@ -792,6 +898,7 @@ impl Session {
     }
 
     pub fn status(&self) -> Status {
+        if let Some(group) = &self.group { return group.status(); }
         if self.scheduled.is_some() || self.pending_launch.is_some() { return Status::Running; }
         match self.runner.driver().activity() {
             Activity::Waiting => Status::NeedsApproval,
@@ -972,11 +1079,13 @@ impl Session {
 
     /// Number of prompts the user has sent.
     pub fn turns(&self) -> usize {
+        if let Some(group) = &self.group { return group.turns(); }
         self.items.iter().filter(|item| matches!(item.kind, ItemKind::User { .. })).count()
     }
 
     /// What the agent is doing right now, for the sidebar's second line.
     pub fn activity(&self) -> Option<String> {
+        if let Some(group) = &self.group { return group.activity(); }
         if self.scheduled.is_some() { return Some("等待并发名额".into()); }
         if let Some(pending) = self.pending() {
             return Some(match pending {
@@ -996,6 +1105,7 @@ impl Session {
     }
 
     pub fn is_running(&self) -> bool {
+        if let Some(group) = &self.group { return group.status() == Status::Running; }
         self.state().running
     }
 
@@ -1008,6 +1118,7 @@ impl Session {
     // -----------------------------------------------------------------------
 
     pub(crate) fn submit(&mut self, text: String, action: Submission, project: PathBuf, queue: bool, cx: &mut Context<Self>) -> bool {
+        if self.group.is_some() { return self.group_submit(text, project, cx); }
         if self.automation_id().is_some() { return false; }
         if action == Submission::Steer && !self.can_steer() {
             cx.emit(SessionEvent::Notify("当前轮已结束或暂不能引导，草稿已保留".into()));
@@ -1033,12 +1144,20 @@ impl Session {
             self.scroller.update(cx, |scroller, cx| scroller.splice(end..end + 1, 0, cx));
             cx.notify();
         }
+        if store::is_chat_dir(&self.cwd) && let Err(error) = std::fs::create_dir_all(&self.cwd) {
+            cx.emit(SessionEvent::Notify(format!("无法创建聊天目录：{error}").into()));
+            return false;
+        }
         let supports = attachments::supports_images(self.agent, self.model(cx).as_ref());
         if self.draft_attachments.iter().any(|file| file.blocked(supports)) { return false; }
         let references = agent_core::text::file_references(&text).into_iter().map(|path| self.cwd.join(path)).filter(|path| path.exists()).collect();
         let (text, images) = match attachments::prepare(&text, &self.draft_attachments) {
             Ok(prepared) => prepared,
             Err(error) => { cx.emit(SessionEvent::Notify(format!("无法发送附件：{error}").into())); return false; }
+        };
+        let text = match self.carry.take() {
+            Some(carry) => crate::group::with_context(&carry, &text),
+            None => text,
         };
         let app_follow_up = action != Submission::Steer && self.manages_follow_ups()
             && (action == Submission::FollowUp && self.occupies_slot() || !self.follow_ups_paused && !self.follow_ups.is_empty());
@@ -1056,11 +1175,12 @@ impl Session {
             let mut registered = false;
             if self.record.is_none() && queue_journal::enabled() {
                 let (body, files) = attachments::split(&message.text);
-                let title = if body.trim().is_empty() {
+                let title = if let Some(hint) = &self.title_hint { hint.clone() } else if body.trim().is_empty() {
                     files.first().map_or_else(|| "新对话".to_owned(), |file| file.name().to_owned())
                 } else { store::first_line(body) };
                 let mut record = ConversationMeta::new(title, project.clone(), self.cwd.clone(), self.descriptor().id.to_owned(), agent_core::now_ms());
                 record.awaiting_first_prompt = true;
+                record.from_group.clone_from(&self.origin_group);
                 if let Err(error) = store::conversation_store().create(&record) {
                     cx.emit(SessionEvent::Notify(format!("无法保存等待启动的会话：{error}").into()));
                     return false;
@@ -1197,13 +1317,15 @@ impl Session {
         let index = store::conversation_store();
         let first = self.record.is_none();
         if first {
-            let title = if self.has_history() { self.title().to_string() } else {
+            let title = if let Some(hint) = &self.title_hint { hint.clone() } else if self.has_history() { self.title().to_string() } else {
                 let (body, files) = attachments::split(&message.text);
                 if body.trim().is_empty() { files.first().map_or_else(|| "新对话".into(), |file| file.name().to_owned()) }
                 else { store::first_line(body) }
             };
             let mut record = ConversationMeta::new(title, project, self.cwd.clone(), self.descriptor().id.to_string(), agent_core::now_ms());
             record.resume.clone_from(&self.resume);
+            record.group.clone_from(&self.link);
+            record.from_group.clone_from(&self.origin_group);
             index.create(&record).map_err(|error| format!("无法登记会话：{error}"))?;
             self.record = Some(record);
         }
@@ -1265,6 +1387,7 @@ impl Session {
 
     /// Stop the run. Queued messages come back to the composer.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.group.is_some() { self.group_stop(cx); return; }
         self.restore_follow_ups(cx);
         if let Some((_, message, _)) = self.scheduled.take() {
             let _ = self.persist_queue(cx);
@@ -1469,6 +1592,7 @@ impl Session {
 
     /// Stop the agent process when nothing is happening in this session.
     pub fn release_if_idle(&mut self, cx: &mut Context<Self>) {
+        if self.group.is_some() { self.group_release(cx); return; }
         if self.status() != Status::Idle || !self.follow_ups.is_empty() {
             return;
         }

@@ -488,7 +488,7 @@ fn plan_summary(session: &Entity<Session>, item: &Item, todos: &[Todo], motion: 
 }
 
 /// Inline code in agent replies reads as an accent chip, like the design's `code.inline`.
-fn prose_style() -> TextViewStyle {
+pub(crate) fn prose_style() -> TextViewStyle {
     TextViewStyle::default().inline_code(HighlightStyle {
         color: Some(color(theme::ACCENT_TEXT)),
         background_color: Some(color(theme::RAISED)),
@@ -504,7 +504,7 @@ fn mono(cx: &App) -> SharedString {
     cx.theme().mono_font_family.clone()
 }
 
-fn user_message(id: u64, text: SharedString, files: Vec<crate::attachments::Attachment>, source: &Entity<Session>,
+pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attachments::Attachment>, source: &Entity<Session>,
     fork: bool, window: &mut Window, cx: &mut App) -> AnyElement {
     struct Tools { from: f32, over: bool, changed: Option<Instant> }
     impl Tools {
@@ -524,6 +524,7 @@ fn user_message(id: u64, text: SharedString, files: Vec<crate::attachments::Atta
         .aria_label(label).focus_visible(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)));
     let fork_source = source.clone();
     let session = source.read(cx);
+    let text: SharedString = crate::group::display_text(&text).to_owned().into();
     let text = if session.agent == crate::agents::AgentKind::Pi {
         agent_pi::display_skill_prompt(&text).map_or(text, SharedString::from)
     } else {

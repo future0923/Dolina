@@ -68,7 +68,7 @@ struct SessionToast {
 }
 
 enum ToastKind {
-    Session { session: Entity<Session>, icon: Lucide },
+    Session { session: Entity<Session>, icon: Lucide, member: Option<String> },
     Handoff,
 }
 
@@ -411,7 +411,11 @@ fn approval(tool: &Tool) -> (String, String, String, Vec<(ApprovalChoice, &'stat
 
 impl Workspace {
     pub(super) fn notify_session(&mut self, session: &Entity<Session>, message: String, icon: Lucide, window: &mut Window, cx: &mut Context<Self>) {
-        self.push_session_toast(ToastKind::Session { session: session.clone(), icon }, message, window, cx);
+        self.push_session_toast(ToastKind::Session { session: session.clone(), icon, member: None }, message, window, cx);
+    }
+
+    pub(super) fn notify_group_reply(&mut self, session: &Entity<Session>, member: String, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.push_session_toast(ToastKind::Session { session: session.clone(), icon: Lucide::MessageCircle, member: Some(member) }, message, window, cx);
     }
 
     pub(super) fn notify_handoff(&mut self, target: AgentKind, stage: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -474,13 +478,22 @@ impl Workspace {
                 .text_size(unit(13.)).line_height(unit(line_height)).text_color(color(theme::TEXT_2))
                 .child(div().flex_none().child(icon.size(unit(14.)).text_color(color(theme::GREEN))))
                 .child(div().min_w_0().text_ellipsis().overflow_hidden().whitespace_nowrap().child(toast.message.clone()));
-            div().id(("session-toast-host", id)).child(if let ToastKind::Session { session, .. } = &toast.kind && toast.leaving.is_none() {
+            div().id(("session-toast-host", id)).child(if let ToastKind::Session { session, member, .. } = &toast.kind && toast.leaving.is_none() {
                 let session = session.clone();
-                button(item).hover(|style| style.border_color(color(theme::BORDER_HOVER)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                let member = member.clone();
+                let workspace = cx.entity().downgrade();
+                crate::pane::group_view::on_press(button(item).aria_label(toast.message.clone())
+                    .hover(|style| style.border_color(color(theme::BORDER_HOVER))), move |window, cx| {
+                    workspace.update(cx, |this, cx| {
                         this.dismiss_session_toast(id, window, cx);
                         this.open_session(session.clone(), window, cx);
-                    }))
+                        if let Some(member) = &member {
+                            this.panes[this.focused].update(cx, |pane, cx| {
+                                pane.open_member(&session, member.clone(), None, true, window, cx);
+                            });
+                        }
+                    }).ok();
+                })
             } else { item }.test_support())
         });
         Some(v_flex().absolute().w_full().top(px(62.)).left_0().items_center().gap(px(8.)).children(toasts).into_any_element())

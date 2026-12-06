@@ -80,7 +80,7 @@ impl Project {
     }
 
     pub fn name(&self) -> String {
-        self.config.name.clone().unwrap_or_else(|| project_name(&self.cwd))
+        self.config.name.clone().unwrap_or_else(|| if self.cwd == chats_root() { "聊天".to_owned() } else { project_name(&self.cwd) })
     }
 
     pub fn directories(&self) -> Vec<PathBuf> {
@@ -99,6 +99,8 @@ pub struct ProjectConfig {
 }
 
 pub fn owning_project<'a>(projects: &'a [Project], cwd: &Path) -> Option<&'a Project> {
+    let bucket = is_chat_dir(cwd).then(chats_root);
+    let cwd = bucket.as_deref().unwrap_or(cwd);
     projects.iter().find(|p| p.cwd == cwd)
         .or_else(|| projects.iter().find(|p| p.config.previous_roots.iter().any(|root| root == cwd)))
 }
@@ -153,6 +155,24 @@ pub fn home_dir() -> PathBuf {
 
 pub fn conversation_store() -> ConversationStore {
     ConversationStore::new(&crate::host::data_dir())
+}
+
+/// Chats without a project each run in their own empty folder under here.
+pub fn chats_root() -> PathBuf {
+    crate::host::data_dir().join("chats")
+}
+
+pub fn is_chat_dir(path: &Path) -> bool {
+    is_chat_dir_in(&chats_root(), path)
+}
+
+fn is_chat_dir_in(root: &Path, path: &Path) -> bool {
+    path.starts_with(root)
+}
+
+/// A fresh folder for a chat. It is created when the chat first sends.
+pub fn new_chat_dir() -> PathBuf {
+    chats_root().join(ConversationId::new_v4().to_string())
 }
 
 /// Read the unified index, reconcile the latest Pi files, and group by project.
@@ -230,9 +250,13 @@ fn import_pi_projects_at(root: &Path, index: &ConversationStore, configured: &[P
         }
     }
     let mut by_project: BTreeMap<PathBuf, Vec<SessionSummary>> = BTreeMap::new();
-    for row in records.into_iter().map(SessionSummary::from_record).chain(fallback) {
+    let chats = index.root().parent().map(|data| data.join("chats"));
+    for row in records.into_iter().filter(|meta| !meta.is_member()).map(SessionSummary::from_record).chain(fallback) {
         let key = row.record.as_ref().map_or(&row.cwd, |meta| &meta.project);
-        let owner = owning_project(configured, key).map_or(key, |p| &p.cwd).clone();
+        let owner = match &chats {
+            Some(root) if is_chat_dir_in(root, key) => root.clone(),
+            _ => owning_project(configured, key).map_or(key, |p| &p.cwd).clone(),
+        };
         by_project.entry(owner).or_default().push(row);
     }
     for rows in by_project.values_mut() {

@@ -74,6 +74,22 @@ pub struct Handoff {
     pub mode: crate::PermissionMode,
 }
 
+/// A group chat asks several members; each member keeps its own record so its
+/// native session can continue, but only the room appears in the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "role", rename_all = "snake_case")]
+pub enum GroupLink {
+    Room,
+    Member { room: ConversationId },
+}
+
+/// A single chat started from a group chat's summary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupOrigin {
+    pub room: ConversationId,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationMeta {
     version: u32,
@@ -101,6 +117,10 @@ pub struct ConversationMeta {
     pub awaiting_first_prompt: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handoffs: Vec<Handoff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_group: Option<GroupOrigin>,
     /// Unix milliseconds; reading the metadata does not change these.
     pub created_at: u64,
     pub updated_at: u64,
@@ -129,6 +149,8 @@ impl ConversationMeta {
             automation: None,
             awaiting_first_prompt: false,
             handoffs: Vec::new(),
+            group: None,
+            from_group: None,
             created_at,
             updated_at: created_at,
         }
@@ -143,6 +165,10 @@ impl ConversationMeta {
     pub fn archived_at(&self) -> Option<u64> {
         self.archived_at
     }
+
+    pub fn is_room(&self) -> bool { self.group == Some(GroupLink::Room) }
+
+    pub fn is_member(&self) -> bool { matches!(self.group, Some(GroupLink::Member { .. })) }
 
     fn validate(&self, id: ConversationId) -> io::Result<()> {
         let error = if self.version != FORMAT_VERSION {
@@ -206,6 +232,11 @@ impl ConversationStore {
         self.root.join(id.to_string()).join("meta.json")
     }
 
+    /// The conversations directory inside the application's data directory.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn stages(&self, id: ConversationId) -> PathBuf {
         self.root.join(id.to_string()).join("stages")
     }
@@ -217,6 +248,11 @@ impl ConversationStore {
 
     pub fn handoff_file(&self, id: ConversationId, number: usize) -> PathBuf {
         self.root.join(id.to_string()).join("handoffs").join(format!("{number}.md"))
+    }
+
+    /// A group chat's rounds, summaries, and private messages.
+    pub fn group_file(&self, id: ConversationId) -> PathBuf {
+        self.root.join(id.to_string()).join("group.json")
     }
 
     pub fn load(&self, id: ConversationId) -> io::Result<ConversationMeta> {

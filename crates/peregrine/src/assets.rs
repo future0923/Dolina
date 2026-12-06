@@ -11,7 +11,7 @@ gpui_kit::assets::icon_assets!(
         Archive, ArrowRightLeft, AtSign, Brain, CircleQuestionMark, Cog, Clock, Columns2, Download, FilePlus, Film, FolderPlus, Gauge, GitBranch, GitCommitHorizontal, Image,
         GitFork, House, Keyboard, LayoutPanelLeft, ListFilter, Lock, Monitor, Pencil, Shield, ShieldCheck, ShieldX, SlidersHorizontal, Sparkle, Sparkles, SquarePen, SquareSlash, SquareTerminal, Terminal, TextAlignStart, Wrench,
         X, Zap, ChevronsDownUp, ArrowUpToLine, CornerDownRight, ListEnd, Pause, Trash, Key, Link, LogOut, Server,
-        CircleCheck, Command, GitCompare, Tag, Target, WandSparkles
+        CircleCheck, Command, GitCompare, Tag, Target, WandSparkles, ArrowLeftRight, MessageCircle, Users
     ]
 );
 

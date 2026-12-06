@@ -40,6 +40,8 @@ use crate::timeline;
 use crate::widgets::{Trigger, entrance, ghost_button, icon_button, plain_button, primary_button, spinner, switch, window_drag_area};
 use crate::workspace::{CloseTab, SplitRight, Workspace};
 
+pub(crate) mod group_view;
+
 const PANE_CONTEXT: &str = "Pane";
 const DOCK_CONTEXT: &str = "PeregrineDock";
 const TAB_MENU_CONTEXT: &str = "PeregrineTabMenu";
@@ -131,7 +133,13 @@ struct Dock {
 struct MentionMenu {
     query: String,
     results: Vec<mention::File>,
+    /// Group members matching the query, listed before the files.
+    members: Vec<crate::group::Who>,
     selected: usize,
+}
+
+impl MentionMenu {
+    fn len(&self) -> usize { self.members.len() + self.results.len() }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -278,6 +286,7 @@ pub struct Pane {
     mention_version: u64,
     mention_indexed_at: Option<Instant>,
     drop_zone: Option<DropZone>,
+    group_ui: group_view::GroupUi,
     _session_observer: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -300,7 +309,8 @@ impl Pane {
         let compact_input = cx.new(|cx| InputState::new(window, cx).placeholder("重点保留什么？可以留空"));
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型名称或 ID…"));
 
-        let subscriptions = vec![
+        let (group_ui, group_subscriptions) = group_view::GroupUi::new(window, cx);
+        let mut subscriptions = vec![
             cx.subscribe_in(&composer, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { secondary, shift: false } => {
                     if *secondary || !this.pick_suggestion(None, window, cx) {
@@ -351,7 +361,15 @@ impl Pane {
                 _ => {}
             }),
             cx.observe(&review, |_, _, cx| cx.notify()),
+            cx.on_focus_lost(window, |this, window, cx| {
+                if this.focused && this.active_session().is_some_and(|session| {
+                    session.read(cx).group.as_ref().is_some_and(|group| group.side.is_some())
+                }) {
+                    this.composer.update(cx, |composer, cx| composer.focus(window, cx));
+                }
+            }),
         ];
+        subscriptions.extend(group_subscriptions);
 
         let mut pane = Pane {
             workspace,
@@ -395,6 +413,7 @@ impl Pane {
             mention_version: 0,
             mention_indexed_at: None,
             drop_zone: None,
+            group_ui,
             _session_observer: None,
             _subscriptions: subscriptions,
         };
@@ -589,7 +608,8 @@ impl Pane {
             self.mention_indexed_at = None;
         }
         let query = value[range.start + 1..range.end].to_string();
-        self.mention = Some(MentionMenu { results: mention::find(&self.mention_files, &query), query, selected: 0 });
+        let members = self.active_session().map(|session| group_view::member_hits(session, &query, cx)).unwrap_or_default();
+        self.mention = Some(MentionMenu { results: mention::find(&self.mention_files, &query), members, query, selected: 0 });
         if !roots.is_empty() && self.mention_scan.is_none()
             && self.mention_indexed_at.is_none_or(|at| at.elapsed() > Duration::from_secs(15))
         {
@@ -604,9 +624,13 @@ impl Pane {
                         this.mention_indexed_at = Some(Instant::now());
                         this.mention_files = files;
                         if let Some(menu) = &mut this.mention {
-                            let selected = menu.results.get(menu.selected);
+                            let people = menu.members.len();
+                            let selected = menu.selected.checked_sub(people).and_then(|index| menu.results.get(index));
                             let results = mention::find(&this.mention_files, &menu.query);
-                            menu.selected = selected.and_then(|s| results.iter().position(|f| f.root == s.root && f.relative == s.relative)).unwrap_or(0);
+                            if menu.selected >= people {
+                                menu.selected = selected.and_then(|s| results.iter().position(|f| f.root == s.root && f.relative == s.relative))
+                                    .map_or(0, |index| index + people);
+                            }
                             menu.results = results;
                         }
                         cx.notify();
@@ -727,7 +751,11 @@ impl Pane {
 
     fn pick_mention(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(menu) = &self.mention else { return false; };
-        let Some(file) = menu.results.get(index.unwrap_or(menu.selected)) else { return false; };
+        let index = index.unwrap_or(menu.selected);
+        if let Some(who) = menu.members.get(index).cloned() {
+            return self.pick_member(who, window, cx);
+        }
+        let Some(file) = menu.results.get(index - menu.members.len()) else { return false; };
         let composer = self.composer.read(cx);
         let text = composer.value();
         let cursor = composer.cursor();
@@ -748,6 +776,20 @@ impl Pane {
         true
     }
 
+    /// `@` a group member: drop the query and open that member beside the thread.
+    fn pick_member(&mut self, who: crate::group::Who, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(session) = self.active_session().cloned() else { return false; };
+        let composer = self.composer.read(cx);
+        let text = composer.value().to_string();
+        let Some(range) = mention::range(&text, composer.cursor()) else { return false; };
+        let start = text[..range.start].encode_utf16().count();
+        let end = start + text[range].encode_utf16().count();
+        self.composer.update(cx, |composer, cx| composer.replace_text_in_range(Some(start..end), "", window, cx));
+        self.mention = None;
+        self.open_member(&session, who.key(), None, true, window, cx);
+        true
+    }
+
     fn move_mention(&mut self, direction: isize, cx: &mut Context<Self>) {
         if self.composer.read(cx).is_composing() {
             cx.propagate();
@@ -759,9 +801,9 @@ impl Pane {
             cx.notify();
             cx.stop_propagation();
         } else if let Some(menu) = &mut self.mention
-            && !menu.results.is_empty()
+            && menu.len() > 0
         {
-            menu.selected = (menu.selected as isize + direction).rem_euclid(menu.results.len() as isize) as usize;
+            menu.selected = (menu.selected as isize + direction).rem_euclid(menu.len() as isize) as usize;
             cx.notify();
             cx.stop_propagation();
         } else {
@@ -1187,6 +1229,7 @@ impl Pane {
             cx.notify();
             return;
         }
+        if self.close_member(window, cx) { return; }
         if self.plan_focus.is_focused(window)
             && let Some(session) = self.active_session().cloned()
             && session.read(cx).plan.as_ref().is_some_and(|plan| plan.opened && plan.leaving.is_none())
@@ -1350,8 +1393,9 @@ impl Pane {
             .when(!is_active, |this| this.hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT_2))))
             .tooltip({
                 let s = session.read(cx);
-                let where_ = store::project_name(s.project());
-                let tip = format!("{title}\n{where_} · {}", s.descriptor().label);
+                let where_ = if store::is_chat_dir(&s.cwd) { "聊天 · 不关联项目".to_owned() } else { store::project_name(s.project()) };
+                let by = s.group.as_ref().map_or_else(|| s.descriptor().label.to_owned(), |group| format!("群聊 · {} 位成员", group.seats.len()));
+                let tip = format!("{title}\n{where_} · {by}");
                 move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .when_some(mark, |this, mark| this.child(h_flex().w(px(12.)).ml(px(-2.)).flex_none().justify_center().child(mark)))
@@ -1441,10 +1485,10 @@ impl Pane {
     // Rendering: thread
     // -----------------------------------------------------------------------
 
-    fn render_thread(&self, session: &Entity<Session>, gutter: Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let (loading, scroller) = {
+    fn render_thread(&self, session: &Entity<Session>, gutter: Pixels, side_inset: f32, cx: &mut Context<Self>) -> AnyElement {
+        let (loading, scroller, group) = {
             let session = session.read(cx);
-            (session.loading, session.scroller.clone())
+            (session.loading, session.scroller.clone(), session.group.is_some())
         };
         if loading {
             return v_flex().flex_1().items_center().justify_center().child(spinner(16.)).into_any_element();
@@ -1452,11 +1496,34 @@ impl Pane {
         let render_session = session.clone();
         let probe_owner = self.workspace.clone();
         let pane = cx.entity().downgrade();
+        let pane_width = self.width;
+        let height = self.group_ui.thread_height.clone();
+        let measured = height.clone();
+        let resize_owner = pane.clone();
         div()
+            .relative()
             .flex_1()
             .min_h_0()
+            .mr(px(side_inset))
+            .when(group, |this| this.child(canvas(move |bounds, _, cx| {
+                let next = f32::from(bounds.size.height);
+                if next != measured.replace(next) {
+                    let owner = resize_owner.clone();
+                    cx.defer(move |cx| { owner.update(cx, |_, cx| cx.notify()).ok(); });
+                }
+            }, |_, _, _, _| {}).absolute().top_0().left_0().size_full()))
             .child(
                 MessageScroller::new("timeline", scroller, move |index, window, cx| {
+                    if group {
+                        let thread_width = pane_width - side_inset;
+                        let thread_height = if height.get() > 0. { height.get() } else { f32::from(window.viewport_size().height) - 200. };
+                        let frame = group_view::RowFrame { avail: (thread_width - 2. * f32::from(gutter)).max(1.), thread_width, thread_height };
+                        return div()
+                            .w_full()
+                            .when(index == 0, |this| this.pt(px(6.)))
+                            .child(group_view::render_row(&pane, &render_session, index, frame, window, cx))
+                            .into_any_element();
+                    }
                     div()
                         .w_full()
                         .max_w(px(CHAT_WIDTH))
@@ -1476,16 +1543,19 @@ impl Pane {
             .into_any_element()
     }
 
-    fn render_hero(&self, session: &Entity<Session>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_hero(&self, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let compact = self.width <= COMPACT_WIDTH;
-        let (project, branch) = {
+        let (project, branch, group, chat, switch) = {
             let session = session.read(cx);
             let project = self.workspace.upgrade().map(|w| w.read(cx).project_title(session.project()))
                 .unwrap_or_else(|| store::project_name(&session.cwd));
-            (project, session.branch.clone())
+            let group = session.group.as_ref();
+            let switch = session.can_pick_agent() || group.is_some_and(|group| !group.started());
+            (project, session.branch.clone(), group.is_some(), store::is_chat_dir(&session.cwd), switch)
         };
         let pane = cx.entity_id();
         let projects = self.workspace.upgrade().map(|workspace| workspace.read(cx).project_choices()).unwrap_or_default();
+        let current = session.read(cx).project().to_path_buf();
         let project_button = Button::new("hero-project")
             .custom(ButtonCustomVariant::new(cx).color(color(theme::RAISED)).foreground(color(theme::TEXT_2)).hover(color(theme::RAISED_2)).active(color(theme::RAISED_2)))
             .h(px(28.))
@@ -1494,48 +1564,89 @@ impl Pane {
             .border_1()
             .border_color(color(theme::LINE))
             .text_size(px(13.))
-            .child(h_flex().gap(px(6.)).child(Icon::new(Lucide::Folder).size(px(14.))).child(project).child(Icon::new(Lucide::ChevronDown).size(px(14.)).text_color(color(theme::FAINT))))
+            .when(chat, |button| button.tooltip("选一个项目，或保持不关联"))
+            .child(h_flex().gap(px(6.))
+                .child(Icon::new(if chat { Lucide::MessageCircle } else { Lucide::Folder }).size(px(14.)))
+                .child(if chat { SharedString::from("不关联项目") } else { project.into() })
+                .child(Icon::new(Lucide::ChevronDown).size(px(14.)).text_color(color(theme::FAINT))))
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
+                menu = menu.item(PopupMenuItem::element(|_, _| h_flex().gap(px(10.)).items_start()
+                        .child(Icon::new(Lucide::MessageCircle).size(px(16.)).mt(px(2.)).text_color(color(theme::MUTED)))
+                        .child(v_flex().child(div().text_size(px(13.5)).child("不关联项目"))
+                            .child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child("在独立的空目录里运行，适合问问题、讨论方案"))))
+                    .accessibility_label("不关联项目，在独立的空目录里运行，适合问问题、讨论方案").checked(chat)
+                    .on_click(move |_, window, cx| {
+                        if chat { return; }
+                        Workspace::with_global(window, cx, move |workspace, window, cx| workspace.new_tab_in(pane, Some(store::new_chat_dir()), window, cx));
+                    }))
+                    .separator();
                 for (name, cwd) in &projects {
                     let cwd = cwd.clone();
-                    menu = menu.item(PopupMenuItem::new(name.clone()).icon(Icon::new(Lucide::Folder)).on_click(move |_, window, cx| {
+                    menu = menu.item(PopupMenuItem::new(name.clone()).icon(Icon::new(Lucide::Folder)).checked(!chat && cwd == current).on_click(move |_, window, cx| {
                         let cwd = cwd.clone();
                         Workspace::with_global(window, cx, move |workspace, window, cx| workspace.new_tab_in(pane, Some(cwd), window, cx));
                     }));
                 }
-                menu.separator().item(PopupMenuItem::new("打开文件夹…").icon(Icon::new(Lucide::FolderOpen)).on_click(move |_, window, cx| {
+                if !projects.is_empty() { menu = menu.separator(); }
+                menu.item(PopupMenuItem::new("打开文件夹…").icon(Icon::new(Lucide::FolderOpen)).on_click(move |_, window, cx| {
                     Workspace::with_global(window, cx, move |workspace, window, cx| workspace.open_project_into(pane, window, cx));
-                }))
+                })).min_w(px(300.))
             });
+        let title = if group { "要讨论什么？" } else if chat { "要聊什么？" } else { "要做什么？" };
+        let place = if chat {
+            h_flex()
+                .gap(px(if compact { 5. } else { 8. }))
+                .when(compact, |row| row.w_full().flex_wrap().justify_center())
+                .text_size(px(13.5))
+                .child(project_button)
+                .child(div().text_color(color(theme::FAINT))
+                    .child(if group { "成员只读，在独立的空目录里运行，不读写你的项目" } else { "在独立的空目录里运行，不读写你的项目" }))
+        } else {
+            let verb = if group { "讨论 · 成员只读" } else { "工作" };
+            h_flex()
+                .gap(px(if compact { 5. } else { 8. }))
+                .when(compact, |row| row.w_full().flex_wrap().justify_center())
+                .text_size(px(13.5))
+                .text_color(color(theme::MUTED))
+                .child("在")
+                .child(project_button)
+                .when_some(branch.clone(), |this, branch| {
+                    this.child("的").child(branch_chip(branch, cx)).child(format!("分支上{verb}"))
+                })
+                .when(branch.is_none(), |this| this.child(format!("里{verb}")))
+        };
 
         v_flex()
             .w_full()
             .items_center()
-            .gap(px(if compact { 10. } else { 14. }))
+            .gap(px(if compact { 10. } else if group { 12. } else { 14. }))
             .child(gpui_kit::svg().path(MARK).size(px(40.)).text_color(color(theme::ACCENT)))
-            .child(div().text_size(px(28.)).font_weight(FontWeight::SEMIBOLD).text_color(color(theme::TEXT)).child("要做什么？"))
-            .child(
-                h_flex()
-                    .gap(px(if compact { 5. } else { 8. }))
-                    .when(compact, |row| row.w_full().flex_wrap().justify_center())
-                    .text_size(px(13.5))
-                    .text_color(color(theme::MUTED))
-                    .child("在")
-                    .child(project_button)
-                    .when_some(branch, |this, branch| {
-                        this.child("的").child(branch_chip(branch, cx)).child("分支上工作")
-                    })
-                    .when(session.read(cx).branch.is_none(), |this| this.child("里工作")),
-            )
+            .child(div().text_size(px(28.)).font_weight(FontWeight::SEMIBOLD).text_color(color(theme::TEXT)).child(title))
+            .when(switch, |hero| hero.child(self.render_mode_switch(session, window, cx)))
+            .child(place)
             .into_any_element()
     }
 
-    fn render_suggestions(&self, cx: &mut Context<Self>) -> AnyElement {
-        const SUGGESTIONS: [(Lucide, &str); 3] = [
+    fn render_suggestions(&self, session: &Entity<Session>, cx: &mut Context<Self>) -> AnyElement {
+        const PROJECT: [(Lucide, &str); 3] = [
             (Lucide::Gauge, "找出启动最慢的三个环节，给出优化方案"),
             (Lucide::CircleCheck, "给最近改动的模块补单元测试并跑通"),
             (Lucide::Pencil, "把 README 的安装步骤更新到最新版本"),
         ];
+        const CHAT: [(Lucide, &str); 3] = [
+            (Lucide::CircleQuestionMark, "解释 Rust 里 Pin 和 Unpin 的区别"),
+            (Lucide::FileText, "帮我把这段需求整理成验收标准"),
+            (Lucide::Sparkle, "列出本地优先应用常见的同步方案"),
+        ];
+        const GROUP: [(Lucide, &str); 3] = [
+            (Lucide::ArrowLeftRight, "比较两种方案的取舍，给出推荐"),
+            (Lucide::Target, "分析这个 bug 的根因，给修复方案"),
+            (Lucide::Eye, "评审这份设计，指出风险和遗漏"),
+        ];
+        let suggestions = {
+            let session = session.read(cx);
+            if session.group.is_some() { GROUP } else if store::is_chat_dir(&session.cwd) { CHAT } else { PROJECT }
+        };
         let compact = self.width <= COMPACT_WIDTH;
         h_flex()
             .when(compact, |list| list.flex_col())
@@ -1544,7 +1655,7 @@ impl Pane {
             .mx_auto()
             .gap(px(if compact { 6. } else { 10. }))
             .items_stretch()
-            .children(SUGGESTIONS.into_iter().enumerate().map(|(index, (glyph, text))| {
+            .children(suggestions.into_iter().enumerate().map(|(index, (glyph, text))| {
                 v_flex()
                     .id(("suggest", index))
                     .when(!compact, |card| card.flex_1())
@@ -1681,7 +1792,8 @@ impl Pane {
         let reading_state = state.reading_state;
         let context_percent = if reading_state { None } else { state.context_percent() };
         let supports = attachments::supports_images(state.agent, model.as_ref());
-        let can_send = can_send && !state.draft_attachments.iter().any(|file| file.blocked(supports));
+        let can_send = can_send && !state.draft_attachments.iter().any(|file| file.blocked(supports))
+            && state.group.as_ref().is_none_or(|group| group.seats.len() >= crate::group::GROUP_MIN);
         let has_text = !self.composer.read(cx).value().trim().is_empty() || !state.draft_attachments.is_empty();
         let composer_focused = self.composer.read(cx).focus_handle(cx).contains_focused(window, cx);
         let narrow = self.width < 620.;
@@ -1787,7 +1899,8 @@ impl Pane {
                 .into_any_element()
         };
 
-        let offers_slash = slash::available(state, cx);
+        let group = state.group.is_some();
+        let offers_slash = !group && slash::available(state, cx);
         let attach = Button::new("attach")
             .custom(picker_variant(color(theme::MUTED), cx))
             .size(px(28.))
@@ -1875,7 +1988,7 @@ impl Pane {
                 .into_any_element()
         };
 
-        let context = (!empty_thread && !narrow).then(|| {
+        let context = (!empty_thread && !narrow && !group).then(|| {
             let shown = context_percent.map_or(0., |percent| if percent > 0. { percent.max(3.) } else { percent });
             let label = context_label(context_percent);
             let panel_session = session.clone();
@@ -2058,11 +2171,11 @@ impl Pane {
                     .ml(px(-6.))
                     .gap(px(6.))
                     .child(attach)
-                    .child(agent_picker)
-                    .child(mode_picker)
+                    .child(if group { self.render_members_button(session, cx) } else { agent_picker })
+                    .child(if group { self.render_read_only_button(cx) } else { mode_picker.into_any_element() })
                     .child(div().flex_1().min_w_0())
                     .children(context)
-                    .child(model_picker)
+                    .when(!group, |bar| bar.child(model_picker))
                     .children(mic)
                     .child(send),
             )
@@ -2262,16 +2375,36 @@ impl Pane {
     fn render_mention(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.mention.as_ref()?;
         let directories = self.mention_roots.len();
+        let people = menu.members.len();
+        let header = |text: String| div().px(px(10.)).pt(px(6.)).pb(px(4.)).text_size(px(12.)).text_color(color(theme::FAINT)).child(text);
         let body = v_flex().id("file-mention-menu").w(px(480.)).max_w(relative(1.)).p(px(6.)).rounded(px(12.))
             .bg(color(theme::MENU)).border_1().border_color(color(theme::MENU_BORDER))
             .shadow(vec![BoxShadow { color: theme::shadow(0.45, 0.12), offset: point(px(0.), px(18.)), blur_radius: px(40.), spread_radius: px(0.), inset: false }])
             .text_color(color(theme::TEXT_2))
-            .child(div().px(px(10.)).pt(px(6.)).pb(px(4.)).text_size(px(12.)).text_color(color(theme::FAINT))
-                .child(format!("引用文件 · 在 {directories} 个目录里找")))
-            .when(menu.results.is_empty(), |body| body.child(div().p(px(10.)).text_size(px(13.)).text_color(color(theme::FAINT))
+            .when(people > 0, |body| body.child(header("单独聊 · 在右侧打开这一位".into()))
+                .children(menu.members.iter().enumerate().map(|(i, who)| {
+                    let mark = match who.kind() {
+                        Some(agent) => agents::mark(agent.setup(), 16.),
+                        None => div().size(px(16.)).flex_none().rounded(px(5.)).bg(color(theme::RAISED_2)),
+                    };
+                    h_flex().id(("mention-member", i)).role(Role::Button).aria_label(format!("单独聊：{}", who.label()))
+                        .min_h(px(32.)).flex_none().px(px(10.)).gap(px(10.)).rounded(px(8.))
+                        .text_size(px(13.5)).cursor_pointer().hover(|row| row.bg(color(theme::MENU_HOVER)))
+                        .when(i == menu.selected, |row| row.bg(color(theme::MENU_HOVER)))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |this, _, window, cx| { this.pick_mention(Some(i), window, cx); }))
+                        .child(mark)
+                        .child(div().flex_none().text_color(color(theme::TEXT)).child(who.agent_name().to_owned()))
+                        .child(div().flex_1())
+                        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(color(theme::FAINT))
+                            .child(who.name.clone()))
+                })))
+            .when(people == 0 || directories > 0, |body| body.child(header(format!("引用文件 · 在 {directories} 个目录里找"))))
+            .when(menu.results.is_empty() && (people == 0 || directories > 0), |body| body.child(div().p(px(10.)).text_size(px(13.)).text_color(color(theme::FAINT))
                 .child(if directories == 0 { "这个对话还没关联项目，先选一个项目" }
                     else if self.mention_scan.is_some() { "正在查找文件…" } else { "没有匹配的文件" })))
             .child(v_flex().id("file-mention-items").max_h(px(256.)).overflow_y_scroll().children(menu.results.iter().enumerate().map(|(i, file)| {
+                let i = i + people;
                 h_flex().id(("mention-file", i)).role(Role::Button)
                     .aria_label(format!("{}, {}", file.relative.display(), file.root.display()))
                     .min_h(px(32.)).flex_none().px(px(10.)).gap(px(10.)).rounded(px(8.))
@@ -2803,6 +2936,7 @@ impl Pane {
                             Some(branch) => this
                                 .child(Icon::new(Lucide::GitBranch).size(px(12.)))
                                 .child(div().overflow_hidden().text_ellipsis().font_family(cx.theme().mono_font_family.clone()).text_size(px(11.5)).child(branch)),
+                            None if store::is_chat_dir(&session.read(cx).cwd) => this.child(Icon::new(Lucide::MessageCircle).size(px(12.))).child("不关联项目"),
                             None => this.child(Icon::new(Lucide::Folder).size(px(12.))).child(store::project_name(&session.read(cx).cwd)),
                         }),
                 )
@@ -3022,14 +3156,25 @@ impl Render for Pane {
         let Some(session) = self.active_session().cloned() else {
             return div().flex_1().into_any_element();
         };
+        let (group, started, debate) = {
+            let group = session.read(cx).group.as_ref();
+            (group.is_some(), group.is_some_and(|group| group.started()), group.is_some_and(|group| group.debate))
+        };
         let empty = {
             let session = session.read(cx);
-            session.items.is_empty() && !session.loading && !session.gate
+            if group { !started && !session.loading } else { session.items.is_empty() && !session.loading && !session.gate }
         };
+        let chat = store::is_chat_dir(&session.read(cx).cwd);
         let compact = self.width <= COMPACT_WIDTH;
-        let offers_slash = slash::available(session.read(cx), cx);
+        let offers_slash = !group && slash::available(session.read(cx), cx);
         let placeholder = match session.read(cx).status() {
             _ if session.read(cx).scheduled_text().is_some() => "排队中，等待并发名额",
+            Status::Running if group && compact => "运行中，回车把消息\n加入队列",
+            Status::Running if group => "运行中，回车把消息加入队列",
+            _ if group && !started && debate => "描述要讨论的方案或问题，成员会各自回答、互相回应，再由主持人总结",
+            _ if group && !started => "描述要讨论的方案或问题，成员会各自回答，再由主持人总结",
+            _ if group => "继续问答题成员 · 点「查看全文」或 @ 某位，可以单独聊",
+            _ if empty && chat => "随便问点什么",
             _ if empty && !offers_slash => "描述任务，@ 引用文件",
             _ if empty && compact => "描述任务，@ 引用文件，\n/ 调用命令",
             _ if empty => EMPTY_PLACEHOLDER,
@@ -3046,6 +3191,9 @@ impl Render for Pane {
         let dock = self.render_dock(&session, window, cx);
         let asking = dock.is_some();
         let gutter = px(if compact { 14. } else { 32. });
+        let (side_amount, side_key) = if group { self.side_state(&session, window, cx) } else { (0., None) };
+        if let Some(key) = &side_key { self.prepare_side(&session, key, window, cx); }
+        let side_inset = if side_key.is_some() && self.width >= group_view::SIDE_OVERLAY { group_view::side_width(self.width) * side_amount } else { 0. };
 
         let composer_area = v_flex()
             .relative()
@@ -3063,7 +3211,8 @@ impl Render for Pane {
                 )
             })
             .pt(px(4.))
-            .px(gutter)
+            .pl(gutter)
+            .pr(gutter + px(side_inset))
             .pb(px(if empty && compact { 10. } else { 16. }))
             .children(self.render_plan_bar(&session, window, cx))
             .children(self.render_queue(&session, dock.is_none() && !asking, cx))
@@ -3083,30 +3232,37 @@ impl Render for Pane {
         let body = if empty {
             let space = if compact {
                 div().h(px((f32::from(window.viewport_size().height) * 0.07).clamp(16., 48.) + 8.))
+            } else if group {
+                div().h(px((f32::from(window.viewport_size().height) * 0.07).max(28.)))
             } else {
                 div().h(relative(0.2)).min_h(px(80.))
             };
             v_flex()
+                .id("empty-body")
                 .flex_1()
                 .min_h_0()
+                .overflow_y_scroll()
                 .child(space.flex_none())
-                .child(div().px(gutter).pb(px(if compact { 14. } else { 28. })).child(self.render_hero(&session, cx))
+                .child(div().flex_none().px(gutter).pb(px(if compact { 14. } else { 28. })).child(self.render_hero(&session, window, cx))
                     .children(session.read(cx).fork_origin().filter(|origin| origin.from_message && origin.inherited_turns == 0)
                         .map(|origin| h_flex().justify_center().gap(px(8.)).mt(px(14.)).text_size(px(12.5))
                             .text_color(color(theme::MUTED)).child(Icon::new(Lucide::GitFork).size(px(14.)))
-                            .child(format!("从「{}」分叉，原对话保持不变", origin.title)))))
+                            .child(format!("从「{}」分叉，原对话保持不变", origin.title))))
+                    .when(group, |hero| hero.child(div().w_full().max_w(px(CHAT_WIDTH)).mx_auto().mt(px(16.))
+                        .child(self.render_board(&session, false, window, cx)))))
                 .child(composer_area)
-                .child(div().px(gutter).pt(px(if compact { 0. } else { 10. })).child(self.render_suggestions(cx)))
+                .child(div().flex_none().px(gutter).pt(px(if compact { 0. } else { 10. })).child(self.render_suggestions(&session, cx)))
                 .child(div().flex_1())
                 .into_any_element()
         } else {
             v_flex()
                 .flex_1()
                 .min_h_0()
-                .child(self.render_thread(&session, gutter, cx))
+                .child(self.render_thread(&session, gutter, side_inset, cx))
                 .child(composer_area)
                 .into_any_element()
         };
+        let side = side_key.map(|key| self.render_side(&session, side_amount, &key, window, cx));
 
         v_flex()
             .id(("pane", pane_id.as_u64()))
@@ -3132,7 +3288,8 @@ impl Render for Pane {
             }))
             .child(self.render_tab_bar(window, cx))
             .child(body)
-            .children(self.render_card(&session, cx))
+            .when(!group, |pane| pane.children(self.render_card(&session, cx)))
+            .children(side)
             .children(self.render_drop_overlay(cx))
             .into_any_element()
     }
