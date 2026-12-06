@@ -1948,6 +1948,29 @@ impl Pane {
             .children(self.render_attachments(session, supports, attachment_model, window, cx))
             .child(div().relative().child(Textarea::new(&self.composer).appearance(false).xsmall()
                 .text_size(px(14.5)).line_height(relative(1.6))
+                .on_paste({
+                    let session = session.downgrade();
+                    move |item, window, cx| {
+                        let Some(image) = item.entries().iter().find_map(|entry| match entry {
+                            gpui_kit::ClipboardEntry::Image(image) => Some(image.clone()),
+                            _ => None,
+                        }) else { return false; };
+                        let session = session.clone();
+                        window.spawn(cx, async move |cx| {
+                            let file = cx.background_spawn(async move { attachments::load_pasted_image(image) }).await;
+                            cx.update(|window, cx| match file {
+                                Ok(mut file) => { let _ = session.update(cx, |session, cx| {
+                                    file.born = Some(Instant::now());
+                                    session.draft_attachments.push(file);
+                                    session.draft_attachments.sort_by_key(attachments::Attachment::kind);
+                                    cx.notify();
+                                }); }
+                                Err(error) => window.push_notification(format!("无法添加截图：{error}"), cx),
+                            }).ok();
+                        }).detach();
+                        true
+                    }
+                })
                 .token(move |context, window, _| {
                     let Some(name) = slash::token_name(context.token()) else { return file_reference_label(context).into_any_element(); };
                     let progress = entrance(token_shown.filter(|_| !reduce_motion), Duration::from_millis(320), window);

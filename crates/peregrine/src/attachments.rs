@@ -120,6 +120,30 @@ pub fn supports_images(agent: AgentKind, model: Option<&ModelInfo>) -> bool {
     })
 }
 
+pub fn load_pasted_image(image: Image) -> Result<Attachment, String> {
+    load_pasted_image_at(&crate::host::data_dir().join("attachments"), image)
+}
+
+fn load_pasted_image_at(root: &std::path::Path, image: Image) -> Result<Attachment, String> {
+    if image.bytes.len() as u64 > IMAGE_LIMIT { return Err("截图超过 32 MB，未添加；草稿没变".into()); }
+    let extension = match image.format {
+        ImageFormat::Png => "png",
+        ImageFormat::Jpeg => "jpg",
+        ImageFormat::Webp => "webp",
+        ImageFormat::Gif => "gif",
+        ImageFormat::Bmp => "bmp",
+        ImageFormat::Tiff => "tiff",
+        _ => return Err("不支持这种截图格式；草稿没变".into()),
+    };
+    fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    let folder = tempfile::Builder::new().prefix("clipboard-").tempdir_in(root).map_err(|error| error.to_string())?;
+    let path = folder.path().join(format!("截图.{extension}"));
+    fs::write(&path, image.bytes).map_err(|error| error.to_string())?;
+    let file = load(path)?;
+    let _ = folder.keep();
+    Ok(file)
+}
+
 pub fn load(path: PathBuf) -> Result<Attachment, String> {
     let path = path.canonicalize().map_err(|error| error.to_string())?;
     let file = fs::File::open(&path).map_err(|error| error.to_string())?;
@@ -1389,5 +1413,21 @@ mod tests {
         assert!(images.is_empty());
         assert!(prompt.contains("layout.png"));
         assert!(is_bundle_title(prompt.trim_start()));
+    }
+
+    #[test]
+    fn pasted_screenshot_keeps_a_preview_and_can_be_recovered_from_the_bundle() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut bytes = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(8, 8, image::Rgba([32, 64, 128, 255])))
+            .write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let file = load_pasted_image_at(fixture.path(), Image::from_bytes(ImageFormat::Png, bytes.into_inner())).unwrap();
+        assert_eq!(file.name(), "截图.png");
+        assert!(file.source().is_some() && file.meta.path.is_file());
+        let (prompt, images) = prepare_at(fixture.path(), "核对截图", &[file]).unwrap();
+        let (body, files) = split_at(fixture.path(), &prompt);
+        assert_eq!(body, "核对截图");
+        assert_eq!(images.len(), 1);
+        assert!(files[0].source().is_some());
     }
 }
