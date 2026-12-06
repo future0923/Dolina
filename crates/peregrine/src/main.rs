@@ -21,6 +21,7 @@ mod slash;
 mod store;
 mod theme;
 mod timeline;
+mod voice;
 mod widgets;
 mod workspace;
 

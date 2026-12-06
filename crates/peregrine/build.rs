@@ -1,5 +1,6 @@
 fn main() {
     println!("cargo:rerun-if-changed=src/attachment_media.m");
+    println!("cargo:rerun-if-changed=src/voice_native.m");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
@@ -11,41 +12,39 @@ fn main() {
     } else {
         "x86_64"
     };
-    let object = out.join("attachment_media.o");
-    let archive = out.join("libperegrine_attachment_media.a");
-    assert!(
-        std::process::Command::new("xcrun")
-            .args([
-                "clang",
-                "-arch",
-                arch,
-                "-fobjc-arc",
-                "-c",
-                "src/attachment_media.m",
-                "-o"
-            ])
-            .arg(&object)
-            .status()
-            .expect("Xcode command-line tools")
-            .success()
-    );
+    let archive = out.join("libperegrine_native.a");
+    let objects = ["attachment_media", "voice_native"].map(|name| {
+        let object = out.join(format!("{name}.o"));
+        assert!(
+            std::process::Command::new("xcrun")
+                .args(["clang", "-arch", arch, "-fobjc-arc", "-c"])
+                .arg(format!("src/{name}.m"))
+                .arg("-o")
+                .arg(&object)
+                .status()
+                .expect("Xcode command-line tools")
+                .success()
+        );
+        object
+    });
     assert!(
         std::process::Command::new("xcrun")
             .args(["ar", "crs"])
             .arg(&archive)
-            .arg(&object)
+            .args(&objects)
             .status()
             .expect("Xcode archiver")
             .success()
     );
     println!("cargo:rustc-link-search=native={}", out.display());
-    println!("cargo:rustc-link-lib=static=peregrine_attachment_media");
+    println!("cargo:rustc-link-lib=static=peregrine_native");
     for framework in [
         "AppKit",
         "AVFoundation",
         "CoreVideo",
         "CoreMedia",
         "QuartzCore",
+        "Speech",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

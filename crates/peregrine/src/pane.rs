@@ -888,6 +888,33 @@ impl Pane {
         }
     }
 
+    fn open_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.active_session().map(Entity::entity_id) else { return; };
+        let composer = self.composer.read(cx);
+        if composer.is_composing() {
+            window.push_notification("请先完成当前正在输入的文字", cx);
+            return;
+        }
+        let anchor = crate::voice::DraftAnchor::new(composer.value().to_string(), composer.cursor());
+        let owner = cx.entity().downgrade();
+        let current = owner.clone();
+        crate::voice::open(window, cx,
+            move |cx| current.upgrade().is_some_and(|pane| pane.read(cx).active_session().map(Entity::entity_id) == Some(session)),
+            move |text, window, cx| {
+                owner.update(cx, |pane, cx| {
+                    if pane.active_session().map(Entity::entity_id) != Some(session) { return; }
+                    pane.composer.update(cx, |composer, cx| {
+                        if composer.is_composing() { return; }
+                        let range = anchor.insertion(&composer.value(), composer.cursor());
+                        composer.set_selected_range(range, cx);
+                        composer.insert(text, window, cx);
+                        composer.focus(window, cx);
+                    });
+                    pane.update_suggestions(window, cx);
+                }).ok();
+            });
+    }
+
     fn compact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let instructions = self.compact_input.read(cx).value().to_string();
         if let Some(session) = self.active_session() {
@@ -1876,9 +1903,16 @@ impl Pane {
         });
 
         let mic = (!very_narrow).then(|| {
-            icon_button("mic", Lucide::Mic, 28.).on_click(|_, window, cx| {
-                window.push_notification("语音输入还没接入：需要打包成 .app 并申请麦克风权限", cx);
-            })
+            icon_button("mic", Lucide::Mic, 28.).test_support().role(Role::Button).aria_label("语音输入").tab_index(0)
+                .focus_visible(|button| button.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("语音输入").build(window, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.open_voice(window, cx)))
+                .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        cx.stop_propagation();
+                        this.open_voice(window, cx);
+                    }
+                }))
         });
 
         let mono = cx.theme().mono_font_family.clone();
