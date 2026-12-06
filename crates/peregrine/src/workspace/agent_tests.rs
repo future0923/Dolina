@@ -1124,6 +1124,141 @@ fn wait_real(
     panic!("runtime did not return expected marker {marker}: {deadline_result:?}");
 }
 
+#[gpui_kit::test]
+#[ignore = "requires isolated real CLI homes and project skill fixtures"]
+fn real_project_slash_commands(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let cwd = PathBuf::from(std::env::var_os("PEREGRINE_PHASE3_REAL_QA").unwrap()).canonicalize().unwrap();
+    assert!(cwd.starts_with("/private/tmp") || cwd.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    for key in ["PEREGRINE_DATA_DIR", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME"] {
+        let path = PathBuf::from(std::env::var_os(key).unwrap()).canonicalize().unwrap();
+        assert!(path.starts_with(cwd.parent().unwrap()));
+    }
+    let cases = [
+        (AgentKind::Pi, "skill:project-argv", "skill:project-argv-check", "PROJECT_PI_OK PEAR_17"),
+        (AgentKind::OpenCode, "qa-open-argv", "qa-open-argv", "PROJECT_OPEN_OK PEAR_17"),
+        (AgentKind::Claude, "qa-claude-argv", "qa-claude-argv", "PROJECT_CLAUDE_OK PEAR_17"),
+    ];
+    palette_host(cx);
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        for (agent, _, _, _) in cases {
+            let runtime = AgentRuntime::probe(agent);
+            assert_eq!(runtime.status, AgentStatus::Ready, "{agent:?}: {:?}", runtime.error);
+            cx.global_mut::<AgentHost>().replace(agent, runtime);
+        }
+    });
+    let (mut window, workspace) = fixture_window(cx, &cwd);
+    for (agent, query, command, expected) in cases {
+        let session = window.update(|window, cx| {
+            if agent != AgentKind::Pi {
+                workspace.update(cx, |this, cx| this.new_chat(Some(cwd.clone()), window, cx));
+            }
+            let session = workspace.read(cx).focused_session(cx).unwrap();
+            session.update(cx, |s, cx| {
+                if s.agent != agent { s.pick_agent(agent, cx).unwrap(); }
+            });
+            window.render_frame(cx);
+            window.input(&format!("/{query}"), cx);
+            session
+        });
+        wait_loopback(&mut window, command, |window| window.update(|_, cx| {
+            crate::slash::suggestion_commands(session.read(cx), cx).iter().any(|entry| entry.name == command)
+        }));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("slash-command-menu").visible());
+            assert!(window.find(("slash-command", 0usize)).visible());
+            window.click(("slash-command", 0usize), cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            assert!(!session.read(cx).has_history());
+            assert_eq!(workspace.read(cx).panes[0].read(cx).draft_text_for_test(cx), format!("/{command} "));
+            window.render_frame(cx);
+            assert!(window.find("composer-command-chip").visible());
+            window.input("PEAR_17", cx);
+            window.press("enter", cx);
+        });
+        wait_real(&mut window, &session, expected, 1);
+        window.update(|_, cx| {
+            let id = session.read(cx).conversation_id().unwrap();
+            let wire_text = format!("/{command} PEAR_17");
+            assert!(agent_core::StageLog::read_stages(&store::conversation_store().stages(id)).iter().flatten()
+                .any(|record| matches!(record, agent_core::Record::Out { frame, .. } if frame.to_string().contains(&wire_text))));
+        });
+        println!("{agent:?}: project command, chip, argument and service response verified");
+        if agent == AgentKind::OpenCode && cwd.join(".opencode/commands/peregrine-probe.md").is_file() {
+            window.update(|window, cx| {
+                window.input("/peregrine-probe OPAL_82", cx);
+                window.press("enter", cx);
+            });
+            wait_real(&mut window, &session, "OPENCODE_SLASH_OK OPAL_82", 1);
+            window.update(|_, cx| {
+                let id = session.read(cx).conversation_id().unwrap();
+                let stages = agent_core::StageLog::read_stages(&store::conversation_store().stages(id));
+                assert_eq!(stages.iter().flatten().filter(|record| matches!(record,
+                    agent_core::Record::Out { frame, .. } if frame["method"] == "session/prompt"
+                        && frame.to_string().contains("/peregrine-probe OPAL_82"))).count(), 1);
+            });
+        }
+        window.update(|_, cx| session.update(cx, |s, cx| s.release_if_idle(cx)));
+    }
+}
+
+#[gpui_kit::test]
+#[gpui_kit::test]
+#[ignore = "requires a real Claude Code CLI and an isolated test project"]
+fn real_claude_tool_approval(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let cwd = PathBuf::from(std::env::var_os("PEREGRINE_PHASE3_REAL_QA").unwrap()).canonicalize().unwrap();
+    assert!(cwd.starts_with("/private/tmp") || cwd.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    for key in ["PEREGRINE_DATA_DIR", "CLAUDE_CONFIG_DIR"] {
+        let path = PathBuf::from(std::env::var_os(key).unwrap()).canonicalize().unwrap();
+        assert!(path.starts_with(cwd.parent().unwrap()));
+    }
+    palette_host(cx);
+    cx.update(|cx| {
+        let runtime = AgentRuntime::probe(AgentKind::Claude);
+        assert_eq!(runtime.status, AgentStatus::Ready, "{:?}", runtime.error);
+        cx.global_mut::<AgentHost>().replace(AgentKind::Claude, runtime);
+    });
+    let (mut window, workspace) = fixture_window(cx, &cwd);
+    let session = window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        session.update(cx, |s, cx| { s.pick_agent(AgentKind::Claude, cx).unwrap(); });
+        window.render_frame(cx);
+        session
+    });
+    for (file, choice, marker) in [
+        ("denied.txt", agent_core::ApprovalChoice::Deny, "CLAUDE_DENIED"),
+        ("allowed.txt", agent_core::ApprovalChoice::Allow, "CLAUDE_ALLOWED"),
+    ] {
+        let path = cwd.join(file);
+        assert!(!path.exists());
+        window.update(|window, cx| {
+            window.input(&format!("Call the Write tool once to create {} with the exact contents peregrine-approval. Do not use any other tools or retry. If denied reply only CLAUDE_DENIED; if successful reply only CLAUDE_ALLOWED.", path.display()), cx);
+            window.press("enter", cx);
+        });
+        wait_loopback(&mut window, file, |window| window.update(|_, cx| {
+            session.read(cx).pending().is_some()
+        }));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.press("enter", cx);
+            let Some(Pending::Approval { item_id, tool }) = session.read(cx).pending() else { panic!("expected pending Write") };
+            assert_eq!(tool.name, "write");
+            assert_eq!(tool.input["path"].as_str(), path.to_str());
+            assert!(!path.exists(), "the file was written before the user made a decision");
+            session.update(cx, |s, cx| assert!(s.answer_approval(item_id, choice, None, "Isolated QA".into(), cx)));
+        });
+        wait_real(&mut window, &session, marker, 1);
+        if choice == agent_core::ApprovalChoice::Allow {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), "peregrine-approval");
+        } else { assert!(!path.exists()); }
+    }
+}
+
 /// Run explicitly with copied, configured provider homes and a fresh
 /// PEREGRINE_DATA_DIR. This exercises the real Session and workspace in
 /// GPUI's headless platform, not the native macOS renderer.
@@ -1146,6 +1281,7 @@ fn real_models_resume_in_same_project(cx: &mut TestAppContext) {
         "CODEX_HOME",
         "PI_CODING_AGENT_DIR",
         "PI_CODING_AGENT_SESSION_DIR",
+        "CLAUDE_CONFIG_DIR",
     ] {
         let path = PathBuf::from(std::env::var_os(name).unwrap())
             .canonicalize()
@@ -1184,6 +1320,7 @@ fn real_models_resume_in_same_project(cx: &mut TestAppContext) {
         (AgentKind::Pi, "PI_JUNIPER_53"),
         (AgentKind::Codex, "CODEX_CINNABAR_37"),
         (AgentKind::OpenCode, "OPENCODE_OBSIDIAN_19"),
+        (AgentKind::Claude, "CLAUDE_SAFFRON_62"),
     ];
     let (mut window, workspace) = fixture_window(cx, &cwd);
     for (agent, marker) in cases {
@@ -1198,7 +1335,7 @@ fn real_models_resume_in_same_project(cx: &mut TestAppContext) {
                 if s.agent != agent {
                     s.pick_agent(agent, cx).unwrap();
                 }
-                s.set_approval(PermissionMode::ReadOnly, cx);
+                s.set_approval(if agent == AgentKind::Claude { PermissionMode::Plan } else { PermissionMode::ReadOnly }, cx);
             });
             window.input(
                 &format!("Remember {marker}. Reply with only this codeword. Do not use any tools."),
@@ -1239,7 +1376,7 @@ fn real_models_resume_in_same_project(cx: &mut TestAppContext) {
         reopened.update(|window, cx| {
             assert_eq!(session.read(cx).agent, agent);
             // Keep this read-only after reopen, including on Pi.
-            session.update(cx, |s, cx| s.set_approval(PermissionMode::ReadOnly, cx));
+            session.update(cx, |s, cx| s.set_approval(if agent == AgentKind::Claude { PermissionMode::Plan } else { PermissionMode::ReadOnly }, cx));
             window.input(
                 "Reply only with the exact codeword I gave in the first message. Do not use tools.",
                 cx,

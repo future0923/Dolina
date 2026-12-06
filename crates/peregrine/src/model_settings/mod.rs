@@ -164,7 +164,7 @@ fn files(paths: &Paths, agents: impl IntoIterator<Item = AgentKind>) -> String {
         let file = match agent {
             AgentKind::Pi => paths.show(&paths.pi_models()),
             AgentKind::Codex => paths.show(&paths.codex_config()),
-            AgentKind::OpenCode => continue,
+            AgentKind::OpenCode | AgentKind::Claude => continue,
         };
         if !out.contains(&file) { out.push(file); }
     }
@@ -176,6 +176,7 @@ fn default_file(paths: &Paths, agent: AgentKind) -> String {
         AgentKind::Pi => paths.show(&paths.pi_settings()),
         AgentKind::Codex => paths.show(&paths.codex_config()),
         AgentKind::OpenCode => paths.show(&paths.opencode_config()),
+        AgentKind::Claude => paths.show(&paths.claude_settings()),
     }
 }
 
@@ -448,6 +449,7 @@ impl ModelsPage {
             AgentKind::Codex => runtime.models.iter().find(|model| Some(&model.id) == self.snapshot.codex_default.model.as_ref()),
             AgentKind::OpenCode => self.opencode_default.as_ref().and_then(|wanted| runtime.models.iter()
                 .find(|model| format!("{}/{}", model.provider, model.id) == *wanted || model.id == *wanted)),
+            AgentKind::Claude => None,
         };
         found.cloned().or_else(|| runtime.default_model.clone())
     }
@@ -456,7 +458,7 @@ impl ModelsPage {
         let saved = match agent {
             AgentKind::Pi => self.snapshot.pi_default.effort,
             AgentKind::Codex => self.snapshot.codex_default.effort,
-            AgentKind::OpenCode => None,
+            AgentKind::OpenCode | AgentKind::Claude => None,
         };
         self.picker.effort.filter(|_| self.picker.agent == Some(agent)).or(saved)
             .or(cx.global::<AgentHost>().get(agent).default_effort).unwrap_or(Effort::Medium)
@@ -519,6 +521,7 @@ impl ModelsPage {
             AgentKind::Pi => config::set_pi_default(&self.paths, Some((&model.provider, &model.id)), effort),
             AgentKind::Codex => config::set_codex_default(&self.paths, &model.id, effort, None),
             AgentKind::OpenCode => config::set_opencode_default(&self.paths, &if model.id.contains('/') { model.id.clone() } else { format!("{}/{}", model.provider, model.id) }),
+            AgentKind::Claude => config::set_claude_default(&self.paths, &model.id),
         };
         self.picker.agent = None;
         match result {
@@ -546,7 +549,7 @@ impl ModelsPage {
                 match agent {
                     AgentKind::Pi => self.snapshot.pi_default.effort = Some(effort),
                     AgentKind::Codex => self.snapshot.codex_default.effort = Some(effort),
-                    AgentKind::OpenCode => {}
+                    AgentKind::OpenCode | AgentKind::Claude => {}
                 }
                 Workspace::with_global(window, cx, |workspace, window, cx| workspace.probe_agents(window, cx));
             }
@@ -567,6 +570,7 @@ impl ModelsPage {
             Account::ChatGpt => ("codex login", "已在终端里运行 codex login，浏览器会打开 ChatGPT 登录页；登录完成后这里会自动刷新"),
             Account::Pi => ("pi", "已在终端里打开 Pi，输入 /login 选择服务"),
             Account::OpenCode => ("opencode auth login", "已在终端里运行 opencode auth login"),
+            Account::Claude => ("claude auth login", "已在终端里运行 claude auth login"),
         };
         match crate::settings::install_in_terminal(command) {
             Ok(()) => {
@@ -779,6 +783,7 @@ enum Account {
     ChatGpt,
     Pi,
     OpenCode,
+    Claude,
 }
 
 #[derive(Clone)]
@@ -993,6 +998,7 @@ impl ModelsPage {
             AgentKind::Pi => sources.extend(self.snapshot.accounts.pi.iter().cloned()),
             AgentKind::Codex if sources.is_empty() => sources.push("ChatGPT 账号".into()),
             AgentKind::OpenCode => sources = vec!["OpenCode Zen".into()],
+            AgentKind::Claude => sources = vec!["Claude Code 原生配置".into()],
             _ => {}
         }
         if sources.is_empty() { "还没有能用的供应商".into() } else { format!("模型来自 {}", sources.join("、")) }
@@ -1006,7 +1012,7 @@ impl ModelsPage {
         let usable = host.usable(agent) && !runtime.models.is_empty();
         let mono = cx.theme().mono_font_family.clone();
         let control: AnyElement = if login {
-            let account = match agent { AgentKind::Codex => Account::ChatGpt, AgentKind::Pi => Account::Pi, AgentKind::OpenCode => Account::OpenCode };
+            let account = match agent { AgentKind::Codex => Account::ChatGpt, AgentKind::Pi => Account::Pi, AgentKind::OpenCode => Account::OpenCode, AgentKind::Claude => Account::Claude };
             small_button(("ms-def-login", agent as usize), Some(Lucide::SquareTerminal), if agent == AgentKind::Codex { "登录 ChatGPT" } else { "去登录" }, Kind::Plain)
                 .on_click(cx.listener(move |this, _, window, cx| this.login(account, window, cx))).into_any_element()
         } else if !usable || current.is_none() {

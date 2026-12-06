@@ -35,7 +35,7 @@ Peregrine 是一个桌面控制台：在同一个界面里驱动多种编程 Age
 └───────┬──────────────┬──────────────┬──────────────────┘
         │              │              │
    agent_pi       agent_codex     agent_acp ── 方言：opencode / gemini / kimi
-  pi --mode rpc  codex app-server  xxx acp     （之后 agent_claude：claude -p stream-json）
+  pi --mode rpc  codex app-server  xxx acp     claude -p stream-json
 ```
 
 ### crate 划分
@@ -46,7 +46,7 @@ Peregrine 是一个桌面控制台：在同一个界面里驱动多种编程 Age
 | `agent_pi` | 由现在的 `pi_rpc` 演变：保留协议类型，`PiClient` 换成 `PiDriver`（无 IO）和 `PiAdapter`。Peregrine 的 pi 扩展也搬到这里。 |
 | `agent_codex` | `codex app-server` 的 JSON-RPC 驱动和适配层。 |
 | `agent_acp` | 通用 ACP 驱动。每个说 ACP 的 Agent 写一份 `AcpDialect` 和一个适配层。 |
-| `agent_claude` | 第二批：`claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio`。 |
+| `agent_claude` | `claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio`；从 CLI 握手读取模型和命令，使用 `--resume <uuid>` 续聊。 |
 | `peregrine` | 界面和注册表（`agents.rs`）。只通过 `agent_core` 的接口和 Agent 打交道。 |
 
 注册表用一个枚举 `AgentKind` 加穷尽的 `match`：新增一种 Agent，漏写说明数据、适配层或图标的地方都过不了编译。

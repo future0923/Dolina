@@ -1,0 +1,1180 @@
+use std::collections::{BTreeMap, VecDeque};
+
+use agent_core::*;
+use serde_json::{Value, json};
+
+use crate::{mode_from_native, mode_name, models, valid_session};
+
+pub fn control(id: &str, request: Value) -> Value {
+    json!({"type":"control_request","request_id":id,"request":request})
+}
+
+fn permission(id: &str, decision: Value) -> Value {
+    json!({"type":"control_response","response":{"subtype":"success","request_id":id,"response":decision}})
+}
+
+fn deny(id: &str, reason: &str) -> Value {
+    permission(id, json!({"behavior":"deny","message":reason}))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Offline,
+    Start,
+    Initializing,
+    Ready,
+}
+
+struct Approval {
+    item: usize,
+    input: Value,
+    tool_id: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Block {
+    Text,
+    Thinking,
+}
+
+struct Streamed {
+    kind: Block,
+    item: usize,
+    finalized: bool,
+}
+
+pub struct ClaudeDriver {
+    phase: Phase,
+    state: ChatState,
+    start_error: Option<String>,
+    want_mode: Option<PermissionMode>,
+    want_model: Option<ModelInfo>,
+    setting: Option<ChatOption>,
+    setting_id: u64,
+    resume: Option<String>,
+    items: Vec<ChatItem>,
+    changes: Vec<ItemChange>,
+    signals: Vec<Signal>,
+    parent_stream: String,
+    blocks: BTreeMap<u64, Streamed>,
+    tools: BTreeMap<String, usize>,
+    approvals: BTreeMap<String, Approval>,
+    owed: Vec<Value>,
+    queue: VecDeque<(u64, UserMessage)>,
+    next_queue: u64,
+    stopping: bool,
+    interrupt_sent: bool,
+    answered: bool,
+}
+
+impl ClaudeDriver {
+    pub fn new(options: DriverOptions) -> Self {
+        let mut state = ChatState::new(options.mode);
+        state.title = options.title;
+        Self {
+            phase: Phase::Offline,
+            state,
+            start_error: None,
+            resume: options.resume,
+            want_mode: None,
+            want_model: None,
+            setting: None,
+            setting_id: 0,
+            items: vec![],
+            changes: vec![],
+            signals: vec![],
+            parent_stream: String::new(),
+            blocks: BTreeMap::new(),
+            tools: BTreeMap::new(),
+            approvals: BTreeMap::new(),
+            owed: vec![],
+            queue: VecDeque::new(),
+            next_queue: 0,
+            stopping: false,
+            interrupt_sent: false,
+            answered: false,
+        }
+    }
+
+    fn add(&mut self, kind: ItemKind) -> usize {
+        let item = self.items.len();
+        let id = item as u64 + 1;
+        self.items.push(ChatItem {
+            id,
+            revision: 0,
+            kind,
+        });
+        self.changes.push(ItemChange::Added(id));
+        item
+    }
+
+    fn changed(&mut self, item: usize) {
+        self.items[item].revision += 1;
+        self.changes.push(ItemChange::Updated(self.items[item].id));
+    }
+
+    fn notice(&mut self, level: Level, text: impl Into<String>) {
+        self.add(ItemKind::Notice {
+            level,
+            text: text.into(),
+        });
+    }
+
+    fn update_block(&mut self, item: usize, body: &str, replace: bool, done: bool) {
+        if let ItemKind::Assistant { text, streaming } | ItemKind::Reasoning { text, streaming } =
+            &mut self.items[item].kind
+        {
+            if replace {
+                text.clear();
+            }
+            text.push_str(body);
+            *streaming = !done;
+            self.changed(item);
+        }
+    }
+
+    fn finish_blocks(&mut self) {
+        for (_, block) in std::mem::take(&mut self.blocks) {
+            if !block.finalized {
+                self.update_block(block.item, "", false, true);
+            }
+        }
+    }
+
+    fn new_block(&mut self, kind: Block, text: &str, streaming: bool) -> usize {
+        if kind == Block::Text && !text.is_empty() {
+            self.answered = true;
+        }
+        self.add(match kind {
+            Block::Text => ItemKind::Assistant {
+                text: text.into(),
+                streaming,
+            },
+            Block::Thinking => ItemKind::Reasoning {
+                text: text.into(),
+                streaming,
+            },
+        })
+    }
+
+    fn stream(&mut self, at: u64, event: &Value) {
+        if event["type"] == "message_start" {
+            self.finish_blocks();
+            self.parent_stream = event["message"]["id"].as_str().unwrap_or_default().into();
+            return;
+        }
+        let Some(index) = event["index"].as_u64() else {
+            return;
+        };
+        let block = &event["content_block"];
+        let delta = &event["delta"];
+        let (kind, text) = match (
+            event["type"].as_str(),
+            block["type"].as_str(),
+            delta["type"].as_str(),
+        ) {
+            (Some("content_block_start"), Some("text"), _) => (Block::Text, &block["text"]),
+            (Some("content_block_start"), Some("thinking"), _) => {
+                (Block::Thinking, &block["thinking"])
+            }
+            (Some("content_block_delta"), _, Some("text_delta")) => (Block::Text, &delta["text"]),
+            (Some("content_block_delta"), _, Some("thinking_delta")) => {
+                (Block::Thinking, &delta["thinking"])
+            }
+            _ => return,
+        };
+        let Some(text) = text.as_str().filter(|text| !text.is_empty()) else {
+            return;
+        };
+        if let Some(live) = &mut self.state.live {
+            live.token_arrived(at);
+            live.add_chars(text.chars().count());
+        }
+        if kind == Block::Text {
+            self.answered = true;
+        }
+        match self.blocks.get(&index) {
+            Some(block) if !block.finalized => self.update_block(block.item, text, false, false),
+            Some(_) => {}
+            None => {
+                let item = self.new_block(kind, text, true);
+                self.blocks.insert(
+                    index,
+                    Streamed {
+                        kind,
+                        item,
+                        finalized: false,
+                    },
+                );
+            }
+        }
+    }
+
+    fn assistant(&mut self, message: &Value, is_main: bool) {
+        let is_streamed_message =
+            is_main && message["id"].as_str() == Some(self.parent_stream.as_str());
+        for block in message["content"].as_array().into_iter().flatten() {
+            let (kind, text) = match block["type"].as_str() {
+                Some("tool_use") => {
+                    if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) {
+                        self.ensure_tool(id, name, &block["input"]);
+                    }
+                    continue;
+                }
+                Some("text") if is_main => (Block::Text, &block["text"]),
+                Some("thinking") if is_main => (Block::Thinking, &block["thinking"]),
+                _ => continue,
+            };
+            let Some(text) = text.as_str().filter(|text| !text.is_empty()) else {
+                continue;
+            };
+            if kind == Block::Text {
+                self.answered = true;
+            }
+            let streamed = is_streamed_message
+                .then(|| {
+                    self.blocks
+                        .values_mut()
+                        .find(|block| block.kind == kind && !block.finalized)
+                })
+                .flatten();
+            if let Some(streamed) = streamed {
+                streamed.finalized = true;
+                let item = streamed.item;
+                self.update_block(item, text, true, true);
+            } else {
+                self.new_block(kind, text, false);
+            }
+        }
+        if is_main {
+            self.state
+                .stats
+                .get_or_insert_with(Stats::default)
+                .assistant_messages += 1;
+        }
+    }
+
+    fn ensure_tool(&mut self, id: &str, name: &str, input: &Value) -> usize {
+        if let Some(&item) = self.tools.get(id) {
+            return item;
+        }
+        let (name, kind) = match name {
+            "Bash" => ("bash", ToolKind::Execute),
+            "Read" => ("read", ToolKind::Read),
+            "Edit" | "MultiEdit" => ("edit", ToolKind::Edit),
+            "Write" => ("write", ToolKind::Edit),
+            "Glob" | "Grep" => (name, ToolKind::Search),
+            "WebFetch" | "WebSearch" => (name, ToolKind::Fetch),
+            _ => (name, ToolKind::Other),
+        };
+        let mut normalized = input.clone();
+        let locations = input["file_path"]
+            .as_str()
+            .map(|path| {
+                normalized["path"] = json!(path);
+                vec![ToolLocation {
+                    path: path.into(),
+                    line: None,
+                }]
+            })
+            .unwrap_or_default();
+        let item = self.add(ItemKind::Tool(Tool {
+            call_id: id.into(),
+            name: name.into(),
+            input: normalized,
+            output: String::new(),
+            status: ToolStatus::Running,
+            duration_ms: None,
+            kind: Some(kind),
+            locations,
+            diffs: vec![],
+            approval_request: None,
+            approval_prompt: None,
+            approval: None,
+        }));
+        self.tools.insert(id.into(), item);
+        self.state
+            .stats
+            .get_or_insert_with(Stats::default)
+            .tool_calls += 1;
+        item
+    }
+
+    fn tool_results(&mut self, message: &Value) {
+        for block in message["content"].as_array().into_iter().flatten() {
+            if block["type"] != "tool_result" {
+                continue;
+            }
+            let Some(&item) = block["tool_use_id"]
+                .as_str()
+                .and_then(|id| self.tools.get(id))
+            else {
+                continue;
+            };
+            if let ItemKind::Tool(tool) = &mut self.items[item].kind {
+                if tool.status != ToolStatus::Denied {
+                    tool.status = if block["is_error"] == true {
+                        ToolStatus::Failed
+                    } else {
+                        ToolStatus::Done
+                    };
+                }
+                tool.output = content_text(&block["content"]);
+                self.changed(item);
+            }
+        }
+    }
+
+    fn request_approval(&mut self, frame: &Value) {
+        let Some(id) = frame["request_id"].as_str() else {
+            return;
+        };
+        let request = &frame["request"];
+        let Some(name) = request["tool_name"]
+            .as_str()
+            .filter(|_| request["subtype"] == "can_use_tool")
+        else {
+            self.owed.push(
+                json!({"type":"control_response","response":{"subtype":"error","request_id":id,
+                "error":"Peregrine does not implement this host request"}}),
+            );
+            return;
+        };
+        if self.stopping || name == "AskUserQuestion" {
+            self.owed.push(deny(
+                id,
+                if self.stopping {
+                    "The user stopped the turn."
+                } else {
+                    "Ask the user in a regular chat message instead."
+                },
+            ));
+            return;
+        }
+        if self.approvals.contains_key(id) {
+            return;
+        }
+        let input = request["input"].clone();
+        let tool_id = request["tool_use_id"].as_str().map(str::to_owned);
+        let item = self.ensure_tool(tool_id.as_deref().unwrap_or(id), name, &input);
+        if let ItemKind::Tool(tool) = &mut self.items[item].kind {
+            tool.status = ToolStatus::AwaitingApproval;
+            tool.approval_request = Some(id.into());
+            tool.approval_prompt = Some(ApprovalPrompt {
+                title: if name == "ExitPlanMode" {
+                    "批准 Claude Code 的计划".into()
+                } else {
+                    format!("允许 Claude Code 使用 {name}？")
+                },
+                target: input["command"]
+                    .as_str()
+                    .or(input["file_path"].as_str())
+                    .unwrap_or(name)
+                    .into(),
+                detail: input["plan"]
+                    .as_str()
+                    .or(request["description"].as_str())
+                    .or(request["decision_reason"].as_str())
+                    .unwrap_or_default()
+                    .into(),
+                choices: vec![ApprovalChoice::Allow, ApprovalChoice::Deny],
+                denial_stops_turn: false,
+                allow_for_turn: false,
+            });
+            self.changed(item);
+        }
+        self.approvals.insert(
+            id.into(),
+            Approval {
+                item,
+                input,
+                tool_id,
+            },
+        );
+        self.signals
+            .push(Signal::Notify("Claude Code 正在等待你的确认".into()));
+    }
+
+    fn resolve(&mut self, id: &str, outcome: ApprovalOutcome) {
+        if let Some(approval) = self.approvals.remove(id)
+            && let ItemKind::Tool(tool) = &mut self.items[approval.item].kind
+        {
+            tool.status = match &outcome {
+                ApprovalOutcome::Allowed { .. } => ToolStatus::Running,
+                ApprovalOutcome::Denied { .. } => ToolStatus::Denied,
+                ApprovalOutcome::Cancelled => ToolStatus::Stopped,
+            };
+            tool.approval = Some(outcome);
+            tool.approval_request = None;
+            self.changed(approval.item);
+        }
+    }
+
+    fn finish(&mut self, at: u64, result: Option<&Value>) {
+        self.finish_blocks();
+        for request in self.approvals.keys().cloned().collect::<Vec<_>>() {
+            self.resolve(&request, ApprovalOutcome::Cancelled);
+        }
+        let failed = result.is_some_and(|result| {
+            result["is_error"] == true
+                || result["subtype"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("error"))
+        });
+        if let Some(result) = result {
+            let usage = &result["usage"];
+            let tokens = |key: &str| usage[key].as_u64().unwrap_or_default();
+            let (input, output, cache_read, cache_write) = (
+                tokens("input_tokens"),
+                tokens("output_tokens"),
+                tokens("cache_read_input_tokens"),
+                tokens("cache_creation_input_tokens"),
+            );
+            if usage.is_object() {
+                let stats = self.state.stats.get_or_insert_with(Stats::default);
+                stats.tokens.input += input;
+                stats.tokens.output += output;
+                stats.tokens.cache_read += cache_read;
+                stats.tokens.cache_write += cache_write;
+                stats.tokens.total += input + output + cache_read + cache_write;
+            }
+            if let Some(cost) = result["total_cost_usd"].as_f64() {
+                self.state.stats.get_or_insert_with(Stats::default).cost = cost;
+            }
+            if let Some(mut live) = self.state.live.take() {
+                live.message_finished(
+                    at,
+                    Some(ReplyUsage {
+                        input: input + cache_write,
+                        output,
+                        cache_read,
+                    }),
+                );
+                self.state.last_turn = Some(live.summary(at));
+            }
+            if failed && !self.stopping {
+                let error = result["errors"]
+                    .as_array()
+                    .map(|errors| {
+                        errors
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .filter(|s| !s.is_empty());
+                self.notice(
+                    Level::Error,
+                    error
+                        .as_deref()
+                        .or(result["result"].as_str())
+                        .unwrap_or("Claude Code 未能完成回复。"),
+                );
+            } else if !self.answered
+                && !self.stopping
+                && let Some(text) = result["result"].as_str().filter(|text| !text.is_empty())
+            {
+                self.new_block(Block::Text, text, false);
+            }
+        }
+        for &item in &self.tools.values().copied().collect::<Vec<_>>() {
+            if let ItemKind::Tool(tool) = &mut self.items[item].kind
+                && matches!(tool.status, ToolStatus::Running | ToolStatus::Pending)
+            {
+                tool.status = if self.stopping || result.is_none() {
+                    ToolStatus::Stopped
+                } else if failed {
+                    ToolStatus::Failed
+                } else {
+                    ToolStatus::Done
+                };
+                self.changed(item);
+            }
+        }
+        let was_running = self.state.running;
+        self.state.running = false;
+        self.state.live = None;
+        if was_running {
+            self.signals.push(Signal::FilesChanged);
+            if !self.stopping && result.is_some() {
+                self.signals.push(Signal::Finished);
+            }
+        }
+        self.stopping = false;
+        self.interrupt_sent = false;
+    }
+
+    fn confirm_session(&mut self, frame: &Value) {
+        let Some(id) = frame["session_id"].as_str().filter(|id| valid_session(id)) else {
+            return;
+        };
+        if self
+            .resume
+            .as_deref()
+            .is_some_and(|expected| id != expected)
+        {
+            self.state.native_confirmed = false;
+            self.start_error = Some("Claude Code 返回了不同的会话 ID，已停止续聊。".into());
+            self.phase = Phase::Offline;
+            return;
+        }
+        self.state.provider_session_id = Some(id.into());
+        self.state.native_confirmed = true;
+    }
+
+    fn received(&mut self, at: u64, frame: &Value) {
+        match frame["type"].as_str() {
+            Some("control_response") => {
+                let response = &frame["response"];
+                let success = response["subtype"] == "success";
+                if response["request_id"] == "initialize" {
+                    if success {
+                        let data = &response["response"];
+                        let catalog = models(data);
+                        self.state.commands = catalog.commands;
+                        if let Some(mode) = mode_from_native(&data["current_permission_mode"]) {
+                            self.state.mode = mode;
+                        }
+                        if self.state.model.is_none() {
+                            self.state.model = catalog.default_model;
+                        }
+                        // Claude loads --resume before accepting initialize. A missing
+                        // target exits with an error instead of acknowledging the host.
+                        if let Some(id) = &self.resume {
+                            self.state.provider_session_id = Some(id.clone());
+                            self.state.native_confirmed = true;
+                        }
+                        self.state.synced = true;
+                        self.phase = Phase::Ready;
+                    } else {
+                        self.start_error = Some(
+                            response["error"]
+                                .as_str()
+                                .unwrap_or("Claude Code 握手失败。")
+                                .into(),
+                        );
+                        self.phase = Phase::Offline;
+                    }
+                } else if response["request_id"].as_str()
+                    == Some(&format!("setting-{}", self.setting_id))
+                    && let Some(option) = self.setting.take()
+                {
+                    if success {
+                        match option {
+                            ChatOption::Mode(mode) => self.state.mode = mode,
+                            ChatOption::Model(model) => {
+                                self.state.model = Some(model);
+                                self.signals.push(Signal::ModelConfirmed);
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        self.notice(
+                            Level::Warning,
+                            response["error"]
+                                .as_str()
+                                .unwrap_or("Claude Code 未接受此设置。"),
+                        );
+                    }
+                }
+            }
+            Some("system") => match frame["subtype"].as_str() {
+                Some("init" | "status") => {
+                    self.confirm_session(frame);
+                    if self.state.native_confirmed
+                        && let Some(mode) = mode_from_native(&frame["permissionMode"])
+                    {
+                        self.state.mode = mode;
+                    }
+                }
+                Some("session_title_changed") => {
+                    if let Some(title) = frame["title"].as_str() {
+                        self.state.title = Some(title.into());
+                    }
+                }
+                _ => {}
+            },
+            Some("stream_event") if frame["parent_tool_use_id"].is_null() => {
+                self.stream(at, &frame["event"])
+            }
+            Some("assistant") => {
+                self.assistant(&frame["message"], frame["parent_tool_use_id"].is_null())
+            }
+            Some("user") => self.tool_results(&frame["message"]),
+            Some("control_request") => self.request_approval(frame),
+            Some("control_cancel_request") => {
+                if let Some(id) = frame["request_id"].as_str() {
+                    self.resolve(id, ApprovalOutcome::Cancelled);
+                }
+            }
+            Some("result") => {
+                if self.phase != Phase::Ready && frame["is_error"] == true {
+                    self.start_error = Some(
+                        frame["errors"]
+                            .as_array()
+                            .and_then(|errors| errors.first())
+                            .and_then(Value::as_str)
+                            .unwrap_or("Claude Code 无法启动原生会话。")
+                            .into(),
+                    );
+                    self.phase = Phase::Offline;
+                    return;
+                }
+                if frame["is_error"] != true {
+                    self.confirm_session(frame);
+                }
+                self.finish(at, Some(frame));
+            }
+            _ => {}
+        }
+    }
+
+    fn sent(&mut self, at: u64, frame: &Value) {
+        match frame["type"].as_str() {
+            Some("control_request") => match frame["request"]["subtype"].as_str() {
+                Some("initialize") => self.phase = Phase::Initializing,
+                Some("interrupt") => self.interrupt_sent = true,
+                Some("set_permission_mode") => {
+                    self.setting = self.want_mode.take().map(ChatOption::Mode);
+                    self.setting_id += 1;
+                }
+                Some("set_model") => {
+                    self.setting = self.want_model.take().map(ChatOption::Model);
+                    self.setting_id += 1;
+                }
+                _ => {}
+            },
+            Some("control_response") => {
+                let response = &frame["response"];
+                if let Some(id) = response["request_id"].as_str() {
+                    self.owed
+                        .retain(|frame| frame["response"]["request_id"] != id);
+                    let decision = &response["response"];
+                    let outcome = if self.stopping {
+                        ApprovalOutcome::Cancelled
+                    } else if decision["behavior"] == "allow" {
+                        ApprovalOutcome::Allowed {
+                            always: false,
+                            edited: None,
+                        }
+                    } else {
+                        ApprovalOutcome::Denied {
+                            reason: decision["message"].as_str().unwrap_or_default().into(),
+                        }
+                    };
+                    self.resolve(id, outcome);
+                }
+            }
+            Some("user") => {
+                self.finish_blocks();
+                self.tools.clear();
+                self.answered = false;
+                let text = content_text(&frame["message"]["content"]);
+                if self
+                    .queue
+                    .front()
+                    .is_some_and(|(_, message)| message.text == text)
+                {
+                    self.queue.pop_front();
+                    self.state.queue.follow_up.remove(0);
+                }
+                if self.state.title.is_none() {
+                    self.state.title = Some(
+                        text.lines()
+                            .next()
+                            .unwrap_or_default()
+                            .chars()
+                            .take(100)
+                            .collect(),
+                    );
+                }
+                self.add(ItemKind::User { text });
+                self.state
+                    .stats
+                    .get_or_insert_with(Stats::default)
+                    .user_messages += 1;
+                self.state.running = true;
+                self.state.live = Some(LiveTurn::new(at));
+            }
+            _ => {}
+        }
+    }
+
+    fn prompt(&self, message: &UserMessage) -> Value {
+        // File references already appear in the text. Preserve a leading slash
+        // exactly: Claude processes the invocation before sending a model prompt.
+        let mut content = json!(message.text);
+        if !message.images.is_empty() {
+            let mut blocks = Vec::new();
+            if !message.text.is_empty() {
+                blocks.push(json!({"type":"text","text":message.text}));
+            }
+            blocks.extend(message.images.iter().map(|image| {
+                json!({"type":"image","source":{
+                    "type":"base64","media_type":image.mime_type,"data":image.data
+                }})
+            }));
+            content = json!(blocks);
+        }
+        json!({"type":"user","message":{"role":"user","content":content},"parent_tool_use_id":null,
+            "session_id":self.state.provider_session_id.as_deref().unwrap_or_default()})
+    }
+
+    fn restore_drafts(&mut self) {
+        if !self.queue.is_empty() {
+            self.signals.push(Signal::RestoreDraft(
+                self.queue
+                    .drain(..)
+                    .map(|(_, message)| message.text)
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            ));
+            self.state.queue.follow_up.clear();
+        }
+    }
+}
+
+fn content_text(value: &Value) -> String {
+    value.as_str().map(str::to_owned).unwrap_or_else(|| {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+impl ChatDriver for ClaudeDriver {
+    fn apply(&mut self, record: &Record) {
+        match record {
+            Record::Launch { resume, .. } => self.resume.clone_from(resume),
+            Record::Start { .. } => {
+                self.phase = Phase::Start;
+                self.start_error = None;
+                self.state.native_confirmed = false;
+                self.state.synced = false;
+                if self.want_model.is_none() && self.resume.is_some() {
+                    self.want_model = self
+                        .state
+                        .model
+                        .clone()
+                        .filter(|model| model.id != "default");
+                }
+                self.setting = None;
+                self.setting_id = 0;
+            }
+            Record::In { at, frame } => self.received(*at, frame),
+            Record::Out { at, frame } => self.sent(*at, frame),
+            Record::Note { level, text, .. } => self.notice(*level, text),
+            Record::Setting {
+                option: ChatOption::Mode(mode),
+                ..
+            } => {
+                if self.phase == Phase::Offline && self.start_error.is_none() {
+                    self.state.mode = *mode;
+                } else {
+                    self.want_mode = Some(*mode);
+                }
+            }
+            Record::Setting {
+                option: ChatOption::Model(model),
+                ..
+            } => {
+                self.want_model = Some(model.clone());
+                if self.phase != Phase::Ready {
+                    self.state.model = Some(model.clone());
+                }
+            }
+            Record::Queue {
+                text,
+                references,
+                images,
+                ..
+            } => {
+                self.queue.push_back((
+                    self.next_queue,
+                    UserMessage {
+                        text: text.clone(),
+                        references: references.clone(),
+                        images: images.clone(),
+                        follow_up: true,
+                    },
+                ));
+                self.next_queue += 1;
+                self.state.queue.follow_up.push(text.clone());
+            }
+            Record::CancelQueued { id, .. } => {
+                if let Some(index) = self.queue.iter().position(|(saved, _)| saved == id) {
+                    self.queue.remove(index);
+                    self.state.queue.follow_up.remove(index);
+                }
+            }
+            Record::Interrupt { .. } => {
+                self.stopping = self.state.running;
+                self.restore_drafts();
+            }
+            Record::Exit { at, code, stderr } => {
+                let starting = matches!(self.phase, Phase::Start | Phase::Initializing);
+                if starting && self.start_error.is_none() {
+                    self.start_error = Some(if stderr.contains("No conversation found") {
+                        "找不到 Claude Code 的原生会话。".into()
+                    } else {
+                        format!("Claude Code 在握手完成前退出（{code:?}）。")
+                    });
+                } else if self.state.running && !self.stopping {
+                    self.notice(Level::Error, "Claude Code 在回复完成前退出。");
+                }
+                self.finish(*at, None);
+                self.restore_drafts();
+                self.state.native_confirmed = false;
+                self.phase = Phase::Offline;
+                self.setting = None;
+                self.owed.clear();
+            }
+            _ => {}
+        }
+    }
+
+    fn restore(&mut self, _native: Option<Value>, stages: &[Vec<Record>]) {
+        for stage in stages {
+            for record in stage {
+                self.apply(record);
+            }
+            if let Some(last) = stage
+                .last()
+                .filter(|last| !matches!(last, Record::Exit { .. }))
+            {
+                self.apply(&Record::Exit {
+                    at: last.at(),
+                    code: None,
+                    stderr: String::new(),
+                });
+            }
+        }
+        self.start_error = None;
+        self.signals.clear();
+    }
+
+    fn due(&self) -> Vec<Value> {
+        let mut frames = self.owed.clone();
+        match self.phase {
+            Phase::Start => frames.push(control("initialize", json!({"subtype":"initialize"}))),
+            Phase::Ready if self.setting.is_none() => {
+                let id = format!("setting-{}", self.setting_id + 1);
+                if let Some(mode) = self.want_mode {
+                    frames.push(control(
+                        &id,
+                        json!({"subtype":"set_permission_mode","mode":mode_name(mode)}),
+                    ));
+                } else if let Some(model) = &self.want_model {
+                    frames.push(control(
+                        &id,
+                        json!({"subtype":"set_model","model":model.id}),
+                    ));
+                } else if !self.state.running
+                    && let Some((_, message)) = self.queue.front()
+                {
+                    frames.push(self.prompt(message));
+                }
+            }
+            _ => {}
+        }
+        frames
+    }
+
+    fn ready(&self) -> bool {
+        self.phase == Phase::Ready
+            && self.setting.is_none()
+            && self.want_mode.is_none()
+            && self.want_model.is_none()
+    }
+    fn needs_handshake(&self) -> bool {
+        true
+    }
+    fn startup_error(&self) -> Option<&str> {
+        self.start_error.as_deref()
+    }
+    fn items(&self) -> &[ChatItem] {
+        &self.items
+    }
+    fn state(&self) -> &ChatState {
+        &self.state
+    }
+    fn activity(&self) -> Activity {
+        if !self.approvals.is_empty() {
+            Activity::Waiting
+        } else if self.state.running {
+            Activity::Running
+        } else {
+            Activity::Idle
+        }
+    }
+    fn take_changes(&mut self) -> Vec<ItemChange> {
+        std::mem::take(&mut self.changes)
+    }
+    fn take_signals(&mut self) -> Vec<Signal> {
+        std::mem::take(&mut self.signals)
+    }
+    fn send(&self, message: &UserMessage) -> Result<Vec<Value>, Rejection> {
+        if !self.ready() || self.state.running {
+            return Err(Rejection("Claude Code 正在连接或回复，请稍候".into()));
+        }
+        Ok(vec![self.prompt(message)])
+    }
+    fn queues(&self, _: &UserMessage) -> bool {
+        self.phase == Phase::Ready && (self.state.running || !self.queue.is_empty())
+    }
+    fn cancelable_follow_ups(&self) -> Vec<u64> {
+        self.queue.iter().map(|(id, _)| *id).collect()
+    }
+
+    fn respond(&self, id: &str, answer: &Answer) -> Result<Vec<Value>, Rejection> {
+        let approval = self
+            .approvals
+            .get(id)
+            .filter(|_| !self.stopping)
+            .ok_or_else(|| Rejection("审批已结束".into()))?;
+        let frame = match answer {
+            Answer::Approval {
+                choice: ApprovalChoice::Allow,
+                edited: None,
+                ..
+            } => {
+                let mut decision = json!({"behavior":"allow","updatedInput":approval.input});
+                if let Some(tool_id) = &approval.tool_id {
+                    decision["toolUseID"] = json!(tool_id);
+                }
+                permission(id, decision)
+            }
+            Answer::Approval {
+                choice: ApprovalChoice::Deny,
+                reason,
+                ..
+            } => deny(
+                id,
+                if reason.trim().is_empty() {
+                    "The user declined permission."
+                } else {
+                    reason
+                },
+            ),
+            _ => {
+                return Err(Rejection(
+                    "Claude Code 只支持单次允许或拒绝，不能改写此操作".into(),
+                ));
+            }
+        };
+        Ok(vec![frame])
+    }
+    fn interrupt(&self) -> Vec<Value> {
+        if self.interrupt_sent || !self.state.running {
+            return vec![];
+        }
+        let mut frames = vec![control("interrupt", json!({"subtype":"interrupt"}))];
+        frames.extend(
+            self.approvals
+                .keys()
+                .map(|id| deny(id, "The user stopped the turn.")),
+        );
+        frames
+    }
+    fn set_option(&self, option: &ChatOption) -> Result<Vec<Value>, Rejection> {
+        match option {
+            ChatOption::Mode(mode) if mode_name(*mode).is_some() => {}
+            ChatOption::Model(model) if model.provider == "claude" && !model.id.is_empty() => {}
+            _ => return Err(Rejection("Claude Code 不支持此选项".into())),
+        }
+        // Controls are sent from due() after the option is recorded.
+        if self.phase == Phase::Ready && self.setting.is_none() {
+            let id = format!("setting-{}", self.setting_id + 1);
+            match option {
+                ChatOption::Mode(mode) => {
+                    return Ok(vec![control(
+                        &id,
+                        json!({"subtype":"set_permission_mode","mode":mode_name(*mode)}),
+                    )]);
+                }
+                ChatOption::Model(model) => {
+                    return Ok(vec![control(
+                        &id,
+                        json!({"subtype":"set_model","model":model.id}),
+                    )]);
+                }
+                _ => {}
+            }
+        }
+        Ok(vec![])
+    }
+    fn command(&self, _: &SessionCommand) -> Result<Vec<Value>, Rejection> {
+        Err(Rejection("Claude Code 未提供此会话操作".into()))
+    }
+    fn logged(&self, frame: &Value) -> Option<Value> {
+        if frame["type"] == "control_response"
+            && frame["response"]["request_id"] == "initialize"
+            && frame["response"]["subtype"] == "success"
+        {
+            // Account details and remote-control settings are not needed to replay.
+            let mut frame = frame.clone();
+            let data = &mut frame["response"]["response"];
+            *data = json!({"models":data["models"],"commands":data["commands"],
+                "current_permission_mode":data["current_permission_mode"]});
+            Some(frame)
+        } else {
+            Some(frame.clone())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SESSION: &str = "15d1b5f6-9edb-47c3-a35d-10de2b0a66ac";
+
+    fn driver(resume: Option<&str>) -> ClaudeDriver {
+        ClaudeDriver::new(DriverOptions {
+            title: None,
+            resume: resume.map(str::to_owned),
+            mode: PermissionMode::Ask,
+        })
+    }
+
+    fn receive(driver: &mut ClaudeDriver, frame: Value) {
+        driver.apply(&Record::In { at: 7, frame });
+    }
+
+    fn send(driver: &mut ClaudeDriver, frame: Value) {
+        driver.apply(&Record::Out { at: 6, frame });
+    }
+
+    fn handshake(driver: &mut ClaudeDriver) {
+        driver.apply(&Record::Start { at: 5 });
+        send(driver, driver.due().pop().unwrap());
+        receive(
+            driver,
+            json!({"type":"control_response","response":{"subtype":"success","request_id":"initialize",
+            "response":{"account":{"email":"private"},"models":[{"value":"default"}],"commands":[]}}}),
+        );
+    }
+
+    #[test]
+    fn wait_for_native_resume_and_reject_another_id() {
+        let mut driver = driver(Some(SESSION));
+        assert!(!driver.state().native_confirmed);
+        handshake(&mut driver);
+        assert!(driver.ready());
+        assert!(driver.state().native_confirmed);
+        assert_eq!(driver.state().provider_session_id.as_deref(), Some(SESSION));
+        receive(
+            &mut driver,
+            json!({"type":"system","subtype":"init","session_id":"21ccc336-7aee-4026-84ca-565365f70e74"}),
+        );
+        assert!(!driver.state().native_confirmed);
+        assert!(!driver.ready());
+        assert!(driver.startup_error().is_some());
+    }
+
+    #[test]
+    fn only_one_reply_for_stream_and_final_and_one_for_local_command() {
+        let mut driver = driver(None);
+        handshake(&mut driver);
+        let frame = driver
+            .send(&UserMessage {
+                text: "/qa PEAR_17".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(frame["message"]["content"], "/qa PEAR_17");
+        send(&mut driver, frame);
+        receive(
+            &mut driver,
+            json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1"}}}),
+        );
+        receive(
+            &mut driver,
+            json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,
+            "delta":{"type":"text_delta","text":"PEAR"}}}),
+        );
+        assert!(
+            matches!(&driver.items()[1].kind, ItemKind::Assistant { text, streaming:true } if text == "PEAR")
+        );
+        receive(
+            &mut driver,
+            json!({"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"PEAR_17"}]}}),
+        );
+        receive(
+            &mut driver,
+            json!({"type":"result","subtype":"success","session_id":SESSION,"result":"PEAR_17"}),
+        );
+        assert_eq!(driver.items().len(), 2);
+        assert!(
+            matches!(&driver.items()[1].kind, ItemKind::Assistant { text, streaming:false } if text == "PEAR_17")
+        );
+        let frame = driver
+            .send(&UserMessage {
+                text: "/rename Orchard QA".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .pop()
+            .unwrap();
+        send(&mut driver, frame);
+        receive(
+            &mut driver,
+            json!({"type":"result","subtype":"success","session_id":SESSION,"result":"Session renamed to: Orchard QA"}),
+        );
+        assert!(
+            matches!(&driver.items()[3].kind, ItemKind::Assistant { text, streaming:false } if text.ends_with("Orchard QA"))
+        );
+    }
+
+    #[test]
+    fn an_approval_can_allow_only_the_original_input_once() {
+        let mut driver = driver(None);
+        handshake(&mut driver);
+        let input = json!({"file_path":"test.txt","content":"fixture"});
+        receive(
+            &mut driver,
+            json!({"type":"control_request","request_id":"ask-1","request":{
+            "subtype":"can_use_tool","tool_name":"Write","input":input,"tool_use_id":"tool_1"}}),
+        );
+        assert_eq!(driver.activity(), Activity::Waiting);
+        let answer = |choice, edited| Answer::Approval {
+            choice,
+            edited,
+            reason: String::new(),
+        };
+        assert!(
+            driver
+                .respond("ask-1", &answer(ApprovalChoice::AllowForSession, None))
+                .is_err()
+        );
+        assert!(
+            driver
+                .respond(
+                    "ask-1",
+                    &answer(ApprovalChoice::Allow, Some("other".into()))
+                )
+                .is_err()
+        );
+        let frame = driver
+            .respond("ask-1", &answer(ApprovalChoice::Allow, None))
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(
+            frame["response"]["response"],
+            json!({"behavior":"allow","updatedInput":input,"toolUseID":"tool_1"})
+        );
+        send(&mut driver, frame);
+        assert!(
+            driver
+                .respond("ask-1", &answer(ApprovalChoice::Allow, None))
+                .is_err()
+        );
+    }
+}

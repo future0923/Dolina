@@ -51,6 +51,10 @@ impl Paths {
     pub fn codex_auth(&self) -> PathBuf { self.codex.join("auth.json") }
     pub fn opencode_auth(&self) -> PathBuf { self.opencode.join("auth.json") }
     pub fn opencode_config(&self) -> PathBuf { self.opencode_config.join("opencode.json") }
+    pub fn claude_settings(&self) -> PathBuf {
+        std::env::var_os("CLAUDE_CONFIG_DIR").filter(|value| !value.is_empty()).map(PathBuf::from)
+            .unwrap_or_else(|| self.home.join(".claude")).join("settings.json")
+    }
 
     /// `~/.pi/agent/models.json` rather than the absolute path.
     pub fn show(&self, path: &Path) -> String {
@@ -848,6 +852,16 @@ pub fn set_opencode_default(paths: &Paths, model: &str) -> Result<(), String> {
 
 pub fn opencode_default(paths: &Paths) -> Option<String> {
     read_json(&paths.opencode_config()).ok().flatten()?["model"].as_str().map(str::to_owned)
+}
+
+pub fn set_claude_default(paths: &Paths, model: &str) -> Result<(), String> {
+    let path = paths.claude_settings();
+    let before = read_json(&path).map_err(|error| file_error(paths, &path, error))?;
+    let mut settings = before.clone().unwrap_or_else(|| json!({}));
+    let object = settings.as_object_mut().ok_or("Claude Code 的 settings.json 不是对象")?;
+    if model == "default" { object.remove("model"); } else { object.insert("model".into(), json!(model)); }
+    if before.as_ref() == Some(&settings) || (before.is_none() && model == "default") { return Ok(()); }
+    write_json(&path, &settings).map_err(|error| write_error(paths, &path, error))
 }
 
 // ---------------------------------------------------------------------------

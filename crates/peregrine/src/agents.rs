@@ -8,10 +8,11 @@ pub enum AgentKind {
     Pi,
     Codex,
     OpenCode,
+    Claude,
 }
 
 impl AgentKind {
-    pub const ALL: [Self; 3] = [Self::Pi, Self::Codex, Self::OpenCode];
+    pub const ALL: [Self; 4] = [Self::Pi, Self::Codex, Self::OpenCode, Self::Claude];
 
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL
@@ -24,6 +25,7 @@ impl AgentKind {
             AgentKind::Pi => &agent_pi::PI,
             AgentKind::Codex => &agent_codex::CODEX,
             AgentKind::OpenCode => &agent_acp::OPENCODE,
+            AgentKind::Claude => &agent_claude::CLAUDE,
         }
     }
 
@@ -39,6 +41,7 @@ impl AgentKind {
             AgentKind::OpenCode => {
                 "找不到 OpenCode。安装 OpenCode CLI 或设置 PEREGRINE_OPENCODE_BIN。"
             }
+            AgentKind::Claude => "找不到 Claude Code。安装 Claude CLI 或设置 PEREGRINE_CLAUDE_BIN。",
         }
     }
 
@@ -52,6 +55,7 @@ impl AgentKind {
             AgentKind::OpenCode => {
                 "OpenCode 还没有可用的模型。在终端运行 opencode auth login 登录，或配置服务商。"
             }
+            AgentKind::Claude => "Claude Code 还没有可用的模型。请运行 claude auth login 或检查原生服务商配置。",
         }
     }
 }
@@ -97,21 +101,21 @@ impl AgentKind {
                 about: "开源编码 Agent，模型和密钥用它自己的配置",
                 install: Some("npm install -g @opencode/cli"),
             },
+            Self::Claude => AgentSetup {
+                name: "Claude Code",
+                cli: "claude",
+                mark: "✳",
+                bg: 0x48382d,
+                fg: 0xe3bd9b,
+                about: "Anthropic 的编码 Agent，用 Claude 订阅或 API Key 登录",
+                install: Some("npm install -g @anthropic-ai/claude-code"),
+            },
         }
     }
 }
 
 /// Catalog entries intentionally have no adapter; discovery cannot make them runnable.
 pub const CANDIDATES: &[AgentSetup] = &[
-    AgentSetup {
-        name: "Claude Code",
-        cli: "claude",
-        mark: "✳",
-        bg: 0x48382d,
-        fg: 0xe3bd9b,
-        about: "Anthropic 的编码 Agent，用 Claude 订阅或 API Key 登录",
-        install: Some("npm install -g @anthropic-ai/claude-code"),
-    },
     AgentSetup {
         name: "Gemini CLI",
         cli: "gemini",

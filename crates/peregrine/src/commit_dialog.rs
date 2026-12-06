@@ -5,7 +5,7 @@ use std::{
 };
 
 use agent_core::{
-    Activity, ChatOption, DriverOptions, ItemKind, Launch, Level, ModelInfo, StageRunner,
+    Activity, ChatOption, DriverOptions, ItemKind, Launch, Level, ModelInfo, PermissionMode, StageRunner,
     UserMessage,
 };
 use gpui_kit::assets::IconName as Lucide;
@@ -505,10 +505,11 @@ async fn generate(
     owner: &WeakEntity<CommitDialog>,
 ) -> Result<String, String> {
     let adapter = generator.agent.adapter();
-    let mode = adapter
-        .descriptor()
-        .read_only_mode
-        .ok_or("当前智能体不支持只读生成")?;
+    let mode = if generator.agent == AgentKind::Claude {
+        PermissionMode::Plan
+    } else {
+        adapter.descriptor().read_only_mode.ok_or("当前智能体不支持只读生成")?
+    };
     let isolated = tempfile::tempdir().map_err(|error| error.to_string())?;
     let launch = Launch {
         cwd: isolated.path().into(),
@@ -516,7 +517,11 @@ async fn generate(
         extra_dirs: vec![],
         resume: None,
     };
-    let mut spawn = adapter.command(&generator.binary, &launch);
+    let mut spawn = if generator.agent == AgentKind::Claude {
+        agent_claude::CLAUDE.text_only_command(&generator.binary, &launch.cwd)
+    } else {
+        adapter.command(&generator.binary, &launch)
+    };
     if generator.agent == AgentKind::Pi {
         spawn.args.extend([
             "--no-session".into(),
