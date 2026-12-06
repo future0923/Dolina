@@ -165,7 +165,7 @@ Antumi 有、但 Peregrine 第一版不做：向 Agent 注入 Peregrine 自己�
 | A3 · [常规 → 外观](../design/peregrine-prototype.html#settings-general) | **已实现并走查 Mac 原生窗口**。设置里有跟随系统、浅色和深色，`⌘,` 打开设置，Esc 返回对话并保留草稿。 | 切成浅色后可从设置回到跟随系统；重启保留选择，跟随模式下系统改变能实时反映；Esc 返回对话不丢草稿。 |
 | A4 · 设置并发和全局排队 | **已实现**总上限、每类 Agent 上限与 FIFO 等待队列。原生在总上限为 1 时验证了两条独立 Pi 对话的排队与自动开跑；无头回归验证待处理占名额、不同 Agent 受总量与各自限制、启动失败归还草稿。 | 全局队列管多条对话的启动；W5 只管同一对话的后续消息。 |
 | A5 · [三列总览](../design/peregrine-prototype.html#overview) | **已实现**。三列由真实会话状态驱动；`⌘⇧O` 打开，Esc 返回。直接审批复用原请求，提问跳回对话；并发提示已接 A4。[异常退出待处理卡](../design/peregrine-prototype.html#next-failure)已审核并在原生窗口用隔离进程退出验证。 | 异常卡定位原消息，标为已处理不重试、不删除历史；审批卡不重复决策，亮暗两色及窄窗检查布局和动效。 |
-| A6 · [交接](../design/peregrine-prototype.html#handoff)、[运行中交接](../design/peregrine-prototype.html#handoff-busy)、[交接后分段](../design/peregrine-prototype.html#handoff-done) | **已实现**。Pi → OpenCode → Pi 走过模拟原生界面；Pi → Codex → Pi 用真实 CLI 和已配置模型做了无头集成验收，使用同一会话 ID，接手可续聊；交接文件写入失败时不覆盖已有文件，也不换掉原 Agent 或草稿。 | 待审批与权限降级的原生对照仍需补看，不以普通运行交接代替。 |
+| A6 · [交接](../design/peregrine-prototype.html#handoff)、[运行中交接](../design/peregrine-prototype.html#handoff-busy)、[交接后分段](../design/peregrine-prototype.html#handoff-done) | **已实现**。Pi → OpenCode → Pi 走过模拟原生界面；Pi → Codex → Pi 用真实 CLI 和已配置模型做了无头集成验收，使用同一会话 ID，接手可续聊；交接文件写入失败时不覆盖已有文件，也不换掉原 Agent 或草稿。 | 待审批与权限收紧已在原生窗口双向对照（2026-12-06，见文末记录）。900×560 点下有待审批时弹窗底部按钮被截断，原型同样如此；修正方案待审核。 |
 | A7 · [交互导览](../design/peregrine-prototype.html#tour) | **暂缓**。按用户决定先不做，应用里不提供入口；原型保留设计记录。 | 恢复时重新审核导览设计后再实现。 |
 
 **W5 / [模型反馈](../design/peregrine-prototype.html#context-feedback) 验收**：在隔离目录用真实 Pi / Codex CLI 连接本地模拟模型，验证点发送与回车入队、删除指定条目、队列里引导与 `⌘↵`、保留草稿及原生请求类型；未使用真实服务商。Mac 原生 1440×900 输入前后队列区域像素相同，900×560 验证操作按钮与模型/思考强度合并反馈。
@@ -277,3 +277,15 @@ Codex 带图分叉实机定位并修复了 macOS 后台线程启动进程时继�
 - **停止**：长输出到第 132 个数字时点停止，发出 `session/cancel` 后 4 毫秒收到 `stopReason: cancelled`，进程未退出；随后在同一原生会话续发，回复 AFTER-STOP。
 - **找不到原会话**：关闭标签后，把 Gemini 隔离目录中该会话文件移到 `moved-sessions/`，再从侧栏打开并发送。Gemini 对 `session/load` 返回 `Internal error`，真实原因在 `data.details`（`Invalid session identifier`）。原先只按 `message` 判断，界面只显示「无法恢复原会话：Internal error」。现在同时检查 `data.details`；新版原生窗口显示「找不到原会话……本地记录仍保留，但这条对话不能续聊」，历史和草稿保留，日志只有一次 `session/load`，没有 `session/new`。
 - **回归与未覆盖**：`agent_acp` 新增 2 项 Gemini 脚本帧测试（拒绝不结束本轮、`data.details` 中的会话丢失）。工作区测试 124 项通过；GPUI 测试 67 项通过、8 项专用用例未跑。找不到原会话时，对话里会出现驱动和发送失败各一条内容相同的错误；这是 OpenCode 已有的通用行为，原型没有对应状态，本次未改。截图在 `/private/tmp/peregrine-gemini-native.mkxhbT/real-*.png`。
+
+## A6 交接 · 待审批与权限收紧原生对照（2026-12-06）
+
+Pi 和 Codex 都是真实 CLI（Pi 1.7.0、Codex 0.171.0-alpha.13.2），接本机模拟模型（`dev/mock-openai.mjs`、`dev/mock-codex.mjs`），没有调用真实服务商；本节结果不代表真实模型已验收。使用隔离数据目录、隔离项目和 Agent 配置副本，没有改用户配置，也没有续写已有会话。
+
+- **Pi → Codex（Pi 有待审批）**：弹窗文案、目标 Agent 和「权限收紧：执行命令前询问 → 只读」与[原型](../design/peregrine-prototype.html#handoff)一致。打开时没有按钮被聚焦或高亮，光标停在「补充：」后。Tab 依次到「取消」「交接」，焦点环清楚；按 Enter 完成交接。按 Esc 关闭时原审批保留，焦点回到触发按钮。交接后原审批显示「审批已取消」，`echo` 没有执行；运行中的工具显示「已停止」，并出现「pi › Codex · 第 2 段」交接卡片，与[交接后分段](../design/peregrine-prototype.html#handoff-done)一致。输入框权限为「只读」。接手的 Codex 继续回复，流式输出正常。
+- **Codex → Pi（Codex 有待审批）**：模拟模型请求带越界权限的写文件命令，Codex「自动」模式下弹出审批。交接弹窗显示“权限沿用：Codex「自动」→ pi「执行命令前询问」”，与原型的判断逻辑一致；用键盘 Tab 到「交接」再按 Enter。交接后原审批显示「审批已取消」，`approval-marker.txt` 没有生成。Pi 接手后再次请求运行命令时，按「执行命令前询问」弹出审批。
+- **窄窗与主题**：同一窗口调到 900×560 点，在 Pi 待审批状态下分别检查浅色和深色：审批卡完整，颜色与原型一致。**发现问题**：有待审批时，交接弹窗高度超过窗口，底部「取消」「交接」被截到窗口外，只能用 ⌘↩ 交接。原型在同样尺寸下也会截断，所以原生与原型一致，但两者都需要修正。已在统一原型中起草修改：弹窗最高为窗口高度减 32 px，标题和底部按钮固定，中间内容滚动，打开时停在顶部，确保先看到待审批提示。窗口较大时外观不变。原生代码等审核通过后再改。
+- **本次修复**（`03e4449`）：待处理命令改用等宽字体；交接说明的光标移到末尾；生成的说明每项压成一行；在说明里按 Tab / Shift-Tab 时移动焦点，不再插入缩进；Enter 触发当前聚焦的按钮。新增回归测试 `handoff_dialog_tab_leaves_note_and_enter_activates_the_focused_button`，去掉修复后该测试失败。原型中待处理命令改为排在提示文字下方（`b8e1894`），原生实现原本就是这种排法。
+- **回归**：工作区测试 124 项通过；GPUI 测试 68 项通过、8 项专用用例默认跳过。
+- **已知问题，本次未改**：(1) 重启应用后，Pi 交接前未完成的命令仍显示「正在运行」：恢复会话时只复制了审批结果，没有标记为已停止（`crates/agent_pi/src/driver.rs`）。(2) 提示条没有原型里的图标，宽度固定；所有提示条都是这样，不限于交接。
+- **证据**：本机临时目录 `/private/tmp/peregrine-handoff-native.lurOXv/`，包括 `native-handoff-dialog-pending.png`、`native-handoff-done.png`、`native-handoff-codex-reply.jpg`、`native-handoff-dialog-codex-to-pi{,-focus}.jpg`、`native-handoff-done-codex-to-pi.jpg`、`native-handoff-pi-continues.jpg`、`native-900-{approval,dialog}-{light,dark}.jpg`，以及原型对照图 `proto-900-pending-{light,dark}.png`、`proto-900-pending-proposed.png`、`proto-1280-pending-proposed.png`。目录中有隔离的 Agent 配置，不应整体分享或提交。
