@@ -176,7 +176,7 @@ impl ReviewPanel {
                 return;
             };
             let from = f32::from(self.scroll_handle.offset().y);
-            let top_in_content = f32::from(item.origin.y - self.scroll_handle.bounds().origin.y) - from;
+            let top_in_content = f32::from(item.top() - self.scroll_handle.bounds().top());
             let to = -top_in_content.clamp(0., f32::from(self.scroll_handle.max_offset().y));
             jump.scroll = Some((from, to, Instant::now()));
             self.flash = Some((jump.path.clone(), Instant::now()));
@@ -576,10 +576,13 @@ impl Render for ReviewPanel {
             })
             .collect();
         let viewport = self.scroll_handle.bounds();
+        let scroll_offset = self.scroll_handle.offset().y;
         let sticky_file = self.changes.files.iter().enumerate().find_map(|(index, file)| {
             let bounds = self.scroll_handle.bounds_for_item(index)?;
-            if self.is_expanded(file) && bounds.top() < viewport.top() && bounds.bottom() > viewport.top() {
-                let top = (bounds.bottom() - viewport.top() - px(FILE_HEADER_HEIGHT)).min(px(0.));
+            let scrolled_top = bounds.top() + scroll_offset;
+            let scrolled_bottom = bounds.bottom() + scroll_offset;
+            if self.is_expanded(file) && scrolled_top < viewport.top() && scrolled_bottom > viewport.top() {
+                let top = (scrolled_bottom - viewport.top() - px(FILE_HEADER_HEIGHT)).min(px(0.));
                 let flash = self.flash_alpha(&file.path, window);
                 Some(div().id("sticky-review-file").absolute().left_0().right_0().top(top).occlude()
                     .child(self.render_file_header(index, file, flash, cx)))
