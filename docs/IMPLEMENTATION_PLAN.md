@@ -114,7 +114,7 @@ Antumi 有、但 Peregrine 第一版不做：向 Agent 注入 Peregrine 自己�
 - [x] **录制 fixture：** 照 Antumi 的录法，用真实 CLI、隔离的配置目录和假密钥，把服务商地址指向本地脚本化模型（可扩展 `dev/mock-openai.mjs`）录下收发帧；也可用 OpenCode 的免费模型录真实回复。替换会话 ID、UUID、临时路径和时间，同目录写一份录制说明，记下 CLI 版本、录法和观察到的差异。
 - [x] **离线驱动测试：** 覆盖流式回复、思考、工具调用、计划、审批允许 / 拒绝、停止时的取消和恢复。逐帧对比聊天条目，验证实时与重放一致，恢复时回放的历史不重复。
 - [x] **模拟边界：** 不支持恢复、`session/resume` 失败退回 `session/load`、不支持附加目录、认证失败、取消后进程不退出被终止、进程中途退出、未知的 `session/update` 类型。
-- [ ] **真实服务商：** 在隔离项目里短测新建、流式回复、一次真实审批、停止。OpenCode 已验证原生续聊；Gemini 验证重开后能看到历史，原会话仍在时在同一会话续聊，找不到原会话时不静默新建。验收记录注明真实和模拟各覆盖了什么。
+- [x] **真实服务商：** 在隔离项目里短测新建、流式回复、一次真实审批、停止。OpenCode 已验证原生续聊；Gemini 验证重开后能看到历史，原会话仍在时在同一会话续聊，找不到原会话时不静默新建。验收记录注明真实和模拟各覆盖了什么。（Gemini 的审批、停止和会话丢失见文末 2026-12-06 补充验收。）
 - [x] **不串、不挡：** 同一项目同时开 Pi、Codex 和 ACP Agent 的对话，退出重开后各自找回，Agent 标记、模型和权限不串；检测不到某个 ACP Agent 时不影响其他 Agent。
 - [ ] **扩展到其他方言：** 后续 Agent 各自只新增方言、适配层和录制 fixture；需要改 `AcpDriver` 通用逻辑时，先回归已有 Agent 的 fixture。
 
@@ -270,3 +270,10 @@ Codex 带图分叉实机定位并修复了 macOS 后台线程启动进程时继�
 - **适配层**：首版最低版本为 0.72.0，使用 Gemini CLI 的 ACP 1 接口。不自动调用登录。模型探测使用独立临时目录，仅读取所需的认证和模型设置，不发送提示词。脚本帧覆盖认证缺失、模型切换确认、初始权限配置失败不发送、原生恢复与本地日志去重。旧 CLI 的恢复回放时序不再作为 0.72.0 的限制。
 - **原生窗口 · 真实模型**：Gemini CLI 0.72.0 连接本机已配置的网关模型 DeepSeek-V4-Flash，不是模拟模型，也不代表直连 Google 模型已验收。使用隔离项目、Gemini 配置副本和新会话。在 1440×900 点窗口看到回复从第 1 行逐步增长到第 8 行，日志记录 628 次文字增量，最终 `end_turn`。关闭标签后从侧栏打开，第一轮历史可见且不重复；第二轮未提供口令，模型仍返回第一轮口令。日志有一次 `session/load`，两次 `session/prompt` 都指向同一个原生会话 ID，两轮均以 `end_turn` 结束。
 - **界面及回归**：同一原生窗口缩到 900×560 点，检查浅色和深色及权限菜单，裸按 Enter 未改变模式。工作区测试 122 项通过；GPUI 测试 67 项通过、8 项专用用例未跑。没有实际登录、升级或触发工具审批。原始截图和日志在本机临时目录 `/private/tmp/peregrine-gemini-native.mkxhbT/`；目录含隔离认证配置，不应整体分享或提交。
+
+**补充验收（2026-12-06 下午）· 真实审批、停止与会话丢失**：同一隔离环境，Gemini CLI 0.72.0 连接已配置的网关模型 DeepSeek-V4-Flash（真实模型，非模拟）。
+- **审批**：默认询问模式下请求运行 `echo approved > approved.txt`，审批卡三项均未预选；点「允许运行」后回复 `selected/proceed_once`，文件写入，模型回复 DONE。另一轮拒绝 `echo denied > denied.txt`，回复 `selected/cancel`，文件未创建。
+- **拒绝不结束本轮**：Gemini 拒绝后把结果交回模型并以 `end_turn` 结束，与 OpenCode 不同。原先所有 ACP Agent 的拒绝项都写「拒绝并停止本轮」，与 Gemini 的实际行为不符。现由方言的 `denial_stops_turn` 决定，Gemini 显示原型已有的「拒绝」文案，OpenCode 不变。新版原生窗口复验审批卡显示「拒绝」，拒绝后模型回复且 `second.txt` 未创建。
+- **停止**：长输出到第 132 个数字时点停止，发出 `session/cancel` 后 4 毫秒收到 `stopReason: cancelled`，进程未退出；随后在同一原生会话续发，回复 AFTER-STOP。
+- **找不到原会话**：关闭标签后，把 Gemini 隔离目录中该会话文件移到 `moved-sessions/`，再从侧栏打开并发送。Gemini 对 `session/load` 返回 `Internal error`，真实原因在 `data.details`（`Invalid session identifier`）。原先只按 `message` 判断，界面只显示「无法恢复原会话：Internal error」。现在同时检查 `data.details`；新版原生窗口显示「找不到原会话……本地记录仍保留，但这条对话不能续聊」，历史和草稿保留，日志只有一次 `session/load`，没有 `session/new`。
+- **回归与未覆盖**：`agent_acp` 新增 2 项 Gemini 脚本帧测试（拒绝不结束本轮、`data.details` 中的会话丢失）。工作区测试 124 项通过；GPUI 测试 67 项通过、8 项专用用例未跑。找不到原会话时，对话里会出现驱动和发送失败各一条内容相同的错误；这是 OpenCode 已有的通用行为，原型没有对应状态，本次未改。截图在 `/private/tmp/peregrine-gemini-native.mkxhbT/real-*.png`。

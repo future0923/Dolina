@@ -30,9 +30,12 @@ pub static GEMINI_DIALECT: AcpDialect = AcpDialect {
     native_read_only: false,
     session_lost: |message| {
         let message = message.to_ascii_lowercase();
-        message.contains("session not found") || message.contains("no previous sessions found")
+        message.contains("session not found")
+            || message.contains("no previous sessions found")
+            || message.contains("invalid session identifier")
     },
     retry_meta: None,
+    denial_stops_turn: false,
 };
 
 static DESCRIPTOR: AgentDescriptor = AgentDescriptor {

@@ -41,6 +41,7 @@ pub static OPENCODE_DIALECT: AcpDialect = AcpDialect {
     native_read_only: true,
     session_lost,
     retry_meta: Some("opencode/retry"),
+    denial_stops_turn: true,
 };
 
 static DESCRIPTOR: AgentDescriptor = AgentDescriptor {

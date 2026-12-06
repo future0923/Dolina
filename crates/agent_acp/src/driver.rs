@@ -741,8 +741,7 @@ impl AcpDriver {
             target,
             detail: String::new(),
             choices,
-            // The ACP agents recorded so far end the turn on a refusal.
-            denial_stops_turn: true,
+            denial_stops_turn: self.dialect.denial_stops_turn,
             allow_for_turn: false,
         });
         let row = self.upsert(&row_key, ItemKind::Tool(tool));
@@ -783,6 +782,8 @@ impl AcpDriver {
         let name = self.dialect.name;
         if let Some(error) = frame.get("error") {
             let message = error["message"].as_str().unwrap_or("未知错误").to_owned();
+            let session_lost = (self.dialect.session_lost)(&message)
+                || error["data"]["details"].as_str().is_some_and(self.dialect.session_lost);
             match call.method.as_str() {
                 "initialize" => self.fail_start(format!("{name} 初始化失败：{message}")),
                 "authenticate" => {
@@ -794,7 +795,7 @@ impl AcpDriver {
                     self.fail_start(format!("{name} 需要登录：{message}"));
                 }
                 "session/new" => self.fail_start(format!("{name} 无法新建会话：{message}")),
-                "session/resume" | "session/load" if (self.dialect.session_lost)(&message) => self.fail_start(format!(
+                "session/resume" | "session/load" if session_lost => self.fail_start(format!(
                     "{name} 找不到原会话，可能已在 {name} 里删除。本地记录仍保留，但这条对话不能续聊。"
                 )),
                 "session/resume" if self.can_load && !self.load_fallback => {

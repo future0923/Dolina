@@ -30,6 +30,7 @@ static LOADING: AcpDialect = AcpDialect {
     native_read_only: true,
     session_lost: |message| message.contains("session not found"),
     retry_meta: OPENCODE_DIALECT.retry_meta,
+    denial_stops_turn: OPENCODE_DIALECT.denial_stops_turn,
 };
 
 struct Recorder {

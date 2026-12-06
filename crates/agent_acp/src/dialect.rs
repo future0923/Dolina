@@ -22,6 +22,8 @@ pub struct AcpDialect {
     pub session_lost: fn(&str) -> bool,
     /// The `_meta` key of `session_info_update` that reports the agent retrying its provider.
     pub retry_meta: Option<&'static str>,
+    /// Refusing a request ends the agent's turn, rather than handing the refusal back to the model.
+    pub denial_stops_turn: bool,
 }
 
 impl AcpDialect {

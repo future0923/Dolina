@@ -1,7 +1,7 @@
 mod common;
 
 use agent_acp::GEMINI_DIALECT;
-use agent_core::{ChatDriver, ChatOption, ItemKind, PermissionMode, Record};
+use agent_core::{Activity, Answer, ApprovalChoice, ChatDriver, ChatOption, ItemKind, PermissionMode, Record};
 use common::{Stage, result, update};
 use serde_json::{Value, json};
 
@@ -115,6 +115,46 @@ fn startup_does_not_send_with_the_wrong_permission_mode() {
     assert_eq!(mode["params"]["modeId"], "default");
     assert!(!stage.driver.ready());
     stage.input(json!({"jsonrpc":"2.0","id":mode["id"],"error":{"code":-32602,"message":"Denied"}}));
+    assert!(!stage.driver.ready());
+    assert!(stage.pump().is_empty());
+}
+
+#[test]
+fn a_refusal_goes_back_to_the_model_without_ending_the_turn() {
+    let mut stage = Stage::new(&GEMINI_DIALECT, None, PermissionMode::Ask);
+    let call = open(&mut stage, None);
+    let mut fresh = metadata();
+    fresh["sessionId"] = json!(SESSION);
+    stage.input(result(&call, fresh));
+    let prompt = stage.send("run it").pop().unwrap();
+    stage.input(json!({"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{"sessionId":SESSION,
+        "toolCall":{"toolCallId":"run_shell_command-1","kind":"execute","title":"echo denied > denied.txt","rawInput":{"command":"echo denied > denied.txt"}},
+        "options":[{"optionId":"proceed_always","name":"Allow for this session","kind":"allow_always"},
+            {"optionId":"proceed_once","name":"Allow","kind":"allow_once"},
+            {"optionId":"cancel","name":"Reject","kind":"reject_once"}]}}));
+    let approval = stage.driver.items().iter().find_map(|item| match &item.kind {
+        ItemKind::Tool(tool) => tool.approval_prompt.clone(),
+        _ => None,
+    }).unwrap();
+    assert!(!approval.denial_stops_turn);
+    let frames = stage.answer("1", Answer::Approval { choice: ApprovalChoice::Deny, edited: None, reason: String::new() });
+    assert_eq!(frames, [json!({"jsonrpc":"2.0","id":1,"result":{"outcome":{"outcome":"selected","optionId":"cancel"}}})]);
+    assert_eq!(stage.driver.activity(), Activity::Running);
+    stage.input(update(SESSION, json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"REJECTED"}})));
+    stage.input(result(&prompt["id"], json!({"stopReason":"end_turn"})));
+    let replay = stage.replay(&GEMINI_DIALECT, None, PermissionMode::Ask);
+    assert_eq!(replay.items(), stage.driver.items());
+}
+
+#[test]
+fn a_missing_native_session_is_reported_without_starting_a_new_one() {
+    let mut stage = Stage::new(&GEMINI_DIALECT, Some(SESSION), PermissionMode::Ask);
+    let call = open(&mut stage, Some(SESSION));
+    stage.input(json!({"jsonrpc":"2.0","id":call,"error":{"code":-32603,"message":"Internal error","data":{
+        "details":format!("Invalid session identifier \"{SESSION}\".\n  Searched for sessions in /tmp/chats.")
+    }}}));
+    assert!(stage.driver.startup_error().unwrap().contains("找不到原会话"));
+    assert!(!stage.driver.startup_needs_login());
     assert!(!stage.driver.ready());
     assert!(stage.pump().is_empty());
 }

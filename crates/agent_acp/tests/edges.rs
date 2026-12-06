@@ -22,6 +22,7 @@ static PLAIN: AcpDialect = AcpDialect {
     native_read_only: false,
     session_lost: |message| message.contains("gone"),
     retry_meta: None,
+    denial_stops_turn: true,
 };
 
 fn capabilities(load: bool, resume: bool, directories: bool) -> Value {

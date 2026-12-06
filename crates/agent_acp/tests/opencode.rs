@@ -188,6 +188,7 @@ fn history_a_load_replays_stays_out_of_the_log_and_the_chat() {
         native_read_only: true,
         session_lost: |message| message.contains("session not found"),
         retry_meta: Some("opencode/retry"),
+        denial_stops_turn: true,
     };
     let records = read_fixture("opencode-load.jsonl");
     let replayed = records
