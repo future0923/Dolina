@@ -296,6 +296,18 @@ pub fn split(text: &str) -> (&str, Vec<Attachment>) {
     split_at(&crate::host::data_dir().join("attachments"), text)
 }
 
+pub(crate) fn recovered_images(text: &str, expected: usize) -> Option<Vec<PromptImage>> {
+    if expected == 0 { return Some(Vec::new()); }
+    let (_, files) = split(text);
+    let mut images = Vec::new();
+    for file in files.iter().filter(|file| file.kind() == Kind::Image && !file.meta.as_path) {
+        let path = file.cache.as_ref()?;
+        let bytes = fs::read(path).ok()?;
+        images.push(PromptImage { mime_type: "image/png".into(), data: STANDARD.encode(bytes) });
+    }
+    (images.len() == expected).then_some(images)
+}
+
 pub fn restore(text: &str) -> (String, Vec<Attachment>) {
     let mut rest = text;
     let mut body = String::new();

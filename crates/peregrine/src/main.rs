@@ -13,6 +13,7 @@ mod model_config;
 mod model_settings;
 mod pane;
 mod project;
+mod queue_journal;
 mod review;
 mod session;
 mod settings;

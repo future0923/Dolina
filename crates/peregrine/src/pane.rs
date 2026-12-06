@@ -2233,7 +2233,9 @@ impl Pane {
         let queue = &state.state().queue;
         let cancelable = state.cancelable_follow_ups();
         let paused = state.follow_ups_paused();
-        let can_steer = state.can_steer();
+        let recovered = state.restored_queue();
+        let can_steer = state.can_steer() && !recovered;
+        let resumed = session.clone();
         let can_edit = self.composer.read(cx).value().trim().is_empty() && state.draft_attachments.is_empty();
         let owned_head = state.follow_ups().next().map(|(id, _)| id);
         let queued: Vec<_> = state.scheduled_text().map(|text| (text, None, false, false, true)).into_iter()
@@ -2250,11 +2252,20 @@ impl Pane {
                 .rounded_t(px(16.)).when(!tuck, |tray| tray.rounded_b(px(12.)))
                 .border_1().when(tuck, |tray| tray.border_b_0()).border_color(color(theme::LINE))
                 .bg(color(theme::QUEUE_TRAY))
-                .when(paused, |tray| tray.child(h_flex().h(px(26.)).px(px(8.)).gap(px(6.))
+                .when(recovered, |tray| tray.child(h_flex().id("recovered-queue").test_support()
+                    .flex_wrap().min_h(px(30.)).px(px(8.)).gap(px(8.))
+                    .text_size(px(12.)).text_color(color(theme::TEXT_2))
+                    .child(Icon::new(Lucide::Pause).size(px(12.)))
+                    .child(div().flex_1().child(format!("已恢复 {} 条未发消息 · 不会自动发送", state.follow_ups().count())))
+                    .child(Button::new("resume-recovered-queue").small().label("继续发送")
+                        .disabled(!state.has_sendable_follow_up())
+                        .on_click(move |_, _, cx| resumed.update(cx, |state, cx| state.set_follow_ups_paused(false, cx))))))
+                .when(paused && !recovered, |tray| tray.child(h_flex().h(px(26.)).px(px(8.)).gap(px(6.))
                     .text_size(px(12.)).text_color(color(theme::FAINT))
                     .child(Icon::new(Lucide::Pause).size(px(12.)))
                     .child("已暂停排队 · 这一轮结束后不会自动发送")))
                 .children(queued.into_iter().enumerate().map(|(index, (text, cancel_id, owned, steer, global))| {
+                    let uncertain = owned && cancel_id.is_some_and(|id| state.uncertain_message(id));
                     let cancel_session = session.clone();
                     let steer_session = session.clone();
                     let owner = owner.clone();
@@ -2271,11 +2282,13 @@ impl Pane {
                         .when(global || steer, |row| row.child(if global { "等待并发名额" } else { "引导中" }))
                         .child(v_flex().flex_1().min_w_0().gap(px(4.))
                             .text_color(color(if paused && owned { theme::MUTED } else { theme::TEXT }))
+                            .when(uncertain, |column| column.child(div().text_size(px(11.)).text_color(color(theme::ACCENT_TEXT))
+                                .child("发送结果未知 · 先核对对话，可编辑后重发")))
                             .when(!body.trim().is_empty(), |column| column.child(
                                 crate::message_refs::body(body, &state.cwd, &self.mention_files, true,
                                     slash::commands(state, cx), cx.theme().mono_font_family.clone())))
                             .when(has_files, |column| column.child(attachments::queue_tiles(files))))
-                        .when_some(cancel_id.filter(|_| owned && can_steer), |row, id| row.child(
+                        .when_some(cancel_id.filter(|_| owned && can_steer && !uncertain), |row, id| row.child(
                             h_flex().id(("queue-steer", id)).test_support().h(px(26.)).px(px(8.)).gap(px(5.)).rounded(px(7.)).flex_none()
                                 .role(Role::Button).aria_label("引导").tab_index(0).cursor_pointer()
                                 .hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
@@ -2331,9 +2344,9 @@ impl Pane {
                                     }
                                     let pause = if paused { queue_menu_item("恢复排队", "按队列顺序继续发送") }
                                         else { queue_menu_item("暂停排队", "这一轮结束后先不发送") };
-                                    menu.separator().item(pause
+                                    if recovered { menu } else { menu.separator().item(pause
                                         .icon(Icon::new(if paused { Lucide::ListEnd } else { Lucide::Pause }))
-                                        .on_click(move |_, _, cx| pause_session.update(cx, |state, cx| state.set_follow_ups_paused(!paused, cx))))
+                                        .on_click(move |_, _, cx| pause_session.update(cx, |state, cx| state.set_follow_ups_paused(!paused, cx)))) }
                                 })),
                         ));
                     if owned && !reduce_motion {

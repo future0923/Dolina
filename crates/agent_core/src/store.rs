@@ -93,6 +93,8 @@ pub struct ConversationMeta {
     pub fork_origin: Option<ForkOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_first_prompt: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handoffs: Vec<Handoff>,
     /// Unix milliseconds; reading the metadata does not change these.
@@ -119,6 +121,7 @@ impl ConversationMeta {
             resume: None,
             fork_origin: None,
             automation: None,
+            awaiting_first_prompt: false,
             handoffs: Vec::new(),
             created_at,
             updated_at: created_at,

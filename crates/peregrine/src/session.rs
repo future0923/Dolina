@@ -26,7 +26,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, SharedString
 use crate::agents::AgentKind;
 use crate::attachments::{self, Attachment};
 use crate::host::{AgentFix, AgentHost, stage_dir};
-use crate::store;
+use crate::{queue_journal, store};
 
 /// Agent output is applied at most once per frame.
 const FRAME: Duration = Duration::from_millis(16);
@@ -194,6 +194,10 @@ pub struct Session {
     follow_ups: VecDeque<QueuedPrompt>,
     follow_ups_ready: bool,
     follow_ups_paused: bool,
+    restored_queue: bool,
+    uncertain_messages: BTreeSet<u64>,
+    dispatched: Vec<QueuedPrompt>,
+    queue_read_failed: bool,
     model_feedback: Option<ModelFeedback>,
     model_feedback_task: Option<Task<()>>,
     model_picker_active: bool,
@@ -270,6 +274,10 @@ impl Session {
             follow_ups: VecDeque::new(),
             follow_ups_ready: false,
             follow_ups_paused: false,
+            restored_queue: false,
+            uncertain_messages: BTreeSet::new(),
+            dispatched: Vec::new(),
+            queue_read_failed: false,
             model_feedback: None,
             model_feedback_task: None,
             model_picker_active: false,
@@ -376,8 +384,9 @@ impl Session {
         let handoffs = summary.record.as_ref().map(|record| record.handoffs.clone()).unwrap_or_default();
         let has_handoffs = !handoffs.is_empty();
         let has_resume = resume.is_some();
+        let queued_first = summary.record.as_ref().is_some_and(|record| record.awaiting_first_prompt);
         cx.spawn(async move |this, cx| {
-            let (history, stages, archives, automation_run) = cx.background_spawn(async move {
+            let (history, stages, archives, queued, automation_run) = cx.background_spawn(async move {
                 let store = store::conversation_store();
                 let archives = id.map(|id| handoffs.iter().enumerate().map(|(phase, handoff)| {
                     let native = AgentKind::from_id(&handoff.from).and_then(|agent| handoff.resume.as_ref()
@@ -387,13 +396,28 @@ impl Session {
                 let stages = id.map(|id| StageLog::read_stages(&store.phase(id, handoffs.len()))).unwrap_or_default();
                 let history = resume.as_ref().ok_or_else(|| "没有已保存的原生恢复引用".to_string())
                     .and_then(|reference| agent.adapter().load_history(reference).map_err(|error| error.to_string()));
-                let history = if !has_resume && (automation.is_some() || has_handoffs && stages.is_empty()) { Ok(serde_json::Value::Null) } else { history };
+                let history = if !has_resume && (automation.is_some() || queued_first || has_handoffs && stages.is_empty()) {
+                    Ok(serde_json::Value::Null)
+                } else { history };
+                let queued = id.map(|id| queue_journal::load(&crate::host::data_dir(), id))
+                    .unwrap_or_else(|| Ok(Vec::new()))
+                    .map(|entries| entries.into_iter().map(|entry| {
+                        let images = attachments::recovered_images(&entry.text, entry.images);
+                        (entry, images)
+                    }).collect::<Vec<_>>());
                 let automation_run = automation.and_then(|_| crate::automation::Journal::load(&crate::host::data_dir()).ok())
                     .and_then(|journal| journal.runs.into_iter().find(|run| run.chat == id && run.status == crate::automation::RunStatus::Failed));
-                (history, stages, archives, automation_run)
+                (history, stages, archives, queued, automation_run)
             }).await;
             this.update(cx, |this, cx| {
                 this.loading = false;
+                match queued {
+                    Ok(queued) => this.restore_journal(queued),
+                    Err(error) => {
+                        this.queue_read_failed = true;
+                        this.runner.note(Level::Error, format!("无法读取未发队列，原记录未覆盖：{error}"));
+                    }
+                }
                 this.restore_handoffs(archives, cx);
                 match history {
                     Ok(native) => {
@@ -604,6 +628,9 @@ impl Session {
 
     fn archive_phase(&mut self, phase: usize, born: Option<Instant>, _: &mut Context<Self>) {
         let base = (phase as u64 + 1) * ARCHIVE_BASE;
+        for failure in self.failures.iter_mut().filter(|failure| failure.row < ARCHIVE_BASE) {
+            failure.row += base;
+        }
         for (index, item) in self.items.iter_mut().enumerate().filter(|(_, item)| item.id < ARCHIVE_BASE) {
             self.rows.remove(&item.id);
             item.id += base;
@@ -746,7 +773,8 @@ impl Session {
     pub fn scheduled_order(&self) -> Option<u64> {
         self.scheduled.as_ref().map(|(order, _, _)| *order).or_else(|| {
             (self.follow_ups_ready && !self.occupies_slot() && self.pending_handoff.is_none())
-                .then(|| self.follow_ups.iter().map(|(order, _, _)| *order).min()).flatten()
+                .then(|| self.follow_ups.iter().filter(|(order, _, _)| !self.uncertain_messages.contains(order))
+                    .map(|(order, _, _)| *order).min()).flatten()
         })
     }
 
@@ -773,20 +801,77 @@ impl Session {
         self.follow_ups.iter().map(|(id, message, _)| (*id, message.text.as_str()))
     }
 
+    pub(crate) fn restored_queue(&self) -> bool { self.restored_queue }
+
+    pub(crate) fn uncertain_message(&self, id: u64) -> bool { self.uncertain_messages.contains(&id) }
+
+    pub(crate) fn has_sendable_follow_up(&self) -> bool {
+        self.follow_ups.iter().any(|(id, _, _)| !self.uncertain_messages.contains(id))
+    }
+
+    fn restore_journal(&mut self, queued: Vec<(queue_journal::Entry, Option<Vec<agent_core::PromptImage>>)>) {
+        for (entry, images) in queued {
+            let id = NEXT_PROMPT.fetch_add(1, Ordering::Relaxed);
+            if entry.uncertain || images.is_none() { self.uncertain_messages.insert(id); }
+            let references = agent_core::text::file_references(attachments::split(&entry.text).0)
+                .into_iter().map(|path| self.cwd.join(path)).filter(|path| path.is_file()).collect();
+            self.follow_ups.push_back((id, UserMessage {
+                text: entry.text, follow_up: false, references, images: images.unwrap_or_default(),
+            }, entry.project));
+        }
+        self.pause_recovered_queue();
+    }
+
+    fn pause_recovered_queue(&mut self) {
+        self.restored_queue = !self.follow_ups.is_empty();
+        self.follow_ups_paused = self.restored_queue;
+        self.follow_ups_ready = false;
+    }
+
+    fn recover_dispatched(&mut self) {
+        while let Some(prompt) = self.dispatched.pop() {
+            self.uncertain_messages.insert(prompt.0);
+            self.follow_ups.push_front(prompt);
+        }
+        self.pause_recovered_queue();
+    }
+
+    fn persist_queue(&self, cx: &mut Context<Self>) -> bool {
+        if !queue_journal::enabled() { return true; }
+        let Some(id) = self.conversation_id() else { return true; };
+        let entries = self.dispatched.iter().map(|prompt| (prompt, true))
+            .chain(self.scheduled.iter().map(|prompt| (prompt, false)))
+            .chain(self.follow_ups.iter().map(|prompt| (prompt, self.uncertain_messages.contains(&prompt.0))))
+            .map(|((_, message, project), uncertain)| queue_journal::Entry {
+                text: message.text.clone(), project: project.clone(), uncertain, images: message.images.len(),
+            }).collect::<Vec<_>>();
+        if self.queue_read_failed {
+            cx.emit(SessionEvent::Notify("原队列记录无法读取，未覆盖".into()));
+            return false;
+        }
+        match queue_journal::save(&crate::host::data_dir(), id, &entries) {
+            Ok(()) => true,
+            Err(error) => { cx.emit(SessionEvent::Notify(format!("无法保存未发队列：{error}").into())); false }
+        }
+    }
+
     pub(crate) fn cancel_follow_up(&mut self, id: u64, cx: &mut Context<Self>) {
         self.take_follow_up(id, cx);
     }
 
     pub(crate) fn take_follow_up(&mut self, id: u64, cx: &mut Context<Self>) -> Option<String> {
         if let Some(index) = self.follow_ups.iter().position(|(key, _, _)| *key == id) {
-            let (_, message, _) = self.follow_ups.remove(index)?;
+            let prompt = self.follow_ups.remove(index)?;
+            if !self.persist_queue(cx) { self.follow_ups.insert(index, prompt); return None; }
+            self.uncertain_messages.remove(&id);
             if self.follow_ups.is_empty() {
                 self.follow_ups_ready = false;
                 self.follow_ups_paused = false;
+                self.restored_queue = false;
             }
             cx.emit(SessionEvent::Updated);
             cx.notify();
-            return Some(message.text);
+            return Some(prompt.1.text);
         }
         None
     }
@@ -796,6 +881,9 @@ impl Session {
             && let Some(prompt) = self.follow_ups.remove(index)
         {
             self.follow_ups.push_front(prompt);
+            if !self.persist_queue(cx) && let Some(prompt) = self.follow_ups.pop_front() {
+                self.follow_ups.insert(index, prompt);
+            }
             cx.emit(SessionEvent::Updated);
             cx.notify();
         }
@@ -807,23 +895,35 @@ impl Session {
 
     pub(crate) fn set_follow_ups_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
         if self.follow_ups.is_empty() { return; }
+        if !paused && !self.has_sendable_follow_up() { return; }
         self.follow_ups_paused = paused;
+        if !paused { self.restored_queue = false; }
         self.follow_ups_ready = !paused && !self.occupies_slot();
         cx.emit(SessionEvent::Updated);
         cx.notify();
     }
 
     pub(crate) fn steer_follow_up(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some((_, message, project)) = self.follow_ups.iter().find(|(key, _, _)| *key == id).cloned() else { return; };
-        let error = if !self.can_steer() || !cx.global::<AgentHost>().usable(self.agent) {
+        let Some(index) = self.follow_ups.iter().position(|(key, _, _)| *key == id) else { return; };
+        let Some((_, message, _)) = self.follow_ups.get(index) else { return; };
+        let error = if self.restored_queue || self.uncertain_message(id) || !self.can_steer() || !cx.global::<AgentHost>().usable(self.agent) {
             Some("当前轮已结束或暂不能引导".into())
         } else if !message.images.is_empty() && !attachments::supports_images(self.agent, self.model(cx).as_ref()) {
             Some("当前模型无法读取这条消息的图片".into())
-        } else { self.commit_submission(message, project).err() };
+        } else {
+            let prompt = self.follow_ups.remove(index).unwrap();
+            let (message, project) = (prompt.1.clone(), prompt.2.clone());
+            self.dispatched.push(prompt);
+            if !self.persist_queue(cx) {
+                self.follow_ups.insert(index, self.dispatched.pop().unwrap());
+                return;
+            }
+            let error = self.commit_submission(message, project).err();
+            if error.is_some() { self.recover_dispatched(); }
+            error
+        };
         if let Some(error) = error {
             cx.emit(SessionEvent::Notify(format!("未引导，排队消息已保留：{error}").into()));
-        } else {
-            self.cancel_follow_up(id, cx);
         }
         self.sync(cx);
     }
@@ -915,13 +1015,36 @@ impl Session {
         let message = UserMessage { text, follow_up, references, images };
         if app_follow_up {
             self.follow_ups.push_back((NEXT_PROMPT.fetch_add(1, Ordering::Relaxed), message, project));
+            if !self.persist_queue(cx) { self.follow_ups.pop_back(); return false; }
             self.draft_attachments.clear();
             cx.emit(SessionEvent::Updated);
             cx.notify();
             return true;
         }
         if queue {
+            let mut registered = false;
+            if self.record.is_none() && queue_journal::enabled() {
+                let (body, files) = attachments::split(&message.text);
+                let title = if body.trim().is_empty() {
+                    files.first().map_or_else(|| "新对话".to_owned(), |file| file.name().to_owned())
+                } else { store::first_line(body) };
+                let mut record = ConversationMeta::new(title, project.clone(), self.cwd.clone(), self.descriptor().id.to_owned(), agent_core::now_ms());
+                record.awaiting_first_prompt = true;
+                if let Err(error) = store::conversation_store().create(&record) {
+                    cx.emit(SessionEvent::Notify(format!("无法保存等待启动的会话：{error}").into()));
+                    return false;
+                }
+                self.record = Some(record);
+                registered = true;
+            }
             self.scheduled = Some((NEXT_PROMPT.fetch_add(1, Ordering::Relaxed), message, project));
+            if !self.persist_queue(cx) {
+                self.scheduled.take();
+                if registered && let Some(record) = self.record.take() {
+                    let _ = store::conversation_store().discard_unsubmitted(&record);
+                }
+                return false;
+            }
             self.draft_attachments.clear();
             cx.emit(SessionEvent::Updated);
             cx.notify();
@@ -951,19 +1074,36 @@ impl Session {
         let next = self.scheduled.take().or_else(|| {
             if !self.follow_ups_ready || self.occupies_slot() || self.pending_handoff.is_some() { return None; }
             self.follow_ups_ready = false;
-            self.follow_ups.pop_front()
+            let index = self.follow_ups.iter().position(|(id, _, _)| !self.uncertain_messages.contains(id))?;
+            self.follow_ups.remove(index)
         });
-        let Some((_, message, project)) = next else { return; };
-        let draft = message.text.clone();
-        let result = if !cx.global::<AgentHost>().usable(self.agent) {
-            Err("智能体已不可用".into())
+        let Some(prompt) = next else { return; };
+        let durable = self.conversation_id().is_some() && queue_journal::enabled();
+        let (_, message, project) = prompt.clone();
+        let preflight = if !cx.global::<AgentHost>().usable(self.agent) {
+            Some("智能体已不可用")
         } else if !message.images.is_empty() && !attachments::supports_images(self.agent, self.model(cx).as_ref()) {
-            Err("当前模型无法读取排队消息中的图片".into())
-        } else { self.launch_message(message, project, cx) };
-        if let Err(error) = result {
-            self.restore_follow_ups(cx);
+            Some("当前模型无法读取排队消息中的图片")
+        } else { None };
+        if durable && let Some(error) = preflight {
+            self.follow_ups.push_front(prompt);
+            self.pause_recovered_queue();
+            let _ = self.persist_queue(cx);
             cx.emit(SessionEvent::Notify(format!("排队的消息未发送：{error}").into()));
-            cx.emit(SessionEvent::RestoreDraft(draft));
+            cx.emit(SessionEvent::Updated);
+            cx.notify();
+            return;
+        }
+        if durable {
+            self.dispatched.push(prompt);
+            if !self.persist_queue(cx) { self.recover_dispatched(); return; }
+        }
+        let draft = message.text.clone();
+        let result = if let Some(error) = preflight { Err(error.into()) } else { self.launch_message(message, project, cx) };
+        if let Err(error) = result {
+            cx.emit(SessionEvent::Notify(format!("排队的消息未发送：{error}").into()));
+            if durable { self.recover_dispatched(); }
+            else { self.restore_follow_ups(cx); cx.emit(SessionEvent::RestoreDraft(draft)); }
         }
         cx.emit(SessionEvent::Updated);
         self.sync(cx);
@@ -1096,6 +1236,7 @@ impl Session {
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         self.restore_follow_ups(cx);
         if let Some((_, message, _)) = self.scheduled.take() {
+            let _ = self.persist_queue(cx);
             cx.emit(SessionEvent::RestoreDraft(message.text));
             cx.emit(SessionEvent::Updated);
             cx.notify();
@@ -1128,11 +1269,17 @@ impl Session {
     }
 
     fn restore_follow_ups(&mut self, cx: &mut Context<Self>) {
+        if !self.dispatched.is_empty() || self.restored_queue || !self.uncertain_messages.is_empty() {
+            self.recover_dispatched();
+            let _ = self.persist_queue(cx);
+            return;
+        }
         self.follow_ups_ready = false;
         self.follow_ups_paused = false;
         while let Some((_, message, _)) = self.follow_ups.pop_back() {
             cx.emit(SessionEvent::RestoreDraft(message.text));
         }
+        let _ = self.persist_queue(cx);
     }
 
     /// Answer an approval request. `edited` replaces the command the agent
@@ -1322,7 +1469,7 @@ impl Session {
         let first_handoff_turn = self.record.as_ref().is_some_and(|record| !record.handoffs.is_empty())
             && !self.wrote_conversation
             && !self.runner.driver().items().iter().any(|item| matches!(item.kind, ItemKind::User { .. }));
-        if resume.is_none() && self.record.is_some() && !first_handoff_turn {
+        if resume.is_none() && self.record.as_ref().is_some_and(|record| !record.awaiting_first_prompt) && !first_handoff_turn {
             return Err("无法恢复原会话：没有已保存的原生恢复引用".into());
         }
         let binary = cx.global::<AgentHost>().get(self.agent).binary.clone().ok_or(self.agent.missing_hint())?;
@@ -1355,11 +1502,7 @@ impl Session {
                     batch.push(next);
                 }
                 let applied = this.update(cx, |this, cx| {
-                    for next in batch {
-                        this.runner.receive(next);
-                    }
-                    this.advance_launch(cx);
-                    this.sync(cx);
+                    this.receive_agent_output(batch, cx);
                 });
                 if applied.is_err() {
                     break;
@@ -1368,6 +1511,54 @@ impl Session {
             }
         }));
         Ok(())
+    }
+
+    fn receive_agent_output(&mut self, batch: Vec<agent_core::Output>, cx: &mut Context<Self>) {
+        let start = self.runner.driver().items().len();
+        let active = self.runner.driver().activity() != Activity::Idle;
+        let expected_stop = self.stop_deadline.is_some() || self.pending_handoff.is_some();
+        let mut exit = None;
+        for output in batch {
+            let unexpected_exit = if let agent_core::Output::Exit(code) = &output
+                && self.runner.driver().activity() != Activity::Idle && !expected_stop
+            {
+                Some((*code, self.runner.driver().items().len()))
+            } else { None };
+            self.runner.receive(output);
+            if let Some((code, from)) = unexpected_exit {
+                let row = self.runner.driver().items().iter().skip(from).rev().find_map(|row| {
+                    matches!(row.kind, ItemKind::Notice { level: Level::Error | Level::Warning, .. }).then_some(row.id)
+                });
+                exit = Some((code, row));
+            }
+        }
+        self.advance_launch(cx);
+        let reported = if let Some((code, row)) = exit {
+            let detail = code.map_or_else(|| "进程在回复过程中中断。".to_owned(),
+                |code| format!("进程在回复过程中退出（退出码 {code}）。"));
+            let detail = format!("{detail} 未完成的工作没有自动重试。");
+            let row = row.or_else(|| {
+                self.runner.note(Level::Error, detail.clone());
+                self.runner.driver().items().last().map(|row| row.id)
+            });
+            row.map(|row| (row, "Agent 意外退出", detail))
+        } else if active && !expected_stop && self.runner.driver().activity() == Activity::Idle {
+            self.runner.driver().items().iter().skip(start).rev().find_map(|row| match &row.kind {
+                ItemKind::Notice { level: Level::Error, text } => Some((row.id, "Agent 执行失败", text.clone())),
+                _ => None,
+            })
+        } else { None };
+        if let Some((row, title, detail)) = reported {
+            self.recover_dispatched();
+            let _ = self.persist_queue(cx);
+            self.failures.push(RunFailure { row, title, detail, handled: false });
+        }
+        self.sync(cx);
+    }
+
+    #[cfg(all(test, feature = "ui-test"))]
+    pub(crate) fn apply_process_output_for_test(&mut self, output: agent_core::Output, cx: &mut Context<Self>) {
+        self.receive_agent_output(vec![output], cx);
     }
 
     fn confirm_recovery(&self) -> Result<(), String> {
@@ -1388,12 +1579,16 @@ impl Session {
                 self.awaiting_fork = true;
                 continue;
             }
-            cx.emit(match signal {
+            let event = match signal {
                 Signal::Notify(message) => SessionEvent::Notify(message.into()),
                 Signal::RestoreDraft(text) => SessionEvent::RestoreDraft(text),
                 Signal::FilesChanged => SessionEvent::FilesMayHaveChanged,
                 Signal::Finished => {
-                    self.follow_ups_ready = !self.follow_ups_paused && !self.follow_ups.is_empty();
+                    if !self.dispatched.is_empty() {
+                        self.dispatched.clear();
+                        let _ = self.persist_queue(cx);
+                    }
+                    self.follow_ups_ready = !self.follow_ups_paused && self.has_sendable_follow_up();
                     self.modified = Some(SystemTime::now());
                     SessionEvent::Finished
                 }
@@ -1402,7 +1597,7 @@ impl Session {
                     continue;
                 }
                 Signal::Compacted { before, after } => {
-                    self.follow_ups_ready = !self.follow_ups_paused && !self.follow_ups.is_empty();
+                    self.follow_ups_ready = !self.follow_ups_paused && self.has_sendable_follow_up();
                     let tokens = |value: Option<u64>| value.map_or_else(|| "—".into(), crate::pane::format_tokens);
                     let before = tokens(before);
                     let after = tokens(after);
@@ -1411,10 +1606,12 @@ impl Session {
                     continue;
                 }
                 Signal::Forked => unreachable!(),
-            });
+            };
+            cx.emit(event);
         }
-        if !self.occupies_slot() && (!self.runner.has_process() || !self.follow_ups_ready && !self.follow_ups_paused)
-            && !self.follow_ups.is_empty()
+        if !self.occupies_slot() && (!self.runner.has_process() && !self.follow_ups_paused
+            || !self.follow_ups_ready && !self.follow_ups_paused)
+            && (!self.follow_ups.is_empty() || !self.dispatched.is_empty())
         {
             self.restore_follow_ups(cx);
         }
@@ -1541,6 +1738,7 @@ impl Session {
         let Some(old) = &self.record else { return };
         let mut updated = old.clone();
         updated.resume.clone_from(&self.resume);
+        if updated.resume.is_some() { updated.awaiting_first_prompt = false; }
         updated.title = self.title().to_string();
         if let Some(modified) = self.modified {
             updated.updated_at = updated.updated_at.max(store::unix_ms(modified));

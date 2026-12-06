@@ -806,7 +806,8 @@ impl PiDriver {
     fn exited(&mut self, at: u64, code: Option<i32>) {
         self.connected = false;
         if self.in_turn() {
-            self.notice(Level::Error, format!("pi 意外退出（退出码 {code:?}）"));
+            self.notice(Level::Error, code.map_or_else(|| "pi 意外退出。".to_owned(),
+                |code| format!("pi 意外退出（退出码 {code}）")));
         }
         self.running = false;
         self.starting = false;
@@ -1650,7 +1651,7 @@ mod tests {
         stage.record(Record::Exit { at, code: Some(1), stderr: "boom".into() });
         let live = &stage.live;
         assert_eq!(tool(live, 0).status, ToolStatus::Stopped);
-        assert_eq!(live.items()[1].kind, ItemKind::Notice { level: Level::Error, text: "pi 意外退出（退出码 Some(1)）".into() });
+        assert_eq!(live.items()[1].kind, ItemKind::Notice { level: Level::Error, text: "pi 意外退出（退出码 1）".into() });
         assert_eq!(live.activity(), Activity::Idle);
         assert!(live.state().last_turn.is_some());
         assert!(live.send(&UserMessage { text: "again".into(), follow_up: false, references: vec![], images: Vec::new() }).is_err());

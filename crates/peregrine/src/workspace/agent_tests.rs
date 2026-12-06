@@ -227,7 +227,7 @@ fn native_pi_and_codex_steer_queue_and_handoff(cx: &mut TestAppContext) {
     std::fs::write(&attachment, "Fixture layout notes").unwrap();
     for (phase, agent) in [AgentKind::Pi, AgentKind::Codex].into_iter().enumerate() {
         let initial = if live_model {
-            format!("PEREGRINE_FIRST_{phase}. This is a UI streaming test. Please write 24 very short numbered sentences about counting. Do not use tools or access files.")
+            format!("PEREGRINE_FIRST_{phase}. This is a UI streaming test. Please write 140 numbered, distinct short sentences about counting: one sentence per line, no introduction or shortcuts. Do not use tools or access files.")
         } else { format!("[qa:slow] PEREGRINE_FIRST_{phase}. Reply without using tools.") };
         let steer = format!("[qa:reply] @layout.rs PEREGRINE_STEER_{phase}. Reply with only STEER_OK; do not use any tools.");
         let first = format!("[qa:reply] PEREGRINE_QUEUE_FIRST_{phase}. Reply with only FIRST_OK. Do not use any tools.");
@@ -297,6 +297,11 @@ fn native_pi_and_codex_steer_queue_and_handoff(cx: &mut TestAppContext) {
                 assert!(window.find(("queue-steer", ids[3])).visible());
                 assert!(window.find(("message-file-reference", 0usize)).visible());
                 assert!(window.find(("queued-attachment", 0usize)).visible());
+                let session_id = session.read(cx).conversation_id().unwrap();
+                let saved = crate::queue_journal::load(&crate::host::data_dir(), session_id).unwrap();
+                assert_eq!(saved.len(), 3);
+                assert!(saved.iter().all(|entry| !entry.uncertain));
+                assert!(saved.last().unwrap().text.contains("@layout.rs"));
                 window.click(("queue-steer", ids[3]), cx);
                 let workspace = workspace.read(cx);
                 assert_eq!(workspace.panes[workspace.focused].read(cx).draft_text_for_test(cx), "保留我的草稿");
@@ -461,6 +466,43 @@ fn palette_host(cx: &mut TestAppContext) {
         cx.bind_keys(key_bindings());
         cx.bind_keys(crate::pane::key_bindings());
         cx.set_global(AgentHost::fixture());
+    });
+}
+
+#[gpui_kit::test]
+fn overview_failure_jumps_to_original_and_does_not_retry(cx: &mut TestAppContext) {
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.simulate_resize(gpui_kit::size(px(1440.), px(900.)));
+    let failed = window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        session.update(cx, |state, cx| {
+            state.apply_records_for_test(&[agent_core::Record::Out {
+                at: 1,
+                frame: serde_json::json!({"type":"prompt","message":"崩溃验收"}),
+            }], false, cx);
+            assert!(state.is_running());
+            state.apply_process_output_for_test(agent_core::Output::Exit(Some(1)), cx);
+            assert_eq!(state.failure().unwrap().1, "Agent 意外退出");
+            assert_eq!(state.items.iter().filter(|row| matches!(row.kind, ItemKind::Notice { level: agent_core::Level::Error, .. })).count(), 1);
+        });
+        workspace.update(cx, |workspace, cx| workspace.show_overview(window, cx));
+        session
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("overview-open-failure", cx);
+        assert_eq!(workspace.read(cx).focused_session(cx).unwrap(), failed);
+        assert!(failed.read(cx).search_hit.is_some());
+        window.render_frame(cx);
+        window.click("handle-agent-failure", cx);
+        assert!(failed.read(cx).failure().is_none());
+        assert!(!failed.read(cx).has_process());
+        workspace.update(cx, |workspace, cx| workspace.show_settings(SettingsTab::Shortcuts, window, cx));
+        window.render_frame(cx);
+        assert!(window.find("shortcuts-page").visible());
     });
 }
 
