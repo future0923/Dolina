@@ -27,6 +27,7 @@ pub enum SettingsTab {
     General,
     Agents,
     Models,
+    Shortcuts,
 }
 
 pub fn fade(since: Option<Instant>, window: &mut Window) -> f32 {
@@ -79,7 +80,7 @@ pub fn render(
                 ),
                 ("智能体", Lucide::Bot, Some(SettingsTab::Agents)),
                 ("模型", Lucide::Sparkles, Some(SettingsTab::Models)),
-                ("快捷键", Lucide::Keyboard, None),
+                ("快捷键", Lucide::Keyboard, Some(SettingsTab::Shortcuts)),
             ]
             .into_iter()
             .map(|(label, glyph, target)| {
@@ -112,6 +113,7 @@ pub fn render(
     let body = match tab {
         SettingsTab::Agents => agent_page(compact, cx),
         SettingsTab::General => general_page(cx),
+        SettingsTab::Shortcuts => shortcuts_page(cx),
         SettingsTab::Models => models.map_or_else(|| div().into_any_element(), |page| page.into_any_element()),
     };
     h_flex()
@@ -143,12 +145,61 @@ pub fn render(
                         .w_full()
                         .max_w(px(780.))
                         .mx_auto()
-                        .px(px(if models_narrow { 16. } else if compact && tab != SettingsTab::Models { 24. } else { 40. }))
+                        .px(px(if models_narrow { 16. } else if compact && tab != SettingsTab::Shortcuts && tab != SettingsTab::Models { 24. } else { 40. }))
                         .pt(px(60.))
                         .pb(px(64.))
                         .child(body),
                 ),
         )
+        .into_any_element()
+}
+
+fn shortcuts_page(cx: &gpui_kit::App) -> AnyElement {
+    let key = |mac, other| if cfg!(target_os = "macos") { mac } else { other };
+    use crate::workspace::{CloseTab, NewChat, OpenOverview, OpenPalette, OpenProject, OpenSettings, SplitRight, ToggleReview, ToggleSidebar};
+    let keymap = cx.key_bindings();
+    let keymap = keymap.borrow();
+    let os = cx.platform_info().os;
+    let mono = cx.theme().mono_font_family.clone();
+    let display = |action: &dyn gpui_kit::Action| {
+        keymap.bindings_for_action(action).map(|binding| binding.keystrokes().iter().map(|key| key.display(os).to_string())
+            .collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" / ")
+    };
+    let groups = [
+        ("工作区", vec![("搜索对话、正文和命令", display(&OpenPalette)), ("新对话", display(&NewChat)), ("打开项目", display(&OpenProject)),
+            ("打开总览", display(&OpenOverview)), ("打开设置", display(&OpenSettings)), ("切换侧栏", display(&ToggleSidebar))]),
+        ("标签与审查", vec![("关闭当前标签", display(&CloseTab)), ("向右拆分", display(&SplitRight)),
+            ("切换审查面板", display(&ToggleReview)), ("切换到第 1–9 个标签", key("⌘1–9", "Ctrl+1–9").into())]),
+        ("输入框", vec![("发送或加入队列", "↵".into()), ("换行", "⇧↵".into()),
+            ("引导当前轮（Pi / Codex）", key("⌘↵", "Ctrl+↵").into()),
+            ("粘贴文字或截图", display(&gpui_kit::component::input::Paste))]),
+    ];
+    let mut bindings = std::collections::BTreeMap::new();
+    let mut conflicts = std::collections::BTreeSet::new();
+    for binding in keymap.bindings() {
+        let action = binding.action().name();
+        if !action.starts_with("peregrine") { continue; }
+        let context = binding.predicate().map_or(String::new(), |predicate| predicate.to_string());
+        let shortcut = binding.keystrokes().iter().map(|key| key.display(os).to_string()).collect::<Vec<_>>().join(" ");
+        let entry = (context, shortcut.clone());
+        if bindings.insert(entry.clone(), action).is_some_and(|previous| previous != action) { conflicts.insert(shortcut); }
+    }
+    v_flex().id("shortcuts-page").test_support()
+        .child(heading("快捷键", "查看当前可用的按键和生效范围。此页只读。"))
+        .child(div().mb(px(14.)).text_size(px(13.)).line_height(px(18.)).text_color(color(theme::MUTED))
+            .child("同一个键可以在不同位置有不同作用。例如输入框里的回车是发送；菜单没有主动选中操作时，回车不执行。只提示应用内同一范围的冲突，不显示无法检测的系统级占用。"))
+        .when(!conflicts.is_empty(), |page| page.child(div().mt(px(8.)).text_size(px(12.)).text_color(color(theme::ACCENT_TEXT))
+            .child(format!("同一范围内冲突：{}", conflicts.into_iter().collect::<Vec<_>>().join("、")))))
+        .children(groups.into_iter().map(|(title, rows)| {
+            let rows = rows.into_iter().map(|(label, shortcut)| h_flex().min_h(px(46.)).px(px(16.)).gap(px(14.))
+                .text_size(px(14.)).child(div().flex_1().child(label))
+                .child(div().font_family(mono.clone()).whitespace_nowrap().text_size(px(12.)).text_color(color(theme::TEXT_2))
+                    .child(if shortcut.is_empty() { "未绑定".into() } else { shortcut }))
+                .into_any_element()).collect();
+            v_flex().child(group(title, None, "")).child(
+                list(rows).when(!theme::is_dark(), |list| list.bg(color(theme::MAIN)).border_color(color(theme::LINE))),
+            )
+        }))
         .into_any_element()
 }
 
