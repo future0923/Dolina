@@ -719,6 +719,56 @@ fn handoff_does_not_grant_codex_automatic_commands_from_pi_prompt_mode(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn handoff_success_shows_a_centered_content_width_toast_and_expires(cx: &mut TestAppContext) {
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.simulate_resize(gpui_kit::size(px(1440.), px(900.)));
+
+    let wide = window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        workspace.update(cx, |workspace, cx| {
+            workspace.on_session_event(&session, &SessionEvent::HandedOff { target: AgentKind::Codex, stage: 2 }, window, cx);
+        });
+        window.render_frame(cx);
+        let toast = window.find("handoff-toast");
+        let rect = toast.bounds();
+        assert_ne!(toast.role(), Some(gpui_kit::Role::Button));
+        assert!(window.try_find("session-toast").is_none());
+        assert!((f32::from(rect.center().x) - 720.).abs() <= 1.);
+        assert_eq!(rect.top(), px(62.));
+        assert!(rect.size.width < px(260.));
+        rect.size.width
+    });
+
+    window.simulate_resize(gpui_kit::size(px(900.), px(560.)));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        let rect = window.find("handoff-toast").bounds();
+        assert_eq!(rect.size.width, wide);
+        assert!((f32::from(rect.center().x) - 450.).abs() <= 1.);
+    });
+    window.run_until_parked();
+    window.executor().advance_clock(Duration::from_millis(2_500));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("handoff-toast").visible());
+    });
+    window.executor().advance_clock(Duration::from_millis(100));
+    window.run_until_parked();
+    window.executor().advance_clock(Duration::from_millis(250));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("handoff-toast").is_none());
+        workspace.update(cx, |workspace, cx| workspace.notify_handoff(AgentKind::Pi, 2, window, cx));
+        window.render_frame(cx);
+        assert!(window.find("handoff-toast").bounds().size.width < wide);
+    });
+}
+
+#[gpui_kit::test]
 fn handoff_dialog_tab_leaves_note_and_enter_activates_the_focused_button(cx: &mut TestAppContext) {
     let cwd = tempfile::tempdir().unwrap();
     palette_host(cx);

@@ -140,7 +140,7 @@ pub enum SessionEvent {
     Finished,
     AutomationAcknowledged(agent_core::ConversationId),
     Cloned { source: store::SessionSummary },
-    HandedOff,
+    HandedOff { target: AgentKind, stage: usize },
 }
 
 /// What the sidebar shows of a session, to tell when it needs redrawing.
@@ -630,8 +630,7 @@ impl Session {
         self.finish_frame(cx);
         self.shown = None;
         cx.emit(SessionEvent::Updated);
-        cx.emit(SessionEvent::HandedOff);
-        cx.emit(SessionEvent::Notify(format!("已交给 {}，从第 {} 段开始", target.descriptor().label, number + 1).into()));
+        cx.emit(SessionEvent::HandedOff { target, stage: number + 1 });
         cx.notify();
         Ok(())
     }

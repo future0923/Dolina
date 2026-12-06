@@ -19,6 +19,7 @@ gpui_kit::assets::icon_assets!(
 pub const MARK: &str = "icons/peregrine-mark.svg";
 pub const OVERVIEW: &str = "icons/peregrine-overview.svg";
 pub const COMMAND_GLOW: &str = "icons/peregrine-command-glow.svg";
+pub const HANDOFF_TOAST: &str = "icons/peregrine-handoff-toast.svg";
 
 pub struct Assets;
 
@@ -32,6 +33,9 @@ impl AssetSource for Assets {
         }
         if path == COMMAND_GLOW {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/peregrine-command-glow.svg"))));
+        }
+        if path == HANDOFF_TOAST {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/peregrine-handoff-toast.svg"))));
         }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));

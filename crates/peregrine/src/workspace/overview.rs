@@ -7,6 +7,7 @@ use crate::widgets::{ghost_button, plain_button, primary_button};
 const LEAVE: Duration = Duration::from_millis(200);
 const ENTER: Duration = Duration::from_millis(450);
 const TOAST_TIME: Duration = Duration::from_secs(5);
+const HANDOFF_TOAST_TIME: Duration = Duration::from_millis(2600);
 const TOAST_OUT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,11 +61,15 @@ type Card = (Entity<Session>, Option<Instant>);
 
 struct SessionToast {
     id: u64,
-    session: Entity<Session>,
+    kind: ToastKind,
     message: String,
-    icon: Lucide,
     opened: Instant,
     leaving: Option<Instant>,
+}
+
+enum ToastKind {
+    Session { session: Entity<Session>, icon: Lucide },
+    Handoff,
 }
 
 impl Workspace {
@@ -406,11 +411,21 @@ fn approval(tool: &Tool) -> (String, String, String, Vec<(ApprovalChoice, &'stat
 
 impl Workspace {
     pub(super) fn notify_session(&mut self, session: &Entity<Session>, message: String, icon: Lucide, window: &mut Window, cx: &mut Context<Self>) {
+        self.push_session_toast(ToastKind::Session { session: session.clone(), icon }, message, window, cx);
+    }
+
+    pub(super) fn notify_handoff(&mut self, target: AgentKind, stage: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let message = format!("已交给 {}，从第 {stage} 段开始", target.descriptor().label);
+        self.push_session_toast(ToastKind::Handoff, message, window, cx);
+    }
+
+    fn push_session_toast(&mut self, kind: ToastKind, message: String, window: &mut Window, cx: &mut Context<Self>) {
         self.overview.toast_sequence += 1;
         let id = self.overview.toast_sequence;
-        self.overview.toasts.push(SessionToast { id, session: session.clone(), message, icon, opened: Instant::now(), leaving: None });
+        let duration = match kind { ToastKind::Session { .. } => TOAST_TIME, ToastKind::Handoff => HANDOFF_TOAST_TIME };
+        self.overview.toasts.push(SessionToast { id, kind, message, opened: Instant::now(), leaving: None });
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(TOAST_TIME).await;
+            cx.background_executor().timer(duration).await;
             this.update_in(cx, |this, window, cx| this.dismiss_session_toast(id, window, cx)).ok();
         }).detach();
         cx.notify();
@@ -442,10 +457,13 @@ impl Workspace {
                 if cx.reduce_motion() { 1. } else { crate::timeline::ease(elapsed, [0.25, 0.1, 0.25, 1.]) }
             });
             let id = toast.id;
-            let session = toast.session.clone();
+            let (id_name, icon, line_height) = match &toast.kind {
+                ToastKind::Session { icon, .. } => ("session-toast", Icon::new(*icon), 18.),
+                ToastKind::Handoff => ("handoff-toast", Icon::default().path(crate::assets::HANDOFF_TOAST), 18.5),
+            };
             let scale = 0.97 + 0.03 * enter;
             let unit = |value| px(value * scale);
-            let item = h_flex().id("session-toast")
+            let item = h_flex().id(id_name)
                 .relative().top(px(-10. * (1. - enter) - 6. * exit)).opacity(enter * (1. - exit))
                 .max_w(max_width).occlude()
                 .gap(unit(10.)).px(unit(14.)).py(unit(9.)).rounded(unit(11.)).border_1()
@@ -453,10 +471,11 @@ impl Workspace {
                 .bg(color(theme::Tone::new(0x2a2a2e, 0xffffff)))
                 .shadow(vec![BoxShadow { color: theme::shadow(0.4, 0.12), offset: point(px(0.), px(12.)),
                     blur_radius: px(30.), spread_radius: px(0.), inset: false }])
-                .text_size(unit(13.)).line_height(unit(18.)).text_color(color(theme::TEXT_2))
-                .child(div().flex_none().child(Icon::new(toast.icon).size(unit(14.)).text_color(color(theme::GREEN))))
+                .text_size(unit(13.)).line_height(unit(line_height)).text_color(color(theme::TEXT_2))
+                .child(div().flex_none().child(icon.size(unit(14.)).text_color(color(theme::GREEN))))
                 .child(div().min_w_0().text_ellipsis().overflow_hidden().whitespace_nowrap().child(toast.message.clone()));
-            div().id(("session-toast-host", id)).child(if toast.leaving.is_none() {
+            div().id(("session-toast-host", id)).child(if let ToastKind::Session { session, .. } = &toast.kind && toast.leaving.is_none() {
+                let session = session.clone();
                 button(item).hover(|style| style.border_color(color(theme::BORDER_HOVER)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.dismiss_session_toast(id, window, cx);

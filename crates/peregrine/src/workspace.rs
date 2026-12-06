@@ -1204,7 +1204,8 @@ impl Workspace {
             }
             SessionEvent::Notify(message) => window.push_notification(message.clone(), cx),
             SessionEvent::Cloned { source } => self.keep_clone_source_open(session, source, window, cx),
-            SessionEvent::HandedOff => {
+            SessionEvent::HandedOff { target, stage } => {
+                self.notify_handoff(*target, *stage, window, cx);
                 if self.settings.is_none() && !self.overview.is_open() && self.focused_session(cx).as_ref() == Some(session) {
                     self.focus_pane(self.focused, true, window, cx);
                 }
