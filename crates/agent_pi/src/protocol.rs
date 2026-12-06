@@ -116,6 +116,39 @@ pub struct AvailableModels {
     pub models: Vec<Model>,
 }
 
+pub(crate) fn available_commands(data: &Value, include_project: bool) -> Option<Vec<agent_core::AgentCommand>> {
+    Some(data.get("commands")?.as_array()?.iter().filter_map(|entry| {
+        if !include_project && entry["sourceInfo"]["scope"].as_str() == Some("project") {
+            return None;
+        }
+        let name = entry.get("name")?.as_str()?;
+        if name.is_empty() || name == "peregrine-approval" || name.contains(|ch: char| ch.is_whitespace() || ch == '/') {
+            return None;
+        }
+        Some(agent_core::AgentCommand {
+            name: name.to_owned(),
+            description: entry.get("description").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            hint: None,
+        })
+    }).collect())
+}
+
+pub fn display_skill_prompt(text: &str) -> Option<String> {
+    let (header, body) = text.strip_prefix("<skill name=\"")?.split_once('\n')?;
+    let (name, location) = header.strip_suffix("\">")?.split_once("\" location=\"")?;
+    if name.is_empty() || location.is_empty() || name.contains(|ch: char| ch.is_whitespace() || matches!(ch, '/' | '"'))
+        || !body.starts_with("References are relative to ")
+    {
+        return None;
+    }
+    let (_, suffix) = body.split_once("\n</skill>")?;
+    if suffix.is_empty() {
+        return Some(format!("/skill:{name}"));
+    }
+    let args = suffix.strip_prefix("\n\n")?;
+    Some(format!("/skill:{name} {args}"))
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionState {
@@ -446,6 +479,28 @@ mod tests {
 
     fn parse(line: &str) -> Frame {
         parse_frame(&serde_json::from_str(line).unwrap())
+    }
+
+    #[test]
+    fn global_commands_exclude_the_probe_directories_project_resources() {
+        let data = serde_json::json!({ "commands": [
+            { "name": "skill:user-check", "sourceInfo": { "scope": "user" } },
+            { "name": "skill:project-check", "sourceInfo": { "scope": "project" } },
+            { "name": "peregrine-approval", "source": "extension" }
+        ] });
+        let names = |include_project| available_commands(&data, include_project).unwrap()
+            .into_iter().map(|command| command.name).collect::<Vec<_>>();
+        assert_eq!(names(false), ["skill:user-check"]);
+        assert_eq!(names(true), ["skill:user-check", "skill:project-check"]);
+    }
+
+    #[test]
+    fn display_skill_prompt_preserves_the_argument_and_ignores_plain_text() {
+        let expanded = "<skill name=\"diff-review\" location=\"/fixtures/SKILL.md\">\nReferences are relative to /fixtures.\n\nCheck the file.\n</skill>";
+        assert_eq!(display_skill_prompt(expanded).as_deref(), Some("/skill:diff-review"));
+        assert_eq!(display_skill_prompt(&format!("{expanded}\n\nsrc/main.rs")).as_deref(), Some("/skill:diff-review src/main.rs"));
+        assert_eq!(display_skill_prompt("/skill:diff-review src/main.rs"), None);
+        assert_eq!(display_skill_prompt("<skill name=\"diff-review\" location=\"/fixtures/SKILL.md\">\nUser text.\n</skill>"), None);
     }
 
     #[test]

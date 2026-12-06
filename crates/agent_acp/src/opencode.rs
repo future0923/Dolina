@@ -174,7 +174,26 @@ impl AgentAdapter for OpenCodeAdapter {
     /// in-memory database so no session is left in OpenCode's history.
     fn catalog(&self, program: &Path) -> Result<Catalog, String> {
         check_version(program)?;
-        let cwd = std::env::temp_dir();
+        self.catalog_at(program, std::env::temp_dir())
+    }
+
+    fn has_project_commands(&self) -> bool { true }
+
+    fn project_commands(&self, program: &Path, cwd: &Path) -> Option<Result<Vec<agent_core::AgentCommand>, String>> {
+        Some(self.catalog_at(program, cwd.to_owned()).map(|catalog| catalog.commands))
+    }
+
+    fn command(&self, program: &Path, launch: &Launch) -> Spawn {
+        spawn(program, launch.cwd.clone())
+    }
+
+    fn create_driver(&self, options: DriverOptions) -> Box<dyn ChatDriver> {
+        Box::new(AcpDriver::new(&OPENCODE_DIALECT, options))
+    }
+}
+
+impl OpenCodeAdapter {
+    fn catalog_at(&self, program: &Path, cwd: PathBuf) -> Result<Catalog, String> {
         let mut spawn = spawn(program, cwd.clone());
         spawn.env.push(("OPENCODE_DB".into(), ":memory:".into()));
         let mut probe = Probe::open("OpenCode", &spawn, Duration::from_secs(60)).map_err(|error| error.message)?;
@@ -217,13 +236,6 @@ impl AgentAdapter for OpenCodeAdapter {
         Ok(catalog)
     }
 
-    fn command(&self, program: &Path, launch: &Launch) -> Spawn {
-        spawn(program, launch.cwd.clone())
-    }
-
-    fn create_driver(&self, options: DriverOptions) -> Box<dyn ChatDriver> {
-        Box::new(AcpDriver::new(&OPENCODE_DIALECT, options))
-    }
 }
 
 #[cfg(test)]

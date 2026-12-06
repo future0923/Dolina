@@ -10,13 +10,15 @@ gpui_kit::assets::icon_assets!(
     [
         Archive, ArrowRightLeft, AtSign, Brain, CircleQuestionMark, Cog, Clock, Columns2, Download, FilePlus, Film, FolderPlus, Gauge, GitBranch, GitCommitHorizontal, Image,
         GitFork, House, Keyboard, LayoutPanelLeft, ListFilter, Lock, Monitor, Pencil, Shield, ShieldCheck, ShieldX, SlidersHorizontal, Sparkle, Sparkles, SquarePen, SquareSlash, SquareTerminal, Terminal, TextAlignStart, Wrench,
-        X, Zap, ChevronsDownUp, ArrowUpToLine, CornerDownRight, ListEnd, Pause, Trash, Key, Link, LogOut, Server
+        X, Zap, ChevronsDownUp, ArrowUpToLine, CornerDownRight, ListEnd, Pause, Trash, Key, Link, LogOut, Server,
+        CircleCheck, Command, GitCompare, Tag, Target, WandSparkles
     ]
 );
 
 /// Peregrine's brand mark, drawn in the current text color.
 pub const MARK: &str = "icons/peregrine-mark.svg";
 pub const OVERVIEW: &str = "icons/peregrine-overview.svg";
+pub const COMMAND_GLOW: &str = "icons/peregrine-command-glow.svg";
 
 pub struct Assets;
 
@@ -27,6 +29,9 @@ impl AssetSource for Assets {
         }
         if path == OVERVIEW {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/peregrine-overview.svg"))));
+        }
+        if path == COMMAND_GLOW {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/peregrine-command-glow.svg"))));
         }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));

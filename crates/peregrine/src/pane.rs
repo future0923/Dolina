@@ -20,7 +20,7 @@ use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Bounds, ClipboardItem, Context, DragMoveEvent, Entity, EntityId, FocusHandle,
+    Anchor, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Bounds, ClipboardItem, Context, DragMoveEvent, Entity, EntityId, EntityInputHandler as _, FocusHandle,
     Focusable as _, FontFeatures, FontWeight, Hsla, PathBuilder, Pixels, ScrollHandle, StyleRefinement, canvas, fill, linear_color_stop, linear_gradient, point, size, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Render, SharedString,
     Role, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div, px, relative,
 };
@@ -34,6 +34,7 @@ use crate::mention;
 use crate::review::ReviewPanel;
 use crate::session::{Pending, Session, Status, Submission};
 use crate::store;
+use crate::slash;
 use crate::theme::{self, alpha, color};
 use crate::timeline;
 use crate::widgets::{Trigger, entrance, ghost_button, icon_button, plain_button, primary_button, spinner, switch, window_drag_area};
@@ -133,9 +134,43 @@ struct MentionMenu {
     selected: usize,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct SlashScope {
+    session: EntityId,
+    agent: AgentKind,
+    cwd: PathBuf,
+}
+
 struct SlashMenu {
+    scope: SlashScope,
     results: Vec<AgentCommand>,
+    query: String,
     selected: Option<usize>,
+    shown: Instant,
+    changed: Option<Instant>,
+    from: Option<f32>,
+    scroll: ScrollHandle,
+    pointer: Option<gpui_kit::Point<Pixels>>,
+}
+
+impl SlashMenu {
+    fn select(&mut self, index: usize, scroll: bool) {
+        if self.selected == Some(index) { return; }
+        self.from = self.position(self.progress());
+        self.selected = Some(index);
+        self.changed = Some(Instant::now());
+        if scroll { self.scroll.scroll_to_item(index + 1); }
+    }
+
+    fn position(&self, progress: f32) -> Option<f32> {
+        let index = self.selected? as f32;
+        let from = self.from.unwrap_or(index);
+        Some(from + (index - from) * progress)
+    }
+
+    fn progress(&self) -> f32 {
+        self.changed.map_or(1., |time| 1. - (1. - (time.elapsed().as_secs_f32() / 0.24).min(1.)).powi(4))
+    }
 }
 
 fn slash_query(text: &str, cursor: usize) -> Option<&str> {
@@ -150,11 +185,11 @@ fn slash_hits(commands: &[AgentCommand], query: &str) -> Vec<AgentCommand> {
     hits
 }
 
-fn insert_slash(content: &InputContent, cursor: usize, name: &str) -> Option<InputContent> {
+fn insert_slash(content: &InputContent, cursor: usize, command: &AgentCommand) -> Option<InputContent> {
     slash_query(content.text(), cursor)?;
     let suffix = &content.text()[cursor..];
     let rest = suffix.trim_start_matches(|ch: char| !ch.is_whitespace()).trim_start();
-    let prefix = format!("/{name} ");
+    let prefix = format!("/{} ", command.name);
     let rest_start = content.text().len() - rest.len();
     let mut result = InputContent::new(format!("{prefix}{rest}"));
     for span in content.tokens().iter().filter(|span| span.range().start >= rest_start) {
@@ -162,7 +197,7 @@ fn insert_slash(content: &InputContent, cursor: usize, name: &str) -> Option<Inp
         let end = prefix.len() + span.range().end - rest_start;
         result = result.with_token(start..end, span.token().clone()).ok()?;
     }
-    Some(result)
+    Some(slash::annotate(result, command, prefix.len() - 1))
 }
 
 /// Paint only the compact label; the editor still copies and submits the
@@ -232,6 +267,9 @@ pub struct Pane {
     model_rows_scroll: ScrollHandle,
     mention: Option<MentionMenu>,
     slash: Option<SlashMenu>,
+    composer_bounds: ScrollHandle,
+    slash_token_shown: Option<Instant>,
+    slash_token_hover: bool,
     plan_focus: FocusHandle,
     gate_recheck: Option<EntityId>,
     mention_roots: Vec<PathBuf>,
@@ -346,6 +384,9 @@ impl Pane {
             model_rows_scroll: ScrollHandle::new(),
             mention: None,
             slash: None,
+            composer_bounds: ScrollHandle::new(),
+            slash_token_shown: None,
+            slash_token_hover: false,
             plan_focus: cx.focus_handle(),
             gate_recheck: None,
             mention_roots: Vec::new(),
@@ -473,6 +514,8 @@ impl Pane {
         self.active = index;
         self.mention = None;
         self.slash = None;
+        self.slash_token_shown = None;
+        self.slash_token_hover = false;
         self.gate_recheck = None;
         let session = self.tabs[index].clone();
         let draft = session.update(cx, |session, cx| {
@@ -577,34 +620,106 @@ impl Pane {
     fn update_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.composer.read(cx);
         let text = input.value();
-        let command_menu = (!input.is_composing() && input.focus_handle(cx).is_focused(window))
-            .then(|| slash_query(&text, input.cursor())).flatten()
-            .and_then(|query| {
-                let session = self.active_session()?.read(cx);
-                let live = &session.state().commands;
-                let commands = if live.is_empty() { &cx.global::<AgentHost>().get(session.agent).commands } else { live };
-                (!commands.is_empty()).then(|| SlashMenu { results: slash_hits(commands, query), selected: None })
-            });
-        self.slash = command_menu;
+        let has_token = input.tokens().iter().any(|span| slash::token_name(span.token()).is_some());
+        let is_composing = input.is_composing();
+        let query = (!has_token && !is_composing && input.focus_handle(cx).is_focused(window))
+            .then(|| slash_query(&text, input.cursor())).flatten();
+        let session = self.active_session().cloned();
+        let scope = session.as_ref().map(|session| SlashScope {
+            session: session.entity_id(),
+            agent: session.read(cx).agent,
+            cwd: session.read(cx).cwd.clone(),
+        });
+        if self.slash.as_ref().is_some_and(|menu| Some(&menu.scope) != scope.as_ref()) {
+            self.slash = None;
+        }
+        let opens_project_menu = query.is_some() && self.slash.is_none()
+            && scope.as_ref().is_some_and(|scope| scope.agent.adapter().has_project_commands());
+        let probe = scope.as_ref().filter(|_| opens_project_menu)
+            .and_then(|scope| cx.global::<AgentHost>().get(scope.agent).binary.clone());
+        if opens_project_menu && let Some(session) = &session {
+            session.update(cx, |state, _| state.project_commands = None);
+        }
+        let commands = session.as_ref().map_or(&[][..], |session| slash::suggestion_commands(session.read(cx), cx));
+        if !is_composing && !has_token
+            && let Some((command, end)) = slash::leading(&text, commands)
+            && text.as_bytes().get(end) == Some(&b' ')
+        {
+            let annotated = slash::annotate(self.composer.read(cx).content(), command, end);
+            self.slash = None;
+            if self.composer.update(cx, |input, cx| input.set_tokens(annotated, cx)).is_ok() {
+                self.slash_token_shown = Some(Instant::now());
+            }
+            self.update_mention(window, cx);
+            return;
+        }
+        if let Some((query, scope)) = query.zip(scope)
+            && (!commands.is_empty() || probe.is_some() || self.slash.is_some())
+        {
+            let results = slash_hits(commands, query);
+            match &mut self.slash {
+                Some(menu) if menu.query != query || menu.results != results => {
+                    menu.query = query.to_owned();
+                    menu.results = results;
+                    menu.selected = None;
+                    menu.changed = None;
+                    menu.from = None;
+                    menu.scroll = ScrollHandle::new();
+                }
+                Some(_) => {}
+                None => self.slash = Some(SlashMenu { scope, results, query: query.to_owned(), selected: None, shown: Instant::now(),
+                    changed: None, from: None, scroll: ScrollHandle::new(), pointer: None }),
+            }
+        } else {
+            self.slash = None;
+        }
         if self.slash.is_some() {
             self.mention = None;
+            if let Some((menu, (session, binary))) = self.slash.as_ref().zip(session.zip(probe)) {
+                self.probe_project_commands(session, menu.scope.clone(), binary, menu.shown, window, cx);
+            }
             cx.notify();
         } else {
             self.update_mention(window, cx);
         }
     }
 
+    fn probe_project_commands(&self, session: Entity<Session>, scope: SlashScope, binary: PathBuf, menu_opened: Instant, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |pane, cx| {
+            let lookup_dir = scope.cwd.clone();
+            let agent = scope.agent;
+            let commands = cx.background_spawn(async move { agent.adapter().project_commands(&binary, &lookup_dir) }).await;
+            let commands = match commands {
+                Some(Ok(commands)) => commands,
+                Some(Err(error)) => { log::debug!("{} command discovery failed: {error}", agent.setup().name); return; }
+                None => return,
+            };
+            pane.update_in(cx, |pane, window, cx| {
+                if pane.active_session() != Some(&session)
+                    || pane.slash.as_ref().is_none_or(|menu| menu.shown != menu_opened)
+                    || session.read(cx).agent != agent || session.read(cx).cwd != scope.cwd
+                {
+                    return;
+                }
+                session.update(cx, |session, _| session.project_commands = Some((scope.cwd, commands)));
+                pane.update_suggestions(window, cx);
+            }).ok();
+        }).detach();
+    }
+
     fn pick_suggestion(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(menu) = &self.slash else { return self.pick_mention(index, window, cx); };
-        let Some(command) = index.or(menu.selected).and_then(|index| menu.results.get(index)) else { return !menu.results.is_empty(); };
+        let Some(command) = index.or(menu.selected).and_then(|index| menu.results.get(index)) else { return true; };
         let composer = self.composer.read(cx);
         if composer.is_composing() { return false; }
-        let Some(content) = insert_slash(&composer.content(), composer.cursor(), &command.name) else { return true; };
+        let Some(content) = insert_slash(&composer.content(), composer.cursor(), command) else { return true; };
         let column = format!("/{} ", command.name).encode_utf16().count() as u32;
         self.slash = None;
+        self.slash_token_shown = Some(Instant::now());
         self.composer.update(cx, |input, cx| {
             input.set_value(content, window, cx);
             input.set_cursor_position(Position::new(0, column), window, cx);
+            input.focus(window, cx);
         });
         cx.notify();
         true
@@ -640,7 +755,7 @@ impl Pane {
         }
         if let Some(menu) = &mut self.slash && !menu.results.is_empty() {
             let len = menu.results.len();
-            menu.selected = Some(menu.selected.map_or(if direction > 0 { 0 } else { len - 1 }, |ix| (ix as isize + direction).rem_euclid(len as isize) as usize));
+            menu.select(menu.selected.map_or(if direction > 0 { 0 } else { len - 1 }, |ix| (ix as isize + direction).rem_euclid(len as isize) as usize), true);
             cx.notify();
             cx.stop_propagation();
         } else if let Some(menu) = &mut self.mention
@@ -682,6 +797,8 @@ impl Pane {
         let prefix = if let Some(session) = self.active_session() {
             mention::restore_references(text.into(), &session.read(cx).cwd, &self.mention_files)
         } else { text.into() };
+        let prefix = self.active_session().and_then(|session| slash::leading(prefix.text(), slash::commands(session.read(cx), cx)))
+            .map_or_else(|| prefix.clone(), |(command, end)| slash::annotate(prefix.clone(), command, end));
         let joined = mention::prepend_to_draft(prefix, self.composer.read(cx).content());
         self.composer.update(cx, |composer, cx| composer.set_value(joined, window, cx));
     }
@@ -1631,6 +1748,7 @@ impl Pane {
                 .into_any_element()
         };
 
+        let offers_slash = slash::available(state, cx);
         let attach = Button::new("attach")
             .custom(picker_variant(color(theme::MUTED), cx))
             .size(px(28.))
@@ -1643,7 +1761,7 @@ impl Pane {
                     let file_owner = owner.clone();
                     let mention_owner = owner.clone();
                     let slash_owner = owner.clone();
-                    menu.item(PopupMenuItem::new("添加图片或文件").icon(Icon::new(Lucide::Image)).on_click(move |_, window, cx| {
+                    let menu = menu.item(PopupMenuItem::new("添加图片或文件").icon(Icon::new(Lucide::Image)).on_click(move |_, window, cx| {
                         let owner = file_owner.clone();
                         window.defer(cx, move |window, cx| { owner.update(cx, |pane, cx| pane.pick_attachments(window, cx)).ok(); });
                     }))
@@ -1657,8 +1775,9 @@ impl Pane {
                             });
                             this.update_mention(window, cx);
                         }).ok();
-                    }))
-                    .item(PopupMenuItem::new("斜杠命令").icon(Icon::new(Lucide::SquareSlash)).on_click(move |_, window, cx| {
+                    }));
+                    let menu = if offers_slash {
+                        menu.item(PopupMenuItem::new("斜杠命令").icon(Icon::new(Lucide::SquareSlash)).on_click(move |_, window, cx| {
                         let owner = slash_owner.clone();
                         window.defer(cx, move |window, cx| {
                             owner.update(cx, |pane, cx| {
@@ -1671,8 +1790,9 @@ impl Pane {
                                 pane.update_suggestions(window, cx);
                             }).ok();
                         });
-                    }))
-                    .separator()
+                        }))
+                    } else { menu };
+                    menu.separator()
                     .item(PopupMenuItem::new("在其他项目里新建对话…").icon(Icon::new(Lucide::FolderOpen)).on_click(move |_, window, cx| {
                         Workspace::with_global(window, cx, move |workspace, window, cx| workspace.open_project_into(pane, window, cx));
                     }))
@@ -1751,9 +1871,30 @@ impl Pane {
             })
         });
 
-        let mention = self.render_slash(cx).or_else(|| self.render_mention(cx));
+        let mono = cx.theme().mono_font_family.clone();
+        let command_hint = {
+            let value = self.composer.read(cx).value();
+            slash::leading(&value, slash::commands(state, cx))
+                .filter(|(_, end)| value[*end..].trim().is_empty()
+                    && self.composer.read(cx).tokens().first().is_some_and(|span| slash::token_name(span.token()).is_some()))
+                .map(|(command, _)| {
+                    let hint = match &command.hint {
+                        Some(hint) if !command.description.is_empty() => format!("{hint} · {}", command.description),
+                        Some(hint) => hint.clone(),
+                        None => command.description.clone(),
+                    };
+                    (px(49. + command.name.chars().count() as f32 * 7.8), hint)
+                })
+        };
+        let mention = self.render_slash(window, cx).or_else(|| self.render_mention(cx));
+        let token_hover = self.slash_token_hover;
+        let token_shown = self.slash_token_shown;
+        let owner = cx.entity().downgrade();
+        let hover_owner = owner.clone();
+        let reduce_motion = cx.reduce_motion();
         v_flex()
             .id("project-composer")
+            .track_scroll(&self.composer_bounds)
             .relative()
             .when(self.mention.is_some() || self.slash.is_some(), |el| el.key_context("PeregrineMention"))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_mention(-1, cx)))
@@ -1795,9 +1936,53 @@ impl Pane {
                 }])
             })
             .children(self.render_attachments(session, supports, attachment_model, window, cx))
-            .child(Textarea::new(&self.composer).appearance(false).xsmall()
+            .child(div().relative().child(Textarea::new(&self.composer).appearance(false).xsmall()
                 .text_size(px(14.5)).line_height(relative(1.6))
-                .token(|context, _, _| file_reference_label(context)))
+                .token(move |context, window, _| {
+                    let Some(name) = slash::token_name(context.token()) else { return file_reference_label(context).into_any_element(); };
+                    let progress = entrance(token_shown.filter(|_| !reduce_motion), Duration::from_millis(320), window);
+                    let cap = (context.available_width() - px(8.)).max(px(24.));
+                    h_flex().relative().h(context.line_height()).pr(px(7.)).max_w(context.available_width())
+                        .child(slash::chip(name, mono.clone(), true, false, context.is_selected(), token_hover)
+                            .max_w(cap).relative().top(px(-14. * (1. - progress))).opacity(progress)
+                            .id("composer-command-chip").test_support())
+                        .into_any_element()
+                })
+                .on_token_hover(move |event, _, cx| {
+                    if slash::token_name(event.token()).is_some() {
+                        let _ = hover_owner.update(cx, |pane, cx| {
+                            pane.slash_token_hover = event.is_hovered();
+                            cx.notify();
+                        });
+                    }
+                })
+                .on_token_click(move |event, window, cx| {
+                    if slash::token_name(event.token()).is_none() || event.click().modifiers() != gpui_kit::Modifiers::default() { return; }
+                    let remove = event.click().mouse_position().is_some_and(|point| point.x <= event.bounds().origin.x + px(22.));
+                    let _ = owner.update(cx, |pane, cx| {
+                        let range = event.range();
+                        pane.composer.update(cx, |input, cx| {
+                            let value = input.value();
+                            if remove {
+                                let start = value[..range.start].encode_utf16().count();
+                                let end = start + value[range].encode_utf16().count();
+                                input.replace_text_in_range(Some(start..end), "", window, cx);
+                            } else {
+                                let before = &value[..range.end];
+                                let row = before.bytes().filter(|byte| *byte == b'\n').count() as u32;
+                                let column = before.rsplit('\n').next().unwrap_or_default().encode_utf16().count() as u32;
+                                input.set_cursor_position(Position::new(row, column), window, cx);
+                            }
+                            input.focus(window, cx);
+                        });
+                        if remove { pane.slash_token_hover = false; }
+                        cx.notify();
+                    });
+                }))
+                .when_some(command_hint, |editor, (offset, hint)| editor.child(
+                    div().absolute().top(px(0.)).h(px(23.2)).left(offset).right(px(4.))
+                        .min_w_0().truncate().text_size(px(14.5)).line_height(px(23.2))
+                        .text_color(color(theme::FAINT)).child(hint))))
             .child(
                 h_flex()
                     .mt(px(4.))
@@ -1816,35 +2001,146 @@ impl Pane {
             .into_any_element()
     }
 
-    fn render_slash(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_slash(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.slash.as_ref()?;
-        let name = self.active_session()?.read(cx).agent.setup().name;
+        let setup = self.active_session()?.read(cx).agent.setup();
+        let name = setup.name;
         let mono = cx.theme().mono_font_family.clone();
-        let body = v_flex().id("slash-command-menu").test_support().w(px(480.)).max_w(relative(1.)).p(px(6.)).rounded(px(12.))
-            .bg(color(theme::MENU)).border_1().border_color(color(theme::MENU_BORDER))
-            .shadow(vec![BoxShadow { color: theme::shadow(0.45, 0.12), offset: point(px(0.), px(18.)), blur_radius: px(40.), spread_radius: px(0.), inset: false }])
-            .child(div().px(px(10.)).pt(px(6.)).pb(px(4.)).text_size(px(12.)).text_color(color(theme::FAINT))
-                .child(format!("{name} 的命令")))
-            .when(menu.results.is_empty(), |body| body.child(div().p(px(10.)).text_size(px(13.)).text_color(color(theme::FAINT)).child("没有匹配的命令")))
-            .child(v_flex().id("slash-command-items").max_h(px(256.)).overflow_y_scroll().children(menu.results.iter().enumerate().map(|(index, command)| {
-                let description = command.description.clone();
-                h_flex().id(("slash-command", index)).role(Role::Button).aria_label(format!("/{}：{}", command.name, command.description))
-                    .min_h(px(32.)).flex_none().px(px(10.)).gap(px(10.)).rounded(px(8.)).cursor_pointer()
-                    .hover(|row| row.bg(color(theme::MENU_HOVER)))
-                    .when(menu.selected == Some(index), |row| row.bg(color(theme::MENU_HOVER)))
+        let dark = theme::is_dark();
+        let composer = self.composer_bounds.bounds();
+        let available_width = if composer.size.width > px(0.) { f32::from(composer.size.width) } else { self.width - 28. };
+        let width = (available_width - 16.).clamp(0., 580.);
+        let body_height = if composer.top() > px(0.) { (f32::from(composer.top()) - 82.).clamp(54., 300.) } else { 300. };
+        let solo = width < 500.;
+        let row_height = if solo { 50. } else { 38. };
+        let motion = !cx.reduce_motion();
+        let entry = entrance(Some(menu.shown).filter(|_| motion), Duration::from_millis(200), window);
+        let change = entrance(menu.changed.filter(|_| motion), Duration::from_millis(240), window);
+        let selected = menu.selected.and_then(|index| menu.results.get(index));
+        let look = slash::look(selected.map_or("", |command| command.name.as_str()));
+        let count = menu.results.len();
+        let preview_height = body_height.min(238_f32.max(12. + row_height * count as f32));
+        let key = |key: &'static str| h_flex().h(px(18.)).min_w(px(18.)).px(px(4.)).justify_center()
+            .rounded(px(5.)).bg(color(if dark { 0x2b2b2f } else { 0xececef }))
+            .font_family(mono.clone()).text_size(px(11.)).text_color(color(theme::TEXT_2)).child(key);
+        let tag = |text: String| div().h(px(21.)).px(px(7.)).rounded(px(6.)).border_1()
+            .border_color(if dark { alpha(0xffffff, 0.07) } else { color(0xe6e6ea) })
+            .bg(if dark { alpha(0xffffff, 0.05) } else { color(0xf4f4f6) })
+            .font_family(mono.clone()).text_size(px(11.5)).text_color(color(theme::TEXT_2)).child(text);
+        let header = h_flex().flex_none().h(px(34.)).px(px(14.)).gap(px(8.)).border_b_1()
+            .border_color(color(theme::LINE_SOFT)).text_size(px(12.)).text_color(color(theme::MUTED))
+            .child(agents::mark(setup, 14.)).child(format!("{name} 的命令"))
+            .child(div().flex_1())
+            .when(count > 0, |row| row.child(div().text_color(color(theme::FAINT))
+                .child(if menu.query.is_empty() { format!("{count} 个") } else { format!("匹配 {count} 个") })));
+        let list = v_flex().id("slash-command-items").relative().min_w_0().min_h_0().flex_shrink_0()
+            .when(solo, |list| list.w_full()).when(!solo, |list| list.w(px(264.))).max_h(px(body_height))
+            .p(px(6.)).overflow_y_scroll().track_scroll(&menu.scroll)
+            .child(div().absolute().left(px(6.)).right(px(6.))
+                .top(px(6. + row_height * menu.position(change).unwrap_or_default())).h(px(row_height))
+                .rounded(px(9.)).border_1().border_color(alpha(look.hue, 0.22)).bg(alpha(look.hue, 0.12))
+                .opacity(if selected.is_none() { 0. } else if menu.from.is_none() { change } else { 1. })
+                .child(div().absolute().left(px(0.)).top(px(8.)).bottom(px(8.)).w(px(2.5))
+                    .rounded_full().bg(look.ink)))
+            .when(count == 0, |list| list.child(div().py(px(22.)).px(px(12.)).text_center().text_size(px(13.))
+                .text_color(color(theme::FAINT)).child(format!("没有匹配 /{} 的命令", menu.query))))
+            .children(menu.results.iter().enumerate().map(|(index, command)| {
+                let picked = menu.selected == Some(index);
+                let look = slash::look(&command.name);
+                let row_entry = entrance(Some(menu.shown + Duration::from_millis(50 + 24 * index.min(12) as u64))
+                    .filter(|_| motion), Duration::from_millis(340), window).max(0.);
+                let hot = if picked { change } else { 0. };
+                let highlight = (!menu.query.is_empty()).then(|| command.name.to_lowercase().find(&menu.query)).flatten()
+                    .map(|at| at..at + menu.query.len()).filter(|range| command.name.get(range.clone()).is_some());
+                let title = gpui_kit::StyledText::new(command.name.clone()).with_highlights(highlight.map(|range| (
+                    range, gpui_kit::HighlightStyle { color: Some(color(theme::ACCENT_TEXT)), ..Default::default() },
+                )));
+                h_flex().id(("slash-command", index)).test_support().role(Role::Button)
+                    .aria_label(format!("/{}：{}", command.name, command.description))
+                    .relative().top(px(8. * (1. - row_entry))).opacity(row_entry)
+                    .h(px(row_height)).flex_none().pl(px(10.)).pr(px(8.)).gap(px(10.)).rounded(px(9.)).cursor_pointer()
+                    .on_mouse_move(cx.listener(move |this, event: &gpui_kit::MouseMoveEvent, _, cx| {
+                        if let Some(menu) = &mut this.slash && menu.pointer != Some(event.position) {
+                            menu.pointer = Some(event.position);
+                            if menu.selected != Some(index) {
+                                menu.select(index, false);
+                                cx.notify();
+                            }
+                        }
+                    }))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |this, _, window, cx| { this.pick_suggestion(Some(index), window, cx); }))
-                    .child(div().flex_none().font_family(mono.clone()).text_size(px(12.5)).text_color(color(theme::TEXT)).child(format!("/{}", command.name)))
-                    .child(div().id("slash-description").flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
-                        .text_size(px(12.)).text_color(color(theme::FAINT)).child(command.description.clone())
-                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(description.clone()).build(window, cx)))
-                    .when_some(command.hint.clone(), |row, hint| row.child(div().max_w(relative(0.35)).overflow_hidden().whitespace_nowrap().text_ellipsis()
-                        .font_family(mono.clone()).text_size(px(11.5)).text_color(color(theme::MUTED)).child(hint)))
-            })));
-        Some(div().absolute().left(px(8.)).right(px(8.)).bottom(relative(1.)).mb(px(6.))
-            .child(body.with_animation("slash-enter", gpui_kit::Animation::new(Duration::from_millis(160)),
-                |body, t| body.opacity(t).relative().top(px(-4. * (1. - t)))))
-            .into_any_element())
+                    .child(h_flex().flex_none().size(px(26.)).justify_center()
+                        .rounded(px(8.)).border_1().border_color(alpha(look.hue, 0.16 + 0.22 * hot))
+                        .bg(alpha(look.hue, 0.12 + 0.12 * hot)).text_color(look.ink)
+                        .when(hot > 0., |tile| tile.shadow(vec![BoxShadow { color: alpha(look.hue, 0.28 * hot),
+                            offset: point(px(0.), px(4.)), blur_radius: px(14.), spread_radius: px(0.), inset: false }]))
+                        .child(Icon::new(look.icon).size(px(14. + hot))))
+                    .child(v_flex().flex_1().min_w_0().gap(px(1.))
+                        .child(h_flex().min_w_0().gap(px(7.)).font_family(mono.clone())
+                            .child(div().min_w_0().truncate().text_size(px(13.))
+                                .text_color(color(if picked { theme::TEXT } else { theme::TEXT_2 })).child(title))
+                            .when_some(command.hint.clone(), |row, hint| row.child(
+                                div().min_w_0().truncate().text_size(px(11.)).text_color(color(theme::FAINT)).child(hint))))
+                        .when(solo, |column| column.child(div().truncate().text_size(px(12.))
+                            .text_color(color(theme::MUTED)).child(command.description.clone()))))
+            }));
+        let preview = v_flex().id("slash-preview").test_support().flex_1().min_w_0().h(px(preview_height)).overflow_y_scroll().border_l_1()
+            .border_color(color(theme::LINE_SOFT)).px(px(18.)).pt(px(18.)).pb(px(16.))
+            .child(v_flex().flex_none().relative().top(px(5. * (1. - change))).opacity(change)
+                .child(h_flex().size(px(42.)).justify_center().rounded(px(12.)).border_1()
+                    .border_color(alpha(look.hue, 0.36)).text_color(look.ink)
+                    .bg(linear_gradient(145., linear_color_stop(alpha(look.hue, 0.38), 0.),
+                        linear_color_stop(alpha(look.hue, 0.1), 1.)))
+                    .shadow(vec![BoxShadow { color: alpha(look.hue, 0.22), offset: point(px(0.), px(10.)),
+                        blur_radius: px(26.), spread_radius: px(0.), inset: false }])
+                    .child(Icon::new(look.icon).size(px(20.))))
+                .when_some(selected, |column, command| {
+                    let kind = if command.name.starts_with("skill:") { "技能" } else { "命令" };
+                    let hint = command.hint.as_deref().unwrap_or_default();
+                    let args: Vec<_> = hint.trim_matches(['[', ']']).split('|').map(str::trim).filter(|arg| !arg.is_empty()).collect();
+                    column.child(h_flex().mt(px(12.)).gap(px(8.))
+                        .child(div().min_w_0().truncate().font_family(mono.clone()).text_size(px(15.)).font_weight(FontWeight::MEDIUM)
+                            .text_color(color(theme::TEXT)).child(command.name.clone()))
+                        .child(h_flex().flex_none().h(px(18.)).px(px(6.)).rounded(px(5.)).text_size(px(11.))
+                            .bg(alpha(look.hue, 0.12)).text_color(look.ink).child(kind)))
+                    .child(div().mt(px(6.)).text_size(px(12.5)).line_height(relative(1.55))
+                        .text_color(color(theme::TEXT_2)).child(command.description.clone()))
+                    .when(!args.is_empty(), |column| column
+                        .child(div().mt(px(14.)).text_size(px(11.5)).text_color(color(theme::FAINT))
+                            .child(if hint.starts_with('[') { "可选参数" } else { "参数" }))
+                        .child(h_flex().flex_wrap().mt(px(6.)).gap(px(5.)).children(args.into_iter().map(|arg| tag(arg.to_owned())))))
+                    .child(h_flex().mt(px(14.)).px(px(10.)).py(px(7.)).gap(px(7.)).rounded(px(8.))
+                        .bg(if dark { alpha(0, 0.22) } else { color(0xf6f6f8) })
+                        .font_family(mono.clone()).text_size(px(12.))
+                        .child(div().min_w_0().truncate().text_color(look.ink).child(format!("/{}", command.name)))
+                        .when(!hint.is_empty(), |row| row.child(div().min_w_0().truncate().text_color(color(theme::MUTED)).child(hint.to_owned()))))
+                })
+                .when(selected.is_none(), |column| column
+                    .child(div().mt(px(12.)).text_size(px(13.)).text_color(color(theme::TEXT_2))
+                        .child(if count > 0 { format!("{name} 提供 {count} 个命令") } else { "换个关键词试试".into() }))
+                    .child(div().mt(px(6.)).text_size(px(12.5)).line_height(relative(1.55)).text_color(color(theme::MUTED))
+                        .child("用方向键或鼠标挑一个，回车填入草稿。命令在你发送时才运行。"))));
+        let footer = h_flex().flex_none().h(px(32.)).px(px(14.)).gap(px(12.)).border_t_1()
+            .border_color(color(theme::LINE_SOFT)).text_size(px(11.5)).text_color(color(theme::FAINT))
+            .when(count > 0, |row| row
+                .child(h_flex().flex_none().gap(px(5.)).child(key("↑")).child(key("↓")).child("选择"))
+                .child(h_flex().flex_none().gap(px(5.)).child(key("↵")).child("填入")))
+            .child(h_flex().flex_none().gap(px(5.)).child(key("esc")).child("关闭"))
+            .child(div().flex_1().min_w_0().truncate().text_right().child("只填入草稿，发送时才运行"));
+        let body = v_flex().id("slash-command-menu").test_support().relative()
+            .top(px(8. * (1. - entry))).opacity(entry).w(px(width)).max_w_full()
+            .rounded(px(14.)).border_1().border_color(color(if dark { 0x38383e } else { 0xe3e3e8 })).overflow_hidden()
+            .bg(linear_gradient(180., linear_color_stop(color(if dark { 0x262629 } else { 0xffffff }), 0.),
+                linear_color_stop(color(if dark { 0x1f1f22 } else { 0xffffff }), 1.)))
+            .shadow(vec![BoxShadow { color: theme::shadow(0.55, 0.14), offset: point(px(0.), px(24.)),
+                blur_radius: px(60.), spread_radius: px(0.), inset: false }])
+            .child(gpui_kit::svg().path(crate::assets::COMMAND_GLOW).absolute()
+                .top(px(0.)).right(px(0.)).w(px(190.)).h(px(150.)).text_color(alpha(look.hue, 0.22)))
+            .child(header)
+            .child(h_flex().items_start().child(list).when(!solo, |row| row.child(preview.self_stretch())))
+            .child(footer);
+        Some(div().absolute().left(px(8.)).right(px(8.)).bottom(relative(1.)).mb(px(6.)).child(body).into_any_element())
     }
 
     fn render_plan_bar(&self, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1976,7 +2272,8 @@ impl Pane {
                         .child(v_flex().flex_1().min_w_0().gap(px(4.))
                             .text_color(color(if paused && owned { theme::MUTED } else { theme::TEXT }))
                             .when(!body.trim().is_empty(), |column| column.child(
-                                crate::message_refs::body(body, &state.cwd, &self.mention_files, true)))
+                                crate::message_refs::body(body, &state.cwd, &self.mention_files, true,
+                                    slash::commands(state, cx), cx.theme().mono_font_family.clone())))
                             .when(has_files, |column| column.child(attachments::queue_tiles(files))))
                         .when_some(cancel_id.filter(|_| owned && can_steer), |row, id| row.child(
                             h_flex().id(("queue-steer", id)).test_support().h(px(26.)).px(px(8.)).gap(px(5.)).rounded(px(7.)).flex_none()
@@ -2648,12 +2945,15 @@ impl Render for Pane {
             session.items.is_empty() && !session.loading && !session.gate
         };
         let compact = self.width <= COMPACT_WIDTH;
+        let offers_slash = slash::available(session.read(cx), cx);
         let placeholder = match session.read(cx).status() {
             _ if session.read(cx).scheduled_text().is_some() => "排队中，等待并发名额",
+            _ if empty && !offers_slash => "描述任务，@ 引用文件",
             _ if empty && compact => "描述任务，@ 引用文件，\n/ 调用命令",
             _ if empty => EMPTY_PLACEHOLDER,
             Status::Running if compact => "运行中，回车把消息\n加入队列",
             Status::Running => "运行中，回车把消息加入队列",
+            _ if !offers_slash => "补充要求，@ 引用文件",
             _ if compact => "补充要求，@ 引用文件，\n/ 调用命令",
             _ => "补充要求，@ 引用文件，/ 调用命令",
         };

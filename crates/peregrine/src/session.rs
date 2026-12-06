@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use agent_core::{
-    Activity, AgentDescriptor, Answer, ApprovalChoice, ChatOption, ChatState, ConversationMeta, DriverOptions, Effort, ItemChange, ItemKind,
+    Activity, AgentCommand, AgentDescriptor, Answer, ApprovalChoice, ChatOption, ChatState, ConversationMeta, DriverOptions, Effort, ItemChange, ItemKind,
     Launch, Level, ModelInfo, NativeResume, PermissionMode, Question, QuestionAnswer, SessionCommand, Signal, StageLog, StageRunner, Tool, ToolStatus,
     Todo, TodoStatus, UserMessage,
 };
@@ -177,6 +177,7 @@ pub struct Session {
     /// The composer text while another session is in view.
     pub draft: InputContent,
     pub draft_attachments: Vec<Attachment>,
+    pub(crate) project_commands: Option<(PathBuf, Vec<AgentCommand>)>,
     record: Option<ConversationMeta>,
     resume: Option<NativeResume>,
     native_observed: bool,
@@ -253,6 +254,7 @@ impl Session {
             reading_state: false,
             draft: InputContent::new(""),
             draft_attachments: Vec::new(),
+            project_commands: None,
             record: None,
             resume: None,
             native_observed: false,
@@ -300,6 +302,7 @@ impl Session {
         let mode = descriptor.mode(before).map_or(descriptor.default_mode, |entry| entry.mode);
         let next = descriptor.mode(mode).expect("agent default mode is declared");
         self.agent = agent;
+        self.project_commands = None;
         self.runner = StageRunner::new(agent.adapter().create_driver(DriverOptions { title:None, resume:None, mode }), Some(stage_dir()));
         self.items.clear();
         self.rows.clear();

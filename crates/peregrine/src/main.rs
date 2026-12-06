@@ -16,6 +16,7 @@ mod project;
 mod review;
 mod session;
 mod settings;
+mod slash;
 mod store;
 mod theme;
 mod timeline;

@@ -121,6 +121,9 @@ pub trait AgentAdapter: Send + Sync {
     fn locate(&self) -> Option<PathBuf>;
     /// Ask a short-lived process for the models. Blocks: run it in the background.
     fn catalog(&self, program: &Path) -> Result<Catalog, String>;
+    /// A fresh menu may need project-scoped discovery even before a session starts.
+    fn project_commands(&self, _program: &Path, _cwd: &Path) -> Option<Result<Vec<AgentCommand>, String>> { None }
+    fn has_project_commands(&self) -> bool { false }
     /// The command line for one start.
     fn command(&self, program: &Path, launch: &Launch) -> Spawn;
     fn create_driver(&self, options: DriverOptions) -> Box<dyn ChatDriver>;

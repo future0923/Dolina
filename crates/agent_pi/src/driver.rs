@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::protocol::{
     AgentMessage, AssistantMessageEvent, Command, ContentBlock, Event, ExtensionUiRequest, ExtensionUiResponse, Frame,
-    QueueContents, Response, SessionState, SessionStats, StreamingBehavior, UiAnswer, Usage, parse_frame,
+    QueueContents, Response, SessionState, SessionStats, StreamingBehavior, UiAnswer, Usage, available_commands, parse_frame,
 };
 
 const APPROVAL_PREFIX: &str = "peregrine-approval:";
@@ -32,6 +32,7 @@ enum Request {
     Prompt,
     ModeCommand,
     State,
+    Commands,
     Stats { compaction: Option<Option<u64>> },
     ClearQueue,
     Abort,
@@ -68,6 +69,7 @@ pub struct PiDriver {
     setup: Vec<ChatOption>,
     /// The model and usage should be asked again.
     refresh_owed: bool,
+    commands_requested: bool,
     model_confirmation_owed: bool,
     compaction_before: Option<u64>,
     compaction_finished: Option<Option<u64>>,
@@ -96,6 +98,7 @@ impl PiDriver {
             starting: false,
             setup: Vec::new(),
             refresh_owed: false,
+            commands_requested: false,
             model_confirmation_owed: false,
             compaction_before: None,
             compaction_finished: None,
@@ -283,6 +286,10 @@ impl PiDriver {
                 }
             }
             "get_state" => Request::State,
+            "get_commands" => {
+                self.commands_requested = true;
+                Request::Commands
+            }
             "get_session_stats" => {
                 self.refresh_owed = false;
                 Request::Stats { compaction: self.compaction_finished.take() }
@@ -383,6 +390,11 @@ impl PiDriver {
                     if confirmed && std::mem::take(&mut self.model_confirmation_owed) {
                         self.signals.push(Signal::ModelConfirmed);
                     }
+                }
+            }
+            Request::Commands => {
+                if response.success && let Some(commands) = available_commands(&response.data, true) {
+                    self.state.commands = commands;
                 }
             }
             Request::Stats { compaction } => {
@@ -974,6 +986,7 @@ impl ChatDriver for PiDriver {
             Record::Launch { .. } | Record::Interrupt { .. } | Record::Queue { .. } | Record::CancelQueued { .. } => {}
             Record::Start { .. } => {
                 self.connected = true;
+                self.commands_requested = false;
                 self.state.native_confirmed = false;
                 // A reopened session: ask for its saved model and usage straight away.
                 if self.state.session_ref.is_some() {
@@ -1000,6 +1013,9 @@ impl ChatDriver for PiDriver {
         if self.refresh_owed {
             commands.push(Command::GetState);
             commands.push(Command::GetSessionStats);
+            if !self.commands_requested {
+                commands.push(Command::GetCommands);
+            }
         }
         self.frames(commands)
     }
@@ -1370,8 +1386,9 @@ mod tests {
         stage.input(json!({ "type": "agent_settled", "aborted": false }));
         stage.input(response("p2", "get_state", state_data()));
         stage.input(response("p3", "get_session_stats", json!({ "contextUsage": { "tokens": 10, "contextWindow": 1000, "percent": 1.0 }, "cost": 0.5 })));
-        stage.input(response("p4", "get_state", state_data()));
-        stage.input(response("p5", "get_session_stats", json!({ "contextUsage": { "tokens": 20, "contextWindow": 1000, "percent": 2.0 }, "cost": 0.7 })));
+        stage.input(response("p4", "get_commands", json!({ "commands": [] })));
+        stage.input(response("p5", "get_state", state_data()));
+        stage.input(response("p6", "get_session_stats", json!({ "contextUsage": { "tokens": 20, "contextWindow": 1000, "percent": 2.0 }, "cost": 0.7 })));
 
         let live = &stage.live;
         let shapes: Vec<&str> = live
@@ -1606,11 +1623,18 @@ mod tests {
 
         stage.start();
         let kinds: Vec<Value> = stage.sent().iter().map(|frame| frame["type"].clone()).collect();
-        assert_eq!(kinds, [json!("get_state"), json!("get_session_stats")]);
+        assert_eq!(kinds, [json!("get_state"), json!("get_session_stats"), json!("get_commands")]);
         stage.input(response("p1", "get_state", state_data()));
         assert!(!stage.live.state().synced);
         stage.input(json!({ "type": "response", "id": "p2", "command": "get_session_stats", "success": false, "error": "no" }));
+        stage.input(response("p3", "get_commands", json!({ "commands": [
+            { "name": "skill:diff-review", "description": "Review changes", "source": "skill" },
+            { "name": "peregrine-approval", "source": "extension" }
+        ] })));
         assert!(stage.live.state().synced);
+        assert_eq!(stage.live.state().commands, [agent_core::AgentCommand {
+            name: "skill:diff-review".into(), description: "Review changes".into(), hint: None,
+        }]);
         assert_eq!(stage.live.state().model.as_ref().map(|model| model.id.as_str()), Some("m1"));
         stage.assert_replays();
     }

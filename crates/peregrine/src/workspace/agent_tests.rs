@@ -811,6 +811,7 @@ fn open_code_gate_keeps_the_draft_and_settings_show_the_fix(cx: &mut TestAppCont
 fn open_code_slash_selection_fills_but_does_not_send(cx: &mut TestAppContext) {
     let cwd = tempfile::tempdir().unwrap();
     open_code_host(cx, AgentStatus::Ready);
+    cx.update(|cx| cx.set_reduce_motion(true));
     let (mut window, workspace) = fixture_window(cx, cwd.path());
     window.update(|window, cx| {
         window.render_frame(cx);
@@ -823,7 +824,9 @@ fn open_code_slash_selection_fills_but_does_not_send(cx: &mut TestAppContext) {
         assert!(window.find("slash-command-menu").visible());
         window.press("enter", cx);
         assert_eq!(workspace.read(cx).panes[0].read(cx).draft_text_for_test(cx), "/re");
+        let bounds = window.find("slash-command-menu").bounds();
         window.press("down", cx);
+        assert_eq!(window.find("slash-command-menu").bounds(), bounds);
         window.press("enter", cx);
     });
     window.run_until_parked();
@@ -832,6 +835,75 @@ fn open_code_slash_selection_fills_but_does_not_send(cx: &mut TestAppContext) {
         assert!(!workspace.read(cx).focused_session(cx).unwrap().read(cx).has_history());
         window.render_frame(cx);
         assert!(window.try_find("slash-command-menu").is_none());
+        assert!(window.find("composer-command-chip").visible());
+        window.input("main", cx);
+        assert_eq!(workspace.read(cx).panes[0].read(cx).draft_text_for_test(cx), "/review main");
+        for _ in 0..5 { window.press("backspace", cx); }
+        assert!(workspace.read(cx).panes[0].read(cx).draft_text_for_test(cx).is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn pi_slash_suggestions_do_not_reuse_commands_from_the_running_process(cx: &mut TestAppContext) {
+    use agent_core::{AgentCommand, Record};
+    use serde_json::json;
+
+    let cwd = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        let global = AgentCommand { name: "skill:user-check".into(), description: String::new(), hint: None };
+        let mut host = AgentHost::fixture();
+        host.replace(AgentKind::Pi, AgentRuntime {
+            status: AgentStatus::Ready,
+            commands: vec![global.clone()],
+            ..Default::default()
+        });
+        host.set_fixture_default(AgentKind::Pi);
+        cx.set_global(host);
+        let session = cx.new(|cx| Session::new(cwd.path().into(), cx));
+        session.update(cx, |session, cx| {
+            session.apply_records_for_test(&[
+                Record::Out { at: 1, frame: json!({"type":"get_commands","id":"commands"}) },
+                Record::In { at: 2, frame: json!({
+                    "type":"response","command":"get_commands","id":"commands","success":true,
+                    "data":{"commands":[{"name":"skill:project-check","sourceInfo":{"scope":"project"}}]}
+                }) },
+            ], false, cx);
+        });
+        let state = session.read(cx);
+        let live = crate::slash::commands(state, cx);
+        assert_eq!(live[0].name, "skill:project-check");
+        assert_eq!(crate::slash::suggestion_commands(state, cx), std::slice::from_ref(&global));
+        let authorized = live.to_vec();
+        session.update(cx, |session, _| {
+            session.project_commands = Some((cwd.path().into(), authorized.clone()));
+        });
+        assert_eq!(crate::slash::suggestion_commands(session.read(cx), cx), authorized);
+        session.update(cx, |session, _| {
+            session.project_commands = Some((cwd.path().into(), vec![global.clone()]));
+        });
+        let state = session.read(cx);
+        assert_eq!(crate::slash::commands(state, cx)[0].name, "skill:project-check");
+        assert_eq!(crate::slash::suggestion_commands(state, cx), &[global]);
+    });
+}
+
+#[gpui_kit::test]
+fn open_code_slash_empty_results_do_not_submit(cx: &mut TestAppContext) {
+    let cwd = tempfile::tempdir().unwrap();
+    open_code_host(cx, AgentStatus::Ready);
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.input("/unknown", cx);
+    });
+    window.run_until_parked();
+    window.executor().advance_clock(Duration::from_millis(250));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("slash-command-menu").visible());
+        window.press("enter", cx);
+        assert_eq!(workspace.read(cx).panes[0].read(cx).draft_text_for_test(cx), "/unknown");
+        assert!(!workspace.read(cx).focused_session(cx).unwrap().read(cx).has_history());
     });
 }
 

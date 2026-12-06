@@ -520,8 +520,15 @@ fn user_message(id: u64, text: SharedString, files: Vec<crate::attachments::Atta
     let keyboard = |button: gpui_kit::Stateful<gpui_kit::Div>, label| button.role(Role::Button).tab_index(0)
         .aria_label(label).focus_visible(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)));
     let fork_source = source.clone();
+    let session = source.read(cx);
+    let text = if session.agent == crate::agents::AgentKind::Pi {
+        agent_pi::display_skill_prompt(&text).map_or(text, SharedString::from)
+    } else {
+        text
+    };
     let copied = text.clone();
-    let message = crate::message_refs::body(&text, &source.read(cx).cwd, &[], false);
+    let message = crate::message_refs::body(&text, &session.cwd, &[], false,
+        crate::slash::commands(session, cx), cx.theme().mono_font_family.clone());
     let tiles = files.iter().enumerate().map(|(index, file)| {
         let preview = files.clone();
         crate::attachments::tile(file, index, true, false, None,
