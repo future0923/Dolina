@@ -141,7 +141,9 @@ impl Render for HandoffDialog {
             .chain(host.candidates.iter().filter(|(setup, binary)| setup.install.is_some() && binary.is_none()).map(|(setup, _)| *setup))
             .collect::<Vec<_>>();
         let hint = self.target.map(|target| {
-            let mode = source.handoff_mode(target);
+            let Some(mode) = source.handoff_mode(target) else {
+                return div().text_color(color(theme::ACCENT_TEXT)).child("找不到不扩大权限的模式，不能交接。");
+            };
             let next = target.descriptor().mode(mode).map_or("默认", |entry| entry.label);
             let current = source.descriptor().mode(source.mode()).map_or("默认", |entry| entry.label);
             if mode == source.mode() {
@@ -154,10 +156,15 @@ impl Render for HandoffDialog {
                     .with_highlights([(current_at..current_at + current.len(), ink), (next_at..next_at + next.len(), ink)]))
             } else {
                 div().text_color(color(theme::ACCENT_TEXT))
-                    .child(format!("{} 没有「{current}」，会使用「{next}」。", target.descriptor().label))
+                    .child(format!("权限收紧：{current} → {next}。接手后按新权限运行，不沿用旧审批。"))
             }
         });
-        let can_confirm = choices.iter().any(|(agent, _)| Some(*agent) == self.target) && !self.note.read(cx).value().trim().is_empty();
+        let can_confirm = choices.iter().any(|(agent, _)| Some(*agent) == self.target && source.handoff_mode(*agent).is_some())
+            && !self.note.read(cx).value().trim().is_empty();
+        let pending = source.pending().map(|pending| match pending {
+            crate::session::Pending::Approval { tool, .. } => ("审批", crate::timeline::command_of(tool).to_owned()),
+            crate::session::Pending::Dialog { .. } => ("提问", String::new()),
+        });
         let empty = choices.is_empty();
         let selected_background = theme::Tone::new(0x1d1a14, 0xfdf6e6);
         let focus_border = color(theme::BORDER_HOVER);
@@ -202,8 +209,12 @@ impl Render for HandoffDialog {
             .when(busy != Status::Idle, |body| body.child(h_flex().mt(px(14.)).gap(px(8.)).py(px(9.)).px(px(12.)).rounded(px(10.))
                 .border_1().border_color(theme::alpha(theme::ACCENT, 0.22)).bg(theme::alpha(theme::ACCENT, 0.08))
                 .text_size(px(13.)).line_height(px(18.5)).text_color(color(theme::ACCENT_TEXT))
-                .child(Icon::new(Lucide::Shield).size(px(14.))).child(format!("{} 正在{}，交接会先停止这次运行。",
-                    from.descriptor().label, if busy == Status::NeedsApproval { "等你处理" } else { "运行" }))))
+                .child(Icon::new(Lucide::Shield).size(px(14.)).flex_none())
+                .child(v_flex().min_w_0().gap(px(4.)).child(pending.as_ref().map_or_else(
+                    || format!("{} 正在运行，交接会先停止这次运行。", from.descriptor().label),
+                    |(kind, _)| format!("有 1 项{kind}未处理：交接会取消它，不会代你同意或回答。")))
+                    .when_some(pending.filter(|(_, command)| !command.is_empty()),
+                        |text, (_, command)| text.child(div().text_size(px(12.)).child(command))))))
             .child(div().mt(px(16.)).mb(px(6.)).text_size(px(12.5)).text_color(color(theme::MUTED)).child("接手的 Agent"))
             .child(v_flex().gap(px(6.)).children(choices)
                 .when(empty, |body| body.child(div().px(px(2.)).pt(px(2.)).text_size(px(12.)).text_color(color(theme::FAINT)).child("没有其他能用的 Agent。")))

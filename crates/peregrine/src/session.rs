@@ -533,17 +533,19 @@ impl Session {
         self.record.is_some() && !self.loading && !self.awaiting_fork && self.pending_handoff.is_none()
     }
 
-    pub fn handoff_mode(&self, target: AgentKind) -> PermissionMode {
+    pub fn handoff_mode(&self, target: AgentKind) -> Option<PermissionMode> {
         let descriptor = target.descriptor();
-        if descriptor.mode(self.mode()).is_some() { self.mode() }
-        else { descriptor.read_only_mode.unwrap_or(descriptor.default_mode) }
+        let would_run_without_asking = self.mode() == PermissionMode::AcceptEdits
+            && self.agent != AgentKind::Codex && target == AgentKind::Codex;
+        if !would_run_without_asking && descriptor.mode(self.mode()).is_some() { Some(self.mode()) }
+        else { descriptor.read_only_mode.filter(|mode| *mode == PermissionMode::ReadOnly && descriptor.mode(*mode).is_some()) }
     }
 
     pub fn request_handoff(&mut self, target: AgentKind, note: String, cx: &mut Context<Self>) -> Result<(), String> {
         if !self.can_handoff() || target == self.agent { return Err("当前对话不能交接".into()); }
         if !cx.global::<AgentHost>().usable(target) { return Err("接手的智能体不可用".into()); }
         if note.trim().is_empty() || note.len() > 48_000 { return Err("请填写不超过 48 KB 的交接说明".into()); }
-        let mode = self.handoff_mode(target);
+        let mode = self.handoff_mode(target).ok_or("找不到不扩大权限的模式，不能交接")?;
         if self.status() == Status::Idle { return self.switch_stage(target, mode, note, cx); }
         self.pending_handoff = Some((target, mode, note));
         self.handoff_timeout = Some(cx.spawn(async move |this, cx| {

@@ -703,6 +703,22 @@ fn overview_failure_jumps_to_original_and_does_not_retry(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn handoff_does_not_grant_codex_automatic_commands_from_pi_prompt_mode(cx: &mut TestAppContext) {
+    use agent_core::PermissionMode;
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.update(|_, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        session.update(cx, |state, cx| {
+            assert_eq!(state.agent, AgentKind::Pi);
+            state.set_approval(PermissionMode::AcceptEdits, cx);
+            assert_eq!(state.handoff_mode(AgentKind::Codex), Some(PermissionMode::ReadOnly));
+        });
+    });
+}
+
+#[gpui_kit::test]
 fn palette_searches_history_from_both_buttons_and_requires_selection(cx: &mut TestAppContext) {
     use agent_core::{ConversationMeta, NativeResume};
 
