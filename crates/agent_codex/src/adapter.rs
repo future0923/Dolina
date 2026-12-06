@@ -85,6 +85,37 @@ pub(crate) fn model(value: &Value) -> Option<ModelInfo> {
     })
 }
 
+fn apply_configured_default(catalog: &mut Catalog, config: &Value) {
+    let Some(id) = config["model"].as_str().filter(|id| !id.is_empty()) else { return; };
+    let mut selected = catalog.models.iter().find(|model| model.id == id).cloned()
+        .unwrap_or_else(|| ModelInfo { id: id.into(), name: id.into(), provider: "codex".into(), ..Default::default() });
+    selected.default_effort = effort(&config["model_reasoning_effort"]).or(selected.default_effort);
+    catalog.default_effort = selected.default_effort;
+    if !catalog.models.iter().any(|model| model.id == id) {
+        catalog.models.push(selected.clone());
+    }
+    catalog.default_model = Some(selected);
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+    use agent_core::Effort;
+
+    #[test]
+    fn configured_model_beats_server_recommendation() {
+        let suggested = model(&json!({"model":"recommended","defaultReasoningEffort":"medium"})).unwrap();
+        let custom = model(&json!({"model":"gateway/custom","displayName":"Custom"})).unwrap();
+        let mut catalog = Catalog { models: vec![suggested.clone(), custom], default_model: Some(suggested),
+            default_effort: Some(Effort::Medium), ..Default::default() };
+        apply_configured_default(&mut catalog, &json!({"model":"gateway/custom","model_reasoning_effort":"high"}));
+        assert_eq!(catalog.default_model.as_ref().unwrap().id, "gateway/custom");
+        assert_eq!(catalog.default_model.as_ref().unwrap().name, "Custom");
+        assert_eq!(catalog.default_model.unwrap().default_effort, Some(Effort::High));
+        assert_eq!(catalog.default_effort, Some(Effort::High));
+    }
+}
+
 /// Short-lived stdio connection for metadata-only requests. Never starts a
 /// conversation or refreshes account credentials.
 struct Probe {
@@ -202,6 +233,9 @@ impl AgentAdapter for CodexAdapter {
                 }
             }
             if page["nextCursor"].is_null() {
+                if let Ok(config) = probe.call("config/read", json!({"includeLayers":false})) {
+                    apply_configured_default(&mut catalog, &config["config"]);
+                }
                 return Ok(catalog);
             }
             if page["nextCursor"] == cursor {
