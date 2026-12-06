@@ -4,7 +4,9 @@
 
 | 页面或状态 | 入口 |
 | --- | --- |
+| Pi 斜杠命令候选（待审核，只是演示） | [输入框上方的命令列表](./peregrine-prototype.html#slash-commands-pi) · [没有匹配的命令](./peregrine-prototype.html#slash-commands-pi-empty) |
 | 自动化（已审核，已实现并完成原生验收；原型仍是演示数据） | [任务列表](./peregrine-prototype.html#automation) · [新建自动化](./peregrine-prototype.html#automation-new) · [失败的运行记录](./peregrine-prototype.html#automation-history) · [总览里的失败提醒](./peregrine-prototype.html#automation-failure) · [空状态](./peregrine-prototype.html#automation-empty) |
+| 本批功能（已审核） | [统一审核入口](./peregrine-prototype.html#next-review) · [截图直贴](./peregrine-prototype.html#next-paste) · [重命名和归档](./peregrine-prototype.html#next-rename) · [正文搜索](./peregrine-prototype.html#next-search) · [恢复未发送队列](./peregrine-prototype.html#next-recover) · [异常任务](./peregrine-prototype.html#next-failure) · [Codex 分叉](./peregrine-prototype.html#next-fork) · [侧栏筛选](./peregrine-prototype.html#next-filter) · [快捷键](./peregrine-prototype.html#next-shortcuts) · [交接边界](./peregrine-prototype.html#next-handoff) |
 | 审批或提问时的交接入口（已审核） | [输入区卡片右下角「交给其他 Agent…」](./peregrine-prototype.html#next-handoff-entry) |
 | 设置 → 模型（已审核，已实现并原生验收） | [供应商与账号](./peregrine-prototype.html#settings-models) · [添加供应商](./peregrine-prototype.html#settings-models-add) · [测试成功](./peregrine-prototype.html#settings-models-add-found) · [测试失败](./peregrine-prototype.html#settings-models-add-error) · [编辑供应商](./peregrine-prototype.html#settings-models-edit) · [编辑模型](./peregrine-prototype.html#settings-models-model) · [删除确认](./peregrine-prototype.html#settings-models-delete) · [新对话默认](./peregrine-prototype.html#settings-models-default) · [magpie 连不上](./peregrine-prototype.html#settings-models-offline) · [没有供应商](./peregrine-prototype.html#settings-models-empty) · [Codex 需登录](./peregrine-prototype.html#settings-models-unavailable) |
 | 左侧项目与会话 | [项目列表](./peregrine-prototype.html#sidebar) · [空状态](./peregrine-prototype.html#sidebar-empty) |

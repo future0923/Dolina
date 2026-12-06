@@ -777,9 +777,88 @@
   .pcard .pmeta { padding: 4px 10px 6px 36px; color: var(--muted); font-size: 12.5px; }
   .pcard .mi .path { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12.5px; }
   .menu.mention { width: 480px; max-width: none; }
-  .slash .mi .cn { flex: none; color: var(--text); font: 12.5px "Plex Mono", monospace; }
-  .slash .mi .cd { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--faint); font-size: 12px; }
-  .slash .mi .ch { flex: none; margin-left: auto; color: var(--muted); font: 11.5px "Plex Mono", monospace; }
+  .hue-amber { --hue: 242,179,61; --ink: 246,200,105; }
+  .hue-blue { --hue: 96,165,250; --ink: 147,197,253; }
+  .hue-green { --hue: 74,200,140; --ink: 134,225,176; }
+  .hue-violet { --hue: 167,139,250; --ink: 196,181,253; }
+  .hue-teal { --hue: 45,200,185; --ink: 120,225,212; }
+  .hue-pink { --hue: 244,114,182; --ink: 249,168,212; }
+  .hue-slate { --hue: 150,150,162; --ink: 205,205,214; }
+  [data-theme="light"] .hue-amber { --ink: 154,99,0; }
+  [data-theme="light"] .hue-blue { --ink: 29,92,200; }
+  [data-theme="light"] .hue-green { --ink: 21,128,72; }
+  [data-theme="light"] .hue-violet { --ink: 109,64,217; }
+  [data-theme="light"] .hue-teal { --ink: 15,118,110; }
+  [data-theme="light"] .hue-pink { --ink: 190,24,93; }
+  [data-theme="light"] .hue-slate { --ink: 82,82,91; }
+  .menu.slash { display: flex; flex-direction: column; width: 580px; padding: 0; overflow: hidden; border-radius: 14px; border-color: #38383e; background: linear-gradient(180deg, #262629, #1f1f22 60%); box-shadow: 0 24px 60px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.04); --origin: bottom left; --dy: 8px; animation-duration: .2s; }
+  .slash .sh { display: flex; align-items: center; gap: 8px; height: 34px; flex: none; padding: 0 14px; border-bottom: 1px solid var(--line-soft); color: var(--muted); font-size: 12px; }
+  .slash .sh .am { transform: scale(.85); }
+  .slash .sh .grow { flex: 1; }
+  .slash .sh .n { color: var(--faint); font-variant-numeric: tabular-nums; }
+  .slash .sbody { flex: 0 1 auto; display: flex; min-height: 0; height: var(--slash-body-height, auto); }
+  .slash .sl { position: relative; flex: 0 0 264px; min-height: 0; max-height: 300px; overflow-y: auto; padding: 6px; scroll-padding: 6px; }
+  .slash.solo .sl { flex: 1 1 auto; }
+  .slash .sl-hl { position: absolute; left: 6px; right: 6px; top: 0; height: 0; border-radius: 9px; background: rgba(var(--hue),.12); box-shadow: inset 0 0 0 1px rgba(var(--hue),.22); opacity: 0; pointer-events: none; transition: transform .24s var(--ease), height .24s var(--ease), opacity .16s, background-color .24s, box-shadow .24s; }
+  .slash .sl-hl::before { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 2.5px; border-radius: 2px; background: rgb(var(--ink)); transition: background-color .24s; }
+  .slash .sl-hl.on { opacity: 1; }
+  .menu.slash .mi, .menu.slash .mi:hover, .menu.slash .mi.kb { position: relative; z-index: 1; align-items: center; gap: 10px; padding: 6px 8px 6px 10px; background: none; }
+  .slash .tile { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 8px; color: rgb(var(--ink)); background: rgba(var(--hue),.12); box-shadow: inset 0 0 0 1px rgba(var(--hue),.16); transition: transform .22s var(--ease), background-color .22s, box-shadow .22s; }
+  .slash .mi.kb .tile { transform: scale(1.08); background: rgba(var(--hue),.24); box-shadow: inset 0 0 0 1px rgba(var(--hue),.38), 0 4px 14px rgba(var(--hue),.28); }
+  .slash .mi .cb { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .slash .mi .cl { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+  .slash .mi .cn { flex: none; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-2); font: 13px/1.45 "Plex Mono", monospace; transition: color .15s; }
+  .slash .mi.kb .cn { color: var(--text); }
+  .slash .mi .cn mark { background: none; color: var(--accent-text); box-shadow: inset 0 -1px 0 rgba(242,179,61,.55); }
+  .slash .mi .ch { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--faint); font: 11px/1.45 "Plex Mono", monospace; }
+  .slash .mi .cd { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: 12px; line-height: 1.45; }
+  .slash:not(.solo) .mi .cd { display: none; }
+  .slash.enter .mi { animation: slashRow .34s var(--ease) both; animation-delay: calc(var(--i) * 24ms + 50ms); }
+  @keyframes slashRow { from { opacity: 0; transform: translateY(8px); } }
+  .slash .none { padding: 22px 12px; color: var(--faint); font-size: 13px; text-align: center; }
+  .slash .none b { color: var(--text-2); font: 12.5px "Plex Mono", monospace; font-weight: 400; }
+  .slash .pv { position: relative; flex: 1; min-width: 0; padding: 18px 18px 16px; border-left: 1px solid var(--line-soft); overflow-y: auto; }
+  .slash.solo .pv { display: none; }
+  .menu.slash::before { content: ""; position: absolute; top: -150px; right: -110px; z-index: 0; width: 300px; height: 300px; border-radius: 50%; background: radial-gradient(circle, rgba(var(--hue),.22), transparent 62%); pointer-events: none; transition: background .3s; }
+  .slash .sh, .slash .sbody, .slash .sf { position: relative; z-index: 1; }
+  .slash .pv-in { position: relative; animation: pvIn .24s var(--ease); }
+  @keyframes pvIn { from { opacity: 0; transform: translateY(5px); } }
+  .slash .pv .big { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 12px; color: rgb(var(--ink)); background: linear-gradient(145deg, rgba(var(--hue),.38), rgba(var(--hue),.1)); box-shadow: inset 0 0 0 1px rgba(var(--hue),.36), 0 10px 26px rgba(var(--hue),.22); animation: pvBig .36s var(--ease); }
+  .slash .pv .big .i { width: 20px; height: 20px; }
+  @keyframes pvBig { from { transform: scale(.82) rotate(-8deg); } }
+  .slash .pv .pt { display: flex; align-items: center; gap: 8px; margin-top: 12px; min-width: 0; }
+  .slash .pv .pn { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); font: 500 15px/1.3 "Plex Mono", monospace; }
+  .slash .pv .pk { flex: none; height: 18px; padding: 0 6px; display: inline-flex; align-items: center; border-radius: 5px; color: rgb(var(--ink)); background: rgba(var(--hue),.12); font-size: 11px; }
+  .slash .pv .pd { margin-top: 6px; color: var(--text-2); font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; }
+  .slash .pv .pl { margin-top: 14px; color: var(--faint); font-size: 11.5px; }
+  .slash .pv .pa { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+  .slash .pv .pa span { height: 21px; padding: 0 7px; display: inline-flex; align-items: center; border-radius: 6px; color: var(--text-2); background: rgba(255,255,255,.05); box-shadow: inset 0 0 0 1px rgba(255,255,255,.07); font: 11.5px "Plex Mono", monospace; }
+  .slash .pv .pu { margin-top: 14px; padding: 7px 10px; border-radius: 8px; color: var(--muted); background: rgba(0,0,0,.22); box-shadow: inset 0 0 0 1px rgba(255,255,255,.04); font: 12px "Plex Mono", monospace; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .slash .pv .pu b { color: rgb(var(--ink)); font-weight: 400; }
+  .slash .pv .idle { margin-top: 12px; color: var(--text-2); font-size: 13px; }
+  .slash .pv .idle + .pd { color: var(--muted); }
+  .slash .sf { flex: none; display: flex; align-items: center; gap: 12px; height: 32px; padding: 0 14px; border-top: 1px solid var(--line-soft); color: var(--faint); font-size: 11.5px; white-space: nowrap; }
+  .slash .sf .k { flex: none; display: inline-flex; align-items: center; gap: 5px; }
+  .slash .sf kbd { min-width: 18px; height: 18px; padding: 0 4px; display: inline-grid; place-items: center; border-radius: 5px; background: #2b2b2f; box-shadow: inset 0 -1px 0 rgba(0,0,0,.35); color: var(--text-2); font: 11px "Plex Mono", monospace; }
+  .slash .sf .sf-note { flex: 1 1 0; min-width: 0; text-align: right; overflow: hidden; text-overflow: ellipsis; }
+  [data-theme="light"] .menu.slash { background: #fff; border-color: #e3e3e8; box-shadow: 0 20px 50px rgba(0,0,0,.14); }
+  [data-theme="light"] .slash .sf kbd { background: #ececef; box-shadow: none; }
+  [data-theme="light"] .slash .pv .pa span { background: #f4f4f6; box-shadow: inset 0 0 0 1px #e6e6ea; }
+  [data-theme="light"] .slash .pv .pu { background: #f6f6f8; box-shadow: inset 0 0 0 1px #ececf0; }
+  .composer .cmd-slot { position: absolute; top: 2px; left: 0; z-index: 2; height: 23px; display: flex; align-items: center; pointer-events: none; }
+  .composer textarea.has-cmd:placeholder-shown { overflow: hidden; }
+  .composer textarea.has-cmd::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cmd-tag { height: 22px; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px 0 3px; border-radius: 7px; color: rgb(var(--ink)); background: rgba(var(--hue),.14); box-shadow: inset 0 0 0 1px rgba(var(--hue),.3); font: 13px/1 "Plex Mono", monospace; white-space: nowrap; pointer-events: auto; cursor: default; }
+  .cmd-tag.in { animation: cmdTagIn .32s var(--ease); }
+  @keyframes cmdTagIn { 0% { opacity: 0; transform: translateY(-14px) scale(.7); } 60% { opacity: 1; } }
+  .cmd-tag .ct-ic { position: relative; width: 17px; height: 17px; display: grid; place-items: center; border-radius: 5px; background: rgba(var(--hue),.22); }
+  .cmd-tag .ct-ic > * { transition: opacity .12s, transform .12s; }
+  .cmd-tag .ct-x { position: absolute; inset: 0; display: grid; place-items: center; opacity: 0; transform: scale(.6); cursor: pointer; }
+  .cmd-tag:hover .ct-ic > .i { opacity: 0; transform: scale(.6); }
+  .cmd-tag:hover .ct-x { opacity: 1; transform: none; }
+  .cmd-chip { display: inline-flex; align-items: center; gap: 4px; height: 1.5em; padding: 0 7px 0 3px; margin-right: 3px; border-radius: 6px; vertical-align: middle; font: .9em/1 "Plex Mono", monospace; color: rgb(var(--ink)); background: rgba(var(--hue),.14); box-shadow: inset 0 0 0 1px rgba(var(--hue),.28); }
+  .cmd-chip .ct-ic { width: 1.15em; height: 1.15em; display: grid; place-items: center; border-radius: 4px; background: rgba(var(--hue),.22); }
+  .user .cmd-chip { background: rgba(0,0,0,.24); }
   .mention .mh { padding: 6px 10px 4px; color: var(--faint); font-size: 12px; }
   .mention .mi .fn { flex: none; color: var(--text); }
   .mention .mi .rel { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--faint); font-size: 12px; }
@@ -793,7 +872,31 @@
   .palette .list { max-height: 380px; overflow-y: auto; padding: 6px; }
   .palette .menu { position: static; animation: none; box-shadow: none; border: 0; background: none; padding: 0; max-width: none; }
   .palette .none { padding: 18px; text-align: center; color: var(--faint); }
+  .palette { max-width: calc(100vw - 32px); }
+  .palette .mi > div { min-width: 0; }
+  .palette .mi .desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .it.search-hit { border-radius: 12px; animation: search-hit 1.6s var(--ease); }
+  @keyframes search-hit { from { box-shadow: 0 0 0 2px var(--accent); } to { box-shadow: 0 0 0 2px transparent; } }
+  @media (prefers-reduced-motion: reduce) { .it.search-hit { animation-timing-function: steps(1, end); } }
+  .next-note { margin-bottom: 14px; color: var(--muted); font-size: 13px; }
+  .next-links { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 10px; }
+  .next-link { display: block; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--line); background: var(--raised); color: var(--text); text-decoration: none; }
+  .next-link:hover { background: var(--hover); }
+  .next-link span { display: block; margin-top: 5px; color: var(--muted); font-size: 12.5px; }
+  .next-dialog { width: min(480px, calc(100vw - 32px)); }
+  .next-dialog .field input { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--text); }
+  .next-dialog .next-list { margin-top: 12px; max-height: 44vh; overflow: auto; }
+  .next-dialog .next-row { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line-soft); }
+  .next-row .name { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+  .next-row small { display: block; margin-top: 4px; color: var(--muted); }
+  .next-row .b { flex: none; }
+  .recovery-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 8px; font-size: 12px; color: var(--text-2); }
+  .recovery-row .b { min-height: 25px; padding-inline: 7px; }
+  .paste-demo { width: fit-content; margin: 0 auto 8px; }
+  .paste-demo[hidden] { display: none; }
   .filter-summary { margin: 3px 12px 5px; padding-left: 8px; font-size: 12px; color: var(--accent-text); }
+  .shortcut-key { font-family: var(--mono); white-space: nowrap; font-size: 12px; color: var(--text-2); }
+  .next-link:focus-visible, .next-dialog button:focus-visible, .recovery-row button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .toasts { position: fixed; z-index: 60; top: 62px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
   .toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-radius: 11px; background: #2a2a2e; border: 1px solid #38383e; box-shadow: 0 12px 30px rgba(0,0,0,.4); font-size: 13px; color: var(--text-2); animation: toastIn .3s var(--ease); white-space: nowrap; }
   .toast.link { cursor: pointer; }
@@ -1241,20 +1344,22 @@
   .ov-none .ic { display: block; margin: 0 auto 6px; color: var(--green); }
 
   /* Guided tour (#tour): a ring around the target and a card that explains it. */
-  .tour-ring { position: fixed; z-index: 65; pointer-events: none; border-radius: 12px; border: 2px solid var(--accent); box-shadow: 0 0 0 4px rgba(242,179,61,.18), 0 0 24px rgba(242,179,61,.25); transition: top .25s var(--ease), left .25s var(--ease), width .25s var(--ease), height .25s var(--ease), opacity .2s; }
-  .tour-ring[hidden] { display: block; opacity: 0; }
-  .tour { position: fixed; z-index: 70; width: 330px; border-radius: 14px; background: #262629; border: 1px solid rgba(242,179,61,.45); box-shadow: 0 20px 50px rgba(0,0,0,.55); padding: 12px 16px 12px; transition: top .25s var(--ease), left .25s var(--ease); }
-  .tour .top { display: flex; align-items: center; gap: 8px; color: var(--faint); font-size: 12px; }
-  .tour .top .icon-btn { width: 22px; height: 22px; margin: -2px -6px -2px 0; }
-  .tour .bar { flex: 1; height: 3px; border-radius: 2px; background: #38383e; overflow: hidden; }
-  .tour .bar i { display: block; height: 100%; background: var(--accent); transition: width .25s var(--ease); }
-  .tour h4 { margin-top: 10px; font-size: 15px; font-weight: 600; color: var(--text); }
-  .tour p { margin-top: 6px; font-size: 13.5px; line-height: 1.65; color: var(--text-2); }
-  .tour p b { color: var(--accent-text); font-weight: 500; }
-  .tour .foot { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
-  .tour .foot .wait { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12.5px; }
-  .tour .foot .b { height: 30px; }
-  .tour .foot .b:disabled { opacity: .4; pointer-events: none; }
+  .dialog.tour-demo { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; padding: 18px; }
+  .tour-top { display: flex; align-items: center; gap: 8px; color: var(--faint); font-size: 12px; }
+  .tour-top .icon-btn { width: 26px; height: 26px; }
+  .tour-progress { flex: 1; height: 3px; border-radius: 2px; overflow: hidden; background: var(--track); }
+  .tour-progress i { display: block; height: 100%; background: var(--accent); transition: width .25s var(--ease); }
+  .tour-demo h3 { margin-top: 10px; }
+  .tour-copy { margin-top: 6px; color: var(--text-2); font-size: 13.5px; line-height: 1.65; }
+  .tour-sample { margin-top: 14px; padding: 12px 14px; border-radius: 12px; background: var(--raised); border: 1px solid rgba(242,179,61,.45); }
+  .tour-sample-top { display: flex; gap: 8px; align-items: center; font-size: 13.5px; color: var(--text); }
+  .tour-sample-top .i { color: var(--accent-text); }
+  .tour-sample p { margin-top: 6px; font-size: 12.5px; color: var(--muted); line-height: 1.55; }
+  .tour-sample .b { margin-top: 10px; height: 30px; }
+  .tour-badge { flex: none; border-radius: 7px; background: rgba(242,179,61,.1); color: var(--accent-text); font-size: 11.5px; padding: 2px 6px; }
+  .tour-wait { display: flex; gap: 7px; align-items: center; color: var(--muted); font-size: 12.5px; margin-top: 10px; }
+  .tour-demo-foot { margin-top: 16px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--faint); }
+  .tour-demo-foot .b { height: 30px; flex: none; }
 
   .composer .model-btn.open { background:#373127; color:var(--accent-text); box-shadow:inset 0 0 0 1px #5c503a; }
   .model-btn.open .chev { transform:rotate(180deg); }
@@ -1346,8 +1451,6 @@
   [data-theme="light"] .toast { background: #fff; border-color: var(--line); box-shadow: 0 12px 30px rgba(0,0,0,.12); }
   [data-theme="light"] .hf-card, [data-theme="light"] .list { background: #fff; border-color: var(--line); }
   [data-theme="light"] .ao.on { background: #fdf6e6; }
-  [data-theme="light"] .tour { background: #fff; box-shadow: 0 20px 50px rgba(0,0,0,.16); }
-  [data-theme="light"] .tour .bar { background: var(--track); }
   [data-theme="light"] .composer .model-btn.open { background: #fbefd6; box-shadow: inset 0 0 0 1px #e8cf96; }
   [data-theme="light"] .model-btn.open .mp-source { color: #8a6a2e; }
   [data-theme="light"] .menu.model-menu { border-color: var(--line); }
@@ -1425,6 +1528,11 @@
   <symbol id="undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
   <symbol id="at" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></symbol>
   <symbol id="slash" viewBox="0 0 24 24"><path d="M16 4 8 20"/></symbol>
+  <symbol id="target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/></symbol>
+  <symbol id="wand" viewBox="0 0 24 24"><path d="m3 21 9-9"/><path d="M15 4V2"/><path d="M15 16v-2"/><path d="M8 9h2"/><path d="M20 9h2"/><path d="M17.8 11.8 19 13"/><path d="M17.8 6.2 19 5"/><path d="M12.2 6.2 11 5"/></symbol>
+  <symbol id="tag" viewBox="0 0 24 24"><path d="M12.59 2.59A2 2 0 0 0 11.17 2H4a2 2 0 0 0-2 2v7.17a2 2 0 0 0 .59 1.42l8.7 8.7a2.43 2.43 0 0 0 3.42 0l6.58-6.58a2.43 2.43 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r="1"/></symbol>
+  <symbol id="command" viewBox="0 0 24 24"><path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3"/></symbol>
+  <symbol id="diff" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M11 18H8a2 2 0 0 1-2-2V9"/></symbol>
   <symbol id="image" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></symbol>
   <symbol id="film" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M17 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/></symbol>
   <symbol id="file-text" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 13h8"/><path d="M8 17h5"/></symbol>
@@ -1454,6 +1562,125 @@
   <symbol id="monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M9 20.5h6M12 16.5v4"/></symbol>
 </svg>
 
+<script type="application/json" id="tour-steps">
+[
+  {
+    "title": "从总览开始",
+    "detail": "看看现在有哪些对话等你、正在运行，或已经做完。",
+    "icon": "grid",
+    "sample": "总览",
+    "summary": "等你处理 → 正在干活 → 做完了",
+    "badge": "工作区"
+  },
+  {
+    "title": "先看「等你处理」",
+    "detail": "点击「允许」体验处理一张演示审批卡。这里不会执行真实命令。",
+    "icon": "shield",
+    "sample": "检查项目的测试环境",
+    "summary": "演示审批 · 仅改变本页状态",
+    "badge": "待处理",
+    "action": "允许"
+  },
+  {
+    "title": "卡片往右挪",
+    "detail": "审批完成后，会话进入「正在干活」，然后出现在「做完了」。打开原对话即可看结果。",
+    "icon": "check-circle",
+    "sample": "检查项目的测试环境",
+    "summary": "等你处理 → 正在干活 → 做完了",
+    "badge": "做完了"
+  },
+  {
+    "title": "新对话先选 Agent",
+    "detail": "发第一条消息前，可以在输入框左下角换 Agent。",
+    "icon": "plus",
+    "sample": "新对话",
+    "summary": "输入框 · Agent：pi",
+    "badge": "草稿"
+  },
+  {
+    "title": "能用的和没装的",
+    "detail": "可用的 Agent 可以选；没安装或停用的只展示状态，不会误启动。",
+    "icon": "down",
+    "sample": "选择 Agent",
+    "summary": "pi、Codex 可用 · 其他候选未安装",
+    "badge": "选择"
+  },
+  {
+    "title": "权限和模型跟着 Agent 变",
+    "detail": "切换 Agent 后，权限和模型选项来自当前 Agent；发消息前可以核对。",
+    "icon": "shield",
+    "sample": "Codex",
+    "summary": "权限：自动 · 模型：当前所选模型",
+    "badge": "权限和模型"
+  },
+  {
+    "title": "Codex 开始干活",
+    "detail": "在对话里也可以处理审批。点击「允许」继续这次演示。",
+    "icon": "shield",
+    "sample": "运行项目测试",
+    "summary": "演示审批 · 不启动 Codex 或 shell",
+    "badge": "待处理",
+    "action": "允许"
+  },
+  {
+    "title": "做到一半想换人",
+    "detail": "发过消息后，不再直接替换 Agent，而是从 Agent 菜单选择「交给其他 Agent…」。",
+    "icon": "swap",
+    "sample": "交给其他 Agent…",
+    "summary": "同一对话里开启新阶段，保留上文",
+    "badge": "交接"
+  },
+  {
+    "title": "写一份交接说明",
+    "detail": "交接说明只预填可见内容，提交前可以修改。确认前也能看到对方的权限模式。",
+    "icon": "file",
+    "sample": "交接说明",
+    "summary": "目标：修复配置加载 · 进展：已找到缺省值路径",
+    "badge": "可编辑"
+  },
+  {
+    "title": "对话从这里分段",
+    "detail": "上下两段仍属于同一个对话，接手的 Agent 先读交接说明再继续。",
+    "icon": "swap",
+    "sample": "Codex → pi · 第 2 段",
+    "summary": "交接说明 · handoffs/1.md",
+    "badge": "第 2 段"
+  },
+  {
+    "title": "管理本机的 Agent",
+    "detail": "在设置里查看安装状态、版本、登录与权限。关掉 Agent 也能读它的历史。",
+    "icon": "cog",
+    "sample": "设置 · 智能体",
+    "summary": "已安装的版本、权限和默认选项",
+    "badge": "设置"
+  },
+  {
+    "title": "没装的给出安装命令",
+    "detail": "未安装的 Agent 有安装提示；只有你明确操作才会打开终端。",
+    "icon": "terminal",
+    "sample": "可安装",
+    "summary": "装好后点「重新检测」",
+    "badge": "未安装"
+  },
+  {
+    "title": "默认和并发",
+    "detail": "新对话默认用谁、最多同时跑几个，都在智能体设置里。",
+    "icon": "clock",
+    "sample": "新对话与并发",
+    "summary": "超过名额的对话先排队，空出来再自动开始",
+    "badge": "并发"
+  },
+  {
+    "title": "就这些",
+    "detail": "从总览处理要紧的事；开新对话选 Agent；中途需要换人就走交接。",
+    "icon": "check-circle",
+    "sample": "完成导览",
+    "summary": "退出后返回刚才的工作区，演示状态不会保存。",
+    "badge": "完成"
+  }
+]
+</script>
+
 <div class="app" id="app">
   <div class="traffic"><span style="background:#ff5f57"></span><span style="background:#febc2e"></span><span style="background:#28c840"></span></div>
   <button class="sb-toggle" data-act="toggle-sidebar" title="切换侧栏 ⌘B"><svg class="i"><use href="#panel-left"/></svg></button>
@@ -1466,6 +1693,7 @@
     <button class="btn" data-act="open-terminal" title="终端"><svg class="i"><use href="#terminal"/></svg></button>
     <div class="spacer"></div>
     <button class="btn" id="themeBtn" data-act="theme-toggle" title="换成浅色"><svg class="i"><use href="#sun"/></svg></button>
+    <button class="btn" data-act="open-tour" title="新手导览"><svg class="i"><use href="#help"/></svg></button>
     <button class="btn" data-act="rail-settings" data-view="settings" title="设置 ⌘,"><svg class="i"><use href="#cog"/></svg></button>
     <div class="avatar">W</div>
   </nav>
@@ -2067,6 +2295,8 @@ function renderSidebar() {
   const recent = sessions.filter(s => !s.project && show(s));
   if (recent.length) html += `<div class="label">最近</div>` + recent.map(s => sessionRow(s, true)).join("");
   if (filtered && !sessions.some(show)) html += '<div class="side-note">没有符合条件的对话</div>';
+  const archiveCount = sessions.filter(s => s.archived).length;
+  html += `<button class="row flat" data-act="show-archive">${icon("archive", "ic")}<span class="grow">已归档</span>${archiveCount ? `<span class="meta">${archiveCount}</span>` : ""}</button>`;
   $("#sessions").innerHTML = html;
   $("#railBadge").classList.toggle("show", sessions.some(s => s.status === "approval" && !isActive(s)));
   const autoFailed = sessions.some(s => s.auto && s.failure && !s.archived);
@@ -2296,21 +2526,113 @@ function adjustRefs(s, start, end, added) {
   });
 }
 
+// A draft that starts with a command the agent reported is sent as that command.
+const findCommand = (agent, name) => AGENTS[agent]?.commands?.find(c => c.name === name);
+function commandAt(text, agent) {
+  const m = text.match(/^\/(\S+)(?=\s|$)/);
+  const c = m && findCommand(agent, m[1]);
+  return c ? { c, end: m[0].length } : null;
+}
+// Agents only report names and descriptions, so the icon and colour come from the name.
+const COMMAND_LOOKS = [
+  [/^skill:/, "sparkle", "pink"],
+  [/review|diff/, "diff", "blue"],
+  [/^init$|setup/, "wand", "amber"],
+  [/goal|plan/, "target", "green"],
+  [/compact|compress/, "compress", "violet"],
+  [/automation|schedule|cron/, "clock", "teal"],
+  [/release|notes|changelog/, "tag", "amber"],
+  [/check|test|lint/, "check-circle", "green"],
+];
+function commandLook(c) {
+  const hit = COMMAND_LOOKS.find(([re]) => re.test(c.name));
+  return hit ? { icon: hit[1], hue: hit[2] } : { icon: "command", hue: "slate" };
+}
+function setHue(el, hue) {
+  [...el.classList].filter(c => c.startsWith("hue-")).forEach(c => el.classList.remove(c));
+  el.classList.add(`hue-${hue}`);
+}
+
+// A picked command sits in front of the text as one tag; the textarea only holds its arguments.
+function paintCommand(input, s) {
+  const slot = input.closest(".draft-input")?.querySelector(".cmd-slot");
+  if (!slot) return;
+  const agent = agentKey(s);
+  if (s.cmd && !findCommand(agent, s.cmd)) {
+    input.value = s.text = `/${s.cmd} ${input.value}`;
+    adjustRefs(s, 0, 0, s.cmd.length + 2);
+    s.cmd = null;
+  }
+  const c = s.cmd && findCommand(agent, s.cmd);
+  if (!c) {
+    slot.hidden = true;
+    slot.dataset.name = "";
+    slot.replaceChildren();
+    input.style.textIndent = "";
+    input.classList.remove("has-cmd");
+    return;
+  }
+  if (slot.dataset.name !== c.name) {
+    const look = commandLook(c);
+    slot.hidden = false;
+    slot.dataset.name = c.name;
+    slot.innerHTML = `<span class="cmd-tag hue-${look.hue} ${s.cmdEnter ? "in" : ""}" title="/${esc(c.name)} · ${esc(c.desc)}"><span class="ct-ic">${icon(look.icon, "xs")}<span class="ct-x" title="移除命令">${icon("x", "xs")}</span></span>${esc(c.name)}</span>`;
+    s.cmdEnter = false;
+  }
+  input.classList.add("has-cmd");
+  const width = slot.firstElementChild.offsetWidth;
+  if (!width) { requestAnimationFrame(() => paintCommand(input, s)); return; }
+  input.style.textIndent = `${width + 7}px`;
+  slot.style.transform = `translateY(${-input.scrollTop}px)`;
+}
+function clearCommand(input, s) {
+  s.cmd = null;
+  autosize(input);
+  renderComposer(s);
+  input.focus();
+}
+// Typing "/review " by hand, or editing a queued command, turns it into the same tag.
+function liftCommand(input, s, atEnd = false) {
+  if (s.cmd) return;
+  const m = input.value.match(atEnd ? /^\/(\S+)(\s+|$)/ : /^\/(\S+)(\s+)/);
+  if (!m || !findCommand(agentKey(s), m[1])) return;
+  const cut = m[0].length;
+  const caret = Math.max(0, input.selectionStart - cut);
+  adjustRefs(s, 0, cut, 0);
+  input.value = s.text = input.value.slice(cut);
+  input.selectionStart = input.selectionEnd = caret;
+  s.cmd = m[1];
+  s.cmdEnter = true;
+  autosize(input);
+  renderComposer(s);
+}
+document.addEventListener("mousedown", ev => {
+  const tag = ev.target.closest?.(".cmd-tag");
+  if (!tag) return;
+  ev.preventDefault();
+  const input = tag.closest(".draft-input").querySelector("textarea.input");
+  const s = editingSession(input);
+  if (ev.target.closest(".ct-x") && s) { clearCommand(input, s); return; }
+  input.focus();
+  input.selectionStart = input.selectionEnd = 0;
+});
+
 function paintRefs(input, s) {
   const mirror = input.closest(".draft-input")?.querySelector(".ref-mirror");
   if (!mirror || !s) return;
+  paintCommand(input, s);
   const text = input.value;
   const valid = (s.refs || []).filter(r => text.slice(r.start, r.end) === r.label + r.source);
   input.classList.toggle("with-refs", valid.length > 0);
   mirror.hidden = !valid.length;
-  if (!valid.length) { mirror.replaceChildren(); return; }
+  if (mirror.hidden) { mirror.replaceChildren(); return; }
   let offset = 0;
   const html = valid.map(r => {
     const before = text.slice(offset, r.start);
     offset = r.end;
     return `${esc(before)}<span class="file-ref" data-path="${esc(r.ref)}">${esc(r.label)}<span class="source">${esc(r.source)}</span></span>`;
   }).join("");
-  mirror.innerHTML = `<div class="ref-ink" style="width:${input.clientWidth}px;transform:translateY(${-input.scrollTop}px)">${html}${esc(text.slice(offset))}</div>`;
+  mirror.innerHTML = `<div class="ref-ink" style="width:${input.clientWidth}px;text-indent:${input.style.textIndent || 0};transform:translateY(${-input.scrollTop}px)">${html}${esc(text.slice(offset))}</div>`;
 }
 
 // A sent or queued message keeps its @ references as parts, so the bubble and the queue
@@ -2335,7 +2657,14 @@ function readParts(input, s) {
 const partsText = parts => parts.map(p => typeof p === "string" ? p : p.ref).join("");
 const hasRefs = parts => !!parts?.some(p => typeof p !== "string");
 
-function inlineRefs(text, parts) {
+function inlineRefs(text, parts, agent) {
+  const cmd = agent && commandAt(text, agent);
+  if (cmd) {
+    const look = commandLook(cmd.c);
+    const chip = `<span class="cmd-chip hue-${look.hue}" title="/${esc(cmd.c.name)} · ${esc(cmd.c.desc)}"><span class="ct-ic">${icon(look.icon, "xs")}</span>${esc(cmd.c.name)}</span>`;
+    const rest = hasRefs(parts) ? [parts[0].slice(cmd.end), ...parts.slice(1)] : null;
+    return chip + inlineRefs(text.slice(cmd.end).trimStart(), rest && [rest[0].trimStart(), ...rest.slice(1)]);
+  }
   if (!hasRefs(parts)) return esc(text);
   return parts.map(p => {
     if (typeof p === "string") return esc(p);
@@ -2377,6 +2706,11 @@ document.addEventListener("keydown", ev => {
   const s = editingSession(input);
   const caret = input.selectionStart;
   if (input.selectionEnd !== caret) return;
+  if (ev.key === "Backspace" && caret === 0 && s?.cmd) {
+    ev.preventDefault();
+    clearCommand(input, s);
+    return;
+  }
   const r = s?.refs?.find(r => ev.key === "Backspace" ? r.start < caret && caret <= r.end : r.start <= caret && caret < r.end);
   if (!r) return;
   ev.preventDefault();
@@ -2391,69 +2725,147 @@ document.addEventListener("keydown", ev => {
 document.addEventListener("scroll", ev => {
   if (ev.target.matches?.("textarea.input")) paintRefs(ev.target, editingSession(ev.target));
 }, true);
-document.addEventListener("input", ev => { if (ev.target.matches("textarea.input")) { updateMention(ev.target); updateSlash(ev.target); } });
+document.addEventListener("input", ev => {
+  if (!ev.target.matches("textarea.input")) return;
+  const s = editingSession(ev.target);
+  if (s) liftCommand(ev.target, s);
+  updateMention(ev.target);
+  updateSlash(ev.target);
+});
 
 // Typing / at the start of a message lists the commands the agent reported. Picking one
 // only fills the input; the message still goes when you send it.
 let slash = null;
+const PI_COMMAND_PREVIEW = [
+  { name: "skill:diff-review", desc: "按风险归类当前改动", hint: "[路径]" },
+  { name: "release-notes", desc: "把当前改动整理成发布说明", hint: "[版本]" },
+  { name: "project-check", desc: "检查项目的构建与测试约定" },
+];
 function closeSlash() {
   slash?.el.remove();
   slash = null;
 }
+const commandArgs = hint => (hint || "").replace(/^\[|\]$/g, "").split("|").map(a => a.trim()).filter(Boolean);
 function drawSlash() {
-  const { el, hits, sel, agent } = slash;
-  el.innerHTML = `<div class="mh">${esc(AGENTS[agent].name)} 的命令</div>` + (hits.length
-    ? hits.map((c, i) => `<button class="mi ${i === sel ? "kb" : ""}" data-i="${i}"><span class="cn">/${esc(c.name)}</span><span class="cd" title="${esc(c.desc)}">${esc(c.desc)}</span>${c.hint ? `<span class="ch">${esc(c.hint)}</span>` : ""}</button>`).join("")
-    : `<div class="none">没有匹配的命令</div>`);
+  const { el, hits, agent, q } = slash;
+  const mark = name => {
+    const at = q ? name.toLowerCase().indexOf(q) : -1;
+    return at < 0 ? esc(name) : `${esc(name.slice(0, at))}<mark>${esc(name.slice(at, at + q.length))}</mark>${esc(name.slice(at + q.length))}`;
+  };
+  const keys = hits.length
+    ? `<span class="k"><kbd>↑</kbd><kbd>↓</kbd>选择</span><span class="k"><kbd>↵</kbd>填入</span><span class="k"><kbd>esc</kbd>关闭</span>`
+    : `<span class="k"><kbd>esc</kbd>关闭</span>`;
+  el.innerHTML = `<div class="sh">${agentMark(agent)}<span>${esc(AGENTS[agent].name)} 的命令</span><span class="grow"></span>${hits.length ? `<span class="n">${q ? `匹配 ${hits.length} 个` : `${hits.length} 个`}</span>` : ""}</div>
+    <div class="sbody">
+      <div class="sl" role="listbox" aria-label="${esc(AGENTS[agent].name)} 的命令"><div class="sl-hl"></div>${hits.length
+        ? hits.map((c, i) => {
+          const look = commandLook(c);
+          return `<button class="mi hue-${look.hue}" data-i="${i}" style="--i:${i}" role="option" aria-selected="false" tabindex="-1"><span class="tile">${icon(look.icon, "s")}</span><span class="cb"><span class="cl"><span class="cn">${mark(c.name)}</span>${c.hint ? `<span class="ch">${esc(c.hint)}</span>` : ""}</span><span class="cd">${esc(c.desc)}</span></span></button>`;
+        }).join("")
+        : `<div class="none">没有匹配 <b>/${esc(q)}</b> 的命令</div>`}</div>
+      <div class="pv"></div>
+    </div>
+    <div class="sf">${keys}<span class="sf-note">只填入草稿，发送时才运行</span></div>`;
+  slash.shown = undefined;
+  selectSlash(slash.sel);
+}
+// One highlight slides between rows; the preview follows whichever row is selected.
+function selectSlash(i, scroll = false) {
+  const { el, hits, agent } = slash;
+  slash.sel = i;
+  el.querySelectorAll(".sl .mi").forEach(row => {
+    const on = Number(row.dataset.i) === i;
+    row.classList.toggle("kb", on);
+    row.setAttribute("aria-selected", on);
+  });
+  const row = i == null ? null : el.querySelector(`.sl .mi[data-i="${i}"]`);
+  const hl = el.querySelector(".sl-hl");
+  const c = hits[i];
+  const look = c ? commandLook(c) : { icon: "command", hue: "slate" };
+  setHue(el, look.hue);
+  if (hl) {
+    hl.classList.toggle("on", !!row);
+    if (row) Object.assign(hl.style, { transform: `translateY(${row.offsetTop}px)`, height: `${row.offsetHeight}px` });
+  }
+  if (row && scroll) row.scrollIntoView({ block: "nearest" });
+  if (slash.shown === (c || null)) return;
+  slash.shown = c || null;
+  const pv = el.querySelector(".pv");
+  if (!pv) return;
+  if (!c) {
+    pv.innerHTML = `<div class="pv-in"><div class="big">${icon("command")}</div>
+      <div class="idle">${hits.length ? `${esc(AGENTS[agent].name)} 提供 ${hits.length} 个命令` : "换个关键词试试"}</div>
+      <div class="pd">用方向键或鼠标挑一个，回车填入草稿。命令在你发送时才运行。</div></div>`;
+    return;
+  }
+  const args = commandArgs(c.hint);
+  const kind = c.name.startsWith("skill:") ? "技能" : "命令";
+  pv.innerHTML = `<div class="pv-in"><div class="big">${icon(look.icon)}</div>
+    <div class="pt"><span class="pn">${esc(c.name)}</span><span class="pk">${kind}</span></div>
+    <div class="pd">${esc(c.desc)}</div>
+    ${args.length ? `<div class="pl">${/^\[/.test(c.hint) ? "可选参数" : "参数"}</div><div class="pa">${args.map(a => `<span>${esc(a)}</span>`).join("")}</div>` : ""}
+    <div class="pu"><b>/${esc(c.name)}</b>${c.hint ? ` ${esc(c.hint)}` : ""}</div></div>`;
 }
 function updateSlash(input) {
   const s = editingSession(input) || current();
   const agent = agentKey(s);
   const commands = AGENTS[agent].commands;
-  const m = input.value.slice(0, input.selectionStart).match(/^\/([^\s/]*)$/);
+  const m = !s.cmd && input.value.slice(0, input.selectionStart).match(/^\/([^\s/]*)$/);
   if (!m || !commands?.length) { closeSlash(); return; }
   const q = m[1].toLowerCase();
   const hits = commands.filter(c => c.name.toLowerCase().includes(q)).sort((a, b) => a.name.toLowerCase().startsWith(q) ? (b.name.toLowerCase().startsWith(q) ? 0 : -1) : 1);
+  const box = input.closest(".composer").getBoundingClientRect();
+  const width = Math.min(580, box.width - 16);
+  const solo = width < 500;
   if (!slash) {
     const el = document.createElement("div");
-    el.className = "menu mention slash";
+    el.className = "menu slash enter";
     document.body.appendChild(el);
+    setTimeout(() => el.classList.remove("enter"), 600);
     el.addEventListener("mousedown", ev => {
       const btn = ev.target.closest(".mi");
       if (!btn) return;
       ev.preventDefault();
       pickSlash(Number(btn.dataset.i));
     });
+    el.addEventListener("pointermove", ev => {
+      const btn = ev.target.closest(".mi");
+      if (btn && Number(btn.dataset.i) !== slash.sel) selectSlash(Number(btn.dataset.i));
+    });
     slash = { el, input };
   }
-  Object.assign(slash, { hits, agent, sel: 0 });
+  const same = slash.q === q && slash.agent === agent;
+  Object.assign(slash, { hits, agent, q, sel: same ? slash.sel : null });
+  slash.el.classList.toggle("solo", solo);
+  const contentHeight = Math.min(300, Math.max(54, box.top - 82), Math.max(238, 12 + 38 * hits.length));
+  slash.el.style.setProperty("--slash-body-height", solo ? "auto" : `${contentHeight}px`);
+  Object.assign(slash.el.style, { left: `${box.left + 8}px`, width: `${width}px`, maxWidth: "none", bottom: `${innerHeight - box.top + 6}px`, maxHeight: `${Math.max(120, box.top - 14)}px` });
   drawSlash();
-  const box = input.closest(".composer").getBoundingClientRect();
-  slash.el.style.left = `${box.left + 8}px`;
-  slash.el.style.top = `${box.top - slash.el.offsetHeight - 6}px`;
 }
 function pickSlash(i) {
   const c = slash?.hits[i];
   if (!c) return;
   const { input } = slash;
-  const rest = input.value.slice(input.selectionStart).replace(/^\S*/, "");
-  input.value = `/${c.name} ${rest.trimStart()}`;
-  input.selectionStart = input.selectionEnd = c.name.length + 2;
   const s = editingSession(input) || current();
-  s.text = input.value;
+  const rest = input.value.slice(input.selectionStart).replace(/^\S*/, "").trimStart();
+  adjustRefs(s, 0, input.value.length - rest.length, 0);
+  input.value = s.text = rest;
+  input.selectionStart = input.selectionEnd = 0;
+  s.cmd = c.name;
+  s.cmdEnter = true;
   closeSlash();
   input.focus();
   autosize(input);
-  renderComposer(current());
+  renderComposer(s);
 }
 document.addEventListener("keydown", ev => {
   if (!slash || !ev.target.matches?.("textarea.input")) return;
   const n = slash.hits.length;
   if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
     if (!n) return;
-    slash.sel = (slash.sel + (ev.key === "ArrowDown" ? 1 : n - 1)) % n;
-    drawSlash();
-  } else if ((ev.key === "Enter" || ev.key === "Tab") && !ev.isComposing && n) {
+    selectSlash(slash.sel == null ? (ev.key === "ArrowDown" ? 0 : n - 1)
+      : (slash.sel + (ev.key === "ArrowDown" ? 1 : n - 1)) % n, true);
+  } else if ((ev.key === "Enter" || ev.key === "Tab" && slash.sel != null) && !ev.isComposing) {
     pickSlash(slash.sel);
   } else if (ev.key === "Escape") {
     closeSlash();
@@ -2569,7 +2981,7 @@ function renderAskLine(it) {
 function renderItem(it, s) {
   if (it.type === "user") {
     const files = it.files?.length ? `<div class="sent-atts">${it.files.map((file, index) => attTile(file, { scope: it.id, index })).join("")}</div>` : "";
-    const bubble = it.text ? `<div class="user">${inlineRefs(it.text, it.parts)}</div>` : "";
+    const bubble = it.text ? `<div class="user">${inlineRefs(it.text, it.parts, agentKey(s))}</div>` : "";
     return `<div class="it user-row" data-item="${it.id}">
       <div class="msg-tools">
         <button class="icon-btn" data-act="copy-msg" data-id="${it.id}" title="复制">${icon("copy", "s")}</button>
@@ -2846,7 +3258,7 @@ function renderComposer(s) {
     send.innerHTML = `<span class="sq"></span>`;
   } else {
     send.className = "send";
-    send.disabled = q("textarea.input").value.trim().length === 0 && !s.attachments?.length;
+    send.disabled = q("textarea.input").value.trim().length === 0 && !s.attachments?.length && !s.cmd;
     send.title = isBusy(s) ? "加入队列 ⏎" : "发送 ⏎";
     send.innerHTML = `<svg class="i" style="stroke-width:2.2"><use href="#up"/></svg>`;
   }
@@ -2854,7 +3266,12 @@ function renderComposer(s) {
   if (!s.items.length) placeholder = "描述任务，@ 引用文件，/ 调用命令";
   if (s.status === "running") placeholder = "运行中，回车把消息加入队列";
   if (state.recording && p.id === state.focus) placeholder = "正在听…";
+  const cmdPicked = s.cmd && findCommand(ag, s.cmd);
+  if (cmdPicked) placeholder = [cmdPicked.hint, cmdPicked.desc].filter(Boolean).join(" · ");
   q("textarea.input").placeholder = placeholder;
+  paintCommand(q("textarea.input"), s);
+  const pasteDemo = q(".paste-demo");
+  if (pasteDemo) pasteDemo.hidden = Boolean(s.attachments?.length);
   renderQueue(s, q(".queue"));
   const attachments = q(".draft-attachments");
   renderAttachments(s, attachments);
@@ -2913,15 +3330,17 @@ function attTile(file, { scope, index, removable = false, off = false, fresh = f
 function renderQueue(s, el) {
   const queue = s.queue || [];
   const steerable = s.status === "running" && canSteer(s);
-  const key = JSON.stringify([s.id, queue, !!s.queuePaused, steerable]);
+  const key = JSON.stringify([s.id, queue, !!s.queuePaused, !!s.recoveredQueue, steerable]);
   if (el.dataset.key === key) return;
   const before = new Set(el.dataset.sid === s.id ? [...el.querySelectorAll(".queued")].map(row => row.dataset.prompt) : []);
   el.dataset.key = key;
   el.dataset.sid = s.id;
   el.classList.toggle("paused", !!s.queuePaused);
-  const paused = s.queuePaused && queue.length ? `<div class="queue-paused">${icon("pause", "xs")}已暂停排队 · 这一轮结束后不会自动发送</div>` : "";
+  const paused = s.recoveredQueue && queue.length
+    ? `<div class="recovery-row">${icon("pause", "xs")}<span class="grow">已恢复 ${queue.length} 条未发消息 · 不会自动发送</span><button class="b sm" data-act="resume-recovered">继续发送</button></div>`
+    : s.queuePaused && queue.length ? `<div class="queue-paused">${icon("pause", "xs")}已暂停排队 · 这一轮结束后不会自动发送</div>` : "";
   el.innerHTML = paused + queue.map((prompt, i) => `<div class="queued ${prompt.files.length ? "has-files" : ""}" data-prompt="${prompt.id}">${icon("list-end", "s lead")}<div class="q-body">
-    ${prompt.text ? `<span class="t" title="${esc(prompt.text)}">${inlineRefs(prompt.text, prompt.parts)}</span>` : ""}
+    ${prompt.text ? `<span class="t" title="${esc(prompt.text)}">${inlineRefs(prompt.text, prompt.parts, agentKey(s))}</span>` : ""}
     ${prompt.files.length ? `<div class="q-files">${prompt.files.map((file, index) => {
       const badge = file.src ? `<img src="${file.src}" alt="">` : icon(file.kind === "text" ? "file-text" : "file", "xs");
       const content = `${badge}<span>${esc(file.name)}</span>`;
@@ -2929,7 +3348,7 @@ function renderQueue(s, el) {
         ? `<span class="q-file" title="${esc(file.name)}">${content}</span>`
         : `<button class="q-file" data-act="att-open" data-scope="q-${prompt.id}" data-index="${index}" aria-label="预览 ${esc(file.name)}" title="${esc(file.name)}">${content}</button>`;
     }).join("")}</div>` : ""}</div>
-    ${steerable ? `<button class="q-steer" data-act="queue-steer" data-index="${i}" title="立即发给正在运行的 Agent">${icon("steer", "s")}引导</button>` : ""}
+    ${steerable && !s.recoveredQueue ? `<button class="q-steer" data-act="queue-steer" data-index="${i}" title="立即发给正在运行的 Agent">${icon("steer", "s")}引导</button>` : ""}
     <button class="icon-btn" data-act="unqueue" data-index="${i}" title="删除" aria-label="删除排队消息">${icon("trash", "s")}</button>
     <button class="icon-btn" data-act="queue-more" data-index="${i}" title="更多" aria-label="更多操作">${icon("more", "s")}</button></div>`).join("");
   el.querySelectorAll(".queued").forEach(row => {
@@ -2945,8 +3364,9 @@ function queueMenu(anchor, index) {
     { label: "编辑消息", icon: "edit", act: "edit", disabled: busyDraft, desc: busyDraft ? "先发送或清空输入框" : "" },
     ...(index > 0 ? [{ label: "移到最前", icon: "arrow-top", act: "top" }] : []),
     { sep: true },
-    s.queuePaused ? { label: "恢复排队", icon: "list-end", act: "resume", desc: "这一轮结束后按顺序发送" }
-      : { label: "暂停排队", icon: "pause", act: "pause", desc: "这一轮结束后先不发送" },
+    ...(s.recoveredQueue ? [] : [s.queuePaused
+      ? { label: "恢复排队", icon: "list-end", act: "resume", desc: "这一轮结束后按顺序发送" }
+      : { label: "暂停排队", icon: "pause", act: "pause", desc: "这一轮结束后先不发送" }]),
   ];
   showMenu(anchor, entries, entry => {
     if (entry.act === "edit") {
@@ -2954,6 +3374,7 @@ function queueMenu(anchor, index) {
       if (hasRefs(prompt.parts)) restoreParts(input, s, prompt.parts);
       else { input.value = s.text = prompt.text; s.refs = []; }
       s.attachments = prompt.files;
+      liftCommand(input, s, true);
       autosize(input);
       input.focus();
       input.selectionStart = input.selectionEnd = input.value.length;
@@ -2965,6 +3386,7 @@ function queueMenu(anchor, index) {
       s.queuePaused = false;
       if (!isBusy(s) && s.queue.length) setTimeout(() => sendQueued(s, 0), 200);
     }
+    if (!s.queue.length && s.recoveredQueue) s.recoveredQueue = s.queuePaused = false;
     renderComposer(s);
   });
   const box = anchor.getBoundingClientRect();
@@ -3944,6 +4366,7 @@ function paneHtml(p) {
         <div class="draft-attachments" hidden></div>
         <div class="draft-input">
           <div class="ref-mirror" aria-hidden="true" hidden></div>
+          <div class="cmd-slot" hidden></div>
           <textarea class="input" rows="1" placeholder="让 Peregrine 做点什么"></textarea>
         </div>
         <div class="bar">
@@ -4198,12 +4621,17 @@ function sendMessage(s, text, steer = false, queuedFiles = null, parts = null) {
 function submitComposer(steer = false) {
   const input = focusedEl("textarea.input");
   const s = current();
-  if (!input.value.trim() && !s.attachments?.length) return;
+  if (!input.value.trim() && !s.attachments?.length && !s.cmd) return;
   const parts = readParts(input, s);
+  if (s.cmd && findCommand(agentKey(s), s.cmd)) {
+    if (typeof parts[0] === "string") parts[0] = `/${s.cmd} ${parts[0]}`;
+    else parts.unshift(`/${s.cmd}${parts.length ? " " : ""}`);
+  }
   if (sendMessage(s, partsText(parts), steer, null, parts) === false) return;
   input.value = "";
   s.text = "";
   s.refs = [];
+  s.cmd = null;
   autosize(input);
   renderComposer(current());
 }
@@ -4257,10 +4685,18 @@ function branchSession(s, count, noteText) {
 function forkAt(itemId) {
   const s = current();
   const index = s.items.findIndex(x => x.id === itemId);
+  if (index < 0) return;
+  const item = s.items[index];
   const branch = branchSession(s, index, `从「${s.title}」分叉，原对话保持不变`);
-  branch.text = s.items[index].text;
+  branch.text = item.text;
+  branch.attachments = item.files?.slice() || [];
   openSession(branch.id);
   const input = focusedEl("textarea.input");
+  if (item.parts) {
+    restoreParts(input, branch, item.parts);
+    autosize(input);
+    renderComposer(branch);
+  }
   input.focus();
   input.select();
 }
@@ -4754,12 +5190,15 @@ function handoffDialog(s) {
   const others = Object.keys(AGENTS).filter(key => key !== from && !usable(key) && AGENTS[key].group !== "unsupported");
   let target = targets.find(usable);
   const busy = isBusy(s);
+  const pending = pendingAsk(s);
+  const modeFor = key => AGENTS[key].modes[modeOf(s)] ? modeOf(s) : AGENTS[key].modes.read ? "read" : null;
   const n = (s.stage || 1) + 1;
   const note = handoffRows(s).map(([k, v]) => `${k}：${v}`).join("\n") + "\n补充：";
   const { el, close } = overlay(`<div class="dialog hf">
     <h3>${icon("swap")}交给其他 Agent</h3>
     <div class="sub">现在由 ${esc(AGENTS[from].name)} 运行。接手的 Agent 先读交接说明，再看目录、Git 状态和测试，接着做。上面的记录都保留。</div>
-    ${busy ? `<div class="warn">${icon("shield", "s")}${esc(AGENTS[from].name)} 正在${s.status === "approval" ? "等你处理" : "运行"}，交接会先停止这次运行。</div>` : ""}
+    ${pending ? `<div class="warn">${icon("shield", "s")}有 1 项${pending.type === "approval" ? "审批" : "提问"}未处理：交接会取消它，不会代你同意或回答。${pending.cmd ? `<div class="mono">${esc(pending.cmd)}</div>` : ""}</div>`
+      : busy ? `<div class="warn">${icon("shield", "s")}${esc(AGENTS[from].name)} 正在运行，交接会先停止这次运行。</div>` : ""}
     <div class="field"><label>接手的 Agent</label><div class="ao-list" id="hfTargets"></div></div>
     <div class="field"><label>交接说明<span class="aside">按可见的对话自动生成，可以改</span></label><textarea class="hf-note" id="hfNote" spellcheck="false"></textarea>
       <div class="hint" id="hfMode"></div></div>
@@ -4775,12 +5214,12 @@ function handoffDialog(s) {
     }).join("") + (others.length ? `<div class="ao-more">${others.map(k => agentMark(k)).join("")}<span>${esc(others.map(k => AGENTS[k].name).join("、"))} 未安装或已停用</span><a data-x="manage">管理智能体</a></div>` : "");
     const hint = el.querySelector("#hfMode");
     const now = modeOf(s);
-    const next = target && fitMode(now, target);
+    const next = target && modeFor(target);
     hint.classList.toggle("warn-t", Boolean(target) && next !== now);
-    hint.innerHTML = !target ? "" : next === now
+    hint.innerHTML = !target ? "" : !next ? "找不到不扩大权限的模式，不能交接。" : next === now
       ? `权限沿用：${esc(AGENTS[from].name)}「<span class="from">${esc(modeLabel(from, now))}</span>」→ ${esc(AGENTS[target].name)}「<span class="to">${esc(modeLabel(target, next))}</span>」`
-      : `${esc(AGENTS[target].name)} 没有「${esc(modeLabel(from, now))}」，会用它的默认模式「${esc(modeLabel(target, next))}」。`;
-    el.querySelector('[data-x="ok"]').disabled = !target;
+      : `权限收紧：${esc(modeLabel(from, now))} → ${esc(modeLabel(target, next))}。接手后按新权限运行，不沿用旧审批。`;
+    el.querySelector('[data-x="ok"]').disabled = !next;
   };
   sync();
   el.querySelector("#hfTargets").addEventListener("click", ev => {
@@ -4791,15 +5230,16 @@ function handoffDialog(s) {
     sync();
   });
   const confirm = () => {
-    if (!target) return;
+    const next = target && modeFor(target);
+    if (!next) return;
     const text = el.querySelector("#hfNote").value;
     close();
+    if (pending) pending.state = "cancelled";
     if (busy) stopSession(s);
     const rows = text.split("\n").map(line => line.split("：")).filter(([k, ...v]) => k && v.join("").trim()).map(([k, ...v]) => [k, v.join("：")]);
-    const before = modeOf(s);
     s.agent = target;
     s.model = fitModel(target, sessionModel(s));
-    s.mode = fitMode(before, target);
+    s.mode = next;
     s.stage = n;
     push(s, { id: uid(), type: "handoff", from, to: target, n, time: "刚刚", open: true, rows });
     renderStatus();
@@ -4834,7 +5274,7 @@ function renderPage() {
   const page = $("#page");
   if (state.view === "chat") return;
   const top = page.querySelector(".pg-body")?.scrollTop || 0;
-  page.innerHTML = state.view === "settings" ? settingsHtml() : state.view === "automation" ? automationHtml() : overviewHtml();
+  page.innerHTML = state.view === "settings" ? settingsHtml() : state.view === "next" ? nextReviewHtml() : state.view === "automation" ? automationHtml() : overviewHtml();
   page.classList.toggle("model-settings", state.view === "settings" && settingsTab === "模型");
   page.classList.toggle("automation", state.view === "automation");
   page.querySelector(".pg-body").scrollTop = top;
@@ -5144,7 +5584,7 @@ function settingsHtml() {
   const installed = Object.keys(AGENTS).filter(k => AGENTS[k].group === "installed");
   const available = Object.keys(AGENTS).filter(k => AGENTS[k].group === "available");
   const unsupported = Object.keys(AGENTS).filter(k => AGENTS[k].group === "unsupported");
-  const built = label => ["智能体", "常规", "模型"].includes(label);
+  const built = label => ["智能体", "常规", "快捷键", "模型"].includes(label);
   const nav = SETTINGS_NAV.map(([ic, label]) => `<button class="row ${label === settingsTab ? "on" : ""}" ${built(label) ? `data-act="settings-tab" data-tab="${label}"` : `data-act="todo" data-what="${label}设置"`}>${icon(ic, "ic")}<span class="grow">${label}</span></button>`).join("");
   const def = agentSettings.defaultAgent;
   const stepper = (key, value) => `<span class="stepper"><button data-act="stepper" data-k="${key}" data-d="-1" title="减少">${icon("minus", "s")}</button><span class="v">${value}</span><button data-act="stepper" data-k="${key}" data-d="1" title="增加">${icon("plus", "s")}</button></span>`;
@@ -5154,7 +5594,7 @@ function settingsHtml() {
       <span class="grow"></span>
       <button class="row" data-act="rail-home">${icon("left", "ic")}<span class="grow">返回对话</span><span class="key">Esc</span></button>
     </nav>
-    <div class="pg-body"><div class="pg-col">${settingsTab === "常规" ? generalHtml() : settingsTab === "模型" ? modelSettingsHtml() : `
+    <div class="pg-body"><div class="pg-col">${settingsTab === "常规" ? generalHtml() : settingsTab === "快捷键" ? shortcutsHtml() : settingsTab === "模型" ? modelSettingsHtml() : `
       <div class="pg-head">
         <div><h1>智能体</h1><div class="sub">Peregrine 在本机用命令行驱动这些 Agent，登录和计费都走它们各自的账号。</div></div>
         <div class="side">${agentSettings.checking ? `<span class="spin"></span>正在检测…` : `上次检测：${agentSettings.checkedAt}`}<button class="b sm" data-act="agents-recheck" ${agentSettings.checking ? "disabled" : ""}>${icon("refresh", "s")}重新检测</button></div>
@@ -5748,6 +6188,19 @@ function modelDialog(p, m = null, onSave = null, siblings = null) {
   if (editing) panel.focus(); else el.querySelector("#mdId").focus();
 }
 
+function shortcutsHtml() {
+  const groups = [
+    ["工作区", [["搜索对话、正文和命令", "⌘K"], ["新对话", "⌘N / ⌘T"], ["打开项目", "⌘O"], ["打开总览", "⌘⇧O"], ["打开设置", "⌘,"], ["切换侧栏", "⌘B"]]],
+    ["标签与审查", [["关闭当前标签", "⌘W"], ["向右拆分", "⌘D"], ["切换审查面板", "⌘\\"], ["切换到第 1–9 个标签", "⌘1–9"]]],
+    ["输入框", [["发送或加入队列", "↵"], ["换行", "⇧↵"], ["引导当前轮（Pi / Codex）", "⌘↵"], ["粘贴文字或截图", "⌘V"]]],
+  ];
+  return `<div class="pg-head"><div><h1>快捷键</h1><div class="sub">查看当前可用的按键和生效范围。此页只读。</div></div></div>
+    <p class="next-note">同一个键可以在不同位置有不同作用。例如输入框里的回车是发送；菜单没有主动选中操作时，回车不执行。只提示应用内同一范围的冲突，不显示无法检测的系统级占用。</p>
+    ${groups.map(([title, entries]) => `<div class="grp-h">${title}</div><div class="list">
+      ${entries.map(([label, key]) => `<div class="set-row"><span class="body">${label}</span><kbd class="shortcut-key">${key}</kbd></div>`).join("")}
+    </div>`).join("")}`;
+}
+
 function generalHtml() {
   const opts = [["system", "monitor", "跟随系统"], ["light", "sun", "浅色"], ["dark", "moon", "深色"]];
   return `<div class="pg-head"><div><h1>常规</h1><div class="sub">外观和基础行为。</div></div></div>
@@ -5848,198 +6301,41 @@ function overviewDecide(id, verdict) {
 }
 
 /* ---------- guided tour (#tour) ---------- */
-// Each step puts the prototype into its state (safe to run again when going back), then points at one element.
-const tour = { i: -1, s: null, card: null, ring: null, timer: 0 };
-const pendingApproval = id => pendingAsk(findSession(id))?.type === "approval";
-const tourChat = () => {
-  if (!tour.s) return;
-  openPage("chat");
-  if (!paneOf(tour.s)) openSession(tour.s.id);
-};
-const TOUR = [
-  {
-    title: "从总览开始",
-    body: "有对话在等你时，这个图标会亮<b>橙点</b>。点进去能一眼看到每个对话走到哪一步了。",
-    setup: () => openPage("chat"),
-    target: () => $('.rail .btn[data-view="overview"]'),
-  },
-  {
-    title: "先看「等你处理」",
-    body: "每个对话是一张卡片。Codex 想运行一条命令加依赖，在等你点头。不用切过去，在卡片上点<b>允许</b>就行。点「下一步」替你允许。",
-    setup: () => openPage("overview"),
-    target: () => $('.ov-card[data-id="scroll"]') || $(".ov-lane.wait"),
-    next: () => { if (pendingApproval("scroll")) overviewDecide("scroll", "allow"); },
-  },
-  {
-    title: "卡片往右挪",
-    body: "允许之后，这张卡片会挪到<b>正在干活</b>，跑完再挪到<b>做完了</b>。框出来的就是它现在在哪。点开能看结果，看过就从这里移走。",
-    setup: () => openPage("overview"),
-    target: () => $('.ov-card[data-id="scroll"]')?.closest(".ov-lane") || $(".ov-lane.run"),
-  },
-  {
-    title: "新对话先选 Agent",
-    body: "回到对话，新建一个。输入框左下角就是 Agent，默认用 <b>pi</b>，发第一条消息前随便换。",
-    setup: () => {
-      openPage("chat");
-      if (!tour.s) { newChat("kestrel-db"); tour.s = current(); } else tourChat();
-    },
-    target: () => focusedEl(".agent-btn"),
-  },
-  {
-    title: "能用的和没装的",
-    body: "本机能用的是 pi 和 Codex，没装的显示成灰色。点「下一步」换成 <b>Codex</b>。",
-    setup: () => { tourChat(); setTimeout(() => agentMenu(focusedEl(".agent-btn")), 50); },
-    target: () => $(".menu"),
-    next: () => { closeMenu(); switchDraftAgent(tour.s, "codex"); },
-  },
-  {
-    title: "权限和模型跟着 Agent 变",
-    body: "换成 Codex 后，权限用它自己的叫法（<b>自动</b>），模型也只剩 ChatGPT 账号里的。",
-    setup: () => { closeMenu(); tourChat(); },
-    target: () => focusedEl(".composer .bar"),
-    next: () => { if (!tour.s.items.length) sendMessage(tour.s, "读取配置文件不存在时用默认值，别直接报错"); },
-  },
-  {
-    title: "Codex 开始干活",
-    body: "第一条消息已经发出去了。中途要你批准时，输入框会变成审批卡片，在那里点<b>允许</b>，它会接着跑。",
-    setup: tourChat,
-    target: () => (tour.s && pendingAsk(tour.s) ? inPane(tour.s, ".dock") : inPane(tour.s, ".composer")),
-    ready: () => !isBusy(tour.s),
-    waitText: () => (pendingAsk(tour.s) ? "等你批准…" : "等它跑完…"),
-  },
-  {
-    title: "做到一半想换人",
-    body: "发过消息后，同一个按钮只剩<b>交给其他 Agent</b>。比如这次的活想让 pi 接着做。",
-    setup: () => { tourChat(); setTimeout(() => agentMenu(focusedEl(".agent-btn")), 50); },
-    target: () => $(".menu"),
-    next: () => { closeMenu(); if (agentKey(tour.s) === "codex") handoffDialog(tour.s); },
-  },
-  {
-    title: "写一份交接说明",
-    body: "说明按看得到的对话自动生成，可以改。下面会写清楚权限换过去叫什么。点「下一步」交给 <b>pi</b>。",
-    setup: () => { if (!$(".dialog.hf") && agentKey(tour.s) === "codex") handoffDialog(tour.s); },
-    target: () => $(".dialog.hf"),
-    next: () => $('.dialog.hf [data-x="ok"]')?.click(),
-  },
-  {
-    title: "对话从这里分段",
-    body: "多了一段 <b>Codex → pi</b>。上面的记录都在，pi 先读交接说明再接着做。接着发消息就是 pi 在干活。",
-    setup: () => { tourChat(); setTimeout(() => { const all = inPane(tour.s, ".col")?.querySelectorAll(".handoff"); all?.[all.length - 1]?.scrollIntoView({ block: "center" }); }, 50); },
-    target: () => { const all = tour.s && inPane(tour.s, ".col")?.querySelectorAll(".handoff"); return all?.[all.length - 1]; },
-  },
-  {
-    title: "管理本机的 Agent",
-    body: "齿轮进设置。已安装的显示版本、登录状态和各自的权限叫法，不想用的可以关掉。",
-    setup: () => openPage("settings"),
-    target: () => document.querySelectorAll(".pg-col .list")[0],
-  },
-  {
-    title: "没装的给出安装命令",
-    body: "复制命令或直接在终端里装，装好点右上角的<b>重新检测</b>，它就挪到「已安装」。",
-    setup: () => openPage("settings"),
-    target: () => document.querySelectorAll(".pg-col .list")[1],
-  },
-  {
-    title: "默认和并发",
-    body: "新对话默认用谁、最多同时跑几个，在这里设。",
-    setup: () => { openPage("settings"); setTimeout(() => document.querySelectorAll(".pg-col .list")[3]?.scrollIntoView({ block: "center" }), 50); },
-    target: () => document.querySelectorAll(".pg-col .list")[3],
-  },
-  {
-    title: "就这些",
-    body: "流程是：在<b>总览</b>处理等你的卡片 → 新对话<b>选 Agent</b> → 中途<b>交接</b> → 在<b>设置</b>里管理 Agent。现在可以自己随便点了。",
-    setup: () => { openPage("chat"); tourChat(); },
-    target: () => null,
-  },
-];
-
+const TOUR = JSON.parse($("#tour-steps").textContent);
 function startTour() {
-  tour.s = null;
-  if (!tour.card) {
-    tour.ring = document.createElement("div");
-    tour.ring.className = "tour-ring";
-    tour.card = document.createElement("div");
-    tour.card.className = "tour";
-    document.body.append(tour.ring, tour.card);
-    // The card handles its own clicks so the page's click handler doesn't close the menu a step just opened.
-    tour.card.addEventListener("click", ev => {
-      ev.stopPropagation();
-      const btn = ev.target.closest("[data-t]");
-      if (!btn) return;
-      if (btn.dataset.t === "next") tourGo(tour.i + 1, true);
-      if (btn.dataset.t === "prev") tourGo(tour.i - 1);
-      if (btn.dataset.t === "close") endTour();
-      if (btn.dataset.t === "again") { endTour(); startTour(); }
-    });
+  if ($(".tour-demo")) return;
+  const { el, close } = overlay('<section class="dialog tour-demo" role="dialog" aria-label="新手导览" tabindex="-1"></section>');
+  const panel = el.querySelector(".tour-demo");
+  let step = 0, action = "idle", nonce = 0;
+  const go = i => { step = Math.max(0, Math.min(TOUR.length - 1, i)); action = "idle"; nonce++; draw(); };
+  function draw() {
+    const current = TOUR[step], last = step === TOUR.length - 1;
+    const locked = current.action && action !== "done";
+    panel.innerHTML = `<div class="tour-top"><span>导览 ${step + 1} / ${TOUR.length}</span><span class="tour-progress"><i style="width:${(step + 1) * 100 / TOUR.length}%"></i></span><button class="icon-btn" data-t="close" aria-label="退出导览">${icon("x","s")}</button></div>
+      <h3>${esc(current.title)}</h3><p class="tour-copy">${esc(current.detail)}</p>
+      <div class="tour-sample"><div class="tour-sample-top">${icon(current.icon)}<span class="grow">${esc(current.sample)}</span><span class="tour-badge">${action === "busy" ? "正在干活" : action === "done" ? "做完了" : esc(current.badge)}</span></div>
+      <p>${esc(current.summary)}</p>
+      ${current.action && action === "idle" ? `<button class="b" data-t="try">${esc(current.action)}</button>` : ""}
+      ${action === "busy" ? '<span class="tour-wait"><span class="spin"></span>正在运行演示…</span>' : ""}
+      </div>
+      <div class="tour-demo-foot"><span class="grow">演示不会运行真实任务或修改会话。</span>
+      ${step > 0 ? '<button class="b ghost" data-t="prev">上一步</button>' : ""}
+      <button class="b primary" data-t="next" ${locked ? "disabled" : ""}>${last ? "完成" : "下一步"}</button></div>`;
+    if (!panel.contains(document.activeElement)) panel.focus();
   }
-  tour.timer = setInterval(tourPlace, 250);
-  tourGo(0);
-}
-
-function endTour() {
-  clearInterval(tour.timer);
-  tour.card?.remove();
-  tour.ring?.remove();
-  tour.card = tour.ring = null;
-  tour.i = -1;
-}
-
-function tourGo(i, forward = false) {
-  if (forward) TOUR[tour.i]?.next?.();
-  tour.i = Math.max(0, Math.min(TOUR.length - 1, i));
-  const step = TOUR[tour.i];
-  // Let any action from `next` (closing a dialog, approving) land before the next state is set up.
-  setTimeout(() => {
-    step.setup?.();
-    tourDraw();
-    setTimeout(tourPlace, 120);
-  }, forward && TOUR[tour.i - 1]?.next ? 260 : 0);
-}
-
-function tourDraw() {
-  const step = TOUR[tour.i];
-  const last = tour.i === TOUR.length - 1;
-  const ready = !step.ready || step.ready();
-  tour.card.dataset.ready = ready + (step.waitText ? step.waitText() : "");
-  tour.card.innerHTML = `<div class="top"><span>导览 ${tour.i + 1} / ${TOUR.length}</span><span class="bar"><i style="width:${(tour.i + 1) / TOUR.length * 100}%"></i></span><button class="icon-btn" data-t="close" title="退出导览">${icon("x", "s")}</button></div>
-    <h4>${step.title}</h4><p>${step.body}</p>
-    <div class="foot">${ready ? "" : `<span class="wait"><span class="spin"></span>${step.waitText()}</span>`}<span class="grow"></span>
-      ${tour.i > 0 && !last ? `<button class="b ghost" data-t="prev">上一步</button>` : ""}
-      ${last ? `<button class="b ghost" data-t="again">再看一遍</button><button class="b primary" data-t="close">结束</button>` : `<button class="b primary" data-t="next" ${ready ? "" : "disabled"}>下一步</button>`}
-    </div>`;
-}
-
-// Follows the target as the layout moves, and keeps the card next to it without covering it.
-function tourPlace() {
-  if (!tour.card) return;
-  const step = TOUR[tour.i];
-  if (step.ready && String(step.ready()) + (step.waitText ? step.waitText() : "") !== tour.card.dataset.ready) tourDraw();
-  const target = step.target();
-  const card = tour.card.getBoundingClientRect();
-  const gap = 14, pad = 6;
-  if (!target || !target.getClientRects().length) {
-    tour.ring.hidden = true;
-    tour.card.style.left = `${(innerWidth - card.width) / 2}px`;
-    tour.card.style.top = `${(innerHeight - card.height) / 2}px`;
-    return;
-  }
-  const r = target.getBoundingClientRect();
-  tour.ring.hidden = false;
-  Object.assign(tour.ring.style, { left: `${r.left - pad}px`, top: `${r.top - pad}px`, width: `${r.width + pad * 2}px`, height: `${r.height + pad * 2}px` });
-  const fits = (x, y) => x >= 8 && y >= 8 && x + card.width <= innerWidth - 8 && y + card.height <= innerHeight - 8;
-  const spots = [
-    [r.right + pad + gap, r.top],
-    [r.left, r.bottom + pad + gap],
-    [r.left, r.top - pad - gap - card.height],
-    [r.left - pad - gap - card.width, r.top],
-    [r.right - card.width, r.bottom + pad + gap],
-    [r.right - card.width, r.top - pad - gap - card.height],
-  ];
-  let [x, y] = spots.find(([sx, sy]) => fits(sx, sy)) || [innerWidth - card.width - 24, innerHeight - card.height - 24];
-  x = Math.max(8, Math.min(x, innerWidth - card.width - 8));
-  y = Math.max(8, Math.min(y, innerHeight - card.height - 8));
-  tour.card.style.left = `${x}px`;
-  tour.card.style.top = `${y}px`;
+  panel.addEventListener("click", event => {
+    const button = event.target.closest("[data-t]");
+    if (!button) return;
+    if (button.dataset.t === "close" || (button.dataset.t === "next" && step === TOUR.length - 1)) { close(); return; }
+    if (button.dataset.t === "prev") { go(step - 1); return; }
+    if (button.dataset.t === "next") { go(step + 1); return; }
+    if (button.dataset.t !== "try" || action !== "idle") return;
+    action = "busy";
+    const run = ++nonce;
+    draw();
+    setTimeout(() => { if (el.isConnected && run === nonce) { action = "done"; draw(); } }, 700);
+  });
+  draw();
 }
 
 /* ---------- dialogs and palette ---------- */
@@ -6063,6 +6359,142 @@ function overlay(html, cls = "", afterClose) {
   el.addEventListener("mousedown", ev => { if (ev.target === el) close(); });
   return { el, close };
 }
+
+function sessionDialog(name, body, iconName) {
+  const { el, close } = overlay(`<section class="dialog next-dialog" role="dialog" aria-modal="true" aria-label="${esc(name)}" tabindex="-1">
+    <h3>${icon(iconName)}${esc(name)}</h3>${body}</section>`);
+  const panel = el.querySelector(".dialog");
+  panel.focus();
+  panel.querySelector('[data-x="close"]')?.addEventListener("click", close);
+  return { panel, close };
+}
+
+function renameDialog(session) {
+  const { panel, close } = sessionDialog("重命名会话", `<p class="sub">只修改 Peregrine 里的显示名称，不改变会话文件或历史。</p>
+    <form><div class="field"><label for="session-title">会话名称</label><input id="session-title" maxlength="100" value="${esc(session.title)}"></div>
+    <div class="foot"><button type="button" class="b ghost" data-x="close">取消</button><button class="b primary" type="submit">保存</button></div></form>`, "rename");
+  const input = panel.querySelector("input");
+  input.select();
+  input.focus();
+  panel.querySelector("form").addEventListener("submit", event => {
+    event.preventDefault();
+    const title = input.value.trim();
+    if (!title) { input.focus(); return; }
+    session.title = title;
+    close();
+    renderSidebar();
+    state.panes.forEach(renderTabs);
+  });
+}
+
+function archiveDialog(session) {
+  const { panel, close } = sessionDialog("归档会话", `<p class="sub">「${esc(session.title)}」会从侧栏和总览移走。历史和文件会保留，可在「已归档」里找回。</p>
+    <div class="foot"><button class="b ghost" data-x="close">取消</button><button class="b primary" data-x="archive">归档</button></div>`, "archive");
+  panel.querySelector('[data-x="archive"]').addEventListener("click", () => {
+    if (isBusy(session) || session.queue?.length) return;
+    session.archived = true;
+    close();
+    const pane = state.panes.find(pane => pane.tabs.includes(session.id));
+    if (pane) closeTab(pane.id, session.id);
+    renderSidebar();
+    toast("已归档，可在侧栏「已归档」里恢复", { icon: "archive" });
+  });
+}
+
+function archivedSessions() {
+  const { panel } = sessionDialog("已归档", `<p class="sub">历史和本地文件仍然保留。恢复后出现在原来的项目。</p>
+    <div class="next-list"></div><div class="foot"><button class="b" data-x="close">关闭</button></div>`, "archive");
+  const list = panel.querySelector(".next-list");
+  const draw = () => {
+    list.innerHTML = sessions.filter(s => s.archived).map(s => `<div class="next-row">
+      ${agentMark(agentKey(s))}<div class="name">${esc(s.title)}<small>${esc(s.project || "最近")}</small></div>
+      <button class="b sm" data-restore="${s.id}">恢复到列表</button></div>`).join("") || '<p class="sub">没有已归档的会话</p>';
+  };
+  list.onclick = event => {
+    const row = event.target.closest("[data-restore]");
+    if (!row) return;
+    findSession(row.dataset.restore).archived = false;
+    draw();
+    panel.focus();
+    renderSidebar();
+  };
+  draw();
+}
+
+function filterSessions(anchor) {
+  const statuses = Object.entries(FILTER_LABEL).map(([value, label]) => ({ label, value, key: "status", checked: value === sidebarUi.status }));
+  const projects = [{ name: "", label: "所有项目" }, ...PROJECTS.map(p => ({ name: p.name, label: p.name }))];
+  showMenu(anchor, [{ header: "状态" }, ...statuses, { sep: true }, { header: "项目" },
+    ...projects.map(({ name, label }) => ({ label, value: name, key: "project", checked: name === sidebarUi.project }))], entry => {
+    sidebarUi[entry.key] = entry.value;
+    renderSidebar();
+    anchor.focus();
+  });
+  openMenuEl.tabIndex = -1;
+  openMenuEl.focus();
+}
+
+const NEXT_REVIEW = [
+  ["slash-commands-pi", "斜杠命令菜单 · 待审核", "输入 / 打开命令菜单：每个命令有自己的图标和颜色，右侧预览说明、参数和用法。方向键或鼠标移动高亮，回车只填入草稿；未选中时回车不发送。"],
+  ["slash-command-picked", "已选命令的草稿 · 待审核", "选中的命令变成输入框开头的图标标签，占位文字提示参数和用途。在开头退格或点标签上的 × 移除；手动输入 /review 加空格也会变成标签；发出后气泡保留同样的标签。"],
+  ["next-paste", "1 · 直接粘贴截图", "在输入框按 ⌘V，或点示例按钮。文字粘贴保持原样，截图只加入草稿。"],
+  ["next-rename", "2 · 重命名和归档", "保存名称后从右上角「…」归档，再从侧栏「已归档」恢复。"],
+  ["next-search", "3 · 搜索对话正文", "按方向键或点结果，跳到原对话里的命中消息；不默认打开。"],
+  ["next-recover", "4 · 恢复未发送队列", "重开先暂停，保留引用和附件；可逐条编辑或明确点击继续发送。"],
+  ["next-failure", "5 · 总览异常任务", "「等你处理」显示退出原因，打开原消息，不自动重跑。"],
+  ["review", "6 · 审查面板", "已有设计：从文件列表定位、滚动固定文件头、逐块暂存。"],
+  ["next-fork", "7 · Codex 消息分叉", "复用原来的分叉按钮：新对话显示来源，选中消息回到草稿，不替用户发送。"],
+  ["next-filter", "8 · 侧栏筛选", "按项目及运行中／未读过滤，可一键清除。"],
+  ["next-shortcuts", "8 · 快捷键页", "按工作区、标签与审查、输入框分组，说明生效范围。"],
+  ["next-handoff", "9 · 交接审批与权限边界", "显示待取消的审批和权限变化，不复用同意，也不自动扩大权限。"],
+  ["next-handoff-entry", "等待审批时的交接入口", "审批卡底部右侧直接放「交给其他 Agent…」；点开进入同一个交接弹窗，确认前不处理当前请求。"],
+];
+
+function nextReviewHtml() {
+  return `<div class="pg-body"><div class="pg-col wide"><div class="pg-head"><div><h1>下一批功能 · 原型审核</h1>
+    <div class="sub">已验收改动已提交。下方是本批各项的可点击原型。</div></div></div>
+    <p class="next-note">新交互需要审核；「审查面板」沿用原来的已审设计。所有演示都不调用模型或修改真实会话。</p>
+    <div class="next-links">${NEXT_REVIEW.map(([hash, title, desc]) =>
+      `<a class="next-link" href="?sample=${hash}#${hash}" target="_blank" rel="noopener">${esc(title)}<span>${esc(desc)}</span></a>`).join("")}</div></div></div>`;
+}
+
+function jumpToMessage(s, item) {
+  openPage("chat");
+  s.loaded = true;
+  openSession(s.id);
+  if (!item) return;
+  const target = inPane(s, `[data-item="${item.id}"]`);
+  if (!target) return;
+  target.classList.remove("search-hit");
+  target.scrollIntoView({ block: "center" });
+  target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  requestAnimationFrame(() => target.classList.add("search-hit"));
+}
+
+function addPastedImage(s, file) {
+  (s.attachments ||= []).push(file);
+  if (isActive(s)) renderComposer(s);
+}
+
+document.addEventListener("paste", event => {
+  if (!event.target.matches?.("textarea.input")) return;
+  const image = [...(event.clipboardData?.files || [])].find(file => /^image\/(png|jpeg|gif|webp)$/.test(file.type));
+  const session = editingSession(event.target);
+  if (!image || !session) return;
+  event.preventDefault();
+  if (image.size > 32 * 1024 * 1024) {
+    toast("截图超过 32 MB，未添加；草稿没变", { kind: "warn", icon: "image" });
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => addPastedImage(session, {
+    kind: "image", id: uid(), src: reader.result, name: image.name || "截图.png",
+    size: Math.max(1, Math.round(image.size / 1024)) + " KB",
+  });
+  reader.onerror = () => toast("未能读取截图，草稿没变", { kind: "warn", icon: "image" });
+  reader.readAsDataURL(image);
+});
 
 // Commit only what the review panel shows as the commit scope. The message starts empty; the AI
 // draft reads the same diff, follows the repo's recent commit style, and never writes into the chat.
@@ -6212,34 +6644,6 @@ function reviewVoice(state = "permission") {
   });
 }
 
-function filterSessions(anchor) {
-  const statuses = Object.entries(FILTER_LABEL).map(([value, label]) => ({ label, value, key: "status", checked: value === sidebarUi.status }));
-  const projects = [{ name: "", label: "所有项目" }, ...PROJECTS.map(p => ({ name: p.name, label: p.name }))];
-  showMenu(anchor, [{ header: "状态" }, ...statuses, { sep: true }, { header: "项目" },
-    ...projects.map(({ name, label }) => ({ label, value: name, key: "project", checked: name === sidebarUi.project }))], entry => {
-    sidebarUi[entry.key] = entry.value;
-    renderSidebar();
-    anchor.focus();
-  });
-  openMenuEl.tabIndex = -1;
-  openMenuEl.focus();
-}
-
-
-function jumpToMessage(s, item) {
-  openPage("chat");
-  s.loaded = true;
-  openSession(s.id);
-  if (!item) return;
-  const target = inPane(s, `[data-item="${item.id}"]`);
-  if (!target) return;
-  target.classList.remove("search-hit");
-  target.scrollIntoView({ block: "center" });
-  target.tabIndex = -1;
-  target.focus({ preventScroll: true });
-  requestAnimationFrame(() => target.classList.add("search-hit"));
-}
-
 function confirmDiscardAll() {
   const s = current();
   if (!s.files.length) return;
@@ -6258,9 +6662,9 @@ function confirmDiscardAll() {
   });
 }
 
-function palette() {
+function palette(initial = "") {
   const { el, close } = overlay(`<div class="palette">
-    <div class="q">${icon("search")}<input id="pq" placeholder="搜索对话或命令"></div>
+    <div class="q">${icon("search")}<input id="pq" aria-label="搜索标题、正文或命令" placeholder="搜索标题、正文或命令"></div>
     <div class="list" id="plist"></div>
   </div>`, "top");
   const commands = [
@@ -6272,22 +6676,33 @@ function palette() {
     { label: "打开终端", icon: "terminal", run: () => openReview("terminal") },
   ];
   const input = el.querySelector("#pq");
-  let selected = 0;
+  input.value = typeof initial === "string" ? initial : "";
+  let selected = -1;
   let results = [];
   const draw = () => {
     const q = input.value.trim().toLowerCase();
     const chats = sessions
-      .filter(s => !q || s.title.toLowerCase().includes(q) || (s.project || "").toLowerCase().includes(q))
+      .filter(s => (!s.archived || q) && (!q || s.title.toLowerCase().includes(q) || (s.project || "").toLowerCase().includes(q)))
       .slice(0, 6)
-      .map(s => ({ label: s.title, desc: s.project || "最近", icon: s.status === "approval" ? "shield" : "folder", run: () => openSession(s.id) }));
+      .map(s => ({ label: s.title, desc: [s.project || "最近", s.archived ? "已归档" : ""].filter(Boolean).join(" · "), icon: "folder", run: () => jumpToMessage(s, null) }));
+    const messages = q ? sessions.flatMap(s => s.items.flatMap(it => {
+      if (!["user", "say"].includes(it.type)) return [];
+      const text = it.text.replace(/\s+/g, " ");
+      const at = text.toLowerCase().indexOf(q);
+      if (at < 0) return [];
+      const snippet = (at > 18 ? "…" : "") + text.slice(Math.max(0, at - 18), at + q.length + 48);
+      return [{ label: s.title, desc: `${it.type === "user" ? "你" : AGENTS[agentKey(s)].name} · ${snippet}`, icon: "text", run: () => jumpToMessage(s, it) }];
+    })).slice(0, 8) : [];
     const cmds = commands.filter(c => !q || c.label.includes(q));
-    results = [...chats, ...cmds];
-    selected = Math.min(selected, Math.max(0, results.length - 1));
+    results = [...chats, ...messages, ...cmds];
+    selected = Math.min(selected, results.length - 1);
     if (!results.length) { el.querySelector("#plist").innerHTML = `<div class="none">没有匹配的结果</div>`; return; }
     let html = "";
     if (chats.length) html += `<div class="mh">对话</div>` + chats.map((r, i) => menuEntryHtml(r, i, i === selected)).join("");
-    if (cmds.length) html += `<div class="mh">命令</div>` + cmds.map((r, i) => menuEntryHtml(r, chats.length + i, chats.length + i === selected)).join("");
+    if (messages.length) html += `<div class="mh">消息正文</div>` + messages.map((r, i) => menuEntryHtml(r, chats.length + i, chats.length + i === selected)).join("");
+    if (cmds.length) html += `<div class="mh">命令</div>` + cmds.map((r, i) => menuEntryHtml(r, chats.length + messages.length + i, chats.length + messages.length + i === selected)).join("");
     el.querySelector("#plist").innerHTML = `<div class="menu">${html}</div>`;
+    el.querySelector(".mi.kb")?.scrollIntoView({ block: "nearest" });
   };
   const pick = i => {
     const r = results[i];
@@ -6295,10 +6710,10 @@ function palette() {
     close();
     r.run();
   };
-  input.addEventListener("input", () => { selected = 0; draw(); });
+  input.addEventListener("input", () => { selected = -1; draw(); });
   input.addEventListener("keydown", ev => {
     if (ev.key === "ArrowDown") { selected = Math.min(results.length - 1, selected + 1); draw(); ev.preventDefault(); }
-    if (ev.key === "ArrowUp") { selected = Math.max(0, selected - 1); draw(); ev.preventDefault(); }
+    if (ev.key === "ArrowUp") { selected = selected < 0 ? results.length - 1 : Math.max(0, selected - 1); draw(); ev.preventDefault(); }
     if (ev.key === "Enter" && !ev.isComposing) { pick(selected); ev.preventDefault(); }
   });
   el.querySelector("#plist").addEventListener("click", ev => {
@@ -6350,6 +6765,7 @@ function stepTab(delta) {
 const ACTIONS = {
   "filter-sessions": (d, target) => filterSessions(target),
   "clear-session-filter": () => { sidebarUi.status = "all"; sidebarUi.project = ""; renderSidebar(); },
+  "show-archive": archivedSessions,
   "open-failure": d => {
     const s = findSession(d.id);
     if (s?.failure) jumpToMessage(s, s.failure);
@@ -6359,6 +6775,16 @@ const ACTIONS = {
     s.failure = null;
     if (failure) refresh(s, failure);
     renderSidebar();
+  },
+  "sample-paste": () => {
+    addPastedImage(current(), attClone("shot"));
+    focusedEl("textarea.input").focus();
+  },
+  "resume-recovered": () => {
+    const s = current();
+    s.recoveredQueue = s.queuePaused = false;
+    if (!isBusy(s) && s.queue.length) sendQueued(s, 0);
+    else renderComposer(s);
   },
   "att-open": d => {
     const file = attFiles(d.scope)[Number(d.index)];
@@ -6581,6 +7007,7 @@ const ACTIONS = {
     if (!(s.status === "running" && canSteer(s))) return;
     sendQueued(s, Number(d.index), true);
   },
+  "open-tour": startTour,
   "suggest": d => {
     const input = focusedEl("textarea.input");
     input.value = d.text;
@@ -6615,19 +7042,23 @@ const ACTIONS = {
       else addProject(name => newChat(name));
     });
   },
-  "session-menu": (d, target) => showMenu(target, [
+  "session-menu": (d, target) => {
+    showMenu(target, [
     { label: "向右拆分", icon: "split", kbd: "⌘D", split: true },
     { label: "关闭其他标签", icon: "x", others: true },
     { sep: true },
-    { label: "重命名", icon: "rename" },
+    { label: "重命名", icon: "rename", rename: true, disabled: current().draft },
     { label: "复制会话文件路径", icon: "copy", copy: true },
-    { label: "归档", icon: "archive" },
+    { label: "归档", icon: "archive", archive: true, disabled: current().draft || isBusy(current()) || !!current().queue?.length,
+      desc: isBusy(current()) || current().queue?.length ? "先结束运行和处理队列" : "" },
   ], e => {
     if (e.split) splitPane();
     else if (e.others) closeOtherTabs(focusedPane(), focusedPane().active);
     else if (e.copy) toast('已复制 <span class="mono">~/.pi/agent/sessions/kestrel-db/2026-12-03.jsonl</span>', { icon: "copy" });
-    else toast(`原型里还没做「${e.label}」`, { kind: "warn", icon: e.icon });
-  }),
+    else if (e.rename) renameDialog(current());
+    else if (e.archive) archiveDialog(current());
+    });
+  },
   "mic": () => location.hash.startsWith("#voice-") ? reviewVoice() : startDictation(),
   "ctx-menu": (d, target) => contextPanel(target),
   "cp-auto": () => {
@@ -7055,8 +7486,35 @@ if (location.hash === "#agents-checking") agentSettings.checking = true;
 // OpenCode, the first agent over ACP: sign-in, upgrade, slash commands and the plan bar.
 if (["#opencode-login", "#agents-login"].includes(location.hash)) AGENTS.opencode.status = "login";
 if (["#opencode-outdated", "#agents-outdated"].includes(location.hash)) Object.assign(AGENTS.opencode, { status: "outdated", version: "1.14.0" });
-if (["#opencode-login", "#opencode-outdated", "#slash-commands", "#plan-bar", "#plan-card"].includes(location.hash)) demoPane("oc");
+if (["#opencode-login", "#opencode-outdated", "#slash-commands", "#slash-command-picked", "#plan-bar", "#plan-card"].includes(location.hash)) demoPane("oc");
 const openOnNewChat = !location.hash;
+if (["#next-rename", "#next-recover", "#next-fork", "#next-handoff"].includes(location.hash)) {
+  demoPane("scroll");
+  const s = findSession("scroll");
+  if (location.hash !== "#next-handoff") {
+    s.status = "idle";
+    s.items = s.items.filter(it => it.state !== "pending");
+  } else {
+    delete AGENTS.pi.modes.edits;
+  }
+  if (location.hash === "#next-recover") {
+    const parts = ["对照 ", { ref: "@src/viewer/row_layout.rs", label: "▤ row_layout.rs", source: "" }, " 检查布局"];
+    s.queue = [
+      { id: uid(), text: partsText(parts), parts, files: [attClone("layout")] },
+      { id: uid(), text: "检查窄窗的键盘操作", files: [] },
+    ];
+    s.recoveredQueue = s.queuePaused = true;
+  }
+  if (location.hash === "#next-fork") {
+    s.items.push({ id: uid(), type: "user", text: "保留现有布局，先定位窄窗滚动卡顿", files: [attClone("layout")] });
+  }
+}
+if (location.hash === "#next-failure") {
+  const s = findSession("hero");
+  s.failure = { id: uid(), type: "failure", text: "Pi 进程在回复过程中退出（退出码 1）。未完成的工作没有自动重试。" };
+  s.items.push(s.failure);
+}
+if (location.hash === "#next-filter") findSession("hero").unread = true;
 if (openOnNewChat) {
   const pane = focusedPane();
   const draft = makeDraft();
@@ -7065,8 +7523,20 @@ if (openOnNewChat) {
   pane.active = draft.id;
 }
 renderPanes();
+if (location.hash === "#next-review") openPage("next");
 openAutomationLink();
 window.addEventListener("hashchange", openAutomationLink);
+if (location.hash === "#next-paste") {
+  newChat("Peregrine");
+  focusedEl(".composer").insertAdjacentHTML("beforebegin", '<button class="b sm paste-demo" data-act="sample-paste">试贴示例截图 · ⌘V</button>');
+}
+if (location.hash === "#next-rename") renameDialog(current());
+if (location.hash === "#next-search") palette("滚动");
+if (location.hash === "#next-failure") openPage("overview");
+if (location.hash === "#next-fork") forkAt(current().items.at(-1).id);
+if (location.hash === "#next-filter") filterSessions($('[data-act="filter-sessions"]'));
+if (location.hash === "#next-shortcuts") { settingsTab = "快捷键"; openPage("settings"); }
+if (location.hash === "#next-handoff") handoffDialog(current());
 if (openOnNewChat) focusedEl("textarea.input").focus({ preventScroll: true });
 if (location.hash === "#agent-picker") setTimeout(() => { newChat("kestrel-db"); setTimeout(() => agentMenu(focusedEl(".agent-btn")), 200); }, 200);
 if (location.hash === "#agent-menu") setTimeout(() => agentMenu(focusedEl(".agent-btn")), 300);
@@ -7108,6 +7578,12 @@ const typeInto = (text, send) => setTimeout(() => {
 }, 300);
 if (["#opencode-login", "#opencode-outdated"].includes(location.hash)) typeInto("把握手超时改成可配置，默认 60 秒", true);
 if (location.hash === "#slash-commands") typeInto("/");
+if (location.hash === "#slash-command-picked") typeInto("/review ");
+if (["#slash-commands-pi", "#slash-commands-pi-empty"].includes(location.hash)) {
+  AGENTS.pi.commands = PI_COMMAND_PREVIEW;
+  newChat("Peregrine");
+  typeInto(location.hash === "#slash-commands-pi-empty" ? "/zz" : "/");
+}
 if (["#steer", "#steer-pi"].includes(location.hash)) typeInto("先修可复现的问题，暂时不要扩大改动范围");
 if (["#plan-bar", "#plan-card"].includes(location.hash)) typeInto("把握手超时改成可配置，默认 60 秒", true);
 if (location.hash === "#tour") setTimeout(startTour, 400);
