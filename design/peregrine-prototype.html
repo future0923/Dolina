@@ -966,7 +966,9 @@
   .hf-text dt { color: var(--faint); }
   .hf-text .mono { font-size: 12px; }
 
-  .dialog.hf { width: 560px; }
+  .dialog.hf { width: 560px; max-height: calc(100vh - 32px); display: flex; flex-direction: column; }
+  .dialog.hf .hf-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 0 -18px; padding: 0 18px; }
+  .dialog.hf .foot { flex: none; }
   .dialog .field > label .aside { color: var(--faint); margin-left: 6px; }
   .dialog textarea.hf-note { height: 132px; margin-top: 0; font-size: 13px; }
   .dialog .warn { margin-top: 14px; display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 10px; background: rgba(242,179,61,.08); border: 1px solid rgba(242,179,61,.22); color: var(--accent-text); font-size: 13px; }
@@ -5223,12 +5225,12 @@ function handoffDialog(s) {
   const note = handoffRows(s).map(([k, v]) => `${k}：${v}`).join("\n") + "\n补充：";
   const { el, close } = overlay(`<div class="dialog hf">
     <h3>${icon("swap")}交给其他 Agent</h3>
-    <div class="sub">现在由 ${esc(AGENTS[from].name)} 运行。接手的 Agent 先读交接说明，再看目录、Git 状态和测试，接着做。上面的记录都保留。</div>
+    <div class="hf-body"><div class="sub">现在由 ${esc(AGENTS[from].name)} 运行。接手的 Agent 先读交接说明，再看目录、Git 状态和测试，接着做。上面的记录都保留。</div>
     ${pending ? `<div class="warn">${icon("shield", "s")}<div class="warn-body">有 1 项${pending.type === "approval" ? "审批" : "提问"}未处理：交接会取消它，不会代你同意或回答。${pending.cmd ? `<div class="mono">${esc(pending.cmd)}</div>` : ""}</div></div>`
       : busy ? `<div class="warn">${icon("shield", "s")}${esc(AGENTS[from].name)} 正在运行，交接会先停止这次运行。</div>` : ""}
     <div class="field"><label>接手的 Agent</label><div class="ao-list" id="hfTargets"></div></div>
     <div class="field"><label>交接说明<span class="aside">按可见的对话自动生成，可以改</span></label><textarea class="hf-note" id="hfNote" spellcheck="false"></textarea>
-      <div class="hint" id="hfMode"></div></div>
+      <div class="hint" id="hfMode"></div></div></div>
     <div class="foot"><button class="b ghost" data-x="cancel">取消</button><button class="b primary" data-x="ok">交接 <span class="k">⌘⏎</span></button></div>
   </div>`);
   el.querySelector("#hfNote").value = note;
@@ -5276,7 +5278,8 @@ function handoffDialog(s) {
   el.querySelector('[data-x="cancel"]').onclick = close;
   el.querySelector('[data-x="ok"]').onclick = confirm;
   el.addEventListener("keydown", ev => { if (ev.key === "Enter" && ev.metaKey) { ev.preventDefault(); confirm(); } });
-  el.querySelector("#hfNote").focus();
+  el.querySelector("#hfNote").focus({ preventScroll: true });
+  el.querySelector(".hf-body").scrollTop = 0;
 }
 
 /* ---------- pages: overview and settings ---------- */
