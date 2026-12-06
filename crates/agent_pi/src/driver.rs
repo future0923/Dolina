@@ -944,10 +944,21 @@ impl ChatDriver for PiDriver {
                     && let Some(tool) = self.tool_mut(index)
                 {
                     tool.approval.clone_from(&saved.approval);
-                    if matches!(tool.approval, Some(ApprovalOutcome::Denied { .. })) {
-                        tool.status = ToolStatus::Denied;
-                    } else if let Some(ApprovalOutcome::Allowed { edited: Some(command), .. }) = &tool.approval {
-                        tool.input["command"] = Value::String(command.clone());
+                    match &tool.approval {
+                        Some(ApprovalOutcome::Denied { .. }) => tool.status = ToolStatus::Denied,
+                        // Pi writes a toolResult with isError=true when we cancel an approval.
+                        Some(ApprovalOutcome::Cancelled) => tool.status = ToolStatus::Stopped,
+                        Some(ApprovalOutcome::Allowed { edited: Some(command), .. }) => {
+                            tool.input["command"] = Value::String(command.clone());
+                        }
+                        _ => {}
+                    }
+                    if tool.status == ToolStatus::Pending
+                        && matches!(saved.status, ToolStatus::Done | ToolStatus::Failed)
+                    {
+                        // A terminal RPC frame can reach the stage log before Pi saves the result.
+                        tool.status = saved.status;
+                        tool.output.clone_from(&saved.output);
                     }
                     tool.duration_ms = tool.duration_ms.or(saved.duration_ms);
                     self.touch(index);
@@ -980,6 +991,9 @@ impl ChatDriver for PiDriver {
             for item in recorded.items { self.push_recovered(item.kind); }
             self.state.last_turn = recorded.state.last_turn;
         }
+        // A bare tool call can survive on disk without a result, but it cannot
+        // still be running or waiting for approval in a restored transcript.
+        self.settle_open_tools();
     }
 
     fn apply(&mut self, record: &Record) {
@@ -1447,6 +1461,65 @@ mod tests {
         assert_eq!(saved.approval, Some(ApprovalOutcome::Allowed { always: false, edited: Some("echo hello".into()) }));
         assert_eq!(saved.approval_request, None);
         assert_eq!(reopened.activity(), Activity::Idle);
+    }
+
+    #[test]
+    fn restore_stops_historical_calls_without_a_result() {
+        let assistant = json!({"role":"assistant","stopReason":"toolUse","content":[
+            {"type":"toolCall","id":"done","name":"bash","arguments":{"command":"echo done"}},
+            {"type":"toolCall","id":"failed","name":"bash","arguments":{"command":"false"}},
+            {"type":"toolCall","id":"waiting","name":"bash","arguments":{"command":"pwd"}},
+            {"type":"toolCall","id":"rpc-done","name":"bash","arguments":{"command":"echo rpc"}}
+        ]});
+        let mut stage = Stage::new(options(None));
+        stage.start();
+        stage.input(user_message("run commands"));
+        stage.input(json!({"type":"message_end","message":assistant}));
+        stage.input(approval_request("u1", "waiting"));
+        stage.input(json!({"type":"tool_execution_end","toolCallId":"rpc-done","toolName":"bash",
+            "result":{"content":"rpc output"},"isError":false,"durationMs":4}));
+        assert_eq!(stage.live.activity(), Activity::Waiting);
+
+        let mut restored = PiDriver::new(options(Some("/sessions/a.jsonl")));
+        restored.restore(Some(json!({"messages":[user_message("run commands")["message"], assistant,
+            {"role":"toolResult","toolCallId":"done","content":"done","durationMs":5},
+            {"role":"toolResult","toolCallId":"failed","content":"failed","isError":true}
+        ]})), &[stage.log]);
+        assert_eq!(restored.items().len(), 5);
+        assert_eq!((tool(&restored, 1).status, tool(&restored, 1).duration_ms), (ToolStatus::Done, Some(5)));
+        assert_eq!((tool(&restored, 2).status, tool(&restored, 2).output.as_str()), (ToolStatus::Failed, "failed"));
+        let stopped = tool(&restored, 3);
+        assert_eq!(stopped.status, ToolStatus::Stopped);
+        assert_eq!(stopped.approval_request, None);
+        assert_eq!(stopped.approval, None);
+        assert_eq!((tool(&restored, 4).status, tool(&restored, 4).output.as_str()), (ToolStatus::Done, "rpc output"));
+        assert_eq!(restored.activity(), Activity::Idle);
+    }
+
+    #[test]
+    fn restore_preserves_a_handoff_cancel_even_when_pi_serializes_an_abort_result() {
+        let assistant = json!({"role":"assistant","stopReason":"toolUse","content":[
+            {"type":"toolCall","id":"cmd","name":"bash","arguments":{"command":"pwd"}}
+        ]});
+        let mut stage = Stage::new(options(None));
+        stage.start();
+        stage.input(user_message("list directory"));
+        stage.input(json!({"type":"message_end","message":assistant}));
+        stage.input(approval_request("u1", "cmd"));
+        stage.interrupt();
+        stage.input(json!({"type":"tool_execution_end","toolCallId":"cmd","toolName":"bash",
+            "result":{"content":"Operation aborted"},"isError":true}));
+        stage.input(json!({"type":"agent_settled","aborted":true}));
+
+        let mut restored = PiDriver::new(options(None));
+        restored.restore(Some(json!({"messages":[user_message("list directory")["message"], assistant,
+            {"role":"toolResult","toolCallId":"cmd","content":"Operation aborted","isError":true}
+        ]})), &[stage.log]);
+        let stopped = tool(&restored, 1);
+        assert_eq!(stopped.status, ToolStatus::Stopped);
+        assert_eq!(stopped.approval, Some(ApprovalOutcome::Cancelled));
+        assert_eq!(stopped.approval_request, None);
+        assert_eq!(restored.activity(), Activity::Idle);
     }
 
     #[test]
