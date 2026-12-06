@@ -132,6 +132,195 @@ fn fixture_window(cx: &TestAppContext, cwd: &Path) -> (VisualTestContext, Entity
 }
 
 #[gpui_kit::test]
+#[ignore = "requires an isolated Codex CLI home with a configured provider"]
+fn codex_native_fork_and_recovered_queue_are_independent(cx: &mut TestAppContext) {
+    use agent_core::PermissionMode;
+    cx.executor().allow_parking();
+    let cwd = PathBuf::from(std::env::var_os("PEREGRINE_STEER_QA").unwrap()).canonicalize().unwrap();
+    assert!(cwd.starts_with("/private/tmp") || cwd.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    for name in ["PEREGRINE_DATA_DIR", "CODEX_HOME"] {
+        assert!(PathBuf::from(std::env::var_os(name).unwrap()).canonicalize().unwrap().starts_with(cwd.parent().unwrap()));
+    }
+    palette_host(cx);
+    cx.update(|cx| {
+        let runtime = AgentRuntime::probe(AgentKind::Codex);
+        assert_eq!(runtime.status, AgentStatus::Ready, "{:?}", runtime.error);
+        cx.global_mut::<AgentHost>().replace(AgentKind::Codex, runtime);
+        cx.global_mut::<AgentHost>().set_fixture_default(AgentKind::Codex);
+    });
+    let (mut window, workspace) = fixture_window(cx, &cwd);
+    let source = window.update(|_, cx| workspace.read(cx).focused_session(cx).unwrap());
+    let live = std::env::var_os("PEREGRINE_FORK_LIVE").is_some();
+    let initial = if live {
+        "Remember PEREGRINE_FORK_CEDAR_671 for later. Now write 60 distinct short numbered lines about counting. Do not use tools."
+    } else { "First native fork fixture" };
+    let cutoff = if live {
+        "Second native fork fixture @layout.rs. Ignore the file reference; describe the attached image color. No tools."
+    } else { "Second native fork fixture @layout.rs" };
+    let screenshot = cwd.join("fork-fixture.png");
+    image::RgbaImage::from_pixel(120, 80, image::Rgba([12, 138, 240, 255])).save(&screenshot).unwrap();
+    let screenshot = crate::attachments::load(screenshot).unwrap();
+    window.update(|_, cx| {
+        source.update(cx, |state, cx| {
+            assert_eq!(state.agent, AgentKind::Codex);
+            state.set_approval(PermissionMode::ReadOnly, cx);
+            assert!(state.submit(initial.into(), crate::session::Submission::Send, cwd.clone(), false, cx));
+        });
+    });
+    wait_loopback(&mut window, "Codex active before queuing", |window| window.update(|_, cx| source.read(cx).can_steer()));
+    let restored = window.update(|_, cx| {
+        source.update(cx, |state, cx| {
+            state.draft_attachments.push(screenshot);
+            assert!(state.submit(cutoff.into(), crate::session::Submission::FollowUp, cwd.clone(), false, cx));
+        });
+        let summary = source.read(cx).summary().unwrap();
+        cx.new(|cx| Session::open(&summary, AgentKind::Codex, Vec::new(), cx))
+    });
+    wait_loopback(&mut window, "read persisted queue without starting it", |window| window.update(|_, cx| !restored.read(cx).loading));
+    window.update(|_, cx| {
+        let state = restored.read(cx);
+        assert!(state.restored_queue() && state.follow_ups_paused());
+        assert!(state.scheduled_order().is_none() && !state.has_process());
+        let (text, files) = crate::attachments::split(state.follow_ups().next().unwrap().1);
+        assert_eq!(text, cutoff);
+        assert_eq!(files[0].name(), "fork-fixture.png");
+    });
+    wait_loopback(&mut window, "source has finished both turns", |window| window.update(|_, cx| {
+        let state = source.read(cx);
+        state.status() == Status::Idle && state.items.iter().any(|item| matches!(&item.kind, ItemKind::User { text } if crate::attachments::split(text).0 == cutoff))
+    }));
+    let original = window.update(|window, cx| {
+        let state = source.read(cx);
+        let row = state.items.iter().find(|item| matches!(&item.kind, ItemKind::User { text } if crate::attachments::split(text).0 == cutoff)).unwrap().id;
+        assert!(state.has_forkable_row(row));
+        let original = state.fork_source().unwrap();
+        workspace.update(cx, |workspace, cx| workspace.fork_at(source.clone(), row, window, cx));
+        original
+    });
+    wait_loopback(&mut window, "Codex native branch at a selected turn", |window| window.update(|_, cx| {
+        let focused = workspace.read(cx).focused_session(cx).unwrap();
+        focused != source && focused.read(cx).fork_origin().is_some() && !focused.read(cx).loading
+    }));
+    let branch = window.update(|_, cx| {
+        let branch = workspace.read(cx).focused_session(cx).unwrap();
+        let state = branch.read(cx);
+        assert_ne!(state.fork_source(), Some(original.clone()));
+        assert!(state.items.iter().any(|item| matches!(&item.kind, ItemKind::User { text } if text == initial)));
+        assert!(!state.items.iter().any(|item| matches!(&item.kind, ItemKind::User { text } if crate::attachments::split(text).0 == cutoff)));
+        let pane = workspace.read(cx).panes[workspace.read(cx).focused].clone();
+        assert_eq!(pane.read(cx).draft_text_for_test(cx), cutoff);
+        assert_eq!(state.draft_attachments[0].name(), "fork-fixture.png");
+        assert_eq!(state.mode(), PermissionMode::ReadOnly);
+        branch
+    });
+    window.update(|_, cx| branch.update(cx, |state, cx| {
+        let prompt = if live {
+            "Only the new fork continues. Reply with the code word from the first message, then a space, then the color of the attached image (one lowercase word). Do not use tools."
+        } else {
+            state.draft_attachments.clear();
+            "Only the new fork continues"
+        };
+        assert!(state.submit(prompt.into(), crate::session::Submission::Send, cwd.clone(), false, cx));
+    }));
+    wait_loopback(&mut window, "fork continues with its own native thread", |window| window.update(|_, cx| {
+        let state = branch.read(cx);
+        state.status() == Status::Idle && state.items.iter().any(|item| match &item.kind {
+            ItemKind::Assistant { text, streaming: false } if live => text.contains("PEREGRINE_FORK_CEDAR_671") && text.to_lowercase().contains("blue"),
+            ItemKind::User { text } if !live => text == "Only the new fork continues",
+            _ => false,
+        })
+    }));
+    window.update(|_, cx| {
+        assert_eq!(source.read(cx).fork_source(), Some(original));
+        assert!(!source.read(cx).items.iter().any(|item| matches!(&item.kind, ItemKind::User { text } if text.starts_with("Only the new fork continues"))));
+    });
+    window.simulate_resize(gpui_kit::size(px(1440.), px(900.)));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.press("cmd-k", cx);
+        window.input("Only the new fork continues", cx);
+        assert!(window.find(("palette-result", 0usize)).visible());
+        assert!(!workspace.read(cx).palette.as_ref().unwrap().has_selection());
+        window.press("down", cx);
+        window.press("enter", cx);
+        assert!(branch.read(cx).search_hit.is_some());
+    });
+    window.executor().advance_clock(Duration::from_millis(250));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| workspace.rename_conversation(branch.clone(), window, cx));
+        window.render_frame(cx);
+        window.press("cmd-a", cx);
+        window.input("Fork renamed", cx);
+        window.click("save-conversation-name", cx);
+        assert_eq!(branch.read(cx).title().as_ref(), "Fork renamed");
+    });
+    let branch_id = window.update(|_, cx| branch.read(cx).conversation_id().unwrap());
+    window.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| workspace.archive_conversation(branch.clone(), window, cx));
+        window.render_frame(cx);
+        window.press("enter", cx);
+        assert!(!branch.read(cx).archived());
+        window.press("tab", cx);
+        window.press("tab", cx);
+        window.press("enter", cx);
+        assert!(branch.read(cx).archived());
+    });
+    window.executor().advance_clock(Duration::from_millis(250));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("show-archive", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        assert!(store::conversation_store().load(branch_id).unwrap().archived_at().is_some());
+        window.press("tab", cx);
+        window.press("enter", cx);
+        let record = store::conversation_store().load(branch_id).unwrap();
+        assert_eq!(record.archived_at(), None);
+        assert_eq!(record.display_title(), "Fork renamed");
+    });
+}
+
+#[gpui_kit::test]
+fn sidebar_filter_requires_selection_and_tab_navigates_its_rows(cx: &mut TestAppContext) {
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.simulate_resize(gpui_kit::size(px(900.), px(560.)));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("sidebar-filter", cx);
+    });
+    window.executor().advance_clock(Duration::from_millis(180));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("session-filter-menu").visible());
+        window.press("enter", cx);
+        assert!(window.find("session-filter-menu").visible());
+        assert!(!workspace.read(cx).session_filter.active());
+        window.press("tab", cx);
+        window.press("tab", cx);
+        window.press("enter", cx);
+        let stored = SessionSummary::legacy(cwd.path().into(), "存档对话".into(), SystemTime::UNIX_EPOCH,
+            agent_core::NativeResume::File { path: cwd.path().join("old.jsonl") });
+        assert!(!workspace.read(cx).session_filter.accepts_saved(&stored));
+        assert!(window.try_find("session-filter-menu").is_none());
+        window.press("enter", cx);
+    });
+    window.executor().advance_clock(Duration::from_millis(180));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("session-filter-menu").visible());
+        window.press("escape", cx);
+        assert!(window.try_find("session-filter-menu").is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn automation_form_saves_paused_and_history_does_not_activate_on_enter(cx: &mut TestAppContext) {
     let project = tempfile::tempdir().unwrap();
     palette_host(cx);

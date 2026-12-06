@@ -9,7 +9,7 @@ const PALETTE_CONTEXT: &str = "PeregrinePalette";
 const SEARCH_CONTEXT: &str = "PeregrinePalette > Input";
 const CHAT_LIMIT: usize = 6;
 const DISMISS_TIME: Duration = Duration::from_millis(150);
-const PROMPT: &str = "搜索对话或命令";
+const PROMPT: &str = "搜索标题、正文或命令";
 pub(super) const SEARCH_HINT: &str = if cfg!(target_os = "macos") { "搜索 ⌘K" } else { "搜索 Ctrl+K" };
 
 actions!(peregrine_palette, [DismissPalette, PaletteTab, PaletteBackTab]);
@@ -29,6 +29,9 @@ pub(super) struct Palette {
     opened: Instant,
     closing: Option<Instant>,
     previous_focus: Option<FocusHandle>,
+    indexed: Vec<IndexedMessage>,
+    indexing: Option<Task<()>>,
+    index_started: bool,
     _input_events: Subscription,
 }
 
@@ -71,6 +74,8 @@ impl Command {
 enum Target {
     Live(Entity<Session>),
     Saved(SessionSummary),
+    LiveMessage(Entity<Session>, u64),
+    SavedMessage(SessionSummary, u64),
     Command(Command),
 }
 
@@ -81,6 +86,8 @@ impl Target {
             (Self::Saved(left), Self::Saved(right)) => left.same_conversation(right),
             (Self::Live(session), Self::Saved(summary)) | (Self::Saved(summary), Self::Live(session)) => session.read(cx).matches(summary),
             (Self::Command(left), Self::Command(right)) => left == right,
+            (Self::LiveMessage(left, item), Self::LiveMessage(right, other)) => left == right && item == other,
+            (Self::SavedMessage(left, item), Self::SavedMessage(right, other)) => item == other && left.same_conversation(right),
             _ => false,
         }
     }
@@ -97,16 +104,18 @@ struct Match {
 #[derive(Default)]
 struct Matches {
     chats: Vec<Match>,
+    messages: Vec<Match>,
     commands: Vec<Match>,
 }
 
 impl Matches {
     fn rows(&self) -> impl Iterator<Item = &Match> {
-        self.chats.iter().chain(self.commands.iter())
+        self.chats.iter().chain(self.messages.iter()).chain(self.commands.iter())
     }
 
     fn row_for_scroll(&self, index: usize) -> usize {
         index + 1 + usize::from(!self.chats.is_empty() && index >= self.chats.len())
+            + usize::from(!self.messages.is_empty() && index >= self.chats.len() + self.messages.len())
     }
 }
 
@@ -124,6 +133,7 @@ impl Workspace {
                 palette.selection = None;
                 palette.scroll.set_offset(point(px(0.), px(0.)));
                 cx.notify();
+                if !input.read(cx).value().trim().is_empty() { this.load_search_history(cx); }
             }
         });
         self.close_project_card(cx);
@@ -134,7 +144,7 @@ impl Workspace {
         window.focus(&query.read(cx).focus_handle(cx), cx);
         self.palette = Some(Palette {
             query, selection: None, scroll: ScrollHandle::new(), opened: Instant::now(),
-            closing: None, previous_focus, _input_events: input_events,
+            closing: None, previous_focus, indexed: Vec::new(), indexing: None, index_started: false, _input_events: input_events,
         });
         cx.notify();
     }
@@ -142,6 +152,7 @@ impl Workspace {
     fn dismiss_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(palette) = self.palette.as_mut().filter(|palette| palette.is_open()) else { return; };
         palette.closing = Some(Instant::now());
+        palette.indexing.take();
         let query = palette.query.entity_id();
         let previous_focus = palette.previous_focus.take();
         if self.settings.is_none() && !self.overview.is_open() {
@@ -169,7 +180,7 @@ impl Workspace {
         let mut conversations = Vec::new();
         for session in &self.open_sessions {
             let view = session.read(cx);
-            if !view.has_history() && view.turns() == 0 && view.status() == Status::Idle { continue; }
+            if view.archived() && query.is_empty() || !view.has_history() && view.turns() == 0 && view.status() == Status::Idle { continue; }
             let project = store::owning_project(&self.projects, view.project()).map(Project::name).unwrap_or_else(|| "最近".into());
             let title = view.title();
             if matches(&title, &project) {
@@ -180,7 +191,8 @@ impl Workspace {
         for project in &self.projects {
             let name = if project.cwd == home && project.config.name.is_none() { "最近".into() } else { project.name() };
             for summary in &project.sessions {
-                if matches(&summary.title, &name) && !self.open_sessions.iter().any(|session| session.read(cx).matches(summary)) {
+                if (!summary.archived() || !query.is_empty()) && matches(&summary.title, &name)
+                    && !self.open_sessions.iter().any(|session| session.read(cx).matches(summary)) {
                     conversations.push((summary.modified, name.clone(), SidebarConversation::Stored(summary)));
                 }
             }
@@ -195,20 +207,70 @@ impl Workspace {
                 }
                 SidebarConversation::Stored(summary) => (Target::Saved(summary.clone()), summary.title.clone().into(), Lucide::Folder),
             };
-            Match { target, label, project: Some(project), icon, shortcut: "" }
+            let archived = match &target { Target::Live(session) => session.read(cx).archived(), Target::Saved(summary) => summary.archived(), _ => false };
+            Match { target, label, project: Some(if archived { format!("{project} · 已归档") } else { project }), icon, shortcut: "" }
         }).collect();
         let commands = Command::ALL.into_iter().filter_map(|command| {
             let (label, icon, shortcut) = command.display();
             matches(label, "").then(|| Match { target: Target::Command(command), label: label.into(), project: None, icon, shortcut })
         }).collect();
-        Matches { chats, commands }
+        let mut messages = Vec::new();
+        if !query.is_empty() {
+            for session in &self.open_sessions {
+                let state = session.read(cx);
+                for item in &state.items {
+                    let Some((author, text)) = message_text(&item.kind, state.descriptor().label) else { continue; };
+                    if let Some(snippet) = snippet(text, &query) {
+                        messages.push(message_match(Target::LiveMessage(session.clone(), item.id), state.title(), author, snippet));
+                    }
+                    if messages.len() == 8 { break; }
+                }
+                if messages.len() == 8 { break; }
+            }
+            if let Some(palette) = &self.palette {
+                for item in &palette.indexed {
+                    if messages.len() == 8 { break; }
+                    if self.open_sessions.iter().any(|session| session.read(cx).matches(&item.session)) { continue; }
+                    if let Some(snippet) = snippet(&item.text, &query) {
+                        messages.push(message_match(Target::SavedMessage(item.session.clone(), item.id), item.session.title.clone().into(), item.author, snippet));
+                    }
+                }
+            }
+        }
+        Matches { chats, messages, commands }
+    }
+
+    fn load_search_history(&mut self, cx: &mut Context<Self>) {
+        let Some(palette) = self.palette.as_mut().filter(|palette| !palette.index_started) else { return; };
+        palette.index_started = true;
+        let query = palette.query.entity_id();
+        let mut saved: Vec<_> = self.projects.iter().flat_map(|project| &project.sessions).cloned().collect();
+        saved.sort_by_key(|item| std::cmp::Reverse(item.modified));
+        palette.indexing = Some(cx.spawn(async move |this, cx| {
+            for summary in saved {
+                let messages = cx.background_spawn(async move { index_summary(summary) }).await;
+                let handled = this.update(cx, |this, cx| {
+                    let Some(palette) = this.palette.as_mut().filter(|palette| palette.query.entity_id() == query && palette.is_open()) else { return false; };
+                    palette.indexed.extend(messages);
+                    cx.notify();
+                    true
+                }).unwrap_or(false);
+                if !handled { return; }
+            }
+            let _ = this.update(cx, |this, cx| {
+                if let Some(palette) = this.palette.as_mut().filter(|palette| palette.query.entity_id() == query) {
+                    palette.indexing.take();
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn navigate_palette(&mut self, step: isize, tab: bool, cx: &mut Context<Self>) {
         let Some(palette) = self.palette.as_ref().filter(|palette| palette.is_open()) else { return; };
         if palette.query.read(cx).is_composing() { cx.propagate(); return; }
         let matches = self.palette_matches(&palette.query.read(cx).value(), cx);
-        let count = matches.chats.len() + matches.commands.len();
+        let count = matches.rows().count();
         if count == 0 { return; }
         let selected = palette.selection.as_ref().and_then(|target| matches.rows().position(|row| row.target.matches(target, cx)));
         let next = match selected {
@@ -240,6 +302,16 @@ impl Workspace {
         match target {
             Target::Live(session) => self.open_session(session, window, cx),
             Target::Saved(summary) => self.open_stored(&summary, window, cx),
+            Target::LiveMessage(session, item) => {
+                self.open_session(session.clone(), window, cx);
+                session.update(cx, |state, cx| state.jump_to_message(item, cx));
+            }
+            Target::SavedMessage(summary, item) => {
+                self.open_stored(&summary, window, cx);
+                if let Some(session) = self.focused_session(cx).filter(|session| session.read(cx).matches(&summary)) {
+                    session.update(cx, |state, cx| state.jump_to_message(item, cx));
+                }
+            }
             Target::Command(command) => {
                 self.close_overview(window, cx);
                 self.close_settings(window, cx);
@@ -269,13 +341,13 @@ impl Workspace {
         let width = px(580.).min(viewport.width - px(32.)) * (0.96 + 0.04 * panel);
         let max_list = px(380.).min(viewport.height - top - px(68.)).max(px(0.));
         let matches = self.palette_matches(&palette.query.read(cx).value(), cx);
-        let body = if matches.chats.is_empty() && matches.commands.is_empty() {
+        let body = if matches.rows().next().is_none() {
             vec![div().id("palette-empty").text_center().test_support().p(px(18.)).text_size(px(13.5))
-                .text_color(color(theme::FAINT)).child("没有匹配的结果").into_any_element()]
+                .text_color(color(theme::FAINT)).child(if palette.indexing.is_some() { "正在搜索已保存的消息…" } else { "没有匹配的结果" }).into_any_element()]
         } else {
             let mut body = Vec::new();
             let mut index = 0;
-            for (label, rows) in [("对话", matches.chats), ("命令", matches.commands)] {
+            for (label, rows) in [("对话", matches.chats), ("消息正文", matches.messages), ("命令", matches.commands)] {
                 if rows.is_empty() { continue; }
                 body.push(div().px(px(10.)).pt(px(8.)).pb(px(4.)).text_size(px(11.5)).line_height(px(16.))
                     .text_color(color(theme::FAINT)).child(label).into_any_element());
@@ -347,4 +419,68 @@ fn render_match(index: usize, row: Match, selected: bool, cx: &mut Context<Works
                 .text_color(color(theme::FAINT)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(project))))
         .when(!row.shortcut.is_empty(), |item| item.child(div().flex_none().text_size(px(12.)).text_color(color(theme::FAINT)).child(row.shortcut)))
         .into_any_element()
+}
+
+struct IndexedMessage {
+    session: SessionSummary,
+    id: u64,
+    author: &'static str,
+    text: String,
+}
+
+fn message_text<'a>(kind: &'a ItemKind, agent: &'static str) -> Option<(&'static str, &'a str)> {
+    match kind {
+        ItemKind::User { text } => Some(("你", crate::attachments::split(text).0)),
+        ItemKind::Assistant { text, .. } => Some((agent, text)),
+        _ => None,
+    }
+}
+
+fn index_summary(summary: SessionSummary) -> Vec<IndexedMessage> {
+    use agent_core::{DriverOptions, StageLog};
+    let catalog = store::conversation_store();
+    let mut messages = Vec::new();
+    let mut phase = |agent: AgentKind, reference: Option<&agent_core::NativeResume>, number: usize, archived| {
+        let native = reference.and_then(|reference| agent.adapter().load_history(reference).ok());
+        let stages = summary.id().map(|id| StageLog::read_stages(&catalog.phase(id, number))).unwrap_or_default();
+        let mut driver = agent.adapter().create_driver(DriverOptions {
+            mode: agent.descriptor().default_mode, title: None, resume: None,
+        });
+        driver.restore(native, &stages);
+        for item in driver.items() {
+            let Some((author, text)) = message_text(&item.kind, agent.descriptor().label) else { continue; };
+            messages.push(IndexedMessage {
+                session: summary.clone(), id: if archived { Session::archived_item_id(number, item.id) } else { item.id },
+                author, text: text.to_owned(),
+            });
+        }
+    };
+    let handoffs = summary.record.as_ref().map_or(&[][..], |record| record.handoffs.as_slice());
+    for (number, handoff) in handoffs.iter().enumerate() {
+        if let Some(agent) = AgentKind::from_id(&handoff.from) { phase(agent, handoff.resume.as_ref(), number, true); }
+    }
+    if let Some(agent) = AgentKind::from_id(summary.agent()) { phase(agent, summary.resume.as_ref(), handoffs.len(), false); }
+    messages
+}
+
+fn message_match(target: Target, label: SharedString, author: &str, snippet: String) -> Match {
+    Match { target, label, project: Some(format!("{author} · {snippet}")), icon: Lucide::TextAlignStart, shortcut: "" }
+}
+
+fn snippet(text: &str, query: &str) -> Option<String> {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut folded = String::new();
+    let mut mapping = Vec::new();
+    for (position, character) in text.char_indices() {
+        let start = folded.len();
+        folded.extend(character.to_lowercase());
+        mapping.push((start, position));
+    }
+    let start = folded.find(query)?;
+    let from = mapping.partition_point(|(folded, _)| *folded <= start).saturating_sub(1);
+    let to = mapping.partition_point(|(folded, _)| *folded < start + query.len());
+    let left = from.saturating_sub(18);
+    let right = (to + 48).min(mapping.len());
+    let end = mapping.get(right).map_or(text.len(), |(_, position)| *position);
+    Some(format!("{}{}{}", if left > 0 { "…" } else { "" }, &text[mapping[left].1..end], if right < mapping.len() { "…" } else { "" }))
 }

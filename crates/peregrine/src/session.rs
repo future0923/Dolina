@@ -352,13 +352,6 @@ impl Session {
     }
 
     /// A stored conversation. History loads in the background.
-    pub(crate) fn conversation_id(&self) -> Option<agent_core::ConversationId> {
-        self.record.as_ref().map(|record| record.id)
-    }
-
-    pub(crate) fn archived(&self) -> bool { self.record.as_ref().and_then(ConversationMeta::archived_at).is_some() }
-
-
     pub fn open(summary: &store::SessionSummary, agent: AgentKind, extra_dirs: Vec<PathBuf>, cx: &mut Context<Self>) -> Self {
         let options = DriverOptions {
             title: Some(summary.title.clone()),
@@ -476,12 +469,32 @@ impl Session {
     }
 
     pub fn title(&self) -> SharedString {
+        if let Some(title) = self.record.as_ref().and_then(ConversationMeta::custom_title) {
+            return title.to_owned().into();
+        }
         if let Some(record) = self.record.as_ref().filter(|record| !record.handoffs.is_empty()) {
             return record.title.clone().into();
         }
         self.state().title.as_ref().filter(|title| !attachments::is_bundle_title(title))
             .or_else(|| self.record.as_ref().map(|record| &record.title))
             .map_or_else(|| "新对话".into(), |title| SharedString::from(title.clone()))
+    }
+
+    pub(crate) fn conversation_id(&self) -> Option<agent_core::ConversationId> {
+        self.record.as_ref().map(|record| record.id)
+    }
+
+    pub(crate) fn archived(&self) -> bool { self.record.as_ref().and_then(ConversationMeta::archived_at).is_some() }
+
+    pub(crate) fn can_archive(&self) -> bool {
+        self.conversation_id().is_some() && !self.archived() && self.status() == Status::Idle
+            && self.pending_launch.is_none() && self.scheduled.is_none() && self.follow_ups.is_empty()
+            && self.dispatched.is_empty()
+            && self.state().queue.follow_up.is_empty() && self.state().queue.steering.is_empty()
+    }
+
+    pub(crate) fn update_catalog_record(&mut self, record: ConversationMeta, cx: &mut Context<Self>) {
+        if self.conversation_id() == Some(record.id) { self.record = Some(record); cx.notify(); }
     }
 
     pub fn file(&self) -> Option<PathBuf> {
@@ -659,6 +672,7 @@ impl Session {
             attachments: Vec::new(), markdown: None, expanded: born.is_some(), fresh_lines: None, deadline: None, born, toggled: None });
     }
 
+    pub(crate) fn archived_item_id(phase: usize, item: u64) -> u64 { (phase as u64 + 1) * ARCHIVE_BASE + item }
 
     pub(crate) fn jump_to_message(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(index) = self.index_of(id) {

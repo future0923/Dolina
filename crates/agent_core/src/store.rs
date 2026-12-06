@@ -80,6 +80,8 @@ pub struct ConversationMeta {
     pub id: ConversationId,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    custom_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     archived_at: Option<u64>,
     /// The owning project's key in projects.json, not necessarily its original cwd.
     pub project: PathBuf,
@@ -116,6 +118,7 @@ impl ConversationMeta {
             version: FORMAT_VERSION,
             id: Uuid::new_v4(),
             title,
+            custom_title: None,
             archived_at: None,
             project,
             cwd,
@@ -130,6 +133,12 @@ impl ConversationMeta {
             updated_at: created_at,
         }
     }
+
+    pub fn display_title(&self) -> &str {
+        self.custom_title.as_deref().unwrap_or(&self.title)
+    }
+
+    pub fn custom_title(&self) -> Option<&str> { self.custom_title.as_deref() }
 
     pub fn archived_at(&self) -> Option<u64> {
         self.archived_at
@@ -269,8 +278,29 @@ impl ConversationStore {
     /// Replace only an existing readable record. Store writes are owned by
     /// the application's single process; the temporary file keeps reads atomic.
     pub fn update(&self, meta: &ConversationMeta) -> io::Result<()> {
-        self.load(meta.id)?;
-        self.write(meta, true)
+        let saved = self.load(meta.id)?;
+        let mut updated = meta.clone();
+        updated.custom_title = saved.custom_title;
+        updated.archived_at = saved.archived_at;
+        self.write(&updated, true)
+    }
+
+    pub fn rename(&self, id: ConversationId, title: &str) -> io::Result<ConversationMeta> {
+        let title = title.trim();
+        if title.is_empty() || title.chars().count() > 100 || title.chars().any(char::is_control) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid conversation title"));
+        }
+        let mut meta = self.load(id)?;
+        meta.custom_title = Some(title.to_owned());
+        self.write(&meta, true)?;
+        Ok(meta)
+    }
+
+    pub fn set_archived_at(&self, id: ConversationId, at: Option<u64>) -> io::Result<ConversationMeta> {
+        let mut meta = self.load(id)?;
+        meta.archived_at = at;
+        self.write(&meta, true)?;
+        Ok(meta)
     }
 
     /// Roll back a fresh registration if its first transport write failed.
@@ -324,6 +354,34 @@ mod tests {
             "pi".into(),
             123,
         )
+    }
+
+    #[test]
+    fn rename_and_archive_survive_agent_updates_without_touching_history() {
+        let data = tempfile::tempdir().unwrap();
+        let store = ConversationStore::new(data.path());
+        let mut original = sample(data.path());
+        let path = data.path().join("native.jsonl");
+        fs::write(&path, b"original native history").unwrap();
+        original.resume = Some(NativeResume::File { path: path.clone() });
+        store.create(&original).unwrap();
+        assert_eq!(store.rename(original.id, " \n ").unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        store.rename(original.id, "  名称改过了  ").unwrap();
+        store.set_archived_at(original.id, Some(456)).unwrap();
+        original.title = "Agent 刚更新的标题".into();
+        original.updated_at = 789;
+        store.update(&original).unwrap();
+
+        let reopened = ConversationStore::new(data.path());
+        let listed = reopened.list().unwrap().conversations;
+        assert_eq!(listed[0].display_title(), "名称改过了");
+        assert_eq!(listed[0].archived_at(), Some(456));
+        assert_eq!(listed[0].resume, original.resume);
+        assert_eq!(listed[0].updated_at, 789);
+        assert_eq!(fs::read(&path).unwrap(), b"original native history");
+        let restored = reopened.set_archived_at(original.id, None).unwrap();
+        assert_eq!(restored.archived_at(), None);
+        assert_eq!(restored.display_title(), "名称改过了");
     }
 
     #[test]

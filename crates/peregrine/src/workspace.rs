@@ -32,6 +32,7 @@ use crate::widgets::{Reveal, Trigger, entrance, icon_button, spinner, window_dra
 
 mod automation;
 mod overview;
+mod organize;
 mod palette;
 mod session_filter;
 
@@ -1576,6 +1577,7 @@ impl Workspace {
             rows.push(div().pl(px(12.)).py(px(8.)).text_size(px(13.)).text_color(color(theme::FAINT))
                 .child("没有符合条件的对话").into_any_element());
         }
+        rows.push(self.archive_sidebar_row(cx));
 
         v_flex()
             .w(px(SIDEBAR_WIDTH))

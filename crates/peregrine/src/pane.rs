@@ -1384,6 +1384,10 @@ impl Pane {
                 };
                 let split_target = session.clone();
                 let keep = session.clone();
+                let rename = session.clone();
+                let archive = session.clone();
+                let can_rename = session.read(cx).conversation_id().is_some();
+                let can_archive = session.read(cx).can_archive();
                 let has_file = session.read(cx).file().is_some_and(|path| path.is_file());
                 menu.item(PopupMenuItem::new("向右拆分").icon(Icon::new(Lucide::Columns2)).action(Box::new(SplitRight)).on_click(move |_, window, cx| {
                     TabMenuItem::SplitRight.run(pane, split_target.clone(), window, cx);
@@ -1392,11 +1396,17 @@ impl Pane {
                     TabMenuItem::CloseOthers.run(pane, keep.clone(), window, cx);
                 }))
                 .separator()
-                .item(PopupMenuItem::new("重命名").icon(Icon::new(Lucide::Pencil)).disabled(true))
+                .item(PopupMenuItem::new("重命名").icon(Icon::new(Lucide::Pencil)).disabled(!can_rename).on_click(move |_, window, cx| {
+                    let target = rename.clone();
+                    window.defer(cx, move |window, cx| Workspace::with_global(window, cx, move |workspace, window, cx| workspace.rename_conversation(target, window, cx)));
+                }))
                 .item(PopupMenuItem::new("复制会话文件路径").icon(Icon::new(Lucide::Copy)).disabled(!has_file).on_click(move |_, window, cx| {
                     copy_session_path(&session, window, cx);
                 }))
-                .item(PopupMenuItem::new("归档").icon(Icon::new(Lucide::Archive)).disabled(true))
+                .item(PopupMenuItem::new("归档").icon(Icon::new(Lucide::Archive)).disabled(!can_archive).on_click(move |_, window, cx| {
+                    let target = archive.clone();
+                    window.defer(cx, move |window, cx| Workspace::with_global(window, cx, move |workspace, window, cx| workspace.archive_conversation(target, window, cx)));
+                }))
             })
     }
 

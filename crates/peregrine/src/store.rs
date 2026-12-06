@@ -33,7 +33,7 @@ impl SessionSummary {
     pub fn from_record(record: ConversationMeta) -> Self {
         let modified = SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(record.updated_at))
             .unwrap_or(SystemTime::UNIX_EPOCH);
-        Self { cwd: record.cwd.clone(), title: record.title.clone(), modified,
+        Self { cwd: record.cwd.clone(), title: record.display_title().to_owned(), modified,
             resume: record.resume.clone(), created_at: record.created_at, record: Some(record) }
     }
 

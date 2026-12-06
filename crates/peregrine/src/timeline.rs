@@ -154,6 +154,8 @@ pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, 
         let items = &session.read(cx).items;
         (index + 1 == items.len() && !session.read(cx).gate, items.get(index).and_then(|item| item.born))
     };
+    let highlight = session.read(cx).search_hit.filter(|(id, _)| session.read(cx).items.get(index).is_some_and(|item| item.id == *id))
+        .map_or(0., |(_, since)| 1. - entrance(Some(since), Duration::from_millis(1600), window));
     // New items fade in and rise 8px.
     let shown = entrance(born, ITEM_ENTRANCE, window);
     // Rows sit 16px apart, like the prototype's column gap. The last row adds the column's bottom padding.
@@ -164,6 +166,7 @@ pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, 
         .top(px((1. - shown) * 8.))
         .opacity(shown)
         .w_full()
+        .when(highlight > 0., |row| row.rounded(px(12.)).bg(theme::alpha(theme::ACCENT, highlight * 0.13)))
         .pb(px(if is_last { 20. } else { 16. }));
     let note = if note_first {
         if let Some(note) = note { row = row.child(note.mb(px(if hidden { 0. } else { 16. }))); }
