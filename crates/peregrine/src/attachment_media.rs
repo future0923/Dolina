@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod native {
+    use core_foundation::{base::TCFType, data::{CFData, CFDataRef}};
     use gpui_kit::RenderImage;
     use smallvec::smallvec;
     use std::{
@@ -11,6 +12,7 @@ mod native {
     };
 
     unsafe extern "C" {
+        fn peregrine_image_preview(bytes: *const u8, len: usize, max_edge: usize, tile: *mut CFDataRef) -> CFDataRef;
         fn peregrine_movie_poster(path: *const c_char, output: *const c_char) -> f64;
         fn peregrine_movie_open(path: *const c_char) -> *mut c_void;
         fn peregrine_movie_close(handle: *mut c_void);
@@ -20,6 +22,16 @@ mod native {
         fn peregrine_movie_frame(handle: *mut c_void, width: *mut u32, height: *mut u32)
         -> *mut u8;
         fn peregrine_movie_free(bytes: *mut c_void);
+    }
+
+    pub fn image_preview(bytes: &[u8], max_edge: u32) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+        let mut tile = std::ptr::null();
+        // ImageIO borrows bytes only during this call and returns owned CFData objects.
+        let preview = unsafe { peregrine_image_preview(bytes.as_ptr(), bytes.len(), max_edge as usize, &mut tile) };
+        let take = |data: CFDataRef| (!data.is_null()).then(|| {
+            unsafe { CFData::wrap_under_create_rule(data) }.bytes().to_vec()
+        });
+        Some((take(preview)?, take(tile)))
     }
 
     pub fn poster(path: &Path, output: &Path) -> Option<f64> {

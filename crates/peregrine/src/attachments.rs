@@ -61,10 +61,17 @@ struct Metadata {
     dimensions: Option<(u32, u32)>,
 }
 
+impl Metadata {
+    fn file(path: PathBuf, size: u64) -> Self {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        Self { path, name, size, kind: Kind::File, as_path: false, text: String::new(), duration: None, dimensions: None }
+    }
+}
+
 #[derive(Clone)]
 pub struct Attachment {
     meta: Arc<Metadata>,
-    bytes: Option<Arc<Vec<u8>>>,
+    thumbnail: Option<Arc<Image>>,
     image: Option<Arc<Image>>,
     cache: Option<PathBuf>,
     pub born: Option<Instant>,
@@ -95,6 +102,9 @@ impl Attachment {
             .clone()
             .map(ImageSource::Image)
             .or_else(|| self.cache.clone().map(ImageSource::from))
+    }
+    fn tile_source(&self) -> Option<ImageSource> {
+        self.thumbnail.clone().map(ImageSource::Image).or_else(|| self.source())
     }
     fn size(&self) -> String {
         if self.meta.size >= 1024 * 1024 {
@@ -145,39 +155,26 @@ fn load_pasted_image_at(root: &std::path::Path, image: Image) -> Result<Attachme
     fs::create_dir_all(root).map_err(|error| error.to_string())?;
     let folder = tempfile::Builder::new().prefix("clipboard-").tempdir_in(root).map_err(|error| error.to_string())?;
     let path = folder.path().join(format!("截图.{extension}"));
-    fs::write(&path, image.bytes).map_err(|error| error.to_string())?;
-    let file = load(path)?;
+    fs::write(&path, &image.bytes).map_err(|error| error.to_string())?;
+    let path = path.canonicalize().map_err(|error| error.to_string())?;
+    let file = load_image(Metadata::file(path, image.bytes.len() as u64), &image.bytes)?;
     let _ = folder.keep();
     Ok(file)
 }
 
 pub fn load(path: PathBuf) -> Result<Attachment, String> {
     let path = path.canonicalize().map_err(|error| error.to_string())?;
-    let file = fs::File::open(&path).map_err(|error| error.to_string())?;
-    let info = file.metadata().map_err(|error| error.to_string())?;
+    let info = fs::metadata(&path).map_err(|error| error.to_string())?;
     if !info.is_file() {
         return Err("只能添加普通文件".into());
     }
-    let name = path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
+    let file = fs::File::open(&path).map_err(|error| error.to_string())?;
     let ext = path
         .extension()
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase();
-    let mut meta = Metadata {
-        path,
-        name,
-        size: info.len(),
-        kind: Kind::File,
-        as_path: false,
-        text: String::new(),
-        duration: None,
-        dimensions: None,
-    };
+    let mut meta = Metadata::file(path, info.len());
     let mut preview = None;
     match ext.as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" => {
@@ -188,23 +185,7 @@ pub fn load(path: PathBuf) -> Result<Attachment, String> {
             if input.len() as u64 > IMAGE_LIMIT {
                 return Err("图片超过 32 MB".into());
             }
-            let mut reader = image::ImageReader::new(Cursor::new(input))
-                .with_guessed_format()
-                .map_err(|error| error.to_string())?;
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(16_384);
-            limits.max_image_height = Some(16_384);
-            limits.max_alloc = Some(128 * 1024 * 1024);
-            reader.limits(limits);
-            let pixels = reader.decode().map_err(|error| error.to_string())?;
-            meta.kind = Kind::Image;
-            meta.dimensions = Some((pixels.width(), pixels.height()));
-            let mut encoded = Cursor::new(Vec::new());
-            pixels
-                .thumbnail(2048, 2048)
-                .write_to(&mut encoded, image::ImageFormat::Png)
-                .map_err(|error| error.to_string())?;
-            preview = Some(encoded.into_inner());
+            return load_image(meta, &input);
         }
         "mov" | "mp4" | "m4v" | "webm" | "mkv" | "avi" => {
             meta.kind = Kind::Video;
@@ -228,13 +209,52 @@ pub fn load(path: PathBuf) -> Result<Attachment, String> {
         }
         _ => {}
     }
-    let image = preview
-        .as_ref()
-        .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.clone())));
     Ok(Attachment {
         meta: Arc::new(meta),
-        bytes: preview.map(Arc::new),
-        image,
+        image: preview.map(png_image),
+        thumbnail: None,
+        cache: None,
+        born: None,
+    })
+}
+
+fn png_image(bytes: Vec<u8>) -> Arc<Image> {
+    Arc::new(Image::from_bytes(ImageFormat::Png, bytes))
+}
+
+fn load_image(mut meta: Metadata, input: &[u8]) -> Result<Attachment, String> {
+    use image::ImageDecoder as _;
+    let mut reader = image::ImageReader::new(Cursor::new(input))
+        .with_guessed_format().map_err(|error| error.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits.clone());
+    let decoder = reader.into_decoder().map_err(|error| error.to_string())?;
+    limits.reserve(decoder.total_bytes()).map_err(|error| error.to_string())?;
+    let dimensions = decoder.dimensions();
+    let edge = dimensions.0.max(dimensions.1);
+    #[cfg(target_os = "macos")]
+    let preview = attachment_media::image_preview(input, edge.min(2048));
+    #[cfg(not(target_os = "macos"))]
+    let preview = None;
+    let (png, tile) = match preview {
+        Some(preview) => preview,
+        None => {
+            let pixels = image::DynamicImage::from_decoder(decoder).map_err(|error| error.to_string())?;
+            let pixels = if edge > 2048 { pixels.thumbnail(2048, 2048) } else { pixels };
+            let mut png = Cursor::new(Vec::new());
+            pixels.write_to(&mut png, image::ImageFormat::Png).map_err(|error| error.to_string())?;
+            (png.into_inner(), None)
+        }
+    };
+    meta.kind = Kind::Image;
+    meta.dimensions = Some(dimensions);
+    Ok(Attachment {
+        meta: Arc::new(meta),
+        image: Some(png_image(png)),
+        thumbnail: tile.map(png_image),
         cache: None,
         born: None,
     })
@@ -287,12 +307,12 @@ fn prepare_at(
     let mut images = Vec::new();
     let mut total = 0;
     for (index, file) in files.iter().enumerate() {
-        let preview = if let Some(bytes) = &file.bytes {
-            Some(bytes.to_vec())
+        let preview = if let Some(image) = &file.image {
+            Some(std::borrow::Cow::Borrowed(image.bytes.as_slice()))
         } else {
             file.cache
                 .as_ref()
-                .map(fs::read)
+                .map(|path| fs::read(path).map(std::borrow::Cow::Owned))
                 .transpose()
                 .map_err(|error| error.to_string())?
         };
@@ -390,7 +410,7 @@ fn split_at<'a>(root: &std::path::Path, text: &'a str) -> (&'a str, Vec<Attachme
             let cache = cache.is_file().then_some(cache);
             Attachment {
                 meta: Arc::new(meta),
-                bytes: None,
+                thumbnail: None,
                 image: None,
                 cache,
                 born: None,
@@ -405,7 +425,7 @@ fn clock(seconds: f64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-fn media(source: Option<ImageSource>, fit: ObjectFit) -> AnyElement {
+fn media(source: Option<ImageSource>, fit: ObjectFit, radius: f32) -> AnyElement {
     source.map_or_else(
         || {
             div()
@@ -416,7 +436,7 @@ fn media(source: Option<ImageSource>, fit: ObjectFit) -> AnyElement {
                 .child(Icon::new(Lucide::Film).text_color(color(theme::MUTED)))
                 .into_any_element()
         },
-        |source| img(source).size_full().object_fit(fit).into_any_element(),
+        |source| img(source).size_full().rounded(px(radius)).object_fit(fit).into_any_element(),
     )
 }
 
@@ -433,9 +453,9 @@ pub fn queue_tiles(files: Vec<Attachment>) -> AnyElement {
                 let name = name.clone();
                 move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(window, cx)
             })
-            .child(if let Some(source) = file.source() {
+            .child(if let Some(source) = file.tile_source() {
                 div().flex_none().w(px(23.)).h(px(16.)).rounded(px(3.)).overflow_hidden()
-                    .child(media(Some(source), ObjectFit::Cover)).into_any_element()
+                    .child(media(Some(source), ObjectFit::Cover, 3.)).into_any_element()
             } else {
                 Icon::new(if file.kind() == Kind::Text { Lucide::FileText } else { Lucide::File })
                     .size(px(11.)).flex_none().into_any_element()
@@ -460,7 +480,7 @@ pub fn tile(
     open: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static,
     remove: Option<impl Fn(&mut Window, &mut App) + 'static>,
     window: &mut Window,
-    cx: &App,
+    cx: &mut App,
 ) -> AnyElement {
     let (width, height) = match (file.meta.kind, sent) {
         (Kind::Image, false) => (64., 64.),
@@ -478,7 +498,15 @@ pub fn tile(
     let (keys, delete) = (open.clone(), remove.clone());
     let previewable = file.meta.kind != Kind::File;
     let mono = cx.theme().mono_font_family.clone();
-    let shown = entrance(file.born, Duration::from_millis(220), window);
+    let keyboard_focus = window.last_input_was_keyboard() && focus.as_ref().is_some_and(|handle| handle.is_focused(window));
+    let shown = entrance(file.born.filter(|_| !cx.reduce_motion()), Duration::from_millis(220), window);
+    let hover = remove.as_ref().map(|_| window.use_keyed_state(("draft-tile-hover", index), cx, |_, _| (false, false)));
+    let button_progress = hover.as_ref().map_or(0., |state| {
+        use gpui_kit::base::motion::{Transition, transition};
+        let (over_tile, over_button) = *state.read(cx);
+        let target = if over_tile || over_button || keyboard_focus { 1. } else { 0. };
+        transition(format!("draft-tile-button-{index}"), target, Transition::new(Duration::from_millis(120)), window, cx)
+    });
     let name = file.name().to_owned();
     let label = if previewable {
         format!("预览 {name}")
@@ -503,7 +531,7 @@ pub fn tile(
                 div()
                     .size_full()
                     .opacity(if blocked { 0.35 } else { 1. })
-                    .child(media(file.source(), ObjectFit::Cover)),
+                    .child(media(file.tile_source(), ObjectFit::Cover, 9.)),
             )
             .when(file.meta.kind == Kind::Video, |tile| {
                 tile.child(
@@ -677,11 +705,13 @@ pub fn tile(
         .h(px(height))
         .opacity(shown)
         .rounded(px(10.))
-        .border_1()
-        .border_color(color(if blocked { theme::ORANGE } else { theme::LINE }))
-        .bg(color(theme::REVIEW_FILE))
-        .hover(|tile| tile.border_color(color(theme::BORDER_HOVER)))
-        .focus_visible(|tile| tile.border_color(color(theme::ACCENT)))
+        .focus_visible(|tile| tile.shadow(vec![
+            gpui_kit::BoxShadow::new(px(0.), px(0.), color(theme::ACCENT)).spread_radius(px(4.)),
+            gpui_kit::BoxShadow::new(px(0.), px(0.), color(theme::MAIN)).spread_radius(px(2.)),
+        ]))
+        .when_some(hover.clone(), |tile, hover| tile.on_hover(move |over, _, cx| {
+            hover.update(cx, |state, cx| { state.0 = *over; cx.notify(); });
+        }))
         .when(previewable, |tile| {
             tile.cursor_pointer()
                 .on_click(move |_, window, cx| open(click_bounds.bounds(), window, cx))
@@ -708,35 +738,45 @@ pub fn tile(
         .tooltip(move |window, cx| {
             gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
         })
-        .child(content)
+        // GPUI paints a parent's border after its children. Keep the frame
+        // underneath the remove button, including the part outside the tile.
+        .child(div().size_full().rounded(px(10.)).border_1()
+            .border_color(color(if blocked { theme::ORANGE } else { theme::LINE }))
+            .bg(color(if theme::is_dark() { theme::RAISED_2 } else { theme::REVIEW_FILE }))
+            .group_hover("attachment", |frame| frame.border_color(color(theme::BORDER_HOVER)))
+            .child(content))
         .when_some(remove, |tile, remove| {
+            let diameter = 16. + 4. * button_progress;
+            let offset = -6. + (20. - diameter) / 2.;
             tile.child(
                 div()
+                    .id(("remove-attachment", index))
                     .absolute()
-                    .right(px(-6.))
-                    .top(px(-6.))
-                    .invisible()
-                    .group_hover("attachment", |style| style.visible())
-                    .child(
-                        div()
-                            .id(("remove-attachment", index))
-                            .role(Role::Button)
-                            .aria_label(format!("移除 {name}"))
-                            .size(px(20.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(color(theme::LINE))
-                            .bg(color(theme::RAISED))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                remove(window, cx);
-                            })
-                            .child(Icon::new(Lucide::X).size(px(11.))),
-                    ),
+                    .right(px(offset))
+                    .top(px(offset))
+                    .size(px(diameter))
+                    .opacity(button_progress)
+                    .rounded_full()
+                    .bg(color(theme::RAISED))
+                    .border_1()
+                    .border_color(color(theme::LINE))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(color(theme::TEXT_2))
+                    .when(button_progress <= 0., |button| button.invisible())
+                    .when_some(hover, |button, hover| button.on_hover(move |over, _, cx| {
+                        hover.update(cx, |state, cx| { state.1 = *over; cx.notify(); });
+                    }))
+                    .hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
+                    .role(Role::Button)
+                    .aria_label(format!("移除 {name}"))
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        remove(window, cx);
+                    })
+                    .child(Icon::new(Lucide::X).size(px(11.))),
             )
         })
         .into_any_element()
@@ -1147,6 +1187,7 @@ impl Render for Gallery {
                 .map(ImageSource::Render)
                 .or_else(|| file.source()),
             ObjectFit::Contain,
+            0.,
         );
         let media_view = if travel < 1. && stage.size.width > px(0.) {
             let interpolate = |start, end| start + (end - start) * travel;
@@ -1436,5 +1477,24 @@ mod tests {
         assert_eq!(body, "核对截图");
         assert_eq!(images.len(), 1);
         assert!(files[0].source().is_some());
+        let payload = STANDARD.decode(&images[0].data).unwrap();
+        let sent = image::load_from_memory(&payload).unwrap();
+        assert_eq!((sent.width(), sent.height()), (8, 8));
+    }
+
+    #[test]
+    fn wide_screenshot_keeps_full_frame_for_preview_and_send() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("wide.png");
+        image::RgbaImage::from_pixel(3072, 768, image::Rgba([20, 80, 120, 128])).save(&path).unwrap();
+        let file = load(path).unwrap();
+        assert_eq!(file.meta.dimensions, Some((3072, 768)));
+        let full = image::load_from_memory(&file.image.as_ref().unwrap().bytes).unwrap();
+        assert_eq!((full.width(), full.height()), (2048, 512));
+        #[cfg(target_os = "macos")]
+        {
+            let tile = image::load_from_memory(&file.thumbnail.as_ref().unwrap().bytes).unwrap();
+            assert_eq!((tile.width(), tile.height()), (192, 192));
+        }
     }
 }

@@ -21,7 +21,7 @@ use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Bounds, ClipboardItem, Context, DragMoveEvent, Entity, EntityId, EntityInputHandler as _, FocusHandle,
+    Anchor, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Bounds, ClipboardItem, Context, DragMoveEvent, Entity, EntityId, EntityInputHandler as _, ExternalPaths, FocusHandle,
     Focusable as _, FontFeatures, FontWeight, Hsla, PathBuilder, Pixels, ScrollHandle, StyleRefinement, canvas, fill, linear_color_stop, linear_gradient, point, size, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Render, SharedString,
     Role, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div, px, relative,
 };
@@ -850,34 +850,54 @@ impl Pane {
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = selection.await else { return; };
+            this.update_in(cx, |this, window, cx| {
+                Self::add_attachment_paths(session.downgrade(), paths, window, cx);
+                if this.active_session() == Some(&session) {
+                    this.focus_input(window, cx);
+                }
+            }).ok();
+        }).detach();
+    }
+
+    fn add_attachment_paths(session: WeakEntity<Session>, paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+        window.spawn(cx, async move |cx| {
             let files = cx.background_spawn(async move {
                 paths.into_iter().map(|path| {
                     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     attachments::load(path).map_err(|error| format!("{name}：{error}"))
                 }).collect::<Vec<_>>()
             }).await;
-            this.update_in(cx, |this, window, cx| {
+            cx.update(|window, cx| {
+                let mut accepted = Vec::new();
                 let mut rejected = Vec::new();
-                session.update(cx, |session, cx| {
-                    for file in files {
-                        match file {
-                            Ok(mut file) => {
-                                file.born = Some(Instant::now());
-                                session.draft_attachments.push(file);
-                            }
-                            Err(error) => rejected.push(error),
-                        }
+                for file in files {
+                    match file {
+                        Ok(file) => accepted.push(file),
+                        Err(error) => rejected.push(error),
                     }
-                    session.draft_attachments.sort_by_key(attachments::Attachment::kind);
-                    cx.notify();
-                });
-                if !rejected.is_empty() { window.push_notification(format!("无法添加附件：{}", rejected.join("；")), cx); }
-                if this.active_session() == Some(&session) {
-                    this.composer.update(cx, |input, cx| input.focus(window, cx));
                 }
-                cx.notify();
+                if !accepted.is_empty() {
+                    let _ = session.update(cx, |session, cx| Self::append_draft_attachments(session, accepted, cx));
+                }
+                if !rejected.is_empty() {
+                    window.push_notification(format!("无法添加附件：{}", rejected.join("；")), cx);
+                }
             }).ok();
         }).detach();
+    }
+
+    fn append_draft_attachments(
+        session: &mut Session,
+        files: impl IntoIterator<Item = attachments::Attachment>,
+        cx: &mut Context<Session>,
+    ) {
+        let now = Instant::now();
+        session.draft_attachments.extend(files.into_iter().map(|mut file| {
+            file.born = Some(now);
+            file
+        }));
+        session.draft_attachments.sort_by_key(attachments::Attachment::kind);
+        cx.notify();
     }
 
     fn render_attachments(&self, session: &Entity<Session>, supported: bool, model_name: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -889,7 +909,9 @@ impl Pane {
             let preview = files.clone();
             let session = session.clone();
             let owner = owner.clone();
-            attachments::tile(file, index, false, file.blocked(supported), None,
+            let focus = window.use_keyed_state(format!("draft-attachment-focus-{}-{index}", session.entity_id().as_u64()), cx,
+                |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
+            attachments::tile(file, index, false, file.blocked(supported), Some(focus),
                 move |origin, window, cx| attachments::preview(preview.clone(), index, origin, window, cx),
                 Some(move |window: &mut Window, cx: &mut App| {
                     session.update(cx, |session, cx| {
@@ -901,7 +923,10 @@ impl Pane {
         }).collect::<Vec<_>>();
         let convert = session.clone();
         let drop = session.clone();
-        Some(v_flex().mb(px(8.)).ml(px(-10.)).mr(px(-6.))
+        // The textarea supplies part of the composer padding itself. The tray
+        // uses the prototype’s 12/18px frame and its own -6/-10px margins.
+        let left_margin = if self.width <= COMPACT_WIDTH { -10. } else { -6. };
+        Some(v_flex().mt(px(-8.)).mb(px(8.)).ml(px(left_margin)).mr(px(-6.))
             .child(h_flex().id("draft-attachments").overflow_x_scroll().w_full()
                 .gap(px(8.)).pt(px(8.)).pb(px(2.)).pl(px(4.)).pr(px(8.)).children(tiles))
             .when(blocked > 0, |tray| tray.child(h_flex().flex_wrap().gap(px(6.)).pt(px(6.)).pl(px(6.))
@@ -2053,6 +2078,7 @@ impl Pane {
         let reduce_motion = cx.reduce_motion();
         v_flex()
             .id("project-composer")
+            .test_support()
             .track_scroll(&self.composer_bounds)
             .relative()
             .when(self.mention.is_some() || self.slash.is_some(), |el| el.key_context("PeregrineMention"))
@@ -2094,12 +2120,44 @@ impl Pane {
                     inset: false,
                 }])
             })
+            .on_drag_move(|event: &DragMoveEvent<ExternalPaths>, window, cx| {
+                // GPUI's native FileDrop events preserve keyboard modality,
+                // which suppresses hit testing for drag-over and drop.
+                if window.last_input_was_keyboard() {
+                    let movement = event.event.clone();
+                    window.defer(cx, move |window, cx| {
+                        if window.last_input_was_keyboard() && cx.has_active_drag() {
+                            window.dispatch_event(gpui_kit::PlatformInput::MouseMove(movement), cx);
+                        }
+                    });
+                }
+            })
+            .drag_over::<ExternalPaths>(|style, _, _, _| {
+                style.border_color(color(theme::ACCENT)).shadow(vec![BoxShadow::new(
+                    px(0.), px(0.), alpha(theme::ACCENT, 0.18),
+                ).spread_radius(px(2.))])
+            })
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let Some(session) = this.active_session().map(Entity::downgrade) else { return; };
+                cx.stop_propagation();
+                Self::add_attachment_paths(session, paths.paths().to_vec(), window, cx);
+                this.request_focus(window, cx);
+                this.focus_input(window, cx);
+            }))
             .children(self.render_attachments(session, supports, attachment_model, window, cx))
             .child(div().relative().child(Textarea::new(&self.composer).appearance(false).xsmall()
                 .text_size(px(14.5)).line_height(relative(1.6))
                 .on_paste({
                     let session = session.downgrade();
                     move |item, window, cx| {
+                        let paths = item.entries().iter().filter_map(|entry| match entry {
+                            gpui_kit::ClipboardEntry::ExternalPaths(paths) => Some(paths.paths()),
+                            _ => None,
+                        }).flatten().cloned().collect::<Vec<_>>();
+                        if !paths.is_empty() {
+                            Self::add_attachment_paths(session.clone(), paths, window, cx);
+                            return true;
+                        }
                         let Some(image) = item.entries().iter().find_map(|entry| match entry {
                             gpui_kit::ClipboardEntry::Image(image) => Some(image.clone()),
                             _ => None,
@@ -2108,12 +2166,9 @@ impl Pane {
                         window.spawn(cx, async move |cx| {
                             let file = cx.background_spawn(async move { attachments::load_pasted_image(image) }).await;
                             cx.update(|window, cx| match file {
-                                Ok(mut file) => { let _ = session.update(cx, |session, cx| {
-                                    file.born = Some(Instant::now());
-                                    session.draft_attachments.push(file);
-                                    session.draft_attachments.sort_by_key(attachments::Attachment::kind);
-                                    cx.notify();
-                                }); }
+                                Ok(file) => {
+                                    let _ = session.update(cx, |session, cx| Self::append_draft_attachments(session, [file], cx));
+                                }
                                 Err(error) => window.push_notification(format!("无法添加截图：{error}"), cx),
                             }).ok();
                         }).detach();

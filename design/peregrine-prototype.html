@@ -512,6 +512,9 @@
   .pb .todos { max-height: 38vh; overflow: auto; padding: 9px 12px 6px 11px; border-bottom: 1px solid var(--line-soft); }
   .composer { max-width: var(--chat-width); margin: 0 auto; border-radius: 22px; background: var(--raised); border: 1px solid var(--line); padding: 12px 12px 10px 18px; transition: border-color .2s, box-shadow .2s; }
   .composer:focus-within { border-color: #3e3e45; box-shadow: 0 0 0 4px rgba(255,255,255,.025); }
+  .composer.file-drop-target { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent); }
+  [data-theme="light"] .composer.file-drop-target { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent); }
+  .attachment-input-demo { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; margin: 0 auto 8px; }
   .composer textarea { display: block; width: 100%; height: 44px; max-height: 220px; font-size: 14.5px; line-height: 1.6; padding: 2px 0; user-select: text; }
   .composer textarea::placeholder { color: var(--faint); }
   .composer .draft-input { position: relative; }
@@ -7154,28 +7157,131 @@ function jumpToMessage(s, item) {
   requestAnimationFrame(() => target.classList.add("search-hit"));
 }
 
-function addPastedImage(s, file) {
-  (s.attachments ||= []).push(file);
-  if (isActive(s)) renderComposer(s);
+const ATTACHMENT_FILE_TYPES = {
+  image: new Set("png jpg jpeg gif webp bmp tif tiff".split(" ")),
+  video: new Set("mov mp4 m4v webm mkv avi".split(" ")),
+  text: new Set(("txt md markdown log csv tsv json jsonl yaml yml toml xml html css rs js ts py sh "
+    + "java c cpp h").split(" ")),
+};
+const attachmentKind = { image: 0, video: 1, text: 2, file: 3 };
+const FILE_DROP_EXAMPLE = "application/x-peregrine-attachment-example";
+let fileDropTarget = null;
+
+function isAttachmentDrag(transfer) {
+  return transfer?.types.includes("Files") || transfer?.types.includes(FILE_DROP_EXAMPLE);
+}
+
+function addDraftAttachments(session, files) {
+  (session.attachments ||= []).push(...files);
+  session.attachments.sort((a, b) => attachmentKind[a.kind] - attachmentKind[b.kind]);
+  if (isActive(session)) renderComposer(session);
+}
+
+async function readAttachment(file) {
+  const ext = file.name.split(".").at(-1)?.toLowerCase();
+  const kind = Object.entries(ATTACHMENT_FILE_TYPES).find(([, types]) => types.has(ext))?.[0] || "file";
+  const name = file.name || "截图.png";
+  const size = file.size < 1024 ? file.size + " B" : file.size < 1024 * 1024
+    ? Math.round(file.size / 1024) + " KB" : (file.size / (1024 * 1024)).toFixed(1) + " MB";
+  const attachment = { kind, id: uid(), name, size, ext: ext?.slice(0, 5).toUpperCase() || "FILE" };
+  if (kind === "image") {
+    if (file.size > 32 * 1024 * 1024) throw new Error("图片超过 32 MB");
+    attachment.src = URL.createObjectURL(file);
+  }
+  if (kind === "text") {
+    if (file.size > 256 * 1024) throw new Error("文本超过 256 KB，无法随消息发送全文");
+    attachment.lines = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()).split(/\r?\n/);
+  }
+  if (kind === "video") {
+    attachment.src = mockShot("video");
+    attachment.dur = 0;
+    const video = document.createElement("video");
+    const url = URL.createObjectURL(file);
+    try {
+      video.preload = "auto";
+      video.muted = true;
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, 1000);
+        const finish = () => { clearTimeout(timer); resolve(); };
+        video.onloadeddata = video.onerror = finish;
+        video.src = url;
+      });
+      if (video.videoWidth && video.readyState >= 2) {
+        const poster = document.createElement("canvas");
+        const scale = Math.min(1, 720 / video.videoWidth, 720 / video.videoHeight);
+        poster.width = Math.max(1, Math.round(video.videoWidth * scale));
+        poster.height = Math.max(1, Math.round(video.videoHeight * scale));
+        poster.getContext("2d").drawImage(video, 0, 0, poster.width, poster.height);
+        attachment.src = poster.toDataURL();
+        attachment.dims = `${video.videoWidth}×${video.videoHeight}`;
+        attachment.dur = Number.isFinite(video.duration) ? video.duration : 0;
+      }
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  return attachment;
+}
+
+async function attachTransfer(session, transfer) {
+  const folders = [...transfer.items].map(item => item.webkitGetAsEntry?.()).filter(entry => entry?.isDirectory);
+  const rejected = folders.map(folder => `${folder.name}：只能添加普通文件`);
+  const files = [...transfer.files].filter(file => !folders.some(folder => folder.name === file.name));
+  const results = await Promise.allSettled(files.map(readAttachment));
+  const attachments = [];
+  results.forEach((result, index) => {
+    if (result.status === "fulfilled") attachments.push(result.value);
+    else rejected.push(`${files[index].name}：${result.reason.message}`);
+  });
+  if (attachments.length) addDraftAttachments(session, attachments);
+  if (rejected.length) toast(`无法添加附件：${rejected.join("；")}`, { kind: "warn", icon: "image" });
+}
+
+function highlightFileDrop(composer) {
+  if (composer === fileDropTarget) return;
+  fileDropTarget?.classList.remove("file-drop-target");
+  fileDropTarget = composer;
+  fileDropTarget?.classList.add("file-drop-target");
 }
 
 document.addEventListener("paste", event => {
-  if (!event.target.matches?.("textarea.input")) return;
-  const image = [...(event.clipboardData?.files || [])].find(file => /^image\/(png|jpeg|gif|webp)$/.test(file.type));
+  if (!event.target.matches?.("textarea.input") || !event.clipboardData?.files.length) return;
   const session = editingSession(event.target);
-  if (!image || !session) return;
+  if (!session) return;
   event.preventDefault();
-  if (image.size > 32 * 1024 * 1024) {
-    toast("截图超过 32 MB，未添加；草稿没变", { kind: "warn", icon: "image" });
-    return;
+  attachTransfer(session, event.clipboardData);
+});
+
+document.addEventListener("dragover", event => {
+  if (!isAttachmentDrag(event.dataTransfer)) return;
+  const composer = event.target.closest?.(".composer");
+  const target = composer?.getClientRects().length && editingSession(composer) ? composer : null;
+  highlightFileDrop(target);
+  if (!target) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "copy";
+});
+
+document.addEventListener("dragleave", event => {
+  if (fileDropTarget && !fileDropTarget.contains(event.relatedTarget)) highlightFileDrop(null);
+});
+
+document.addEventListener("drop", event => {
+  if (!isAttachmentDrag(event.dataTransfer)) return;
+  event.preventDefault();
+  highlightFileDrop(null);
+  const composer = event.target.closest?.(".composer");
+  const session = composer && editingSession(composer);
+  if (!session) return;
+  let transfer = event.dataTransfer;
+  if (transfer.types.includes(FILE_DROP_EXAMPLE)) {
+    transfer = new DataTransfer();
+    transfer.items.add(new File(["name,status\n附件,待审核"], "checklist.csv", { type: "text/csv" }));
+    transfer.items.add(new File(["fixture"], "spec.pdf", { type: "application/pdf" }));
   }
-  const reader = new FileReader();
-  reader.onload = () => addPastedImage(session, {
-    kind: "image", id: uid(), src: reader.result, name: image.name || "截图.png",
-    size: Math.max(1, Math.round(image.size / 1024)) + " KB",
-  });
-  reader.onerror = () => toast("未能读取截图，草稿没变", { kind: "warn", icon: "image" });
-  reader.readAsDataURL(image);
+  attachTransfer(session, transfer);
+  focusPane(composer.closest(".pane").dataset.pane);
+  composer.querySelector("textarea.input").focus({ preventScroll: true });
 });
 
 // Commit only what the review panel shows as the commit scope. The message starts empty; the AI
@@ -7458,7 +7564,7 @@ const ACTIONS = {
     renderSidebar();
   },
   "sample-paste": () => {
-    addPastedImage(current(), attClone("shot"));
+    addDraftAttachments(current(), [attClone("shot")]);
     focusedEl("textarea.input").focus();
   },
   "resume-recovered": () => {
@@ -9361,6 +9467,31 @@ if (location.hash === "#next-paste") {
   newChat("Peregrine");
   focusedEl(".composer").insertAdjacentHTML("beforebegin", '<button class="b sm paste-demo" data-act="sample-paste">试贴示例截图 · ⌘V</button>');
 }
+if (location.hash === "#attachments-file-input") {
+  newChat("Peregrine");
+  if (state.review) toggleReview();
+  const composer = focusedEl(".composer");
+  composer.insertAdjacentHTML("beforebegin", `<div class="attachment-input-demo">
+    <button class="b sm" type="button" data-example="paste">演示 ⌘V 粘贴文件</button>
+    <button class="b sm" type="button" data-example="drop" draggable="true">拖我到聊天框</button>
+  </div>`);
+  const fixture = (text, name, type) => new File([text], name, { type });
+  const input = composer.querySelector("textarea.input");
+  const paste = composer.previousElementSibling.querySelector('[data-example="paste"]');
+  const drop = composer.previousElementSibling.querySelector('[data-example="drop"]');
+  paste.addEventListener("click", () => {
+    const data = new DataTransfer();
+    data.items.add(fixture("# 聊天框附件\n\n这份文本会随消息发送。", "notes.md", "text/markdown"));
+    data.items.add(fixture("fixture", "design-assets.zip", "application/zip"));
+    input.focus();
+    input.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+  });
+  drop.addEventListener("dragstart", event => {
+    event.dataTransfer.effectAllowed = "copy";
+    event.dataTransfer.setData(FILE_DROP_EXAMPLE, "1");
+  });
+  input.focus();
+}
 if (location.hash === "#next-rename") renameDialog(current());
 if (location.hash === "#next-search") palette("滚动");
 if (location.hash === "#next-failure") openPage("overview");
@@ -9478,7 +9609,7 @@ if (["#mention-inline", "#mention-inline-dupe"].includes(location.hash)) setTime
 if (location.hash === "#sidebar-scroll") setTimeout(() => scrollTitle(document.querySelector('.session[data-id="ime"]')), 300);
 if (!["#sidebar-command-full", "#running-feedback"].includes(location.hash)) continuePool(sessions.find(s => s.id === "pool"));
 if (location.hash === "#review") toggleReview();
-if (location.hash.startsWith("#attachments-")) {
+if (location.hash.startsWith("#attachments-") && location.hash !== "#attachments-file-input") {
   newChat("Peregrine");
   if (state.review) toggleReview();
   const s = current();

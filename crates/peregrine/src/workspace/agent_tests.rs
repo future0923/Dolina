@@ -132,6 +132,53 @@ fn fixture_window(cx: &TestAppContext, cwd: &Path) -> (VisualTestContext, Entity
 }
 
 #[gpui_kit::test]
+fn external_files_can_be_dropped_immediately_after_typing(cx: &mut TestAppContext) {
+    use gpui_kit::{ExternalPaths, FileDropEvent, PlatformInput};
+
+    let cwd = tempfile::tempdir().unwrap();
+    let notes = cwd.path().join("notes.md");
+    let archive = cwd.path().join("archive.zip");
+    std::fs::write(&notes, "# Notes").unwrap();
+    std::fs::write(&archive, b"fixture").unwrap();
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.simulate_resize(gpui_kit::size(px(900.), px(560.)));
+    let position = window.update(|window, cx| {
+        window.render_frame(cx);
+        window.press("a", cx);
+        assert!(window.last_input_was_keyboard());
+        window.find("project-composer").bounds().center()
+    });
+    let paths = ExternalPaths([archive, cwd.path().into(), notes].into_iter().collect());
+    window.update(|window, cx| {
+        window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Entered {
+            position,
+            paths: paths.clone(),
+        }), cx);
+        window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Exited), cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        assert!(workspace.read(cx).focused_session(cx).unwrap().read(cx).draft_attachments.is_empty());
+        window.press("b", cx);
+        window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }), cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Submit { position }), cx);
+    });
+    window.run_until_parked();
+    window.update(|_, cx| {
+        let view = workspace.read(cx);
+        let session = view.focused_session(cx).unwrap();
+        let names = session.read(cx).draft_attachments.iter().map(|file| file.name()).collect::<Vec<_>>();
+        assert_eq!(names, ["notes.md", "archive.zip"]);
+        assert_eq!(view.panes[0].read(cx).draft_text_for_test(cx), "ab");
+    });
+}
+
+#[gpui_kit::test]
 #[ignore = "requires an isolated Codex CLI home with a configured provider"]
 fn codex_native_fork_and_recovered_queue_are_independent(cx: &mut TestAppContext) {
     use agent_core::PermissionMode;

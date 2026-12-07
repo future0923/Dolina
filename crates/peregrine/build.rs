@@ -40,6 +40,7 @@ fn main() {
     println!("cargo:rustc-link-lib=static=peregrine_native");
     for framework in [
         "AppKit",
+        "ImageIO",
         "AVFoundation",
         "CoreVideo",
         "CoreMedia",

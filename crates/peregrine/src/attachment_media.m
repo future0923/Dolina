@@ -1,6 +1,47 @@
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <QuartzCore/QuartzCore.h>
+#import <ImageIO/ImageIO.h>
+
+static CFDataRef encode_png(CGImageRef image, NSDictionary *options) {
+    NSMutableData *bytes = [NSMutableData data];
+    CGImageDestinationRef dest = CGImageDestinationCreateWithData(
+        (__bridge CFMutableDataRef)bytes, CFSTR("public.png"), 1, NULL);
+    if (!dest) return NULL;
+    CGImageDestinationAddImage(dest, image, (__bridge CFDictionaryRef)options);
+    BOOL complete = CGImageDestinationFinalize(dest);
+    CFRelease(dest);
+    return complete ? (__bridge_retained CFDataRef)bytes : NULL;
+}
+
+// The caller checks decoded size limits before entering ImageIO. Decode frame zero
+// once, then derive the square Retina tile from the same pixels as the chat image.
+CFDataRef peregrine_image_preview(const uint8_t *bytes, size_t length, size_t maxEdge,
+                                   CFDataRef *tile) {
+    @autoreleasepool {
+        NSData *data = [NSData dataWithBytesNoCopy:(void *)bytes length:length freeWhenDone:NO];
+        CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+        if (!source) return NULL;
+        NSDictionary *options = @{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+                                  (id)kCGImageSourceThumbnailMaxPixelSize: @(maxEdge),
+                                  (id)kCGImageSourceShouldCacheImmediately: @YES};
+        CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options);
+        BOOL complete = CGImageSourceGetStatusAtIndex(source, 0) == kCGImageStatusComplete;
+        CFRelease(source);
+        if (!image) return NULL;
+        CFDataRef preview = complete ? encode_png(image, nil) : NULL;
+        if (preview && maxEdge > 192) {
+            size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image), side = MIN(w, h);
+            CGImageRef square = CGImageCreateWithImageInRect(image, CGRectMake((w-side)/2, (h-side)/2, side, side));
+            if (square) {
+                *tile = encode_png(square, @{(id)kCGImageDestinationImageMaxPixelSize: @(MIN(side, 192))});
+                CGImageRelease(square);
+            }
+        }
+        CGImageRelease(image);
+        return preview;
+    }
+}
 
 double peregrine_movie_poster(const char *path, const char *destination) {
     @autoreleasepool {
