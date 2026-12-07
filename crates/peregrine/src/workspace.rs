@@ -29,12 +29,14 @@ use crate::store::{self, Project, SessionSummary};
 use crate::theme::{self, alpha, color};
 use crate::timeline::{self, StepKind, command_of, step_kind};
 use crate::widgets::{Reveal, Trigger, entrance, icon_button, running_mark, window_drag_area};
+use session_menu::{MenuConversation, MenuPlace};
 
 mod automation;
 mod overview;
 mod organize;
 mod palette;
 mod session_filter;
+pub(crate) mod session_menu;
 mod updates;
 
 const CONTEXT: &str = "Workspace";
@@ -147,6 +149,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     ];
     bindings.extend(palette::key_bindings());
     bindings.extend(session_filter::key_bindings());
+    bindings.extend(session_menu::key_bindings());
     bindings.extend(automation::key_bindings());
     bindings.extend(updates::key_bindings());
     bindings
@@ -205,6 +208,9 @@ pub struct Workspace {
     collapsed_projects: HashSet<PathBuf>,
     expanded_projects: HashSet<PathBuf>,
     session_filter: session_filter::SessionFilter,
+    session_menu: Option<session_menu::SessionMenu>,
+    session_menus_opened: usize,
+    pending_archives: HashMap<agent_core::ConversationId, (Entity<Session>, Subscription)>,
     project_card: Option<(PathBuf, Point<Pixels>)>,
     project_card_task: Option<Task<()>>,
     project_menu_open: Option<PathBuf>,
@@ -277,6 +283,9 @@ impl Workspace {
             collapsed_projects: HashSet::new(),
             expanded_projects: HashSet::new(),
             session_filter: session_filter::SessionFilter::default(),
+            session_menu: None,
+            session_menus_opened: 0,
+            pending_archives: HashMap::new(),
             project_card: None,
             project_card_task: None,
             project_menu_open: None,
@@ -575,11 +584,7 @@ impl Workspace {
 
     /// Show `session`: focus its tab if it is open anywhere, otherwise open it next to the focused tab.
     fn open_session(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
-        self.automation.opened = None;
-        let was_settings = self.settings.take().is_some();
-        if self.overview.is_open() || was_settings {
-            self.overview.hide();
-        }
+        self.leave_pages();
         let index = match self.pane_of(&session, cx) {
             Some(index) => index,
             None => {
@@ -607,6 +612,15 @@ impl Workspace {
         self.focus_pane(index, true, window, cx);
     }
 
+    /// Closes the overview, settings and automation pages so the panes show.
+    fn leave_pages(&mut self) {
+        self.automation.opened = None;
+        let was_settings = self.settings.take().is_some();
+        if self.overview.is_open() || was_settings {
+            self.overview.hide();
+        }
+    }
+
     fn read_visible_sessions(&self, cx: &mut Context<Self>) {
         for pane in &self.panes {
             let session = pane.read(cx).active_session().filter(|session| session.read(cx).unread).cloned();
@@ -617,19 +631,27 @@ impl Workspace {
     }
 
     fn open_stored(&mut self, summary: &SessionSummary, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(session) = self.stored_session(summary, window, cx) {
+            self.open_session(session, window, cx);
+        }
+    }
+
+    /// The session of a saved row: the one already in memory, or a new one reading its history.
+    /// Reuse a session being loaded for archiving if the user opens it in the meantime.
+    fn stored_session(&self, summary: &SessionSummary, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<Session>> {
         let Some(agent) = crate::agents::AgentKind::from_id(summary.agent()) else {
             window.push_notification(format!("无法打开会话：不支持智能体 {}", summary.agent()), cx);
-            return;
+            return None;
         };
-        let existing = self.open_sessions.iter().find(|session| session.read(cx).matches(summary)).cloned();
+        let existing = self.open_sessions.iter().find(|session| session.read(cx).matches(summary))
+            .or_else(|| self.pending_archives.get(&summary.id()?).map(|(session, _)| session)).cloned();
         let key = summary.record.as_ref().map_or(summary.cwd.as_path(), |record| record.project.as_path());
         let room = summary.record.as_ref().is_some_and(|record| record.is_room());
-        let session = existing.unwrap_or_else(|| if room {
+        Some(existing.unwrap_or_else(|| if room {
             cx.new(|cx| Session::open_room(summary, agent, cx))
         } else {
             cx.new(|cx| Session::open(summary, agent, self.extra_dirs_for(key, &summary.cwd), cx))
-        });
-        self.open_session(session, window, cx);
+        }))
     }
 
     /// A new chat in the pane, reusing its active tab when that is an untouched new chat.
@@ -1042,8 +1064,8 @@ impl Workspace {
         self.focus_pane(to_index, true, window, cx);
     }
 
-    /// Open a new pane beside `pane_id`. The tab moves there, or a new chat
-    /// starts there when the tab is the only one in its pane.
+    /// Open a new pane beside `pane_id`. The session moves or opens there, or a new chat
+    /// starts there when the session is the only tab of that pane.
     pub fn split(&mut self, pane_id: EntityId, session: Entity<Session>, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_split() {
             window.push_notification("最多并排 3 个窗格", cx);
@@ -1054,15 +1076,15 @@ impl Workspace {
         };
         let source = self.pane_of(&session, cx);
         let source_tabs = source.map(|index| self.panes[index].read(cx).tabs.len()).unwrap_or(0);
-        let moving = source.is_some() && (source_tabs > 1 || source != Some(target));
-        let content = if moving {
+        let alone = source == Some(target) && source_tabs == 1;
+        let content = if alone {
+            let cwd = session.read(cx).cwd.clone();
+            cx.new(|cx| self.session_for(cwd, cx))
+        } else {
             if let Some(source) = source {
                 self.panes[source].clone().update(cx, |pane, cx| pane.remove_tab(&session, window, cx));
             }
             session
-        } else {
-            let cwd = session.read(cx).cwd.clone();
-            cx.new(|cx| self.session_for(cwd, cx))
         };
         let pane = self.make_pane(content, window, cx);
         let insert_at = if side == Side::Right { target + 1 } else { target };
@@ -1670,7 +1692,6 @@ impl Workspace {
             rows.push(div().pl(px(12.)).py(px(8.)).text_size(px(13.)).text_color(color(theme::FAINT))
                 .child("没有符合条件的对话").into_any_element());
         }
-        rows.push(self.archive_sidebar_row(cx));
 
         v_flex()
             .w(px(SIDEBAR_WIDTH))
@@ -1895,7 +1916,10 @@ impl Workspace {
         });
         let title = state.title();
         let target = session.clone();
-        session_row(("open-session", session.entity_id().as_u64()), title,
+        let menu_target = MenuConversation::Open(session.clone());
+        let row_id = ElementId::from(("open-session", session.entity_id().as_u64()));
+        let outlined = session_menu::is_outlined(&row_id, cx);
+        session_row(row_id.clone(), title,
             SidebarRow { flat, on: focused, shown: visible && !focused, meta, activity, agent:Some(state.agent),
                 forked: state.fork_origin().is_some(), automation: state.automation_id().is_some(),
                 room: state.group.is_some(), from_group: state.from_group().map(|origin| origin.title.clone()) }, window, cx)
@@ -1904,6 +1928,12 @@ impl Workspace {
                 this.relative().left(px((shown - 1.) * 8.)).opacity(shown).bg(base.blend(alpha(theme::ACCENT, 0.14 * (1. - shown))))
             })
             .on_click(cx.listener(move |this, _, window, cx| this.open_session(target.clone(), window, cx)))
+            .when(outlined, |row| row.child(session_menu::outline(9.)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                // Keeps the containers from taking focus back from the menu.
+                window.prevent_default();
+                this.open_session_menu(menu_target.clone(), Some(row_id.clone()), MenuPlace::Pointer(event.position), window, cx);
+            }))
             .into_any_element()
     }
 
@@ -1912,6 +1942,9 @@ impl Workspace {
             || summary.path().map_or_else(String::new, |path| path.display().to_string()), |id| id.to_string(),
         ));
         let target = summary.clone();
+        let menu_target = MenuConversation::Stored(summary.clone());
+        let row_id = ElementId::from(id.clone());
+        let outlined = session_menu::is_outlined(&row_id, cx);
         session_row(id, summary.title.clone().into(), SidebarRow {
             forked: summary.record.as_ref().is_some_and(|record| record.fork_origin.is_some()),
             automation: summary.record.as_ref().is_some_and(|record| record.automation.is_some()),
@@ -1920,6 +1953,12 @@ impl Workspace {
             flat, agent:AgentKind::from_id(summary.agent()), meta: Some(session_time(summary.modified)), ..SidebarRow::default()
         }, window, cx)
             .on_click(cx.listener(move |this, _, window, cx| this.open_stored(&target, window, cx)))
+            .when(outlined, |row| row.child(session_menu::outline(9.)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                // Keeps the containers from taking focus back from the menu.
+                window.prevent_default();
+                this.open_session_menu(menu_target.clone(), Some(row_id.clone()), MenuPlace::Pointer(event.position), window, cx);
+            }))
             .into_any_element()
     }
 
@@ -2528,6 +2567,7 @@ impl Workspace {
                 ),
             )
             .children(project_card.map(|(_, card)| card))
+            .children(self.render_session_menu(cx))
             .children(self.render_session_toasts(window, cx))
             .into_any_element()
     }

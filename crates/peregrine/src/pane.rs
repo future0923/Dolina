@@ -2,6 +2,7 @@
 //! composer. While the agent waits on the user, a panel with the choices
 //! takes the composer's place.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -38,13 +39,13 @@ use crate::slash;
 use crate::theme::{self, alpha, color};
 use crate::timeline;
 use crate::widgets::{Trigger, entrance, ghost_button, icon_button, plain_button, primary_button, running_label, running_mark, switch, window_drag_area};
-use crate::workspace::{CloseTab, SplitRight, Workspace};
+use crate::workspace::Workspace;
+use crate::workspace::session_menu::{self, MenuConversation, MenuPlace};
 
 pub(crate) mod group_view;
 
 const PANE_CONTEXT: &str = "Pane";
 const DOCK_CONTEXT: &str = "PeregrineDock";
-const TAB_MENU_CONTEXT: &str = "PeregrineTabMenu";
 const MENTION_CONTEXT: &str = "PeregrineMention > Input";
 pub const TAB_BAR_HEIGHT: f32 = 52.;
 const COMPACT_WIDTH: f32 = 360.;
@@ -54,7 +55,7 @@ static STATUS_DIGITS: LazyLock<FontFeatures> = LazyLock::new(|| FontFeatures(Arc
 /// pi keeps this many tokens free and compacts when the context reaches it.
 const RESERVE_TOKENS: u64 = 16_384;
 
-actions!(peregrine_pane, [StopRun, DockUp, DockDown, DockConfirm, DockPick1, DockPick2, DockPick3, DockPick4, DockPick5, DockPick6, DockPick7, DockPick8, DockPick9, TabMenuUp, TabMenuDown, TabMenuConfirm, MentionAccept]);
+actions!(peregrine_pane, [StopRun, DockUp, DockDown, DockConfirm, DockPick1, DockPick2, DockPick3, DockPick4, DockPick5, DockPick6, DockPick7, DockPick8, DockPick9, MentionAccept]);
 
 pub fn key_bindings() -> Vec<KeyBinding> {
     vec![
@@ -71,10 +72,6 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("7", DockPick7, Some(DOCK_CONTEXT)),
         KeyBinding::new("8", DockPick8, Some(DOCK_CONTEXT)),
         KeyBinding::new("9", DockPick9, Some(DOCK_CONTEXT)),
-        KeyBinding::new("up", TabMenuUp, Some(TAB_MENU_CONTEXT)),
-        KeyBinding::new("down", TabMenuDown, Some(TAB_MENU_CONTEXT)),
-        KeyBinding::new("enter", TabMenuConfirm, Some(TAB_MENU_CONTEXT)),
-        KeyBinding::new("space", TabMenuConfirm, Some(TAB_MENU_CONTEXT)),
         KeyBinding::new("tab", MentionAccept, Some(MENTION_CONTEXT)),
     ]
 }
@@ -251,6 +248,8 @@ pub struct Pane {
     /// What the composer's placeholder currently says.
     placeholder: &'static str,
     pub focused: bool,
+    /// Where the "…" button was drawn, so its menu opens below it.
+    more_button: Rc<Cell<Bounds<Pixels>>>,
     pub is_first: bool,
     pub is_last: bool,
     pub sidebar_hidden: bool,
@@ -264,8 +263,6 @@ pub struct Pane {
     compact_input: Entity<InputState>,
     compact_open: bool,
     compact_popover: Option<WeakEntity<PopoverState>>,
-    tab_menu_focus: FocusHandle,
-    tab_menu_selection: Option<usize>,
     model_search: Entity<InputState>,
     model_picker_open: bool,
     model_picker_effort: Option<Effort>,
@@ -381,6 +378,7 @@ impl Pane {
             composer,
             placeholder: EMPTY_PLACEHOLDER,
             focused: false,
+            more_button: Rc::default(),
             is_first: true,
             is_last: true,
             sidebar_hidden: false,
@@ -394,8 +392,6 @@ impl Pane {
             compact_input,
             compact_open: false,
             compact_popover: None,
-            tab_menu_focus: cx.focus_handle(),
-            tab_menu_selection: None,
             model_search,
             model_picker_open: false,
             model_picker_effort: None,
@@ -1360,8 +1356,9 @@ impl Pane {
         let dragged = DraggedTab { session: session.clone(), from: pane_id, title: title.clone() };
         let close_target = session.clone();
         let middle_target = session.clone();
-        let menu_target = session.clone();
-        let has_other_pane = !(self.is_last && self.is_first);
+        let menu_target = MenuConversation::Open(session.clone());
+        let tab_id = gpui_kit::ElementId::from(("ptab", session.entity_id().as_u64()));
+        let outlined = session_menu::is_outlined(&tab_id, cx);
 
         let close = h_flex()
             .id(("tab-close", session.entity_id().as_u64()))
@@ -1381,8 +1378,9 @@ impl Pane {
                 this.with_workspace(window, cx, move |workspace, window, cx| workspace.close_tab(id, &session, window, cx));
             }));
 
-        let tab = h_flex()
-            .id(("ptab", session.entity_id().as_u64()))
+        h_flex()
+            .id(tab_id.clone())
+            .test_support()
             .role(Role::Tab).aria_label(format!("{title} · {agent}"))
             .group("ptab")
             .relative()
@@ -1427,68 +1425,37 @@ impl Pane {
                 let (session, from) = (tab.session.clone(), tab.from);
                 let _ = this;
                 this.with_workspace(window, cx, move |workspace, window, cx| workspace.move_tab(from, pane_id, session, index, window, cx));
-            }));
-
-        let menu_pane = cx.entity().downgrade();
-        let reset_pane = menu_pane.clone();
-        Popover::new(("tab-menu", session.entity_id().as_u64()))
-            .anchor(Anchor::TopLeft)
-            .offset(px(6.))
-            .mouse_button(MouseButton::Right)
-            .appearance(false)
-            .track_focus(&self.tab_menu_focus)
-            .trigger(Trigger::new(move |_| tab.into_any_element()))
-            .on_open_change(move |_, _, cx| {
-                let _ = reset_pane.update(cx, |pane, cx| {
-                    pane.tab_menu_selection = None;
-                    cx.notify();
+            }))
+            .when(outlined, |tab| tab.child(session_menu::outline(9.)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                // Keeps the containers from taking focus, so closing the menu gives it back to where it was.
+                window.prevent_default();
+                let (target, id, at) = (menu_target.clone(), tab_id.clone(), event.position);
+                this.with_workspace(window, cx, move |workspace, window, cx| {
+                    workspace.open_session_menu(target, Some(id), MenuPlace::Pointer(at), window, cx);
                 });
-            })
-            .content(move |_, _, cx| {
-                render_tab_menu(&menu_pane, &menu_target, has_other_pane, cx)
-            })
+            }))
             .into_any_element()
     }
 
     fn render_more_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self.active_session().cloned();
-        let pane = cx.entity_id();
-        let has_others = self.tabs.len() > 1;
-        Button::new("session-more")
-            .custom(picker_variant(color(theme::MUTED), cx))
-            .size(px(30.))
-            .rounded(px(7.))
-            .icon(Icon::new(Lucide::Ellipsis))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                let Some(session) = session.clone() else {
-                    return menu;
-                };
-                let split_target = session.clone();
-                let keep = session.clone();
-                let rename = session.clone();
-                let archive = session.clone();
-                let can_rename = session.read(cx).conversation_id().is_some();
-                let can_archive = session.read(cx).can_archive();
-                let has_file = session.read(cx).file().is_some_and(|path| path.is_file());
-                menu.item(PopupMenuItem::new("向右拆分").icon(Icon::new(Lucide::Columns2)).action(Box::new(SplitRight)).on_click(move |_, window, cx| {
-                    TabMenuItem::SplitRight.run(pane, split_target.clone(), window, cx);
-                }))
-                .item(PopupMenuItem::new("关闭其他标签").icon(Icon::new(Lucide::X)).disabled(!has_others).on_click(move |_, window, cx| {
-                    TabMenuItem::CloseOthers.run(pane, keep.clone(), window, cx);
-                }))
-                .separator()
-                .item(PopupMenuItem::new("重命名").icon(Icon::new(Lucide::Pencil)).disabled(!can_rename).on_click(move |_, window, cx| {
-                    let target = rename.clone();
-                    window.defer(cx, move |window, cx| Workspace::with_global(window, cx, move |workspace, window, cx| workspace.rename_conversation(target, window, cx)));
-                }))
-                .item(PopupMenuItem::new("复制会话文件路径").icon(Icon::new(Lucide::Copy)).disabled(!has_file).on_click(move |_, window, cx| {
-                    copy_session_path(&session, window, cx);
-                }))
-                .item(PopupMenuItem::new("归档").icon(Icon::new(Lucide::Archive)).disabled(!can_archive).on_click(move |_, window, cx| {
-                    let target = archive.clone();
-                    window.defer(cx, move |window, cx| Workspace::with_global(window, cx, move |workspace, window, cx| workspace.archive_conversation(target, window, cx)));
-                }))
-            })
+        let (anchor, measured) = (self.more_button.clone(), self.more_button.clone());
+        div().relative().flex_none()
+            .child(Button::new("session-more")
+                .custom(picker_variant(color(theme::MUTED), cx))
+                .size(px(30.))
+                .rounded(px(7.))
+                .icon(Icon::new(Lucide::Ellipsis))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let Some(session) = session.clone() else { return; };
+                    let below = anchor.get();
+                    this.with_workspace(window, cx, move |workspace, window, cx| {
+                        workspace.open_session_menu(MenuConversation::Open(session), None, MenuPlace::Below(below), window, cx);
+                    });
+                })))
+            .child(canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+                .absolute().top_0().left_0().size_full())
     }
 
     // -----------------------------------------------------------------------
@@ -4092,152 +4059,6 @@ pub(crate) fn picker_row_index(visible: &[Model], position: usize, with_captions
     }
     let captions = (0..=position).filter(|&index| index == 0 || model_group(&visible[index]) != model_group(&visible[index - 1])).count();
     position + captions
-}
-
-fn copy_session_path(session: &Entity<Session>, window: &mut Window, cx: &mut App) {
-    if let Some(file) = session.read(cx).file().filter(|path| path.is_file()) {
-        cx.write_to_clipboard(ClipboardItem::new_string(file.display().to_string()));
-        window.push_notification("已复制会话文件路径", cx);
-    } else {
-        window.push_notification("会话文件不存在或尚未生成", cx);
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TabMenuItem {
-    SplitRight,
-    SplitLeft,
-    Move,
-    Close,
-    CloseOthers,
-}
-
-impl TabMenuItem {
-    fn presentation(self) -> (&'static str, Option<Lucide>) {
-        match self {
-            Self::SplitRight => ("向右拆分", Some(Lucide::Columns2)),
-            Self::SplitLeft => ("向左拆分", Some(Lucide::Columns2)),
-            Self::Move => ("移到另一个窗格", Some(Lucide::ChevronRight)),
-            Self::Close => ("关闭", Some(Lucide::X)),
-            Self::CloseOthers => ("关闭其他标签", None),
-        }
-    }
-
-    fn run(self, pane: EntityId, session: Entity<Session>, window: &mut Window, cx: &mut App) {
-        Workspace::with_global(window, cx, move |workspace, window, cx| match self {
-            Self::SplitRight => workspace.split(pane, session, Side::Right, window, cx),
-            Self::SplitLeft => workspace.split(pane, session, Side::Left, window, cx),
-            Self::Move => workspace.move_to_other_pane(pane, session, window, cx),
-            Self::Close => workspace.close_tab(pane, &session, window, cx),
-            Self::CloseOthers => workspace.close_other_tabs(pane, &session, window, cx),
-        });
-    }
-}
-
-fn render_tab_menu(pane: &WeakEntity<Pane>, session: &Entity<Session>, has_other_pane: bool, cx: &mut Context<PopoverState>) -> AnyElement {
-    use TabMenuItem::{Close, CloseOthers, Move, SplitLeft, SplitRight};
-
-    let items: Vec<_> = [SplitRight, SplitLeft, Move, Close, CloseOthers].into_iter()
-        .filter(|item| *item != Move || has_other_pane)
-        .collect();
-    let Some(pane_entity) = pane.upgrade() else {
-        return div().into_any_element();
-    };
-    let pane_state = pane_entity.read(cx);
-    let focus = pane_state.tab_menu_focus.clone();
-    let selected = pane_state.tab_menu_selection;
-    let selected_item = selected.and_then(|index| items.get(index).copied());
-    let pane_id = pane.entity_id();
-    let count = items.len();
-    let move_selection = |delta: isize| {
-        let pane = pane.clone();
-        move |cx: &mut App| {
-            let _ = pane.update(cx, |pane, cx| {
-                let next = pane.tab_menu_selection.map_or_else(
-                    || if delta > 0 { 0 } else { count - 1 },
-                    |index| (index as isize + delta).rem_euclid(count as isize) as usize,
-                );
-                pane.tab_menu_selection = Some(next);
-                cx.notify();
-            });
-        }
-    };
-    let up = move_selection(-1);
-    let down = move_selection(1);
-    let popover = cx.entity().downgrade();
-    let run = |item: TabMenuItem| {
-        let session = session.clone();
-        let popover = popover.clone();
-        move |window: &mut Window, cx: &mut App| {
-            let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
-            item.run(pane_id, session.clone(), window, cx);
-        }
-    };
-    let mut menu = v_flex()
-        .id("tab-context-menu")
-        .role(Role::Menu)
-        .aria_label("标签操作")
-        .key_context(TAB_MENU_CONTEXT)
-        .track_focus(&focus)
-        .w(px(220.))
-        .p(px(6.))
-        .rounded(px(12.))
-        .bg(color(theme::MENU))
-        .border_1()
-        .border_color(color(theme::MENU_BORDER))
-        .shadow(vec![BoxShadow {
-            color: theme::shadow(0.45, 0.12),
-            offset: point(px(0.), px(18.)),
-            blur_radius: px(40.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
-        .on_action(move |_: &TabMenuUp, _, cx| up(cx))
-        .on_action(move |_: &TabMenuDown, _, cx| down(cx))
-        .on_action({
-            let close = run(Close);
-            move |_: &CloseTab, window, cx| close(window, cx)
-        })
-        .on_action({
-            let confirm = selected_item.map(run);
-            move |_: &TabMenuConfirm, window, cx| {
-                if let Some(action) = &confirm {
-                    action(window, cx);
-                }
-            }
-        });
-
-    for (index, item) in items.into_iter().enumerate() {
-        let (label, icon) = item.presentation();
-        let click = run(item);
-        if item == Close {
-            menu = menu.child(div().mx(px(4.)).my(px(6.)).h(px(1.)).bg(color(theme::MENU_RULE)));
-        }
-        menu = menu.child(
-            h_flex()
-                .id(("tab-menu-item", index))
-                .role(Role::MenuItem)
-                .aria_label(label)
-                .h(px(33.))
-                .px(px(10.))
-                .gap(px(10.))
-                .rounded(px(8.))
-                .text_size(px(13.5))
-                .text_color(color(theme::TEXT_2))
-                .when(Some(index) == selected, |row| row.bg(color(theme::MENU_HOVER)).text_color(color(theme::TEXT)))
-                .hover(|row| row.bg(color(theme::MENU_HOVER)).text_color(color(theme::TEXT)))
-                .cursor_pointer()
-                .when_some(icon, |row, icon| row.child(Icon::new(icon).size(px(14.)).text_color(color(theme::MUTED))))
-                .child(div().flex_1().child(label))
-                .when(item == Close, |row| {
-                    let shortcut = if cfg!(target_os = "macos") { "⌘W" } else { "Ctrl+W" };
-                    row.child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child(shortcut))
-                })
-                .on_click(move |_, window, cx| click(window, cx)),
-        );
-    }
-
-    menu.into_any_element()
 }
 
 fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32, window: &Window, cx: &mut App) -> AnyElement {

@@ -248,7 +248,8 @@ fn codex_native_fork_and_recovered_queue_are_independent(cx: &mut TestAppContext
     window.executor().advance_clock(Duration::from_millis(250));
     window.run_until_parked();
     window.update(|window, cx| {
-        workspace.update(cx, |workspace, cx| workspace.rename_conversation(branch.clone(), window, cx));
+        let (id, title) = { let state = branch.read(cx); (state.conversation_id().unwrap(), state.title().to_string()) };
+        workspace.update(cx, |workspace, cx| workspace.rename_conversation(id, title, window, cx));
         window.render_frame(cx);
         window.press("cmd-a", cx);
         window.input("Fork renamed", cx);
@@ -259,26 +260,19 @@ fn codex_native_fork_and_recovered_queue_are_independent(cx: &mut TestAppContext
     window.update(|window, cx| {
         workspace.update(cx, |workspace, cx| workspace.archive_conversation(branch.clone(), window, cx));
         window.render_frame(cx);
-        window.press("enter", cx);
-        assert!(!branch.read(cx).archived());
-        window.press("tab", cx);
-        window.press("tab", cx);
-        window.press("enter", cx);
+        assert!(!window.has_active_dialog(cx));
         assert!(branch.read(cx).archived());
     });
     window.executor().advance_clock(Duration::from_millis(250));
     window.run_until_parked();
     window.update(|window, cx| {
-        window.render_frame(cx);
-        window.click("show-archive", cx);
-        window.render_frame(cx);
-        window.press("enter", cx);
-        assert!(store::conversation_store().load(branch_id).unwrap().archived_at().is_some());
-        window.press("tab", cx);
-        window.press("enter", cx);
         let record = store::conversation_store().load(branch_id).unwrap();
-        assert_eq!(record.archived_at(), None);
+        assert!(record.archived_at().is_some());
         assert_eq!(record.display_title(), "Fork renamed");
+        window.render_frame(cx);
+        window.press("cmd-k", cx);
+        window.input("Fork renamed", cx);
+        assert!(window.try_find(("palette-result", 0usize)).is_none());
     });
 }
 
@@ -1138,13 +1132,54 @@ fn session_more_splits_only_after_a_menu_choice(cx: &mut TestAppContext) {
     window.update(|window, cx| {
         window.render_frame(cx);
         window.click("session-more", cx);
+    });
+    window.run_until_parked();
+    window.executor().advance_clock(Duration::from_millis(170));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        let button = window.find("session-more").bounds();
+        let menu = window.find(("session-menu", 1usize)).bounds();
+        let gap = menu.top() - button.bottom();
+        assert!((px(5.5)..=px(6.5)).contains(&gap), "menu gap was {gap:?}");
+        assert_eq!(menu.size.width, px(180.));
+        assert_eq!(window.find(("session-menu-item", 0usize)).bounds().size.height, px(24.));
         window.press("enter", cx);
         assert_eq!(workspace.read(cx).panes.len(), 1);
+        assert!(workspace.read(cx).session_menu.is_some());
         window.press("down", cx);
         window.press("enter", cx);
     });
     window.run_until_parked();
-    window.update(|_, cx| assert_eq!(workspace.read(cx).panes.len(), 2));
+    window.update(|_, cx| {
+        assert_eq!(workspace.read(cx).panes.len(), 2);
+        assert!(workspace.read(cx).session_menu.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn right_clicking_a_tab_outlines_it_until_the_menu_closes(cx: &mut TestAppContext) {
+    palette_host(cx);
+    let cwd = tempfile::tempdir().unwrap();
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.simulate_resize(gpui_kit::size(px(1440.), px(900.)));
+    let tab = window.update(|window, cx| {
+        window.render_frame(cx);
+        let session = workspace.read(cx).panes[0].read(cx).active_session().unwrap().entity_id().as_u64();
+        let tab = ElementId::from(("ptab", session));
+        window.right_click(tab.clone(), cx);
+        tab
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(session_menu::is_outlined(&tab, cx));
+        assert!(window.try_find(("session-menu-item", 0usize)).is_some());
+        window.press("enter", cx);
+        assert_eq!(workspace.read(cx).panes.len(), 1);
+        window.press("escape", cx);
+        assert!(workspace.read(cx).session_menu.is_none());
+        assert!(!session_menu::is_outlined(&tab, cx));
+    });
 }
 
 #[gpui_kit::test]
@@ -1155,6 +1190,9 @@ fn closing_other_tabs_in_one_split_keeps_the_other_split_intact(cx: &mut TestApp
     window.update(|window, cx| {
         window.render_frame(cx);
         window.click("session-more", cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
         window.press("down", cx);
         window.press("enter", cx);
     });

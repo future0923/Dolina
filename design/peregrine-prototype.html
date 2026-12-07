@@ -153,6 +153,7 @@
   .session.flat { padding-left: 10px; }
   .session:hover { background: var(--hover); }
   .session.on { background: var(--raised-2); color: var(--text); }
+  .session.open, .ptab.open { box-shadow: inset 0 0 0 1.5px var(--accent); }
   .session.vis { background: #222225; }
   .session .t { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .session .t .tx { transition: transform .25s var(--ease); }
@@ -695,6 +696,14 @@
   .menu .mi .desc { color: var(--faint); font-size: 12px; margin-top: 1px; }
   .menu .mi .check { color: var(--accent); margin-left: auto; }
   .menu .mi .kbd { margin-left: auto; color: var(--faint); font-size: 12px; }
+  /* The session menu (right click on a row or tab, or "…") is denser: 24px rows like a native context menu. */
+  .menu.compact { min-width: 180px; padding: 5px; outline: none; }
+  .menu.compact .sep { margin: 5px 11px; }
+  .menu.compact .mi { gap: 7px; padding: 3.5px 12px; border-radius: 6px; font-size: 13px; line-height: 17px; color: var(--text); }
+  .menu.compact .mi .ic { color: var(--text-2); }
+  .menu.compact .mi .desc { margin-top: 0; font-size: 11px; line-height: 14px; }
+  .menu.compact .mi .kbd { padding-left: 16px; }
+  .menu.compact .mi:focus-visible { outline: none; background: #2d2d31; }
   .overlay { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.45); display: grid; place-items: center; animation: fade .18s ease; }
   .overlay.top { place-items: start center; padding-top: 14vh; }
   .overlay.closing { animation: fadeOut .15s ease forwards; }
@@ -1518,6 +1527,7 @@
   [data-theme="light"] .menu { background: #fff; border-color: var(--line); box-shadow: 0 18px 40px rgba(0,0,0,.12); }
   [data-theme="light"] .menu .sep { border-top-color: var(--line-soft); }
   [data-theme="light"] .menu .mi:hover, [data-theme="light"] .menu .mi.kb { background: #f0f0f3; }
+  [data-theme="light"] .menu.compact .mi:focus-visible { background: #f0f0f3; }
   [data-theme="light"] .overlay { background: rgba(20, 20, 30, .22); }
   [data-theme="light"] .dialog, [data-theme="light"] .palette { background: #fff; border-color: var(--line); box-shadow: 0 24px 60px rgba(0,0,0,.16); }
   [data-theme="light"] .dialog textarea, [data-theme="light"] .dialog .box, [data-theme="light"] .dialog .dirs, [data-theme="light"] .ao { background: #f6f6f8; }
@@ -2620,7 +2630,8 @@ function sessionRow(s, flat) {
   const command = pending?.type === "approval" && (!pending.native || pending.native.kind === "command") ? pending.cmd?.trim() : "";
   const what = command ? `$ ${command}` : s.activity?.startsWith("$ ") ? "" : s.activity;
   const live = isBusy(s) && Boolean(what);
-  const classes = ["session", flat ? "flat" : "", isFocused(s) ? "on" : isActive(s) ? "vis" : "", s.justAdded ? "enter" : "", live ? "two" : "", s.status === "approval" ? "wait-row" : ""].join(" ");
+  const menuOpen = openMenuEl && sessionMenuTarget?.row === s.id;
+  const classes = ["session", flat ? "flat" : "", isFocused(s) ? "on" : isActive(s) ? "vis" : "", s.justAdded ? "enter" : "", live ? "two" : "", s.status === "approval" ? "wait-row" : "", menuOpen ? "open" : ""].join(" ");
   s.justAdded = false;
   const forkMark = s.forkOf ? `<span class="fk" title="从「${esc(s.forkOf)}」分叉">${icon("fork", "xs")}</span>` : "";
   const groupFrom = s.fromGroup ? `<span class="fk" title="来自群聊「${esc(s.fromGroup)}」">${icon("users", "xs")}</span>` : "";
@@ -2692,8 +2703,6 @@ function renderSidebar() {
     html += projectsHtml;
   }
   if (filtered && !sessions.some(show)) html += '<div class="side-note">没有符合条件的对话</div>';
-  const archiveCount = sessions.filter(s => s.archived).length;
-  html += `<button class="row flat" data-act="show-archive">${icon("archive", "ic")}<span class="grow">已归档</span>${archiveCount ? `<span class="meta">${archiveCount}</span>` : ""}</button>`;
   $("#sessions").innerHTML = html;
   $("#railBadge").classList.toggle("show", sessions.some(s => s.status === "approval" && !isActive(s)));
   const autoFailed = sessions.some(s => s.auto && s.failure && !s.archived);
@@ -3732,7 +3741,8 @@ function renderTabs(p) {
     const title = s.items.length ? s.title : "新对话";
     const where = chatWhere(s);
     const by = isGroup(s) ? `群聊 · ${s.group.members.length} 位成员` : AGENTS[agentKey(s)].name;
-    const classes = ["ptab", id === p.active ? "on" : "", s.tabEnter ? "enter" : ""].join(" ");
+    const menuOpen = openMenuEl && sessionMenuTarget?.tab === id && sessionMenuTarget.pane === p.id;
+    const classes = ["ptab", id === p.active ? "on" : "", s.tabEnter ? "enter" : "", menuOpen ? "open" : ""].join(" ");
     s.tabEnter = false;
     return `<div class="${classes}" draggable="true" data-act="tab-open" data-id="${id}" data-pane="${p.id}" title="${esc(title)}\n${esc(where)} · ${esc(by)}">${tabMark(s)}<span class="t">${esc(title)}</span><button class="x" data-act="tab-close" data-id="${id}" data-pane="${p.id}" title="关闭 ⌘W">${icon("x", "xs")}</button></div>`;
   }).join("");
@@ -5590,6 +5600,8 @@ function toggleStageAll() {
 
 /* ---------- menus ---------- */
 let openMenuEl = null;
+// A right-clicked row or tab keeps an outline while the menu is open, even if the sidebar redraws.
+let sessionMenuTarget = null;
 let onModelMenuClose = null;
 function closeMenu() {
   if (!openMenuEl) return;
@@ -5611,18 +5623,20 @@ function menuEntryHtml(e, index, highlighted = false) {
   const desc = e.desc ? `<div class="desc">${esc(e.desc)}</div>` : "";
   const color = e.color ? `style="color:${e.color}"` : "";
   const lead = e.mark ? agentMark(e.mark) : e.icon ? icon(e.icon, "s ic") : "";
-  return `<button class="mi ${highlighted ? "kb" : ""} ${e.disabled ? "dis" : ""}" data-index="${index}" ${color}>${lead}<div><div>${esc(e.label)}</div>${desc}</div>${trailing}</button>`;
+  return `<button class="mi ${highlighted ? "kb" : ""} ${e.disabled ? "dis" : ""}" data-index="${index}" ${e.disabled ? "disabled" : ""} ${color}>${lead}<div><div>${esc(e.label)}</div>${desc}</div>${trailing}</button>`;
 }
-function showMenu(anchor, entries, onPick, focusMenu = false) {
+// A right click passes `point`, so the menu opens at the pointer; other menus hang below their anchor.
+function showMenu(anchor, entries, onPick, focusMenu = false, point = null, variant = "") {
   closeMenu();
   const menu = document.createElement("div");
-  menu.className = "menu";
+  menu.className = `menu ${variant}`;
   menu.innerHTML = entries.map((e, i) => menuEntryHtml(e, i)).join("");
   document.body.appendChild(menu);
-  const a = anchor.getBoundingClientRect();
+  const a = point ? { left: point.x, top: point.y, bottom: point.y } : anchor.getBoundingClientRect();
+  const gap = point ? 2 : 6;
   const m = menu.getBoundingClientRect();
   const above = a.bottom + m.height + 8 > innerHeight;
-  menu.style.top = `${above ? a.top - m.height - 6 : a.bottom + 6}px`;
+  menu.style.top = `${above ? a.top - m.height - gap : a.bottom + gap}px`;
   menu.style.left = `${Math.max(8, Math.min(a.left, innerWidth - m.width - 8))}px`;
   menu.style.setProperty("--origin", above ? "bottom left" : "top left");
   menu.style.setProperty("--dy", above ? "4px" : "-4px");
@@ -5630,8 +5644,8 @@ function showMenu(anchor, entries, onPick, focusMenu = false) {
     const btn = ev.target.closest(".mi");
     if (!btn || btn.classList.contains("dis")) return;
     closeMenu();
-    onPick(entries[Number(btn.dataset.index)]);
     if (focusMenu) anchor.focus({ preventScroll: true });
+    onPick(entries[Number(btn.dataset.index)]);
   });
   anchor.classList.add("open");
   openMenuEl = menu;
@@ -5644,11 +5658,11 @@ function showMenu(anchor, entries, onPick, focusMenu = false) {
         ev.stopPropagation();
         closeMenu();
         anchor.focus({ preventScroll: true });
-      } else if (ev.key === "ArrowUp" || ev.key === "ArrowDown") {
+      } else if (["ArrowUp", "ArrowDown", "Tab"].includes(ev.key)) {
         ev.preventDefault();
         const rows = [...menu.querySelectorAll(".mi:not(.dis)")];
         const index = rows.indexOf(document.activeElement);
-        const forward = ev.key === "ArrowDown";
+        const forward = ev.key === "ArrowDown" || (ev.key === "Tab" && !ev.shiftKey);
         rows[index < 0 ? (forward ? 0 : rows.length - 1) : (index + (forward ? 1 : -1) + rows.length) % rows.length]?.focus();
       }
     });
@@ -7071,38 +7085,19 @@ function renameDialog(session) {
   });
 }
 
-function archiveDialog(session) {
-  const { panel, close } = sessionDialog("归档会话", `<p class="sub">「${esc(session.title)}」会从侧栏和总览移走。历史和文件会保留，可在「已归档」里找回。</p>
-    <div class="foot"><button class="b ghost" data-x="close">取消</button><button class="b primary" data-x="archive">归档</button></div>`, "archive");
-  panel.querySelector('[data-x="archive"]').addEventListener("click", () => {
-    if (isBusy(session) || session.queue?.length) return;
-    session.archived = true;
-    close();
-    const pane = state.panes.find(pane => pane.tabs.includes(session.id));
-    if (pane) closeTab(pane.id, session.id);
-    renderSidebar();
-    toast("已归档，可在侧栏「已归档」里恢复", { icon: "archive" });
-  });
+function archiveMenuItem(session) {
+  const pending = isBusy(session) || !!session.queue?.length;
+  return { label: "归档", icon: "archive", disabled: session.draft || session.archived || pending,
+    desc: pending ? "先结束运行和处理队列" : "", run: () => archiveSession(session) };
 }
 
-function archivedSessions() {
-  const { panel } = sessionDialog("已归档", `<p class="sub">历史和本地文件仍然保留。恢复后出现在原来的项目。</p>
-    <div class="next-list"></div><div class="foot"><button class="b" data-x="close">关闭</button></div>`, "archive");
-  const list = panel.querySelector(".next-list");
-  const draw = () => {
-    list.innerHTML = sessions.filter(s => s.archived).map(s => `<div class="next-row">
-      ${agentMark(agentKey(s))}<div class="name">${esc(s.title)}<small>${esc(s.project || "最近")}</small></div>
-      <button class="b sm" data-restore="${s.id}">恢复到列表</button></div>`).join("") || '<p class="sub">没有已归档的会话</p>';
-  };
-  list.onclick = event => {
-    const row = event.target.closest("[data-restore]");
-    if (!row) return;
-    findSession(row.dataset.restore).archived = false;
-    draw();
-    panel.focus();
-    renderSidebar();
-  };
-  draw();
+function archiveSession(session) {
+  if (session.draft || session.archived || isBusy(session) || session.queue?.length) return;
+  session.archived = true;
+  const pane = state.panes.find(pane => pane.tabs.includes(session.id));
+  if (pane) closeTab(pane.id, session.id);
+  renderSidebar();
+  toast("已归档", { icon: "archive" });
 }
 
 function filterSessions(anchor) {
@@ -7125,7 +7120,7 @@ const NEXT_REVIEW = [
   ["gemini-login", "Gemini CLI 需要登录 · 已审核", "保留草稿。在终端运行 gemini 登录后重新检测；检测不会自动发送。"],
   ["gemini-outdated", "Gemini CLI 版本过旧 · 已审核", "复用升级和重新检测卡，保留草稿。"],
   ["next-paste", "1 · 直接粘贴截图", "在输入框按 ⌘V，或点示例按钮。文字粘贴保持原样，截图只加入草稿。"],
-  ["next-rename", "2 · 重命名和归档", "保存名称后从右上角「…」归档，再从侧栏「已归档」恢复。"],
+  ["next-rename", "2 · 重命名和归档", "从右上角「…」或右键菜单点「归档」即执行。归档后会话从侧栏、总览和搜索移走，历史和文件保留。"],
   ["next-search", "3 · 搜索对话正文", "按方向键或点结果，跳到原对话里的命中消息；不默认打开。"],
   ["next-recover", "4 · 恢复未发送队列", "重开先暂停，保留引用和附件；可逐条编辑或明确点击继续发送。"],
   ["next-failure", "5 · 总览异常任务", "「等你处理」显示退出原因，打开原消息，不自动重跑。"],
@@ -7369,10 +7364,10 @@ function palette(initial = "") {
   const draw = () => {
     const q = input.value.trim().toLowerCase();
     const chats = sessions
-      .filter(s => (!s.archived || q) && (!q || s.title.toLowerCase().includes(q) || (s.project || "").toLowerCase().includes(q)))
+      .filter(s => !s.archived && (!q || s.title.toLowerCase().includes(q) || (s.project || "").toLowerCase().includes(q)))
       .slice(0, 6)
-      .map(s => ({ label: s.title, desc: [s.project || "最近", s.archived ? "已归档" : ""].filter(Boolean).join(" · "), icon: "folder", run: () => jumpToMessage(s, null) }));
-    const messages = q ? sessions.flatMap(s => s.items.flatMap(it => {
+      .map(s => ({ label: s.title, desc: s.project || "最近", icon: "folder", run: () => jumpToMessage(s, null) }));
+    const messages = q ? sessions.filter(s => !s.archived).flatMap(s => s.items.flatMap(it => {
       if (!["user", "say"].includes(it.type)) return [];
       const text = it.text.replace(/\s+/g, " ");
       const at = text.toLowerCase().indexOf(q);
@@ -7452,7 +7447,6 @@ function stepTab(delta) {
 const ACTIONS = {
   "filter-sessions": (d, target) => filterSessions(target),
   "clear-session-filter": () => { sidebarUi.status = "all"; sidebarUi.project = ""; renderSidebar(); },
-  "show-archive": archivedSessions,
   "open-failure": d => {
     const s = findSession(d.id);
     if (s?.failure) jumpToMessage(s, s.failure);
@@ -7731,21 +7725,7 @@ const ACTIONS = {
     });
   },
   "session-menu": (d, target) => {
-    showMenu(target, [
-    { label: "向右拆分", icon: "split", kbd: "⌘D", split: true },
-    { label: "关闭其他标签", icon: "x", others: true },
-    { sep: true },
-    { label: "重命名", icon: "rename", rename: true, disabled: current().draft },
-    { label: "复制会话文件路径", icon: "copy", copy: true },
-    { label: "归档", icon: "archive", archive: true, disabled: current().draft || isBusy(current()) || !!current().queue?.length,
-      desc: isBusy(current()) || current().queue?.length ? "先结束运行和处理队列" : "" },
-  ], e => {
-    if (e.split) splitPane();
-    else if (e.others) closeOtherTabs(focusedPane(), focusedPane().active);
-    else if (e.copy) toast('已复制 <span class="mono">~/.pi/agent/sessions/kestrel-db/2026-12-03.jsonl</span>', { icon: "copy" });
-    else if (e.rename) renameDialog(current());
-    else if (e.archive) archiveDialog(current());
-    });
+    sessionMenu(target, current());
   },
   "mic": () => location.hash.startsWith("#voice-") ? reviewVoice() : startDictation(),
   "ctx-menu": (d, target) => contextPanel(target),
@@ -7844,23 +7824,58 @@ document.addEventListener("auxclick", ev => {
   if (tab && ev.button === 1) closeTab(tab.dataset.pane, tab.dataset.id);
 });
 document.addEventListener("contextmenu", ev => {
-  const tab = ev.target.closest?.(".ptab");
-  if (!tab) return;
+  const target = ev.target.closest?.(".ptab, #sessions .session");
+  if (!target) return;
   ev.preventDefault();
-  tabContextMenu(tab);
+  sessionMenu(target, findSession(target.dataset.id), { x: ev.clientX, y: ev.clientY });
 });
 
-function tabContextMenu(tab) {
-  const p = paneById(tab.dataset.pane);
-  const id = tab.dataset.id;
-  const other = state.panes.find(x => x !== p);
-  const entries = [
-    { label: "向右拆分", icon: "split", run: () => splitPane(p, id, "right") },
-    { label: "向左拆分", icon: "split", run: () => splitPane(p, id, "left") },
-  ];
-  if (other) entries.push({ label: "移到另一个窗格", icon: "right", run: () => { moveTab(p, other, id, other.tabs.length); renderPanes(); } });
-  entries.push({ sep: true }, { label: "关闭", icon: "x", kbd: "⌘W", run: () => closeTab(p.id, id) }, { label: "关闭其他标签", run: () => closeOtherTabs(p, id) });
-  showMenu(tab, entries, e => e.run());
+// The same menu for a session from its tab, its sidebar row or the "…" button.
+// Tab actions appear while the session has a tab; otherwise it offers to open one.
+function sessionMenu(anchor, session, point = null) {
+  sessionMenuTarget = {
+    row: anchor.matches(".session") ? session.id : null,
+    tab: anchor.matches(".ptab") ? session.id : null,
+    pane: anchor.dataset.pane,
+  };
+  const pane = state.panes.find(p => p.tabs.includes(session.id));
+  const full = state.panes.length >= 3;
+  const fullNote = full ? "最多并排 3 个窗格" : "";
+  const shortcut = keys => isFocused(session) ? keys : "";
+  const entries = [];
+  if (pane) {
+    const other = state.panes.find(p => p !== pane);
+    entries.push(
+      { label: "向右拆分", icon: "split", kbd: shortcut("⌘D"), disabled: full, desc: fullNote, run: () => splitPane(pane, session.id, "right") },
+      { label: "向左拆分", icon: "split", disabled: full, desc: fullNote, run: () => splitPane(pane, session.id, "left") });
+    if (other) entries.push({ label: "移到另一个窗格", icon: "right", run: () => { moveTab(pane, other, session.id, other.tabs.length); renderPanes(); } });
+    entries.push({ sep: true },
+      { label: "关闭标签", icon: "x", kbd: shortcut("⌘W"), run: () => closeTab(pane.id, session.id) },
+      { label: "关闭其他标签", icon: "x", disabled: pane.tabs.length < 2, run: () => closeOtherTabs(pane, session.id) });
+  } else {
+    entries.push(
+      { label: "打开", icon: "message", run: () => openSession(session.id) },
+      { label: "在右侧窗格打开", icon: "split", disabled: full, desc: fullNote, run: () => openBeside(session) });
+  }
+  const file = sessionFile(session);
+  entries.push({ sep: true },
+    { label: "重命名", icon: "rename", disabled: session.draft, run: () => renameDialog(session) },
+    { label: "复制会话文件路径", icon: "copy", disabled: session.draft || !file,
+      run: () => toast(`已复制 <span class="mono">${esc(file)}</span>`, { icon: "copy" }) },
+    { sep: true }, archiveMenuItem(session));
+  showMenu(anchor, entries, entry => entry.run(), true, point, "compact");
+}
+
+// Opens a session that has no tab in a new pane to the right of the focused one.
+function openBeside(session) {
+  saveDraftTexts();
+  const target = focusedPane();
+  const fresh = { id: uid(), tabs: [session.id], active: session.id, grow: target.grow / 2, dock: null };
+  target.grow = fresh.grow;
+  state.panes.splice(state.panes.indexOf(target) + 1, 0, fresh);
+  state.focus = fresh.id;
+  renderPanes(fresh.id);
+  activateTab(fresh, session.id);
 }
 
 function closeOtherTabs(p, keep) {
@@ -9420,7 +9435,16 @@ if (["#history-loaded", "#history-context", "#status-aligned"].includes(location
 }
 if (location.hash === "#history-context") setTimeout(() => contextPanel(focusedEl(".composer .ctx")), 400);
 if (location.hash === "#status-aligned") contextPanel(focusedEl(".hint-row .stats"));
-if (location.hash === "#tab-menu") tabContextMenu(focusedEl('.ptab[data-id="pool"]'));
+// Review states open the menu where a right click near the middle of the target would.
+const demoSessionMenu = target => {
+  target.scrollIntoView({ block: "nearest" });
+  const box = target.getBoundingClientRect();
+  sessionMenu(target, findSession(target.dataset.id), { x: box.left + box.width / 2, y: box.top + box.height / 2 });
+};
+if (location.hash === "#tab-menu") demoSessionMenu(focusedEl('.ptab[data-id="csv"]'));
+if (location.hash === "#sidebar-session-menu") demoSessionMenu($('#sessions .session[data-id="csv"]'));
+if (location.hash === "#sidebar-session-menu-open") demoSessionMenu($('#sessions .session[data-id="theme"]'));
+if (location.hash === "#session-more-menu") focusedEl('[data-act="session-menu"]').click();
 if (location.hash === "#model-picker") modelMenu(focusedEl(".model-btn"));
 if (location.hash === "#sidebar-menu") setTimeout(() => projectMenu(document.querySelector('.project[data-project="Peregrine"] [data-act="project-more"]'), "Peregrine"), 300);
 if (location.hash === "#project-add") setTimeout(() => { addProject(); document.querySelector("#pjPick").click(); }, 300);

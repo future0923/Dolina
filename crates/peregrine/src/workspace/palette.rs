@@ -180,7 +180,7 @@ impl Workspace {
         let mut conversations = Vec::new();
         for session in &self.open_sessions {
             let view = session.read(cx);
-            if view.archived() && query.is_empty() || !view.has_history() && view.turns() == 0 && view.status() == Status::Idle { continue; }
+            if view.archived() || !view.has_history() && view.turns() == 0 && view.status() == Status::Idle { continue; }
             let project = store::owning_project(&self.projects, view.project()).map(Project::name).unwrap_or_else(|| "最近".into());
             let title = view.title();
             if matches(&title, &project) {
@@ -191,7 +191,7 @@ impl Workspace {
         for project in &self.projects {
             let name = if project.cwd == home && project.config.name.is_none() { "最近".into() } else { project.name() };
             for summary in &project.sessions {
-                if (!summary.archived() || !query.is_empty()) && matches(&summary.title, &name)
+                if !summary.archived() && matches(&summary.title, &name)
                     && !self.open_sessions.iter().any(|session| session.read(cx).matches(summary)) {
                     conversations.push((summary.modified, name.clone(), SidebarConversation::Stored(summary)));
                 }
@@ -207,8 +207,7 @@ impl Workspace {
                 }
                 SidebarConversation::Stored(summary) => (Target::Saved(summary.clone()), summary.title.clone().into(), Lucide::Folder),
             };
-            let archived = match &target { Target::Live(session) => session.read(cx).archived(), Target::Saved(summary) => summary.archived(), _ => false };
-            Match { target, label, project: Some(if archived { format!("{project} · 已归档") } else { project }), icon, shortcut: "" }
+            Match { target, label, project: Some(project), icon, shortcut: "" }
         }).collect();
         let commands = Command::ALL.into_iter().filter_map(|command| {
             let (label, icon, shortcut) = command.display();
@@ -218,6 +217,7 @@ impl Workspace {
         if !query.is_empty() {
             for session in &self.open_sessions {
                 let state = session.read(cx);
+                if state.archived() { continue; }
                 for item in &state.items {
                     let Some((author, text)) = message_text(&item.kind, state.descriptor().label) else { continue; };
                     if let Some(snippet) = snippet(text, &query) {
@@ -244,7 +244,7 @@ impl Workspace {
         let Some(palette) = self.palette.as_mut().filter(|palette| !palette.index_started) else { return; };
         palette.index_started = true;
         let query = palette.query.entity_id();
-        let mut saved: Vec<_> = self.projects.iter().flat_map(|project| &project.sessions).cloned().collect();
+        let mut saved: Vec<_> = self.projects.iter().flat_map(|project| &project.sessions).filter(|summary| !summary.archived()).cloned().collect();
         saved.sort_by_key(|item| std::cmp::Reverse(item.modified));
         palette.indexing = Some(cx.spawn(async move |this, cx| {
             for summary in saved {
