@@ -1837,7 +1837,13 @@ impl Workspace {
         let state = session.read(cx);
         let status = state.status();
         let meta: Option<AnyElement> = match status {
-            Status::Running => Some(running_mark(13.)),
+            Status::Running => {
+                use gpui_kit::component::Sizable as _;
+                Some(gpui_kit::component::spinner::Spinner::new()
+                    .color(color(theme::SLATE))
+                    .with_size(gpui_kit::component::Size::Size(px(13.)))
+                    .into_any_element())
+            }
             Status::NeedsApproval => {
                 let label = match state.pending() {
                     Some(Pending::Dialog { question, .. }) => match question.kind {

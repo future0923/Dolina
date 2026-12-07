@@ -165,6 +165,9 @@
   .pill.wait { color: var(--accent-text); background: rgba(242,179,61,.13); animation: breathe 2s ease-in-out infinite; }
   @keyframes breathe { 50% { background: rgba(242,179,61,.24); } }
   .unread { width: 7px; height: 7px; border-radius: 50%; background: var(--blue); margin-right: 3px; }
+  .sidebar-spinner { width: 13px; height: 13px; border-radius: 50%; border: 1.8px solid #45454b; border-top-color: var(--slate); animation: sidebar-spin .8s linear infinite; flex-shrink: 0; }
+  [data-theme="light"] .sidebar-spinner { border-color: #d4d4db; border-top-color: var(--slate); }
+  @keyframes sidebar-spin { to { transform: rotate(360deg); } }
   /* One band width and velocity, regardless of the width of the label. */
   .shimmer, .run-sweep, .run-line {
     --sweep-half-band: 18px; --sweep-gap: 60px;
@@ -2607,7 +2610,7 @@ const runningMark = () => '<span class="run-sweep" aria-hidden="true"></span>';
 function sessionRow(s, flat) {
   let meta;
   const pending = s.status === "approval" ? pendingAsk(s) : null;
-  if (s.status === "running") meta = `<span title="正在运行" aria-label="正在运行">${runningMark()}</span>`;
+  if (s.status === "running") meta = '<span class="sidebar-spinner" title="正在运行" aria-label="正在运行"></span>';
   else if (s.status === "approval") meta = `<span class="pill wait">${pending ? waitLabel(pending) : "待审批"}</span>`;
   else if (s.unread) meta = `<span class="unread"></span>`;
   else if (s.files.length) { const t = totals(s.files); meta = diffNums(t.add, t.del); }
