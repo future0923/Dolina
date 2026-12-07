@@ -74,6 +74,13 @@ impl Attachment {
     pub fn name(&self) -> &str {
         &self.meta.name
     }
+    pub(crate) fn handoff_path(&self) -> &std::path::Path {
+        if self.meta.kind == Kind::Image && !self.meta.as_path {
+            self.cache.as_deref().unwrap_or(&self.meta.path)
+        } else {
+            &self.meta.path
+        }
+    }
     pub fn kind(&self) -> Kind {
         self.meta.kind
     }

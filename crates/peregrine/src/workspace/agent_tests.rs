@@ -390,6 +390,84 @@ fn wait_loopback(window: &mut VisualTestContext, name: &str, mut ready: impl FnM
 }
 
 #[gpui_kit::test]
+#[ignore = "requires isolated Pi and Codex CLI homes with local mock model providers"]
+fn native_handoff_delivers_previous_turns_after_reopening(cx: &mut TestAppContext) {
+    use agent_core::{Record, StageLog};
+    cx.executor().allow_parking();
+    let cwd = PathBuf::from(std::env::var_os("PEREGRINE_HANDOFF_QA").unwrap()).canonicalize().unwrap();
+    assert!(cwd.starts_with(std::env::temp_dir().canonicalize().unwrap()) || cwd.starts_with("/private/tmp"));
+    for key in ["PEREGRINE_DATA_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"] {
+        assert!(PathBuf::from(std::env::var_os(key).unwrap()).canonicalize().unwrap().starts_with(cwd.parent().unwrap()));
+    }
+    let index = store::conversation_store();
+    assert!(index.list().unwrap().conversations.is_empty());
+    palette_host(cx);
+    cx.update(|cx| for agent in [AgentKind::Pi, AgentKind::Codex] {
+        let runtime = AgentRuntime::probe(agent);
+        assert_eq!(runtime.status, AgentStatus::Ready, "{}: {:?}", agent.setup().name, runtime.error);
+        cx.global_mut::<AgentHost>().replace(agent, runtime);
+    });
+    let (mut window, workspace) = fixture_window(cx, &cwd);
+    let session = window.update(|_, cx| workspace.read(cx).focused_session(cx).unwrap());
+    let first = "请分析这个项目的测试。 [qa:reply]";
+    let second = "再说一个可靠性问题。 [qa:reply]";
+    let note = "你认可他说的吗？";
+    let submit = |window: &mut VisualTestContext, session: &Entity<Session>, text: &str| {
+        window.update(|_, cx| session.update(cx, |s, cx| {
+            assert!(s.submit(text.into(), crate::session::Submission::Send, cwd.clone(), false, cx));
+        }));
+    };
+    let settled = |window: &mut VisualTestContext, session: &Entity<Session>, count: usize| {
+        wait_loopback(window, "completed replies", |window| window.update(|_, cx| {
+            let s = session.read(cx);
+            s.status() == Status::Idle && s.items.iter()
+                .filter(|item| matches!(&item.kind, ItemKind::Assistant { text, streaming: false } if !text.is_empty()))
+                .count() >= count
+        }));
+    };
+    submit(&mut window, &session, first);
+    settled(&mut window, &session, 1);
+    submit(&mut window, &session, second);
+    settled(&mut window, &session, 2);
+    let (summary, prior_reply) = window.update(|_, cx| session.update(cx, |s, cx| {
+        let reply = s.items.iter().rev().find_map(|item| match &item.kind {
+            ItemKind::Assistant { text, .. } => Some(text.clone()),
+            _ => None,
+        }).unwrap();
+        s.request_handoff(AgentKind::Codex, note.into(), cx).unwrap();
+        (s.summary().unwrap(), reply)
+    }));
+    let id = summary.id().unwrap();
+    let archive = std::fs::read_to_string(index.handoff_file(id, 1)).unwrap();
+    assert!(archive.contains(first) && archive.contains(second) && archive.contains(&prior_reply));
+    assert_eq!(index.load(id).unwrap().handoffs[0].note, note);
+
+    let resumed = window.update(|_, cx| {
+        cx.new(|cx| Session::open(&summary, AgentKind::Codex, Vec::new(), cx))
+    });
+    wait_loopback(&mut window, "restored handoff", |window| window.update(|_, cx| !resumed.read(cx).loading));
+    submit(&mut window, &resumed, note);
+    settled(&mut window, &resumed, 3);
+    submit(&mut window, &resumed, "只说优先级。");
+    settled(&mut window, &resumed, 4);
+    let sent = StageLog::read_stages(&index.phase(id, 1)).into_iter().flatten().filter_map(|record| match record {
+        Record::Out { frame, .. } if frame["method"] == "turn/start" => frame["params"]["input"][0]["text"].as_str().map(str::to_owned),
+        _ => None,
+    }).collect::<Vec<_>>();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].starts_with(note) && sent[0].ends_with(note));
+    assert!(sent[0].contains(first) && sent[0].contains(second) && sent[0].contains(&prior_reply));
+    assert_eq!(sent[1], "只说优先级。");
+    window.update(|_, cx| resumed.update(cx, |s, cx| {
+        assert!(s.items.iter().any(|item| matches!(&item.kind, ItemKind::User { text } if text == note)));
+        s.request_handoff(AgentKind::Pi, "继续".into(), cx).unwrap();
+    }));
+    let archive = std::fs::read_to_string(index.handoff_file(id, 2)).unwrap();
+    assert!(archive.contains(first) && archive.contains(second) && archive.contains("只说优先级。"));
+    assert_eq!(archive.matches(first).count(), 1, "do not carry previous hidden payloads recursively");
+}
+
+#[gpui_kit::test]
 #[ignore = "requires isolated Pi and Codex CLI homes with configured model providers"]
 fn native_pi_and_codex_steer_queue_and_handoff(cx: &mut TestAppContext) {
     use agent_core::{ItemKind, Record, StageLog};
