@@ -28,7 +28,7 @@ use crate::settings::{self, SettingsTab};
 use crate::store::{self, Project, SessionSummary};
 use crate::theme::{self, alpha, color};
 use crate::timeline::{self, StepKind, command_of, step_kind};
-use crate::widgets::{Reveal, Trigger, entrance, icon_button, spinner, window_drag_area};
+use crate::widgets::{Reveal, Trigger, entrance, icon_button, running_mark, window_drag_area};
 
 mod automation;
 mod overview;
@@ -1837,7 +1837,7 @@ impl Workspace {
         let state = session.read(cx);
         let status = state.status();
         let meta: Option<AnyElement> = match status {
-            Status::Running => Some(spinner(13.)),
+            Status::Running => Some(running_mark(13.)),
             Status::NeedsApproval => {
                 let label = match state.pending() {
                     Some(Pending::Dialog { question, .. }) => match question.kind {

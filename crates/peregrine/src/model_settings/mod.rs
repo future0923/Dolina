@@ -28,7 +28,7 @@ use crate::host::{AgentHost, AgentStatus};
 use crate::model_config::{self as config, Api, CodexRoute, KeyState, Paths, Provider, ProviderModel, Snapshot};
 use crate::pane::{self, PickerView, effort_label};
 use crate::theme::{self, Tone, alpha, color};
-use crate::widgets::{Trigger, spinner, switch};
+use crate::widgets::{Trigger, running_label, switch};
 use crate::workspace::Workspace;
 
 use menu::{Entry, Highlight, Item, action_menu};
@@ -929,7 +929,7 @@ impl Render for ModelsPage {
 impl ModelsPage {
     fn head(&self, cx: &mut Context<Self>) -> AnyElement {
         let read = if self.reading {
-            h_flex().gap(px(10.)).child(spinner(13.)).child("正在读取…")
+            h_flex().gap(px(10.)).child(running_label("models-reading-sweep", "正在读取…"))
         } else {
             let seconds = self.read_at.map_or(0, |at| at.elapsed().as_secs());
             h_flex().child(if seconds < 60 { "上次读取：刚刚".to_owned() } else { format!("上次读取：{} 分钟前", seconds / 60) })

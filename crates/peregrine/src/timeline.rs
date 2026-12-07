@@ -8,10 +8,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::shimmer::ShimmerText;
+use crate::running_feedback::{running_label, running_line, running_mark};
 use gpui_kit::component::input::{Escape as InputEscape, Textarea};
 use gpui_kit::component::text::{TextView, TextViewState, TextViewStyle};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Element, ElementId, Entity, FocusHandle, Focusable as _,
@@ -138,6 +138,13 @@ fn format_ms(ms: u64) -> String {
     if seconds < 60 { format!("{:.0} 秒", (ms as f64 / 1000.).max(1.)) } else { format!("{} 分 {} 秒", seconds / 60, seconds % 60) }
 }
 
+const LAST_ROW_PADDING: f32 = 20.;
+
+pub(crate) fn compaction_progress_row() -> AnyElement {
+    div().w_full().pb(px(LAST_ROW_PADDING))
+        .child(notice("正在压缩上下文…".into(), Level::Info)).into_any_element()
+}
+
 /// One row of the virtual list.
 pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, cx: &mut App) -> AnyElement {
     let (hidden, fork_note, note_first) = {
@@ -157,7 +164,12 @@ pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, 
         let leaving = state.message_edit.as_ref().and_then(|edit| {
             (index >= state.index_of(edit.row)?).then_some(edit.leaving).flatten()
         });
-        (index + 1 == state.items.len() && !state.gate, item.and_then(|item| item.born),
+        let replacing_progress = item.is_some_and(|item| matches!(&item.kind, ItemKind::Notice { text, .. }
+            if text.starts_with("已压缩上下文 ") || text.starts_with("已自动压缩上下文 ")
+                || text.starts_with("压缩没有完成：")));
+        // Compaction feedback updates in place, instead of entering as a new message.
+        let born = item.filter(|_| !replacing_progress).and_then(|item| item.born);
+        (index + 1 == state.items.len() && !state.gate && !state.context_progress(), born,
             index > 0 && item.is_some_and(|item| matches!(item.kind, ItemKind::User { .. })), leaving)
     };
     let highlight = session.read(cx).search_hit.filter(|(id, _)| session.read(cx).items.get(index).is_some_and(|item| item.id == *id))
@@ -174,7 +186,7 @@ pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, 
         .w_full()
         .when(starts_turn, |row| row.pt(px(14.)))
         .when(highlight > 0., |row| row.rounded(px(12.)).bg(theme::alpha(theme::ACCENT, highlight * 0.13)))
-        .pb(px(if is_last { 20. } else { 10. }));
+        .pb(px(if is_last { LAST_ROW_PADDING } else { 10. }));
     let note = if note_first {
         if let Some(note) = note { row = row.child(note.mb(px(if hidden { 0. } else { 10. }))); }
         None
@@ -453,8 +465,7 @@ pub fn todo_list(todos: &[Todo], changed: &[usize], motion: f32) -> gpui_kit::Di
     v_flex().children(todos.iter().enumerate().map(|(index, todo)| {
         let (mark, tint) = match todo.status {
             TodoStatus::Done => (Icon::new(Lucide::Check).size(px(14.)).text_color(color(theme::GREEN)).into_any_element(), theme::FAINT),
-            TodoStatus::InProgress => (gpui_kit::component::spinner::Spinner::new().color(color(theme::ACCENT_TEXT))
-                .with_size(gpui_kit::component::Size::Size(px(11.))).into_any_element(), theme::TEXT),
+            TodoStatus::InProgress => (running_mark(11.), theme::TEXT),
             TodoStatus::Pending => (div().size(px(11.)).rounded_full().border_1().border_color(color(theme::FAINT)).into_any_element(), theme::TEXT_2),
         };
         h_flex().items_start().gap(px(9.)).py(px(3.)).text_size(px(13.)).line_height(px(18.))
@@ -701,10 +712,6 @@ fn step_body(children: Vec<AnyElement>) -> AnyElement {
         .into_any_element()
 }
 
-fn spinner() -> AnyElement {
-    crate::widgets::spinner(13.)
-}
-
 fn tool_row(
     session: &Entity<Session>,
     id: u64,
@@ -758,8 +765,24 @@ fn tool_row(
     }
 }
 
+fn step_tint(lit: bool, base: theme::Tone) -> gpui_kit::Hsla {
+    color(if lit { theme::TEXT } else { base })
+}
+
+fn step_contents(lit: bool) -> gpui_kit::Div {
+    h_flex().gap(px(9.)).min_w_0().when(lit, |row| row.text_color(color(theme::TEXT)))
+}
+
+fn tool_header(
+    id: u64, running: bool, open: bool, session: &Entity<Session>,
+    contents: impl Fn(bool) -> AnyElement + 'static,
+) -> AnyElement {
+    let contents = if running { running_line(("tool-sweep", id), contents) } else { contents(false) };
+    step_head(("step", id)).aria_expanded(open).on_click(toggle(session, id)).child(contents).into_any_element()
+}
+
 fn any_running(members: &[&Tool]) -> bool {
-    members.iter().any(|tool| matches!(tool.status, ToolStatus::Pending | ToolStatus::Running))
+    members.iter().any(|tool| tool.status == ToolStatus::Running)
 }
 
 fn toggle(session: &Entity<Session>, id: u64) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static {
@@ -780,29 +803,19 @@ fn browse_step(session: &Entity<Session>, id: u64, open: bool, fold: Fold, membe
         "grep" | "find" => arg(tool, "pattern"),
         _ => file_name(&arg(tool, "path")),
     };
-    let chips: Vec<AnyElement> = members
-        .iter()
-        .take(3)
-        .map(|tool| {
-            div()
-                .flex_none()
-                .px(px(7.))
-                .py(px(1.))
-                .rounded(px(5.))
-                .bg(color(theme::RAISED))
-                .text_color(color(theme::TEXT_2))
-                .text_size(px(12.))
-                .child(chip_text(tool))
-                .into_any_element()
-        })
-        .collect();
-    let head = step_head(("step", id))
-        .child(icon(Lucide::Eye).size(px(16.)).text_color(color(theme::FAINT)))
-        .child(div().flex_none().child(title))
-        .child(h_flex().min_w_0().overflow_hidden().gap(px(6.)).font_family(mono(cx)).children(chips))
-        .when(running, |this| this.child(spinner()))
-        .aria_expanded(open).child(chevron(true, fold.angle))
-        .on_click(toggle(session, id));
+    let chips: Vec<String> = members.iter().take(3).map(|tool| chip_text(tool)).collect();
+    let font = mono(cx);
+    let head = tool_header(id, running, open, session, move |lit| {
+        step_contents(lit)
+            .child(icon(Lucide::Eye).size(px(16.)).text_color(step_tint(lit, theme::FAINT)))
+            .child(div().flex_none().child(title.clone()))
+            .child(h_flex().min_w_0().overflow_hidden().gap(px(6.)).font_family(font.clone()).children(chips.iter().cloned().map(|text| {
+                div().flex_none().px(px(7.)).py(px(1.)).rounded(px(5.)).bg(color(theme::RAISED))
+                    .text_color(step_tint(lit, theme::TEXT_2)).text_size(px(12.)).child(text)
+            })))
+            .child(chevron(true, fold.angle).text_color(step_tint(lit, theme::FAINT)))
+            .into_any_element()
+    });
     let body = (fold.height > 0.).then(|| {
         fold.files(
             members
@@ -858,27 +871,28 @@ fn edit_step(session: &Entity<Session>, id: u64, open: bool, fold: Fold, members
     let removed: usize = files.iter().map(|file| file.2).sum();
     let failed = members.iter().any(|tool| tool.status == ToolStatus::Failed);
     let title = if running { "正在编辑".to_string() } else { format!("编辑了 {} 个文件", files.len()) };
-    let head = step_head(("step", id))
-        .child(icon(Lucide::Pencil).size(px(16.)).text_color(color(theme::FAINT)))
-        .child(div().flex_none().child(title))
-        .when(running, |this| {
-            this.child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .font_family(mono(cx))
-                    .text_size(px(13.))
-                    .text_color(color(theme::TEXT_2))
-                    .child(files.last().map(|file| file.0.clone()).unwrap_or_default()),
-            )
-            .child(spinner())
-        })
-        .when(!running, |this| this.child(line_counts_inline(added, removed, cx)))
-        .when(failed, |this| this.child(div().flex_none().text_size(px(12.5)).text_color(color(theme::RED)).child("有失败")))
-        .aria_expanded(open).child(chevron(true, fold.angle))
-        .on_click(toggle(session, id));
+    let last_file = files.last().map(|file| file.0.clone()).unwrap_or_default();
+    let font = mono(cx);
+    let counts = (!running).then(|| line_counts_inline(added, removed, cx).into_any_element());
+    let content = move |lit| step_contents(lit)
+        .child(icon(Lucide::Pencil).size(px(16.)).text_color(step_tint(lit, theme::FAINT)))
+        .child(div().flex_none().child(title.clone()))
+        .when(running, |this| this.child(
+            div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_family(font.clone())
+                .text_size(px(13.)).text_color(step_tint(lit, theme::TEXT_2)).child(last_file.clone())
+        ));
+    let failure = move |lit| div().flex_none().text_size(px(12.5))
+        .text_color(step_tint(lit, theme::RED)).child("有失败");
+    let head = if running {
+        tool_header(id, true, open, session, move |lit| content(lit)
+            .when(failed, |row| row.child(failure(lit)))
+            .child(chevron(true, fold.angle).text_color(step_tint(lit, theme::FAINT))).into_any_element())
+    } else {
+        step_head(("step", id)).aria_expanded(open).on_click(toggle(session, id))
+            .child(content(false).children(counts).when(failed, |row| row.child(failure(false)))
+                .child(chevron(true, fold.angle)))
+            .into_any_element()
+    };
     let body = (fold.height > 0.).then(|| {
         fold.files(
             files
@@ -902,7 +916,7 @@ fn edit_step(session: &Entity<Session>, id: u64, open: bool, fold: Fold, members
 
 fn step_meta(tool: &Tool) -> Option<AnyElement> {
     match tool.status {
-        ToolStatus::Pending | ToolStatus::Running => Some(spinner()),
+        ToolStatus::Pending | ToolStatus::Running => None,
         ToolStatus::Stopped => Some(div().flex_none().text_size(px(12.5)).text_color(color(theme::FAINT)).child("已停止").into_any_element()),
         ToolStatus::Failed => Some(
             div()
@@ -931,26 +945,28 @@ fn run_step(
     window: &mut Window,
     cx: &App,
 ) -> AnyElement {
-    let running = matches!(tool.status, ToolStatus::Pending | ToolStatus::Running);
+    let running = tool.status == ToolStatus::Running;
     let open = expanded || running;
     let fold = if running { Fold::OPEN } else { fold };
-    let head = step_head(("step", id))
-        .child(icon(Lucide::SquareTerminal).size(px(16.)).text_color(color(theme::FAINT)))
-        .child(div().flex_none().child(if running { "正在运行" } else { "运行了" }))
+    let command = command_of(tool);
+    let font = mono(cx);
+    let label = if running { "正在运行" } else if tool.status == ToolStatus::Pending { "等待运行" } else { "运行了" };
+    let contents = move |lit| step_contents(lit)
+        .child(icon(Lucide::SquareTerminal).size(px(16.)).text_color(step_tint(lit, theme::FAINT)))
+        .child(div().flex_none().child(label))
         .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .font_family(mono(cx))
-                .text_size(px(13.))
-                .text_color(color(theme::TEXT_2))
-                .child(command_of(tool)),
-        )
-        .children(step_meta(tool))
-        .aria_expanded(open).child(chevron(true, fold.angle))
-        .on_click(toggle(session, id));
+            div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
+                .font_family(font.clone()).text_size(px(13.))
+                .text_color(step_tint(lit, theme::TEXT_2)).child(command.clone()),
+        );
+    let head = if running {
+        tool_header(id, true, open, session, move |lit| contents(lit)
+            .child(chevron(true, fold.angle).text_color(step_tint(lit, theme::FAINT))).into_any_element())
+    } else {
+        step_head(("step", id)).aria_expanded(open).on_click(toggle(session, id))
+            .child(contents(false).children(step_meta(tool)).child(chevron(true, fold.angle)))
+            .into_any_element()
+    };
     let body = (fold.height > 0. && !tool.output.trim().is_empty()).then(|| {
         let lines: Vec<&str> = tool.output.lines().collect();
         let skip = lines.len().saturating_sub(OUTPUT_LINES);
@@ -978,14 +994,22 @@ fn run_step(
 }
 
 fn other_step(session: &Entity<Session>, id: u64, tool: &Tool, expanded: bool, fold: Fold, cx: &App) -> AnyElement {
-    let running = matches!(tool.status, ToolStatus::Pending | ToolStatus::Running);
-    let head = step_head(("step", id))
-        .child(icon(Lucide::Wrench).size(px(16.)).text_color(color(theme::FAINT)))
-        .child(div().flex_none().child(if running { "正在调用" } else { "调用了" }))
-        .child(div().min_w_0().font_family(mono(cx)).text_size(px(13.)).text_color(color(theme::TEXT_2)).child(tool.name.clone()))
-        .children(step_meta(tool))
-        .aria_expanded(expanded).child(chevron(true, fold.angle))
-        .on_click(toggle(session, id));
+    let running = tool.status == ToolStatus::Running;
+    let name = tool.name.clone();
+    let font = mono(cx);
+    let label = if running { "正在调用" } else if tool.status == ToolStatus::Pending { "等待调用" } else { "调用了" };
+    let contents = move |lit| step_contents(lit)
+        .child(icon(Lucide::Wrench).size(px(16.)).text_color(step_tint(lit, theme::FAINT)))
+        .child(div().flex_none().child(label))
+        .child(div().min_w_0().font_family(font.clone()).text_size(px(13.)).text_color(step_tint(lit, theme::TEXT_2)).child(name.clone()));
+    let head = if running {
+        tool_header(id, true, expanded, session, move |lit| contents(lit)
+            .child(chevron(true, fold.angle).text_color(step_tint(lit, theme::FAINT))).into_any_element())
+    } else {
+        step_head(("step", id)).aria_expanded(expanded).on_click(toggle(session, id))
+            .child(contents(false).children(step_meta(tool)).child(chevron(true, fold.angle)))
+            .into_any_element()
+    };
     let body = (fold.height > 0. && !tool.output.trim().is_empty()).then(|| {
         let contents: SharedString = tool.output.lines().take(OUTPUT_LINES).collect::<Vec<_>>().join("\n").into();
         let body = step_body(vec![
@@ -1132,7 +1156,7 @@ fn thinking(session: &Entity<Session>, id: u64, text: &str, expanded: bool, fold
             .text_size(px(14.))
             .text_color(color(theme::FAINT))
             .child(icon(Lucide::Sparkle).size(px(14.)))
-            .child(ShimmerText::new("正在思考").id(("thinking-shimmer", id)).highlight_color(color(theme::TEXT)))
+            .child(running_label(("thinking-shimmer", id), "正在思考"))
             .into_any_element();
     }
     let head = step_head(("thinking", id))
@@ -1155,12 +1179,20 @@ fn thinking(session: &Entity<Session>, id: u64, text: &str, expanded: bool, fold
 }
 
 fn notice(text: SharedString, level: Level) -> AnyElement {
-    if level == Level::Info && agent_core::text::is_context_feedback(text.as_ref()) {
-        let glyph = if text.starts_with("已压缩上下文 ") { Lucide::ChevronsDownUp } else { Lucide::Sparkle };
-        let dash = || div().flex_1().h(px(1.)).border_t_1().border_dashed().border_color(color(theme::LINE));
-        return h_flex().gap(px(8.)).text_color(color(theme::FAINT)).text_size(px(12.5))
+    let failed = level == Level::Warning && text.starts_with("压缩没有完成：");
+    if failed || (level == Level::Info && agent_core::text::is_context_feedback(text.as_ref())) {
+        let progress = text.starts_with("正在压缩上下文");
+        let glyph = if failed { Lucide::TriangleAlert } else if text.contains("压缩上下文") { Lucide::ChevronsDownUp } else { Lucide::Sparkle };
+        let tint = if failed { theme::ORANGE } else { theme::MUTED };
+        let dash = || div().flex_1().min_w(px(8.)).h(px(1.)).border_t_1().border_dashed().border_color(color(theme::LINE));
+        let label = if progress {
+            running_label("compaction-in-progress", text)
+        } else {
+            div().min_w_0().child(text).into_any_element()
+        };
+        return h_flex().gap(px(8.)).min_h(px(20.)).line_height(px(20.)).text_color(color(tint)).text_size(px(14.))
             .child(dash().mr(px(4.))).child(icon(glyph).size(px(14.)))
-            .child(div().min_w_0().child(text)).child(dash().ml(px(4.))).into_any_element();
+            .child(label).child(dash().ml(px(4.))).into_any_element();
     }
     if level != Level::Info {
         let (glyph, tint) = match level {

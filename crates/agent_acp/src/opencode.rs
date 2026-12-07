@@ -58,7 +58,7 @@ static DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     capabilities: Capabilities {
         steer: false,
         follow_up: true,
-        compact: false,
+        compact: true,
         auto_compaction: false,
         fork: false,
         export_html: false,
@@ -179,6 +179,10 @@ fn check_version(program: &Path) -> Result<(), String> {
 /// Read-only fallback for ACP versions that acknowledge a command before its
 /// turn. Native export is keyed to the exact session and never submits a prompt.
 pub fn completed_command(program: &Path, cwd: &Path, session: &str, sent_at: u64) -> Option<Value> {
+    parse_completed_command(&native_export(program, cwd, session)?, session, sent_at)
+}
+
+pub fn native_export(program: &Path, cwd: &Path, session: &str) -> Option<Value> {
     if !session.starts_with("ses_") || !session.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
         return None;
     }
@@ -190,7 +194,8 @@ pub fn completed_command(program: &Path, cwd: &Path, session: &str, sent_at: u64
             .env("OPENCODE_DISABLE_MODELS_FETCH", "1"),
         Duration::from_secs(3), &[0], 16 * 1024 * 1024,
     ).ok()?;
-    parse_completed_command(&serde_json::from_str(&output).ok()?, session, sent_at)
+    let transcript: Value = serde_json::from_str(&output).ok()?;
+    (transcript["info"]["id"] == session).then_some(transcript)
 }
 
 fn parse_completed_command(export: &Value, session: &str, sent_at: u64) -> Option<Value> {

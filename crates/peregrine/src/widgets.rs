@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, Selectable, Sizable as _, h_flex};
+use gpui_kit::component::{Icon, Selectable, h_flex};
 use gpui_kit::{
     AnyElement, App, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, RenderOnce,
     Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
@@ -99,12 +99,7 @@ pub fn ghost_button(id: impl Into<gpui_kit::ElementId>, label: impl Into<gpui_ki
         .hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT_2)).border_color(gpui_kit::transparent_black()))
 }
 
-pub fn spinner(size: f32) -> AnyElement {
-    gpui_kit::component::spinner::Spinner::new()
-        .color(color(theme::SLATE))
-        .with_size(gpui_kit::component::Size::Size(px(size)))
-        .into_any_element()
-}
+pub use crate::running_feedback::{running_label, running_mark};
 
 thread_local! {
     static WINDOW_MOVE: Cell<bool> = const { Cell::new(false) };

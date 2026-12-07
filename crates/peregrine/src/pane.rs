@@ -37,7 +37,7 @@ use crate::store;
 use crate::slash;
 use crate::theme::{self, alpha, color};
 use crate::timeline;
-use crate::widgets::{Trigger, entrance, ghost_button, icon_button, plain_button, primary_button, spinner, switch, window_drag_area};
+use crate::widgets::{Trigger, entrance, ghost_button, icon_button, plain_button, primary_button, running_label, running_mark, switch, window_drag_area};
 use crate::workspace::{CloseTab, SplitRight, Workspace};
 
 pub(crate) mod group_view;
@@ -263,6 +263,7 @@ pub struct Pane {
     dock_field: Entity<TextareaState>,
     compact_input: Entity<InputState>,
     compact_open: bool,
+    compact_popover: Option<WeakEntity<PopoverState>>,
     tab_menu_focus: FocusHandle,
     tab_menu_selection: Option<usize>,
     model_search: Entity<InputState>,
@@ -392,6 +393,7 @@ impl Pane {
             dock_field,
             compact_input,
             compact_open: false,
+            compact_popover: None,
             tab_menu_focus: cx.focus_handle(),
             tab_menu_selection: None,
             model_search,
@@ -959,6 +961,12 @@ impl Pane {
 
     fn compact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let instructions = self.compact_input.read(cx).value().to_string();
+        let popover = self.compact_popover.take();
+        if let Some(popover) = popover {
+            cx.defer_in(window, move |_, window, cx| {
+                let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
+            });
+        }
         if let Some(session) = self.active_session() {
             session.update(cx, |session, cx| session.compact(instructions, cx));
         }
@@ -1338,7 +1346,7 @@ impl Pane {
             (title, session.status(), session.unread, session.descriptor().label, session.fork_origin().is_some())
         };
         let mark: Option<AnyElement> = match status {
-            Status::Running => Some(spinner(11.)),
+            Status::Running => Some(running_mark(11.)),
             Status::NeedsApproval => Some(pulse_dot(("tab-wait", session.entity_id().as_u64()))),
             Status::Idle if unread => Some(div().size(px(7.)).rounded_full().bg(color(theme::BLUE)).into_any_element()),
             Status::Idle if forked => Some(Icon::new(Lucide::GitFork).size(px(13.)).text_color(color(theme::SLATE)).into_any_element()),
@@ -1493,7 +1501,7 @@ impl Pane {
             (session.loading, session.scroller.clone(), session.group.is_some())
         };
         if loading {
-            return v_flex().flex_1().items_center().justify_center().child(spinner(16.)).into_any_element();
+            return v_flex().flex_1().items_center().justify_center().child(running_mark(16.)).into_any_element();
         }
         let render_session = session.clone();
         let probe_owner = self.workspace.clone();
@@ -1526,12 +1534,17 @@ impl Pane {
                             .child(group_view::render_row(&pane, &render_session, index, frame, window, cx))
                             .into_any_element();
                     }
+                    let state = render_session.read(cx);
+                    let progress = state.context_progress() && index == state.items.len() + usize::from(state.gate);
+                    let gate = state.gate && index == state.items.len();
                     div()
                         .w_full()
                         .max_w(px(CHAT_WIDTH))
                         .mx_auto()
                         .when(index == 0, |this| this.pt(px(6.)))
-                        .child(if index == render_session.read(cx).items.len() && render_session.read(cx).gate {
+                        .child(if progress {
+                            timeline::compaction_progress_row()
+                        } else if gate {
                             render_gate(&render_session, &probe_owner, &pane, cx)
                         } else {
                             timeline::render_row(&render_session, index, window, cx)
@@ -1861,8 +1874,7 @@ impl Pane {
                 .rounded(px(8.))
                 .text_size(px(13.))
                 .text_color(color(theme::MUTED))
-                .child(spinner(11.))
-                .child("读取中")
+                .child(running_label("model-status-sweep", "读取中"))
                 .into_any_element()
         } else {
             Popover::new("model-picker")
@@ -1993,6 +2005,7 @@ impl Pane {
         let context = (!empty_thread && !narrow && !group).then(|| {
             let shown = context_percent.map_or(0., |percent| if percent > 0. { percent.max(3.) } else { percent });
             let label = context_label(context_percent);
+            let pending = state.context_pending_text();
             let panel_session = session.clone();
             let pane = cx.entity();
             Popover::new("composer-context-panel")
@@ -2012,11 +2025,29 @@ impl Pane {
                         .when(open, |this| this.bg(color(theme::HOVER)))
                         .hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT_2)))
                         .cursor_pointer()
+                        .when(context_percent.is_none(), |this| {
+                            let pending = pending.clone();
+                            this.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(pending.clone()).build(window, cx))
+                        })
                         .child(ring(shown))
                         .child(label.clone())
                         .into_any_element()
                 }))
-                .content(move |_, window, cx| context_panel(&panel_session, &pane, window, cx))
+                .on_open_change({
+                let pane = pane.downgrade();
+                move |open, window, _| if !open {
+                    let pane = pane.clone();
+                    window.on_next_frame(move |window, cx| {
+                        let _ = pane.update(cx, |pane, cx| {
+                            pane.compact_open = false;
+                            pane.compact_popover = None;
+                            pane.compact_input.update(cx, |input, cx| input.set_value("", window, cx));
+                            cx.notify();
+                        });
+                    });
+                }
+            })
+            .content(move |_, window, cx| context_panel(&panel_session, &pane, window, cx))
         });
 
         let mic = (!very_narrow).then(|| {
@@ -2842,7 +2873,8 @@ impl Pane {
             (None, None, None)
         };
         let in_turn = live.is_some();
-        let usage = UsageLabels::new(state.state().stats.as_ref().filter(|_| !state.reading_state));
+        let stats = state.context_stats();
+        let usage = UsageLabels::new(stats.as_ref(), state.context_cost(stats.as_ref()));
         let (time_width, count_width, scope_width) = if width <= 320. {
             (66., 50., 36.)
         } else if width <= 455. {
@@ -2882,7 +2914,7 @@ impl Pane {
                     .when(show_round, |this| {
                         this.child(h_flex().flex_none().w(px(51.)).gap(px(4.)).overflow_hidden()
                             .child(h_flex().flex_none().w(px(11.)).justify_center()
-                                .when(in_turn && running, |this| this.child(spinner(11.)))
+                                .when(in_turn && running, |this| this.child(running_mark(11.)))
                                 .when(in_turn && !running, |this| this.child(div().size(px(6.)).rounded_full().bg(color(theme::ACCENT)))))
                             .child(if turns == 0 { "– 轮".to_string() } else { format!("{turns} 轮") }))
                     })
@@ -2912,6 +2944,20 @@ impl Pane {
                     )
                     .into_any_element()
             }))
+            .on_open_change({
+                let pane = pane.downgrade();
+                move |open, window, _| if !open {
+                    let pane = pane.clone();
+                    window.on_next_frame(move |window, cx| {
+                        let _ = pane.update(cx, |pane, cx| {
+                            pane.compact_open = false;
+                            pane.compact_popover = None;
+                            pane.compact_input.update(cx, |input, cx| input.set_value("", window, cx));
+                            cx.notify();
+                        });
+                    });
+                }
+            })
             .content(move |_, window, cx| context_panel(&panel_session, &pane, window, cx));
 
         h_flex()
@@ -3060,7 +3106,8 @@ impl Pane {
                 .when(!has_files, |this| this.child(div().py(px(4.)).text_size(px(12.5)).text_color(color(theme::FAINT)).child("还没有改动")))
                 .when_some(last_run, |this, run| {
                     let status: AnyElement = match run.status {
-                        ToolStatus::Running | ToolStatus::Pending => spinner(13.),
+                        ToolStatus::Running => running_mark(13.),
+                        ToolStatus::Pending => div().w(px(13.)).h(px(3.)).rounded(px(2.)).bg(color(theme::FAINT)).into_any_element(),
                         ToolStatus::Done => Icon::new(Lucide::Check).size(px(14.)).text_color(color(theme::GREEN)).into_any_element(),
                         ToolStatus::AwaitingApproval => Icon::new(Lucide::ShieldCheck).size(px(14.)).text_color(color(theme::ACCENT)).into_any_element(),
                         _ => Icon::new(Lucide::X).size(px(14.)).text_color(color(theme::FAINT)).into_any_element(),
@@ -3326,7 +3373,7 @@ fn render_gate(session: &Entity<Session>, workspace: &WeakEntity<Workspace>, pan
             .child(div().flex_1())
             .child(crate::settings::fix_action(&fix))
             .child(Button::new("gate-recheck").outline().h(px(28.)).text_size(px(12.)).disabled(checking)
-                .when(checking, |button| button.child(spinner(13.)).label("正在检测…"))
+                .when(checking, |button| button.accessibility_label("正在检测…").child(running_label("agent-recheck-sweep", "正在检测…")))
                 .when(!checking, |button| button.icon(Icon::new(Lucide::RefreshCw)).label("重新检测"))
                 .on_click(move |_, window, cx| {
                     pane.update(cx, |pane, _| pane.gate_recheck = Some(session_id)).ok();
@@ -3369,24 +3416,32 @@ struct UsageLabels {
 }
 
 impl UsageLabels {
-    fn new(stats: Option<&Stats>) -> Self {
-        let Some(stats) = stats else {
-            return Self { input: "–".into(), output: "–".into(), hit: "–".into(), cost: "–".into() };
-        };
-        let tokens = &stats.tokens;
-        let sent = tokens.input as f64 + tokens.cache_read as f64;
-        let hit = if sent > 0. {
-            format!("{:.0}%", (tokens.cache_read as f64 / sent * 100.).round())
-        } else {
-            "–".into()
-        };
+    fn new(stats: Option<&Stats>, cost: Option<(f64, crate::context_usage::CostSource)>) -> Self {
+        let tokens = stats.map(|s| &s.tokens);
+        let hit = tokens.and_then(|tokens| tokens.input.zip(tokens.cache_read)).and_then(|(input, read)| {
+            let sent = input as f64 + read as f64 + tokens.and_then(|tokens| tokens.cache_write).unwrap_or_default() as f64;
+            (sent > 0.).then(|| format!("{:.0}%", read as f64 / sent * 100.))
+        });
         Self {
-            input: format_usage_tokens(tokens.input),
-            output: format_usage_tokens(tokens.output),
-            hit,
-            cost: format!("${:.2}", stats.cost),
+            input: shown_tokens(tokens.and_then(|tokens| tokens.input)),
+            output: shown_tokens(tokens.and_then(|tokens| tokens.output)),
+            hit: hit.unwrap_or_else(|| "–".into()),
+            cost: cost.map_or_else(|| "–".into(), |(value, source)| {
+                let prefix = if source == crate::context_usage::CostSource::Native { "" } else { "≈" };
+                if value > 0. && value < 0.0001 { format!("{prefix}<$0.0001") }
+                else if value > 0. && value < 0.01 { format!("{prefix}${value:.4}") }
+                else { format!("{prefix}${value:.2}") }
+            }),
         }
     }
+}
+
+fn stats_hint(stats: Option<&Stats>, field: impl FnOnce(&Stats) -> u64) -> String {
+    stats.map_or_else(|| "–".into(), |stats| field(stats).to_string())
+}
+
+fn shown_tokens(count: Option<u64>) -> String {
+    count.map_or_else(|| "–".into(), format_usage_tokens)
 }
 
 fn format_usage_tokens(count: u64) -> String {
@@ -3412,22 +3467,21 @@ mod status_tests {
     #[test]
     fn session_usage_keeps_uncached_input_separate_from_cache_reads() {
         let usage = UsageLabels::new(Some(&Stats {
-            tokens: TokenTotals { input: 2900, output: 1400, cache_read: 24_700, ..TokenTotals::default() },
-            cost: 0.12,
+            tokens: TokenTotals { input: Some(2900), output: Some(1400), cache_read: Some(24_700), ..TokenTotals::default() },
             ..Stats::default()
-        }));
+        }), Some((0.12, crate::context_usage::CostSource::Native)));
         assert_eq!((usage.input.as_str(), usage.output.as_str(), usage.hit.as_str(), usage.cost.as_str()),
             ("2.9k", "1.4k", "89%", "$0.12"));
     }
 
     #[test]
     fn missing_usage_is_not_zero_usage() {
-        let missing = UsageLabels::new(None);
+        let missing = UsageLabels::new(None, None);
         assert_eq!((missing.input.as_str(), missing.output.as_str(), missing.hit.as_str(), missing.cost.as_str()),
             ("–", "–", "–", "–"));
-        let empty = UsageLabels::new(Some(&Stats::default()));
+        let empty = UsageLabels::new(Some(&Stats::default()), None);
         assert_eq!((empty.input.as_str(), empty.output.as_str(), empty.hit.as_str(), empty.cost.as_str()),
-            ("0", "0", "–", "$0.00"));
+            ("–", "–", "–", "–"));
     }
 
     #[test]
@@ -3440,29 +3494,67 @@ mod status_tests {
     }
 }
 
-fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut Window, cx: &mut App) -> AnyElement {
+fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, window: &mut Window, cx: &mut Context<PopoverState>) -> AnyElement {
+    let popover = cx.entity().downgrade();
     let state = session.read(cx);
     let busy = state.status() != Status::Idle;
     let model = state.model(cx);
-    let known_stats = state.state().stats.as_ref();
-    let labels = UsageLabels::new(known_stats);
+    let session_stats = state.context_stats();
+    let known_stats = session_stats.as_ref();
+    let cost = state.context_cost(known_stats);
+    let labels = UsageLabels::new(known_stats, cost);
+    let (users, replies, tools) = if matches!(state.agent, AgentKind::Pi | AgentKind::Claude) {
+        (stats_hint(known_stats, |s| s.user_messages), stats_hint(known_stats, |s| s.assistant_messages), stats_hint(known_stats, |s| s.tool_calls))
+    } else {
+        let counts = state.items.iter().fold((0, 0, 0), |(u, a, t), item| match item.kind {
+            ItemKind::User { .. } => (u+1,a,t),
+            ItemKind::Assistant { streaming: false, .. } => (u,a+1,t),
+            ItemKind::Tool(_) => (u,a,t+1),
+            _ => (u,a,t),
+        });
+        (counts.0.to_string(), counts.1.to_string(), counts.2.to_string())
+    };
+    let cost_tip = cost.and_then(|(_, source)| match source {
+        crate::context_usage::CostSource::Native => None,
+        crate::context_usage::CostSource::Magpie => Some("magpie 按请求折算的估计值，不是订阅扣费"),
+        crate::context_usage::CostSource::Estimate => Some("按单价折算的估计值，不是订阅扣费"),
+    });
     let placeholder = Stats::default();
     let stats = known_stats.unwrap_or(&placeholder);
     let usage = stats.context_usage.clone().unwrap_or_default();
-    let window_size = usage.context_window.max(model.as_ref().map(|model| model.context_window).unwrap_or(0));
+    let window_size = if usage.context_window > 0 { usage.context_window }
+        else { model.as_ref().map_or(0, |model| model.context_window) };
     let used = usage.tokens;
-    let percent = usage.percent;
+    let percent = usage.percent.or_else(|| used.filter(|_| window_size > 0).map(|n| 100. * n as f64 / window_size as f64));
     let auto = state.state().auto_compaction;
     let compact_supported = state.descriptor().capabilities.compact;
-    let compact_with_note = state.agent == AgentKind::Pi;
+    let compact_with_note = matches!(state.agent, AgentKind::Pi | AgentKind::Claude);
     let auto_supported = state.descriptor().capabilities.auto_compaction;
-    let file = state.file();
+    let compacting = state.state().compacting;
+    let native_auto = state.state().reported_auto_compaction;
+    let auto_at = if auto_supported && auto && window_size > RESERVE_TOKENS { Some(window_size - RESERVE_TOKENS) }
+        else { native_auto.and_then(|(on, threshold)| on.then_some(threshold).flatten()) };
+    let (auto_label, auto_description) = match state.agent {
+        AgentKind::Codex | AgentKind::OpenCode => (Some(format!("自动压缩由 {} 管理", state.descriptor().label)), "按它自己的配置触发，完成后在对话里记一条".to_string()),
+        AgentKind::Claude => {
+            let label = native_auto.map_or("自动压缩由 Claude Code 管理", |(on, _)| if on { "自动压缩已开启" } else { "自动压缩已关闭" });
+            (Some(label.into()), auto_at.map_or_else(|| "跟随 Claude Code 自己的设置".into(), |at| format!("用到 {} 时压缩 · 跟随 Claude Code 自己的设置", format_tokens(at))))
+        }
+        AgentKind::Gemini => (Some("Gemini CLI 没有提供压缩".into()), "它的 ACP 接口不能手动压缩，自己压缩时也不会通知 Peregrine".into()),
+        AgentKind::Pi => (None, String::new()),
+    };
+    let file = state.context_file();
     let compact_open = pane.read(cx).compact_open;
     let compact_input = pane.read(cx).compact_input.clone();
     let mono = cx.theme().mono_font_family.clone();
-    let model_label = model.as_ref().map(|model| if model.name.is_empty() { model.id.clone() } else { model.name.clone() }).unwrap_or_else(|| "未选模型".into());
+    let model_label = model.as_ref().map(|model| {
+        let name = if model.name.is_empty() { &model.id } else { &model.name };
+        let provider = if model.provider == "gemini" { "Gemini CLI" } else { &model.provider };
+        if provider.is_empty() || provider == "unknown" { name.clone() } else { format!("{name} · {provider}") }
+    }).unwrap_or_else(|| "未选模型".into());
 
-    let section = || v_flex().px(px(16.)).py(px(13.)).border_t_1().border_color(color(theme::LINE));
+    let padding_y = if window.viewport_size().height <= px(600.) { 8. } else { 13. };
+    let section = || v_flex().px(px(16.)).py(px(padding_y)).border_t_1().border_color(color(theme::LINE));
     if state.reading_state {
         return v_flex()
             .w(px(400.))
@@ -3497,30 +3589,29 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
     let value = |text: String| div().text_color(color(theme::TEXT_2)).child(text).into_any_element();
 
     let status_text = match (used, window_size) {
-        (None, _) if stats.context_usage.is_some() => "刚压缩过，下一次回复后显示准确数值".to_string(),
         (Some(used), size) if size > 0 => {
             let left = size.saturating_sub(used);
-            let until = size.saturating_sub(RESERVE_TOKENS).saturating_sub(used);
-            if auto && until > 0 {
+            let until = auto_at.map_or(0, |at| at.saturating_sub(used));
+            if until > 0 {
                 format!("还剩 {}，再用 {} 会自动压缩", format_tokens(left), format_tokens(until))
             } else {
                 format!("还剩 {}", format_tokens(left))
             }
         }
-        _ => "发出第一条消息后显示".to_string(),
+        _ => state.context_pending_text(),
     };
-    let reserve_fraction = if auto_supported && window_size > 0 { RESERVE_TOKENS as f32 / window_size as f32 } else { 0. };
+    let reserve_fraction = auto_at.filter(|_| window_size > 0).map_or(0., |at| window_size.saturating_sub(at) as f32 / window_size as f32);
     let fill = percent.unwrap_or(0.) as f32 / 100.;
 
     let tokens = &stats.tokens;
-    let shown_count = |count| known_stats.map_or_else(|| "–".into(), |_| format_usage_tokens(count));
+    let shown_count = shown_tokens;
     let parts = [
         ("输入", tokens.input, color(theme::SLATE), labels.input),
         ("输出", tokens.output, color(theme::ACCENT), labels.output),
         ("缓存读取", tokens.cache_read, color(theme::GREEN), shown_count(tokens.cache_read)),
         ("缓存写入", tokens.cache_write, color(theme::Tone::new(0xb58cf0, 0x8a3fd1)), shown_count(tokens.cache_write)),
     ];
-    let total = parts.iter().fold(0u64, |sum, part| sum.saturating_add(part.1));
+    let total = parts.iter().fold(0u64, |sum, part| sum.saturating_add(part.1.unwrap_or_default()));
     let price = model.as_ref().map(|model| model.cost).filter(|cost| cost.input > 0. || cost.output > 0.);
 
     let gauge = div()
@@ -3530,7 +3621,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
         .mb(px(8.))
         .rounded(px(4.))
         .bg(color(theme::COVER_TRACK))
-        .child(
+        .when(reserve_fraction > 0., |this| this.child(
             div()
                 .absolute()
                 .top_0()
@@ -3541,7 +3632,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
                 .border_l_2()
                 .border_color(color(theme::MUTED))
                 .bg(if theme::is_dark() { alpha(0xffffff, 0.12) } else { theme::shadow(0., 0.08) }),
-        )
+        ))
         .child(div().absolute().top_0().bottom_0().left_0().w(relative(fill.clamp(0., 1.))).rounded(px(4.)).bg(color(theme::ACCENT)));
 
     let stack = h_flex()
@@ -3551,7 +3642,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
         .gap(px(2.))
         .rounded(px(3.))
         .overflow_hidden()
-        .children(parts.iter().filter(|part| part.1 > 0).map(|(_, count, tint, _)| div().h_full().flex_grow(1.).flex_basis(relative(*count as f32 / total.max(1) as f32)).bg(*tint)));
+        .children(parts.iter().filter_map(|(_, count, tint, _)| count.filter(|n| *n > 0).map(|count| div().h_full().flex_basis(relative(count as f32 / total.max(1) as f32)).bg(*tint))));
 
     let legend = v_flex().gap(px(6.)).children([&parts[0..2], &parts[2..4]].map(|row| {
         h_flex().gap(px(16.)).children(row.iter().map(|(label, _, tint, shown)| {
@@ -3563,10 +3654,21 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
                 .child(div().size(px(8.)).rounded(px(2.)).bg(*tint))
                 .child(label.to_string())
                 .child(div().flex_1())
-                .child(div().font_family(mono.clone()).text_size(px(12.)).text_color(color(theme::TEXT_2)).child(shown.clone()))
+                .child(div().id(*label).font_family(mono.clone()).text_size(px(12.))
+                    .text_color(color(if shown == "–" { theme::FAINT } else { theme::TEXT_2 }))
+                    .when(shown == "–", |this| this.tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("这个会话尚未上报此数据").build(window, cx)))
+                    .when(state.agent == AgentKind::Gemini && *label == "缓存写入" && tokens.cache_write == Some(0),
+                        |this| this.tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Google Gemini 的用量没有独立的缓存写入计数").build(window, cx)))
+                    .child(shown.clone()))
         }))
     }));
 
+    let variant = ButtonCustomVariant::new(cx).color(color(theme::RAISED)).foreground(color(theme::TEXT_2))
+        .hover(color(theme::RAISED_2)).active(color(theme::RAISED_2));
+    let action = |id: &'static str, glyph: Lucide, label: &'static str| {
+        Button::new(id).custom(variant.clone()).outline().icon(glyph).label(label)
+            .h(px(30.)).px(px(10.)).text_size(px(12.5)).rounded(px(8.)).border_1().border_color(color(theme::LINE))
+    };
     let compact_pane = pane.clone();
     let compact_session = session.clone();
     let auto_session = session.clone();
@@ -3614,18 +3716,18 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
         )
         .child(
             section()
-                .when(auto_supported, |section| section.child(
+                .child(
                     h_flex()
                         .mb(px(10.))
                         .text_size(px(12.))
                         .text_color(color(theme::FAINT))
                         .child("本会话累计")
                         .child(div().flex_1())
-                        .child(div().text_color(color(theme::MUTED)).child(known_stats.map_or_else(
+                        .child(div().text_color(color(theme::MUTED)).child(tokens.total.map_or_else(
                             || "–".into(),
-                            |_| format!("合计 · {} token", format_usage_tokens(tokens.total.max(total))),
+                            |total| format!("合计 · {} token", format_usage_tokens(total)),
                         ))),
-                ))
+                )
                 .child(stack)
                 .child(legend)
                 .child(div().mt(px(10.)).child(kv("缓存命中率", value(labels.hit)))),
@@ -3633,20 +3735,33 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
         .child(
             section()
                 .gap(px(7.))
-                .child(kv("花费", div().text_size(px(15.)).text_color(color(theme::TEXT)).child(labels.cost).into_any_element()))
+                .child(kv("花费", div().id("context-cost").text_size(px(15.)).text_color(color(if labels.cost == "–" { theme::FAINT } else { theme::TEXT }))
+                    .when_some(cost_tip, |this, tip| this.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)))
+                    .child(labels.cost).into_any_element()))
                 .child(kv(
                     "单价",
                     value(match price {
                         Some(price) => format!("输入 ${} · 输出 ${} / 百万 token", price.input, price.output),
-                        None => "未提供单价".to_string(),
+                        None if state.agent == AgentKind::Gemini && model.as_ref().is_some_and(|model| model.id.to_ascii_lowercase().contains("auto")) => "Auto 按每条回复实际用的模型计价".into(),
+                        None if state.agent == AgentKind::Gemini && cost.is_some() => "按每条回复实际用的模型计价".into(),
+                        None => "暂无定价".to_string(),
                     }),
                 ))
                 .child(kv(
                     "消息",
-                    value(format!("你 {} 条 · 回复 {} 条 · 工具 {} 次", stats.user_messages, stats.assistant_messages, stats.tool_calls)),
+                    value(format!("你 {users} 条 · 回复 {replies} 条 · 工具 {tools} 次")),
                 ))
                 .when_some(file, |this, file| {
-                    let shown = file.file_name().map(|name| format!("…/{}", name.to_string_lossy())).unwrap_or_default();
+                    let shown = file.file_name().map(|name| {
+                        let root = match state.agent {
+                            AgentKind::Pi => "~/.pi/agent/sessions",
+                            AgentKind::Codex => "~/.codex/sessions",
+                            AgentKind::Claude => "~/.claude/projects",
+                            AgentKind::Gemini => "~/.gemini/tmp",
+                            AgentKind::OpenCode => "",
+                        };
+                        format!("{root}/…/{}", name.to_string_lossy())
+                    }).unwrap_or_default();
                     let session = session.clone();
                     this.child(
                         h_flex()
@@ -3662,14 +3777,17 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
                             .text_color(color(theme::MUTED))
                             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown))
                             .child(icon_button("copy-session-path", Lucide::Copy, 22.).on_click(move |_, window, cx| {
-                                copy_session_path(&session, window, cx);
+                                if let Some(path) = session.read(cx).context_file() {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(path.to_string_lossy().into_owned()));
+                                    window.refresh();
+                                }
                             })),
                     )
                 }),
         )
         .child(
             section()
-                .child(
+                .when(auto_supported, |this| this.child(
                     h_flex()
                         .id("auto-compaction")
                         .gap(px(10.))
@@ -3681,40 +3799,48 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, _window: &mut W
                                 .child(div().mt(px(2.)).text_size(px(12.)).text_color(color(theme::FAINT)).child(format!("剩余不足 {} 时，把较早的对话总结成摘要", format_tokens(RESERVE_TOKENS)))),
                         )
                         .on_click(move |_, _, cx| auto_session.update(cx, |session, cx| session.set_auto_compaction(!auto, cx))),
-                )
+                ))
+                .when_some(auto_label.clone(), |this, label| this.child(
+                    h_flex().items_start().gap(px(10.))
+                        .child(Icon::new(Lucide::ChevronsDownUp).size(px(14.)).mt(px(2.)).text_color(color(theme::MUTED)))
+                        .child(v_flex()
+                            .child(div().text_size(px(13.)).text_color(color(theme::TEXT_2)).child(label))
+                            .child(div().mt(px(2.)).text_size(px(12.)).text_color(color(theme::FAINT)).child(auto_description))),
+                ))
                 .child(
                     h_flex()
-                        .mt(px(12.))
+                        .when(auto_supported || auto_label.is_some(), |this| this.mt(px(if auto_supported { 12. } else { 10. })))
                         .gap(px(6.))
                         .flex_wrap()
-                        .child(
-                            plain_button("compact-open", if compact_with_note { "压缩上下文…" } else { "压缩上下文" })
+                        .when(compact_supported, |this| this.child(
+                            action("compact-open", Lucide::ChevronsDownUp, if compacting { "正在压缩…" } else if compact_with_note { "压缩上下文…" } else { "压缩上下文" })
                                 .h(px(30.))
                                 .px(px(11.))
                                 .text_size(px(12.5))
-                                .when(busy || !compact_supported, |this| this.opacity(0.45))
+                                .disabled(busy)
                                 .when(!busy && compact_supported, |this| {
                                     this.on_click(move |_, window, cx| {
                                         if !compact_with_note {
+                                            let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
                                             compact_session.update(cx, |session, cx| session.compact(String::new(), cx));
                                             return;
                                         }
                                         compact_pane.update(cx, |pane, cx| {
                                             pane.compact_open = !pane.compact_open;
+                                            pane.compact_popover = Some(popover.clone());
                                             pane.compact_input.update(cx, |input, cx| input.focus(window, cx));
                                             cx.notify();
                                         })
                                     })
                                 }),
-                        )
-                        .child(plain_button("clone-session", "复制一份会话").h(px(30.)).px(px(11.)).text_size(px(12.5))
-                            .when(!can_copy_session, |button| button.opacity(0.45).tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new("只支持尚未交接的 Pi 会话").build(window, cx)
-                            }))
+                        ))
+                        .child(action("clone-session", Lucide::Copy, "复制一份会话")
+                            .disabled(!can_copy_session)
+                            .when(!can_copy_session, |button| button.tooltip("只支持尚未交接的 Pi 会话"))
                             .when(can_copy_session, |button| button.on_click(move |_, _, cx| {
                                 clone_session.update(cx, |session, cx| session.clone_session(cx));
                             })))
-                        .child(plain_button("export-html", "导出 HTML").h(px(30.)).px(px(11.)).text_size(px(12.5)).on_click(move |_, _, cx| {
+                        .child(action("export-html", Lucide::Download, "导出 HTML").on_click(move |_, _, cx| {
                             export_session.update(cx, |session, cx| session.export_html(cx));
                         })),
                 )

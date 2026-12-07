@@ -65,6 +65,9 @@ pub struct ClaudeDriver {
     stopping: bool,
     interrupt_sent: bool,
     answered: bool,
+    context_due: bool,
+    manual_compaction: bool,
+    compact_boundary_seen: bool,
 }
 
 impl ClaudeDriver {
@@ -93,6 +96,9 @@ impl ClaudeDriver {
             stopping: false,
             interrupt_sent: false,
             answered: false,
+            context_due: false,
+            manual_compaction: false,
+            compact_boundary_seen: false,
         }
     }
 
@@ -433,14 +439,17 @@ impl ClaudeDriver {
             );
             if usage.is_object() {
                 let stats = self.state.stats.get_or_insert_with(Stats::default);
-                stats.tokens.input += input;
-                stats.tokens.output += output;
-                stats.tokens.cache_read += cache_read;
-                stats.tokens.cache_write += cache_write;
-                stats.tokens.total += input + output + cache_read + cache_write;
+                TokenTotals::add(&mut stats.tokens.input, usage["input_tokens"].as_u64());
+                TokenTotals::add(&mut stats.tokens.output, usage["output_tokens"].as_u64());
+                TokenTotals::add(&mut stats.tokens.cache_read, usage["cache_read_input_tokens"].as_u64());
+                TokenTotals::add(&mut stats.tokens.cache_write, usage["cache_creation_input_tokens"].as_u64());
+                if stats.tokens.input.is_some() && stats.tokens.output.is_some() {
+                    stats.tokens.total = Some([stats.tokens.input, stats.tokens.output, stats.tokens.cache_read,
+                        stats.tokens.cache_write].into_iter().flatten().fold(0, u64::saturating_add));
+                }
             }
             if let Some(cost) = result["total_cost_usd"].as_f64() {
-                self.state.stats.get_or_insert_with(Stats::default).cost = cost;
+                self.state.stats.get_or_insert_with(Stats::default).cost = Some(cost);
             }
             if let Some(mut live) = self.state.live.take() {
                 live.message_finished(
@@ -547,6 +556,7 @@ impl ClaudeDriver {
                         }
                         self.state.synced = true;
                         self.phase = Phase::Ready;
+                        self.context_due = true;
                     } else {
                         self.start_error = Some(
                             response["error"]
@@ -555,6 +565,17 @@ impl ClaudeDriver {
                                 .into(),
                         );
                         self.phase = Phase::Offline;
+                    }
+                } else if response["request_id"] == "context-usage" {
+                    if success {
+                        let data = &response["response"];
+                        self.state.reported_auto_compaction = data["isAutoCompactEnabled"].as_bool()
+                            .map(|on| (on, data["autoCompactThreshold"].as_u64()));
+                        if !self.state.compacting && !self.state.context_after_compaction
+                            && let Some(tokens) = data["totalTokens"].as_u64()
+                        {
+                            self.state.set_context_usage(Some(tokens), data["rawMaxTokens"].as_u64().or(data["maxTokens"].as_u64()));
+                        }
                     }
                 } else if response["request_id"].as_str()
                     == Some(&format!("setting-{}", self.setting_id))
@@ -580,7 +601,19 @@ impl ClaudeDriver {
                 }
             }
             Some("system") => match frame["subtype"].as_str() {
+                Some("compact_boundary") => {
+                    let metadata = &frame["compact_metadata"];
+                    if !self.compact_boundary_seen {
+                        self.compact_boundary_seen = true;
+                        let before = metadata["pre_tokens"].as_u64().or(self.state.context_tokens());
+                        let after = metadata["post_tokens"].as_u64();
+                        self.state.compacted(after);
+                        self.state.compacting = false;
+                        self.signals.push(Signal::Compacted { before, after, auto: metadata["trigger"] == "auto" });
+                    }
+                }
                 Some("init" | "status") => {
+                    if frame["subtype"] == "status" { self.compaction_status(frame); }
                     self.confirm_session(frame);
                     if self.state.native_confirmed
                         && let Some(mode) = mode_from_native(&frame["permissionMode"])
@@ -595,6 +628,7 @@ impl ClaudeDriver {
                 }
                 _ => {}
             },
+            Some("sdk_status") => self.compaction_status(frame),
             Some("stream_event") if frame["parent_tool_use_id"].is_null() => {
                 self.stream(at, &frame["event"])
             }
@@ -624,9 +658,39 @@ impl ClaudeDriver {
                 if frame["is_error"] != true {
                     self.confirm_session(frame);
                 }
+                if self.manual_compaction {
+                    if !self.compact_boundary_seen {
+                        self.fail_compaction(frame["result"].as_str().unwrap_or("Claude Code 未确认压缩完成"));
+                    }
+                    self.manual_compaction = false;
+                    self.state.running = false;
+                    self.state.compacting = false;
+                    // A local slash reply is not a second assistant answer.
+                    self.answered = true;
+                } else {
+                    self.state.context_after_compaction = false;
+                    self.context_due = true;
+                }
                 self.finish(at, Some(frame));
             }
             _ => {}
+        }
+    }
+
+    fn fail_compaction(&mut self, error: &str) {
+        self.state.compacting = false;
+        if !self.compact_boundary_seen {
+            self.compact_boundary_seen = true;
+            self.signals.push(Signal::CompactionFailed(error.into()));
+        }
+    }
+
+    fn compaction_status(&mut self, frame: &Value) {
+        if frame["status"] == "compacting" {
+            self.state.compacting = true;
+            self.compact_boundary_seen = false;
+        } else if frame["metadata"]["compactResult"] == "failed" {
+            self.fail_compaction(frame["metadata"]["compactError"].as_str().unwrap_or("Claude Code 压缩失败"));
         }
     }
 
@@ -634,6 +698,7 @@ impl ClaudeDriver {
         match frame["type"].as_str() {
             Some("control_request") => match frame["request"]["subtype"].as_str() {
                 Some("initialize") => self.phase = Phase::Initializing,
+                Some("get_context_usage") => self.context_due = false,
                 Some("interrupt") => self.interrupt_sent = true,
                 Some("set_permission_mode") => {
                     self.setting = self.want_mode.take().map(ChatOption::Mode);
@@ -688,6 +753,13 @@ impl ClaudeDriver {
                             .take(100)
                             .collect(),
                     );
+                }
+                self.compact_boundary_seen = false;
+                if text == "/compact" || text.starts_with("/compact ") {
+                    self.manual_compaction = true;
+                    self.state.compacting = true;
+                    self.state.running = true;
+                    return;
                 }
                 let row = self.add(ItemKind::User { text });
                 self.items[row].sent_at = Some(at);
@@ -766,6 +838,8 @@ impl ChatDriver for ClaudeDriver {
                 }
                 self.setting = None;
                 self.setting_id = 0;
+                self.state.reported_auto_compaction = None;
+                self.context_due = false;
             }
             Record::In { at, frame } => self.received(*at, frame),
             Record::Out { at, frame } => self.sent(*at, frame),
@@ -828,6 +902,10 @@ impl ChatDriver for ClaudeDriver {
                 } else if self.state.running && !self.stopping {
                     self.notice(Level::Error, "Claude Code 在回复完成前退出。");
                 }
+                if self.state.compacting || self.manual_compaction {
+                    self.fail_compaction("Claude Code 已退出");
+                }
+                self.manual_compaction = false;
                 self.finish(*at, None);
                 self.restore_drafts();
                 self.state.native_confirmed = false;
@@ -875,6 +953,8 @@ impl ChatDriver for ClaudeDriver {
                         &id,
                         json!({"subtype":"set_model","model":model.id}),
                     ));
+                } else if !self.state.running && self.context_due {
+                    frames.push(control("context-usage", json!({"subtype":"get_context_usage","detail":"summary"})));
                 } else if !self.state.running
                     && let Some((_, message)) = self.queue.front()
                 {
@@ -1009,8 +1089,12 @@ impl ChatDriver for ClaudeDriver {
         }
         Ok(vec![])
     }
-    fn command(&self, _: &SessionCommand) -> Result<Vec<Value>, Rejection> {
-        Err(Rejection("Claude Code 未提供此会话操作".into()))
+    fn command(&self, command: &SessionCommand) -> Result<Vec<Value>, Rejection> {
+        let SessionCommand::Compact { instructions } = command else {
+            return Err(Rejection("Claude Code 未提供此会话操作".into()));
+        };
+        let text = instructions.as_ref().map_or_else(|| "/compact".into(), |note| format!("/compact {note}"));
+        self.send(&UserMessage { text, references: vec![], images: vec![], follow_up: false })
     }
     fn logged(&self, frame: &Value) -> Option<Value> {
         if frame["type"] == "control_response"
@@ -1059,6 +1143,31 @@ mod tests {
             json!({"type":"control_response","response":{"subtype":"success","request_id":"initialize",
             "response":{"account":{"email":"private"},"models":[{"value":"default"}],"commands":[]}}}),
         );
+    }
+
+    #[test]
+    fn usage_and_compaction_use_the_native_context_snapshot_and_boundary() {
+        let mut driver = driver(None);
+        handshake(&mut driver);
+        let usage = driver.due().remove(0);
+        assert_eq!(usage["request"]["subtype"], "get_context_usage");
+        send(&mut driver, usage);
+        receive(&mut driver, json!({"type":"control_response","response":{"subtype":"success","request_id":"context-usage",
+            "response":{"totalTokens":23000,"rawMaxTokens":100000,"isAutoCompactEnabled":true,"autoCompactThreshold":67000}}}));
+        assert_eq!(driver.state.reported_auto_compaction, Some((true, Some(67000))));
+        let compact = driver.command(&SessionCommand::Compact { instructions: Some("keep PEAR".into()) }).unwrap().remove(0);
+        assert_eq!(compact["message"]["content"], "/compact keep PEAR");
+        send(&mut driver, compact);
+        assert!(driver.state.compacting);
+        assert!(driver.take_signals().is_empty());
+        assert_eq!(driver.state.context_tokens(), Some(23000));
+        receive(&mut driver, json!({"type":"system","subtype":"compact_boundary",
+            "compact_metadata":{"trigger":"manual","pre_tokens":23000,"post_tokens":3200}}));
+        assert_eq!(driver.take_signals(), [Signal::Compacted { before: Some(23000), after: Some(3200), auto: false }]);
+        assert_eq!(driver.state.context_tokens(), Some(3200));
+        receive(&mut driver, json!({"type":"result","subtype":"success","total_cost_usd":0.0}));
+        assert_eq!(driver.state.stats.as_ref().unwrap().cost, Some(0.));
+        assert!(driver.take_signals().is_empty());
     }
 
     #[test]

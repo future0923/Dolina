@@ -21,7 +21,7 @@ use super::{DIALOG_CONTEXT, ModelsPage, Span, compact_count, glyph_button, sente
 use crate::agents::{self, AgentKind};
 use crate::model_config::{self as config, Api, Field, KeyState, KeyStore, Paths, Provider, ProviderModel, ProviderSpec};
 use crate::theme::{self, Tone, alpha, color};
-use crate::widgets::spinner;
+use crate::widgets::running_label;
 
 fn toggled(on: bool) -> gpui_kit::Toggled {
     if on { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False }
@@ -653,14 +653,14 @@ impl ProviderDialog {
             .focus_visible(|style| style.border_color(color(theme::ACCENT_TEXT)))
             .when_some(glyph, |button, glyph| button.child(Icon::new(glyph).size(px(13.)))).child(text)
             .on_click(cx.listener(|this, _, window, cx| {
-                // The spinner replaces this button, so keep focus (and Esc) inside the dialog.
+                // The running_mark replaces this button, so keep focus (and Esc) inside the dialog.
                 this.focus.focus(window, cx);
                 this.test(window, cx);
             }));
         let head = h_flex().h(px(36.)).pl(px(12.)).pr(px(8.)).gap(px(8.)).text_size(px(12.5)).text_color(color(theme::MUTED))
             .border_b_1().border_color(color(theme::LINE_SOFT));
         let head = match &self.test {
-            Test::Testing => head.child(spinner(12.)).child(format!("正在连接 {}…", self.host(cx))),
+            Test::Testing => head.child(running_label("provider-test-sweep", format!("正在连接 {}…", self.host(cx)))),
             Test::Bad(message, _) => head.h_auto().min_h(px(36.)).py(px(8.)).items_start().border_b_0().line_height(relative(1.5)).text_color(color(theme::RED))
                 .child(Icon::new(Lucide::TriangleAlert).size(px(14.)).mt(px(2.)).flex_none()).child(div().flex_1().min_w_0().child(message.clone()))
                 .child(small("ms-pv-retry", None, "重试")),

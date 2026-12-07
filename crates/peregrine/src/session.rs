@@ -223,6 +223,10 @@ pub struct Session {
     model_feedback_task: Option<Task<()>>,
     model_picker_active: bool,
     compaction_focus: Option<String>,
+    context_progress: bool,
+    compaction_timeout: Option<Task<()>>,
+    usage_snapshot: Option<(AgentKind, String, crate::context_usage::Supplement)>,
+    usage_task: Option<Task<()>>,
     pending_handoff: Option<(AgentKind, PermissionMode, String)>,
     handoff_timeout: Option<Task<()>>,
     handoff_rows: HashMap<u64, usize>,
@@ -317,6 +321,10 @@ impl Session {
             model_feedback_task: None,
             model_picker_active: false,
             compaction_focus: None,
+            context_progress: false,
+            compaction_timeout: None,
+            usage_snapshot: None,
+            usage_task: None,
             pending_handoff: None,
             handoff_timeout: None,
             handoff_rows: HashMap::new(),
@@ -444,6 +452,10 @@ impl Session {
         self.model_feedback_task = None;
         self.model_picker_active = false;
         self.compaction_focus = None;
+        self.compaction_timeout = None;
+        self.usage_snapshot = None;
+        self.usage_task = None;
+        self.context_progress = false;
         self.gate = false;
         self.changed_rows.clear();
         self.appended_rows = 0;
@@ -568,6 +580,9 @@ impl Session {
                     }
                 }
                 this.sync(cx);
+                if this.recovery_error.is_none() && matches!(agent, AgentKind::OpenCode | AgentKind::Gemini | AgentKind::Codex | AgentKind::Claude) {
+                    this.refresh_context_usage(cx);
+                }
             })
             .ok();
         })
@@ -629,6 +644,79 @@ impl Session {
 
     pub fn file(&self) -> Option<PathBuf> {
         self.resume.as_ref().and_then(NativeResume::path).map(Path::to_path_buf)
+    }
+
+    pub fn context_file(&self) -> Option<PathBuf> {
+        if self.agent == AgentKind::OpenCode { return None; }
+        self.file().or_else(|| self.state().session_ref.as_ref().map(PathBuf::from))
+            .or_else(|| self.usage_supplement().and_then(|usage| usage.file.clone()))
+    }
+
+    fn context_usage_session(&self) -> Option<&str> {
+        self.state().provider_session_id.as_deref().or_else(|| match self.resume.as_ref()? {
+            NativeResume::Provider { id, .. } => Some(id.as_str()),
+            NativeResume::File { .. } => None,
+        })
+    }
+
+    fn usage_supplement(&self) -> Option<&crate::context_usage::Supplement> {
+        let (agent, id, snapshot) = self.usage_snapshot.as_ref()?;
+        (*agent == self.agent && self.context_usage_session() == Some(id.as_str())).then_some(snapshot)
+    }
+
+    pub fn context_stats(&self) -> Option<agent_core::Stats> {
+        if self.reading_state { return None; }
+        let supplement = self.usage_supplement();
+        let mut stats = self.state().stats.clone().or_else(|| supplement.map(|_| agent_core::Stats::default()))?;
+        if let Some(tokens) = supplement.and_then(|usage| usage.tokens.as_ref()) {
+            stats.tokens = tokens.clone();
+        }
+        if let Some(cost) = supplement.and_then(|usage| usage.native_cost) { stats.cost = Some(cost); }
+        Some(stats)
+    }
+
+    pub fn context_cost(&self, stats: Option<&agent_core::Stats>) -> Option<(f64, crate::context_usage::CostSource)> {
+        use crate::context_usage::CostSource;
+        let stats = stats?;
+        if let Some(cost) = stats.cost { return Some((cost, CostSource::Native)); }
+        self.usage_supplement().and_then(|usage| usage.estimate)
+    }
+
+    pub fn context_pending_text(&self) -> String {
+        if self.reading_state { return "正在读取上下文用量".into(); }
+        if self.state().context_after_compaction { return "刚压缩过，下一次回复后显示准确数值".into(); }
+        if self.has_history() {
+            return format!("等 {} 下一次回复后更新上下文用量", self.descriptor().label);
+        }
+        "发出第一条消息后显示".into()
+    }
+
+    pub fn context_progress(&self) -> bool { self.context_progress }
+
+    fn refresh_context_usage(&mut self, cx: &mut Context<Self>) {
+        if self.agent == AgentKind::Pi || self.group.is_some() { return; }
+        let Some(id) = self.context_usage_session().map(str::to_owned) else { return; };
+        let agent = self.agent;
+        let host = cx.global::<AgentHost>();
+        let models = AgentKind::ALL.iter().flat_map(|kind| host.get(*kind).models.iter().cloned()).collect::<Vec<_>>();
+        let program = host.get(agent).binary.clone();
+        let cwd = self.cwd.clone();
+        let wire = self.state().stats.as_ref().map(|stats| stats.tokens.clone());
+        let model = self.model(cx);
+        // This loopback GET is only a source for pricing the same native session.
+        let allow_magpie = matches!(agent, AgentKind::Codex | AgentKind::Gemini);
+        self.usage_task = Some(cx.spawn(async move |this, cx| {
+            let lookup = id.clone();
+            let snapshot = cx.background_spawn(async move {
+                crate::context_usage::read(agent, &lookup, program.as_deref(), &cwd, &models, wire, model, allow_magpie)
+            }).await;
+            this.update(cx, |this, cx| {
+                if this.agent == agent && this.context_usage_session() == Some(id.as_str()) {
+                    this.usage_snapshot = Some((agent, id, snapshot));
+                    cx.notify();
+                }
+            }).ok();
+        }));
     }
 
     pub fn fork_origin(&self) -> Option<&agent_core::ForkOrigin> {
@@ -749,6 +837,10 @@ impl Session {
         self.model_feedback_task = None;
         self.model_picker_active = false;
         self.compaction_focus = None;
+        self.compaction_timeout = None;
+        self.usage_snapshot = None;
+        self.usage_task = None;
+        self.context_progress = false;
         self.modified = Some(SystemTime::now());
         let options = DriverOptions { title: Some(self.title().to_string()), resume: None, mode };
         self.agent = target;
@@ -1538,6 +1630,14 @@ impl Session {
         self.compaction_focus = instructions.clone();
         if !self.run_command(SessionCommand::Compact { instructions }, cx) {
             self.compaction_focus = None;
+        } else if self.agent == AgentKind::OpenCode {
+            self.compaction_timeout = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(120)).await;
+                this.update(cx, |this, cx| this.receive_agent_output(vec![agent_core::Output::Frame {
+                    at: agent_core::now_ms(),
+                    frame: serde_json::json!({"method":"peregrine/opencode-compaction-unconfirmed"}),
+                }], cx)).ok();
+            }));
         }
     }
 
@@ -1828,6 +1928,7 @@ impl Session {
 
     /// Bring the rows up to date with the driver, then pass on its signals.
     fn sync(&mut self, cx: &mut Context<Self>) {
+        let mut refresh_usage = false;
         for signal in self.runner.driver_mut().take_signals() {
             if signal == Signal::Forked {
                 self.awaiting_fork = true;
@@ -1838,6 +1939,7 @@ impl Session {
                 Signal::RestoreDraft(text) => SessionEvent::RestoreDraft(text),
                 Signal::FilesChanged => SessionEvent::FilesMayHaveChanged,
                 Signal::Finished => {
+                    refresh_usage = true;
                     if !self.dispatched.is_empty() {
                         self.dispatched.clear();
                         let _ = self.persist_queue(cx);
@@ -1850,13 +1952,26 @@ impl Session {
                     self.note_confirmed_model(cx);
                     continue;
                 }
-                Signal::Compacted { before, after } => {
+                Signal::Compacted { before, after, auto } => {
+                    self.compaction_timeout = None;
                     self.follow_ups_ready = !self.follow_ups_paused && self.has_sendable_follow_up();
                     let tokens = |value: Option<u64>| value.map_or_else(|| "—".into(), crate::pane::format_tokens);
                     let before = tokens(before);
                     let after = tokens(after);
                     let focus = self.compaction_focus.take().map_or_else(String::new, |focus| format!("，重点保留「{focus}」"));
-                    self.runner.note(Level::Info, format!("已压缩上下文 {before} → {after}{focus}"));
+                    let completed = if auto { "已自动压缩上下文" } else { "已压缩上下文" };
+                    self.runner.note(Level::Info, format!("{completed} {before} → {after}{focus}"));
+                    continue;
+                }
+                Signal::CompactionFailed(error) => {
+                    self.compaction_timeout = None;
+                    self.compaction_focus = None;
+                    self.follow_ups_ready = !self.follow_ups_paused && self.has_sendable_follow_up();
+                    self.runner.note(Level::Warning, format!("压缩没有完成：{error}。上下文没有变化。"));
+                    continue;
+                }
+                Signal::RefreshSessionUsage => {
+                    refresh_usage = true;
                     continue;
                 }
                 Signal::RecoverOpenCodeReply { id, session, sent_at } => {
@@ -1884,6 +1999,7 @@ impl Session {
         }
         self.sync_metadata(cx);
         self.sync_rows(Some(Instant::now()), cx);
+        if refresh_usage { self.refresh_context_usage(cx); }
         if !self.loading && let Some(id) = self.pending_jump.take() { self.jump_to_message(id, cx); }
         self.maybe_handoff(cx);
         if self.reading_state && self.state().synced {
@@ -2202,9 +2318,19 @@ impl Session {
         let first_new_row = self.items.len() - appended;
         let changed: Vec<usize> =
             std::mem::take(&mut self.changed_rows).into_iter().filter(|&row| row < first_new_row).collect();
+        let progress = self.group.is_none() && self.state().compacting;
+        let old_progress = std::mem::replace(&mut self.context_progress, progress);
+        let old_gate = usize::from(self.gate);
         self.scroller.update(cx, |scroller, cx| {
-            if appended > 0 {
-                scroller.splice(first_new_row..first_new_row, appended, cx);
+            if appended > 0 || progress != old_progress {
+                // Replace the progress slot and any trailing gate in one edit.
+                // When the only new row is the result, its index stays the same.
+                scroller.splice(
+                    first_new_row..first_new_row + old_gate + usize::from(old_progress),
+                    appended + old_gate + usize::from(progress),
+                    cx,
+                );
+                if progress && !old_progress { scroller.scroll_to_end(cx); }
             }
             if let (Some(&first), Some(&last)) = (changed.first(), changed.last()) {
                 scroller.remeasure_items(first..last + 1, cx);

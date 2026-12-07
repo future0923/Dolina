@@ -121,7 +121,9 @@ pub enum Signal {
     /// The agent switched to a native copy. The host must give it a different ID.
     Forked,
     ModelConfirmed,
-    Compacted { before: Option<u64>, after: Option<u64> },
+    Compacted { before: Option<u64>, after: Option<u64>, auto: bool },
+    CompactionFailed(String),
+    RefreshSessionUsage,
     /// A registered OpenCode command was dispatched but ACP did not follow its turn.
     RecoverOpenCodeReply { id: u64, session: String, sent_at: u64 },
 }

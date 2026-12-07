@@ -165,8 +165,28 @@
   .pill.wait { color: var(--accent-text); background: rgba(242,179,61,.13); animation: breathe 2s ease-in-out infinite; }
   @keyframes breathe { 50% { background: rgba(242,179,61,.24); } }
   .unread { width: 7px; height: 7px; border-radius: 50%; background: var(--blue); margin-right: 3px; }
-  .spin { width: 13px; height: 13px; border-radius: 50%; border: 1.8px solid #45454b; border-top-color: var(--slate); animation: spin .8s linear infinite; flex-shrink: 0; }
-  @keyframes spin { to { transform: rotate(360deg); } }
+  /* One band width and velocity, regardless of the width of the label. */
+  .shimmer, .run-sweep, .run-line {
+    --sweep-half-band: 18px; --sweep-gap: 60px;
+    --sweep-center: calc(50% - var(--sweep-gap) / 2);
+    --sweep-paint: linear-gradient(90deg, var(--muted) calc(var(--sweep-center) - var(--sweep-half-band)), var(--text) var(--sweep-center), var(--muted) calc(var(--sweep-center) + var(--sweep-half-band)));
+    --sweep-paint-size: calc(200% + var(--sweep-half-band) * 2 + var(--sweep-gap)) 100%;
+  }
+  .run-sweep { --run-size: 13px; width: var(--run-size); height: var(--run-size); display: inline-grid; place-items: center; flex: none; }
+  .run-sweep::before { content: ""; width: 100%; height: 3px; border-radius: 2px; background: var(--muted); }
+  .run-sweep.sweeping::before { background: var(--sweep-paint); background-size: var(--sweep-paint-size); animation: shimmer var(--sweep-duration) linear infinite; }
+  .run-line { position: relative; display: inline-flex; min-width: 0; max-width: 100%; gap: inherit; }
+  .run-line-base, .run-line-glint { display: flex; align-items: center; min-width: 0; gap: inherit; }
+  .run-line-glint { display: none; position: absolute; inset: 0; pointer-events: none; white-space: inherit; }
+  .run-line-glint, .run-line-glint * { color: var(--text) !important; }
+  .run-line.sweeping .run-line-glint {
+    display: flex;
+    mask-image: linear-gradient(90deg, transparent calc(var(--sweep-center) - var(--sweep-half-band)), #000 var(--sweep-center), transparent calc(var(--sweep-center) + var(--sweep-half-band)));
+    mask-size: var(--sweep-paint-size);
+    mask-repeat: no-repeat;
+    animation: sweep-row var(--sweep-duration) linear infinite;
+  }
+  @keyframes sweep-row { from { mask-position: 100% 0; } to { mask-position: 0 0; } }
 
   /* Main column */
   /* Panes: each one has its own tabs, thread and composer. Split up to three side by side. */
@@ -190,7 +210,7 @@
   .ptab:hover .x, .ptab.on .x { opacity: 1; }
   .ptab .x:hover { background: #38383e; color: var(--text); }
   .ptab .mark { flex: none; width: 12px; display: grid; place-items: center; margin-left: -2px; }
-  .ptab .spin { width: 11px; height: 11px; border-width: 1.6px; }
+  .ptab .run-sweep { --run-size: 11px; }
   .ptab .dot { width: 7px; height: 7px; border-radius: 50%; }
   .ptab .dot.wait { background: var(--accent); animation: dotPulse 2s ease-in-out infinite; }
   @keyframes dotPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(242,179,61,.35); } 50% { box-shadow: 0 0 0 4px rgba(242,179,61,0); } }
@@ -228,7 +248,8 @@
   .caret { display: inline-block; width: 7px; height: 15px; margin-left: 2px; vertical-align: -2px; border-radius: 1px; background: var(--accent); animation: blink .9s steps(2) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
   .thinking { display: flex; align-items: center; gap: 9px; height: 22px; font-size: 14px; color: var(--faint); }
-  .shimmer { background: linear-gradient(90deg, var(--faint) 0%, var(--faint) 35%, var(--text) 50%, var(--faint) 65%, var(--faint) 100%); background-size: 300% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 1.6s linear infinite; }
+  .shimmer { display: inline-block; max-width: 100%; color: var(--muted); }
+  .shimmer.sweeping { background: var(--sweep-paint); background-size: var(--sweep-paint-size); -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer var(--sweep-duration) linear infinite; }
   @keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
 
   .step-head { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 14px; min-height: 24px; width: 100%; text-align: left; border-radius: 6px; }
@@ -237,6 +258,8 @@
   .step-head .chev { color: var(--faint); transition: transform .2s var(--ease); }
   .step.open .step-head .chev { transform: rotate(90deg); }
   .step-head .cmd { color: var(--text-2); font-size: 13px; }
+  .step-head .run-line { white-space: nowrap; }
+  .step-head .run-line .cmd { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .step-head .took { font-size: 12.5px; }
   .chips { display: flex; gap: 6px; }
   .chip { padding: 1px 7px; border-radius: 5px; background: var(--raised); color: var(--text-2); font-size: 12px; }
@@ -267,6 +290,20 @@
   .note::before, .note::after { content: ""; flex: 1; border-top: 1px dashed var(--line); }
   .note::before { margin-right: 4px; }
   .note::after { margin-left: 4px; }
+
+  /* Timeline feedback: compaction, model and thinking settings share this line. */
+  .note.context-feedback { gap: 8px; font-size: 14px; line-height: 20px; min-height: 20px; color: var(--muted); animation: none; }
+  .context-feedback::before, .context-feedback::after { min-width: 8px; }
+  .context-feedback .feedback-mark { display: inline-grid; place-items: center; width: 14px; height: 20px; flex: 0 0 14px; }
+  .context-feedback .feedback-mark .i { width: 14px; height: 14px; }
+  .context-feedback .feedback-label { min-width: 0; overflow-wrap: anywhere; }
+  .context-feedback[data-phase="failed"] { color: var(--orange); }
+  @media (prefers-reduced-motion: reduce) {
+    .shimmer.sweeping { animation: none; background: none; color: var(--muted); }
+    .run-sweep.sweeping::before { animation: none; background: var(--slate); }
+    .run-line.sweeping .run-line-glint { display: none; animation: none; }
+    .gc-sk i { animation: none; }
+  }
 
   /* Hover tools on user messages: copy and fork */
   .user-row { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
@@ -388,6 +425,12 @@
   .cp .acts .b:disabled { opacity: .45; pointer-events: none; }
   .cp .compact-box { margin-top: 10px; display: flex; gap: 6px; animation: itemIn .2s var(--ease); }
   .cp .compact-box input { flex: 1; height: 30px; padding: 0 10px; border-radius: 8px; background: #121213; border: 1px solid var(--line); font-size: 12.5px; user-select: text; }
+  .cp .auto-note { display: flex; gap: 10px; font-size: 13px; color: var(--text-2); }
+  .cp .auto-note .i { width: 15px; height: 15px; flex: none; margin-top: 2px; color: var(--muted); }
+  .cp .auto-note .desc { color: var(--faint); font-size: 12px; margin-top: 2px; line-height: 1.5; }
+  .cp .auto-note + .acts { margin-top: 12px; }
+  .cp .na { color: var(--faint); font-size: 12px; font-weight: 400; }
+  .note.warn { color: var(--orange); }
 
   .b { height: 32px; padding: 0 14px; border-radius: 9px; display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 500; color: var(--text-2); background: var(--raised); border: 1px solid var(--line); white-space: nowrap; transition: background .15s, border-color .15s, transform .1s, opacity .15s; }
   .b:hover { background: var(--raised-2); border-color: #3a3a40; }
@@ -502,7 +545,7 @@
   .ctx .tok { font-variant-numeric: tabular-nums; white-space: nowrap; }
   .ring { width: 14px; height: 14px; border-radius: 50%; }
   .model-btn.loading { color: var(--muted); cursor: default; }
-  .model-btn.loading .spin { width: 11px; height: 11px; border-width: 1.6px; margin-right: 6px; }
+  .model-btn.loading .run-sweep { --run-size: 11px; margin-right: 6px; }
   .mic.rec { color: var(--red); animation: pulse 1s ease-in-out infinite; }
   @keyframes pulse { 50% { background: rgba(234,107,99,.15); } }
   .send { width: 32px; height: 32px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; transition: background .2s, transform .12s; margin-left: 2px; }
@@ -519,7 +562,7 @@
   .hint-row .round { display: inline-flex; align-items: center; gap: 4px; width: 51px; overflow: hidden; }
   .hint-row .phase { display: grid; place-items: center; flex: 0 0 11px; }
   .hint-row .phase .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-  .hint-row .spin { width: 11px; height: 11px; border-width: 1.6px; }
+  .hint-row .run-sweep { --run-size: 11px; }
   .hint-row .stat-group { display: grid; align-items: center; gap: 5px; padding-left: 8px; border-left: 1px solid var(--line); }
   .hint-row .turn-stats { grid-template-columns: 91px 77px 83px; }
   .hint-row .usage-stats { grid-template-columns: 39px 62px 62px 59px 49px; }
@@ -776,7 +819,7 @@
   .dialog .cm-box.gen textarea { color: var(--text-2); }
   .dialog .cm-tools { height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 5px 0 12px; border-top: 1px solid var(--line-soft); }
   .dialog .cm-state { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; }
-  .dialog .cm-state .spin { width: 11px; height: 11px; border-width: 1.6px; border-top-color: var(--accent); }
+  .dialog .cm-state .run-sweep { --run-size: 11px; }
   .dialog .cm-state.bad { color: var(--red); }
   .dialog .cm-state.ok { color: var(--muted); }
   .dialog .cm-state button { color: var(--accent-text); font-size: 12px; }
@@ -978,7 +1021,7 @@
   .todo { display: flex; align-items: flex-start; gap: 9px; padding: 3px 0; font-size: 13px; line-height: 18px; color: var(--text-2); transition: color .2s; }
   .todo .mk { width: 14px; height: 18px; flex: none; display: flex; align-items: center; justify-content: center; }
   .todo .ring { width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--faint); }
-  .todo .spin { width: 11px; height: 11px; border-width: 1.5px; border-top-color: var(--accent-text); }
+  .todo .run-sweep { --run-size: 11px; }
   .todo.doing { color: var(--text); }
   .todo.done { color: var(--faint); }
   .todo.done .mk { color: var(--green); }
@@ -1229,7 +1272,7 @@
   .dialog .found .fh { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 8px 0 12px; font-size: 12.5px; color: var(--muted); border-bottom: 1px solid var(--line-soft); }
   .dialog .found .fh.ok { color: var(--green); }
   .dialog .found .fh.bad { color: var(--red); border-bottom: 0; height: auto; min-height: 36px; padding-block: 8px; line-height: 1.5; }
-  .dialog .found .fh .spin { width: 12px; height: 12px; border-width: 1.6px; border-top-color: var(--accent); }
+  .dialog .found .fh .run-sweep { --run-size: 12px; }
   .dialog .found .fh .grow { flex: 1; }
   .dialog .found .fh .b { height: 24px; padding: 0 8px; font-size: 12px; }
   .dialog .fm { width: 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) max-content max-content 26px; align-items: center; gap: 10px; min-height: 38px; padding: 4px 6px 4px 12px; text-align: left; font-size: 13px; color: var(--text); transition: background .12s; }
@@ -1327,7 +1370,7 @@
   .stepper button { width: 28px; height: 28px; display: grid; place-items: center; color: var(--muted); border-radius: 8px; }
   .stepper button:hover { color: var(--text); background: var(--hover); }
   .stepper .v { min-width: 26px; text-align: center; font: 13px "Plex Mono", monospace; color: var(--text); }
-  .spin.lg { width: 14px; height: 14px; }
+  .run-sweep.lg { --run-size: 14px; }
   .pg-head .b:disabled { opacity: .4; pointer-events: none; }
 
   /* Overview: one card per conversation, in the lane for where it is now. Cards move left to right. */
@@ -1431,7 +1474,6 @@
   [data-theme="light"] .app.sidebar-overlay .sidebar { box-shadow: 12px 0 30px rgba(0,0,0,.08); }
   [data-theme="light"] .app.review-overlay .review { box-shadow: -12px 0 30px rgba(0,0,0,.08); }
   [data-theme="light"] .session.vis { background: #efeff2; }
-  [data-theme="light"] .spin { border-color: #d4d4db; border-top-color: var(--slate); }
   [data-theme="light"] .ptab .x:hover { background: #e3e3e8; }
   [data-theme="light"] .drop-zone .hl span { background: #fbefd6; }
   [data-theme="light"] .user { background: #fcefd3; color: #4a3510; }
@@ -1636,7 +1678,7 @@
   .gc-latest[hidden] { display: none; }
   .gc-dmb { display: inline-flex; align-items: center; gap: 4px; height: 19px; padding: 0 7px; border-radius: 10px; background: var(--raised-2); color: var(--muted); font-size: 11px; }
   .gc-dmb.pend { color: var(--accent-text); background: rgba(242,179,61,.12); }
-  .gc-dmb .spin { width: 9px; height: 9px; }
+  .gc-dmb .run-sweep { --run-size: 9px; }
   .gc-tiles { animation: fade .22s ease; }
   .no-anim .gc-tiles { animation: none; }
   @container group-thread (max-width: 560px) {
@@ -1649,7 +1691,7 @@
   .gc-tag.hold { color: var(--orange); background: rgba(240,138,75,.12); }
   .gc-st { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--faint); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; flex: none; }
   .gc-st.run { color: var(--muted); }
-  .gc-st.run .spin { width: 11px; height: 11px; }
+  .gc-st.run .run-sweep { --run-size: 11px; }
   .gc-st.bad { color: var(--red); }
   .gc-text { display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 1.7; color: var(--text-2); user-select: text; }
   .gc-text:empty { display: none; }
@@ -1720,7 +1762,7 @@
   .gs-tabs button:hover { background: var(--hover); color: var(--text-2); }
   .gs-tabs button.on { background: var(--raised-2); color: var(--text); }
   .gs-tabs button.gone { opacity: .55; }
-  .gs-tabs .spin { width: 10px; height: 10px; }
+  .gs-tabs .run-sweep { --run-size: 10px; }
   .gs-tabs .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
   .gs-who { flex: none; display: flex; align-items: center; gap: 10px; padding: 12px 14px 8px 16px; }
   .gs-who .t { min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
@@ -1737,7 +1779,7 @@
   .gs-lbl .icon-btn { width: 22px; height: 22px; color: var(--faint); opacity: 0; transition: opacity .15s; }
   .gs-ans:hover .gs-lbl .icon-btn, .gs-lbl .icon-btn:focus-visible { opacity: 1; }
   .gs-meta { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .gs-meta .spin { width: 10px; height: 10px; }
+  .gs-meta .run-sweep { --run-size: 10px; }
   .gs-pendtag { color: var(--accent-text); }
   .gs-ans.dm { padding-left: 12px; border-left: 2px solid var(--line); border-radius: 0; }
   .gs-me { display: flex; justify-content: flex-end; }
@@ -2521,11 +2563,51 @@ const pendingAsk = s => s.items.find(it => (it.type === "approval" || it.type ==
 const WAIT_LABEL = { approval: "待审批", select: "待选择", confirm: "待确认", input: "待填写", editor: "待填写" };
 const waitLabel = it => WAIT_LABEL[it.type === "approval" ? "approval" : it.method];
 
+// px/s, not seconds per label: animate exactly the distance the band
+// travels, including its off-screen start, end and the gap between sweeps.
+const RUN_SWEEP_SPEED = 300;
+const runningSweepSelector = ".shimmer, .run-sweep, .run-line";
+const runningSweepSizes = new ResizeObserver(entries => {
+  for (const { target, contentRect } of entries) {
+    if (!target.matches(runningSweepSelector) || contentRect.width === 0) continue;
+    const style = getComputedStyle(target);
+    const outside = 2 * parseFloat(style.getPropertyValue("--sweep-half-band")) + parseFloat(style.getPropertyValue("--sweep-gap"));
+    target.style.setProperty("--sweep-duration", `${(contentRect.width + outside) / RUN_SWEEP_SPEED}s`);
+    target.classList.add("sweeping");
+  }
+});
+const visitSweeps = (node, visit) => {
+  if (node.nodeType !== Node.ELEMENT_NODE) return;
+  if (node.matches(runningSweepSelector)) visit(node);
+  node.querySelectorAll(runningSweepSelector).forEach(visit);
+};
+new MutationObserver(records => {
+  for (const record of records) {
+    if (record.type === "attributes") {
+      const target = record.target;
+      if (target.matches(runningSweepSelector)) runningSweepSizes.observe(target);
+      else if (target.classList.contains("sweeping")) {
+        runningSweepSizes.unobserve(target);
+        target.classList.remove("sweeping");
+      }
+    } else {
+      record.removedNodes.forEach(node => visitSweeps(node, target => runningSweepSizes.unobserve(target)));
+      record.addedNodes.forEach(node => visitSweeps(node, target => runningSweepSizes.observe(target)));
+    }
+  }
+}).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
+visitSweeps(document.body, target => runningSweepSizes.observe(target));
+
+const runningLabel = text => `<span class="shimmer">${esc(text)}</span>`;
+const runningPhase = text => text === "排队中" ? esc(text) : runningLabel(text);
+const runningLine = html => `<span class="run-line"><span class="run-line-base">${html}</span><span class="run-line-glint" aria-hidden="true">${html}</span></span>`;
+const runningMark = () => '<span class="run-sweep" aria-hidden="true"></span>';
+
 /* ---------- sidebar ---------- */
 function sessionRow(s, flat) {
   let meta;
   const pending = s.status === "approval" ? pendingAsk(s) : null;
-  if (s.status === "running") meta = `<span class="spin"></span>`;
+  if (s.status === "running") meta = `<span title="正在运行" aria-label="正在运行">${runningMark()}</span>`;
   else if (s.status === "approval") meta = `<span class="pill wait">${pending ? waitLabel(pending) : "待审批"}</span>`;
   else if (s.unread) meta = `<span class="unread"></span>`;
   else if (s.files.length) { const t = totals(s.files); meta = diffNums(t.add, t.del); }
@@ -2540,7 +2622,7 @@ function sessionRow(s, flat) {
   const forkMark = s.forkOf ? `<span class="fk" title="从「${esc(s.forkOf)}」分叉">${icon("fork", "xs")}</span>` : "";
   const groupFrom = s.fromGroup ? `<span class="fk" title="来自群聊「${esc(s.fromGroup)}」">${icon("users", "xs")}</span>` : "";
   const autoMark = s.auto ? `<span class="auto-mk" title="自动化：${esc(autoJob(s.auto)?.name || s.title)}">${icon("clock", "xs")}</span>` : "";
-  const activity = live ? `<span class="act"><span class="what">${esc(what)}</span><span class="took" data-sid="${s.id}">${elapsedText(s)}</span></span>` : "";
+  const activity = live ? `<span class="act"><span class="what ${s.status === "running" ? "shimmer" : ""}">${esc(what)}</span><span class="took" data-sid="${s.id}">${elapsedText(s)}</span></span>` : "";
   return `<button class="${classes}" data-act="open" data-id="${s.id}">${isGroup(s) ? groupMark(s) : agentMark(agentKey(s))}${forkMark}${groupFrom}${autoMark}<span class="t"><span class="tx">${esc(s.title)}</span></span>${meta}${activity}</button>`;
 }
 
@@ -3259,7 +3341,7 @@ function projectMenu(anchor, name) {
 
 /* ---------- thread ---------- */
 function stepMeta(it) {
-  if (it.status === "running") return `<span class="spin"></span>`;
+  if (it.status === "running") return "";
   if (it.status === "stopped") return `<span style="color:var(--faint);font-size:12.5px">已停止</span>`;
   return it.took ? `<span class="ok took">✓ ${it.took}</span>` : "";
 }
@@ -3282,8 +3364,9 @@ function renderStep(it, s) {
     head += ` <span class="mono cmd">${esc(it.cmd)}</span>`;
     body = `<div class="out mono">${it.out.map(l => `<div class="line">${esc(l) || " "}</div>`).join("")}</div>`;
   }
-  return `<div class="it step ${it.open ? "open" : ""}" data-item="${it.id}">
-    <button class="step-head" data-act="toggle-step" data-id="${it.id}">${icon(kindIcon, "ic")}${head}${stepMeta(it)}${icon("right", "s chev")}</button>
+  const content = `${icon(kindIcon, "ic")}${head}${stepMeta(it)}${icon("right", "s chev")}`;
+  return `<div class="it step ${it.open ? "open" : ""}" data-item="${it.id}" aria-busy="${it.status === "running"}">
+    <button class="step-head" data-act="toggle-step" data-id="${it.id}">${it.status === "running" ? runningLine(content) : content}</button>
     <div class="step-body"><div><div class="step-inner">${body}</div></div></div>
   </div>`;
 }
@@ -3332,7 +3415,10 @@ function renderItem(it, s) {
   if (it.type === "say") return `<p class="it say" data-item="${it.id}">${fmt(it.text)}${it.streaming ? '<span class="caret"></span>' : ""}</p>`;
   if (it.type === "think") return `<div class="it thinking" data-item="${it.id}">${icon("sparkle", "s")}<span class="shimmer">${esc(it.text)}</span></div>`;
   if (it.type === "step") return renderStep(it, s);
-  if (it.type === "note") return `<div class="it note" data-item="${it.id}">${it.icon ? icon(it.icon, "xs") : ""}<span>${esc(it.text)}</span></div>`;
+  if (it.type === "note" && it.feedback) {
+    return `<div class="it note context-feedback" data-item="${it.id}" data-phase="${it.phase}" role="status" aria-atomic="true"><span class="feedback-mark" aria-hidden="true">${feedbackMark(it)}</span><span class="feedback-label ${it.phase === "running" ? "shimmer" : ""}">${esc(it.text)}</span></div>`;
+  }
+  if (it.type === "note") return `<div class="it note ${it.kind === "warn" ? "warn" : ""}" data-item="${it.id}">${it.icon ? icon(it.icon, "xs") : ""}<span>${esc(it.text)}</span></div>`;
   if (it.type === "failure") return `<section class="it ov-card" data-item="${it.id}">${icon("x", "s")}<div class="tt">${esc(it.title || "Agent 意外退出")}</div>
     <p class="ov-why">${esc(it.text)}</p><p class="ov-why">${esc(it.hint || "对话记录仍在。可以在下方编辑草稿，再决定是否重新发送。")}</p>
     ${s.failure ? '<button class="b sm" data-act="ack-failure">标为已处理</button>' : '<span class="ov-why">已处理</span>'}</section>`;
@@ -3437,7 +3523,7 @@ function renderHandoff(it) {
 }
 
 // While the turn runs the plan lives in the bar above the composer; afterwards it is one line at the end of the turn.
-const TODO_MARK = { done: () => icon("check", "s"), doing: () => `<span class="spin"></span>`, todo: () => `<span class="ring"></span>` };
+const TODO_MARK = { done: () => icon("check", "s"), doing: () => runningMark(), todo: () => `<span class="ring"></span>` };
 const todoRows = (todos, changed = []) => todos.map((t, i) => `<div class="todo ${t.status} ${changed.includes(i) ? "chg" : ""}"><span class="mk">${TODO_MARK[t.status]()}</span><span>${esc(t.text)}</span></div>`).join("");
 function renderPlan(it) {
   const done = it.todos.filter(t => t.status === "done").length;
@@ -3531,7 +3617,7 @@ function renderGate(it) {
       <div class="cmdline"><span class="p">$</span><span>${esc(fix.cmd)}</span><button class="icon-btn" data-act="copy-cmd" data-cmd="${esc(fix.cmd)}" title="复制">${icon("copy", "xs")}</button></div>
       <span class="grow"></span>
       <button class="b sm" data-act="gate-run" data-id="${it.id}">${icon("terminal", "s")}${esc(fix.run)}</button>
-      <button class="b sm" data-act="gate-recheck" data-id="${it.id}" ${it.checking ? "disabled" : ""}>${it.checking ? `<span class="spin"></span>正在检测…` : `${icon("refresh", "s")}重新检测`}</button>
+      <button class="b sm" data-act="gate-recheck" data-id="${it.id}" ${it.checking ? "disabled" : ""}>${it.checking ? `<span class="shimmer">正在检测…</span>` : `${icon("refresh", "s")}重新检测`}</button>
     </div>
   </div>`;
 }
@@ -3626,7 +3712,7 @@ function removeItem(s, it) {
 
 /* ---------- topbar, composer, card, review ---------- */
 function tabMark(s) {
-  if (s.status === "running") return `<span class="mark"><span class="spin"></span></span>`;
+  if (s.status === "running") return `<span class="mark" title="正在运行" aria-label="正在运行">${runningMark()}</span>`;
   if (s.status === "approval") return `<span class="mark" title="${esc(pendingAsk(s) ? waitLabel(pendingAsk(s)) : "待审批")}"><span class="dot wait"></span></span>`;
   if (s.unread) return `<span class="mark"><span class="dot unread"></span></span>`;
   if (s.forkOf) return `<span class="mark fk">${icon("fork", "xs")}</span>`;
@@ -3678,20 +3764,20 @@ function renderComposer(s) {
   modelBtn.disabled = !!s.loading;
   if (s.loading) {
     modelBtn.title = "正在读取这个会话保存的模型";
-    modelBtn.innerHTML = `<span class="spin"></span><span class="name">读取中</span>`;
+    modelBtn.innerHTML = `<span class="name shimmer">读取中</span>`;
   } else {
     const m = picked(s);
     const effort = ag === "gemini" ? "" : state.effort;
     modelBtn.title = [pickedName(m), effort, pickedGroup(m)].filter(Boolean).join(" · ");
     modelBtn.innerHTML = `<span class="name">${esc(pickedName(m))}</span>${effort ? `<span class="eff">· ${effort}</span>` : ""}<span class="mp-source">· ${esc(pickedGroup(m))}</span>${icon("down", "s chev")}`;
   }
-  const known = !s.loading;
+  const known = contextKnown(s);
   const pct = known ? contextPercent(s) : 0;
   const arc = pct > 0 ? Math.max(pct, 3) : 0;
   const ringColor = pct > 80 ? "var(--accent)" : "var(--muted)";
-  const label = known ? `${s.ctxEstimated ? "~" : ""}${percentLabel(pct)}` : "–";
+  const label = known ? percentLabel(pct) : "–";
   q(".ctx").innerHTML = `<span class="ring" style="background:conic-gradient(${ringColor} 0 ${arc}%, var(--track) ${arc}% 100%)"></span><span class="tok">${label}</span>`;
-  q(".ctx").title = known ? `上下文 ${label} · ${fmtTokens(contextTokens(s))} / ${fmtTokens(modelInfo(s).window)}` : "正在读取上下文用量";
+  q(".ctx").title = known ? `上下文 ${label} · ${fmtTokens(contextTokens(s))} / ${fmtTokens(modelInfo(s).window)}` : contextPendingText(s);
   q(".ctx").style.visibility = s.items.length && !group ? "visible" : "hidden";
   const send = q(".send");
   const hasDraft = (q("textarea.input").value.trim().length > 0 || s.attachments?.length) && !blockedAttachments(s).length;
@@ -4037,7 +4123,7 @@ function hintHtml(s) {
   const usage = s.loading ? null : usageLabels(sessionStats(s));
   const detail = live ? (running ? "运行中 · Esc 停止" : "等你处理") : "上轮耗时";
   return `${where}<button class="stats ${live ? "live" : ""}" data-act="ctx-menu" data-session="${esc(s.id)}" title="${detail}；输入、输出、命中率与花费均为本会话累计">
-    <span class="round"><span class="phase">${live ? (running ? '<span class="spin"></span>' : '<span class="dot"></span>') : ""}</span>${s.turns || "–"} 轮</span>
+    <span class="round"><span class="phase">${live ? (running ? runningMark() : '<span class="dot"></span>') : ""}</span>${s.turns || "–"} 轮</span>
     <span class="stat-group turn-stats">
       ${statValue(live ? "本轮" : "上轮", statusTime(total), "time")}
       ${statValue("首 token", statusTime(first), "first-token")}
@@ -4316,10 +4402,10 @@ function renderCard(s) {
   const run = lastRun(s);
   if (run) {
     let status = `<span style="color:var(--faint)">${icon("x", "s")}</span>`;
-    if (run.status === "running") status = `<span class="spin"></span>`;
+    if (run.status === "running") status = runningMark();
     if (run.status === "ok") status = `<span class="ok">${icon("check", "s")}</span>`;
     html += `<hr><div class="t" style="margin-bottom:2px">终端</div>
-      <button class="term" data-act="open-terminal">${status}<span class="mono grow">${esc(run.cmd)}</span><span style="color:var(--faint);font-size:12px">${run.took || ""}</span></button>`;
+      <button class="term" data-act="open-terminal" ${run.status === "running" ? 'aria-busy="true"' : ""}>${status}<span class="mono grow">${esc(run.cmd)}</span><span style="color:var(--faint);font-size:12px">${run.took || ""}</span></button>`;
   }
   card.innerHTML = html;
 }
@@ -5072,7 +5158,9 @@ function sendMessage(s, text, steer = false, queuedFiles = null, parts = null) {
   }
   if (s.tokens != null) { s.ctx = s.tokens / 2000; delete s.tokens; }
   s.ctx = Math.min(96, (s.ctx || 4) + 7 + Math.floor(Math.random() * 5));
-  s.ctxEstimated = false;
+  s.ctxUnknown = false;
+  // Gemini CLI reports its window with the usage (usage_update.size).
+  if (!modelInfo(s).window) s.window = 1048576;
   if (!queuedFiles) s.attachments = [];
   if (isGroup(s)) {
     push(s, { id: uid(), type: "user", text, ...(files ? { files } : {}), ...refs, count: respondents(s).length });
@@ -5172,23 +5260,87 @@ function cloneSession(s) {
   openSession(branch.id);
 }
 
+/* ---------- what each agent reports about its context, from its own protocol ----------
+   A field an agent never reports shows as "–", never as 0. A control it lacks is not shown.
+   compact: "note" takes a focus note, "plain" does not, null has no native compaction.
+   auto: "toggle" can be switched per session, "managed" runs on the agent's own settings
+   and Peregrine only reports the result, "setting" also reads the threshold back.
+   after: the completion event (or the usage right after it) carries the new size.
+   cacheWrite "none": the model has no cache writes, so 0 is the true count.
+   cost "estimate": the agent reports no spend; a magpie record of the session is used when
+   there is one, else tokens times the model's unit price, shown with "≈". */
+const CONTEXT_NATIVE = {
+  pi: { name: "pi", cacheWrite: true, cost: true, compact: "note", auto: "toggle", after: false },
+  codex: { name: "Codex", cacheWrite: true, cost: "estimate", compact: "plain", auto: "managed", after: true },
+  claude: { name: "Claude Code", cacheWrite: true, cost: true, compact: "note", auto: "setting", after: true },
+  // OpenCode's ACP usage has no cache writes; its own database keeps them per message.
+  opencode: { name: "OpenCode", cacheWrite: true, cost: true, compact: "plain", auto: "managed", after: false },
+  gemini: { name: "Gemini CLI", cacheWrite: "none", cost: "estimate", compact: null, auto: null, after: false },
+};
+const contextNative = s => CONTEXT_NATIVE[agentKey(s)] || CONTEXT_NATIVE.pi;
+// ctxUnknown: "pending" before the agent first reports usage, "compacted" after a compaction that did not report the new size.
+const contextKnown = s => !s.loading && !s.ctxUnknown;
+const contextPendingText = s => s.loading ? "正在读取上下文用量"
+  : s.ctxUnknown === "compacted" ? "刚压缩过，下一次回复后显示准确数值"
+  : `重新打开的会话要等 ${contextNative(s).name} 下一次回复才上报用量`;
+function contextFeedback(text, icon, phase = "complete") {
+  return { id: uid(), type: "note", feedback: true, phase, icon, text };
+}
+function feedbackMark(it) {
+  return icon(it.icon, "xs");
+}
+function settleContextFeedback(s, it, text, icon, phase = "complete") {
+  Object.assign(it, { text, icon, phase });
+  const row = inPane(s, `[data-item="${it.id}"]`);
+  if (!row) return;
+  row.dataset.phase = phase;
+  row.querySelector(".feedback-mark").innerHTML = feedbackMark(it);
+  const label = row.querySelector(".feedback-label");
+  label.classList.toggle("shimmer", phase === "running");
+  label.textContent = text;
+}
+const compactNoteText = (before, after, focus, auto) =>
+  `${auto ? "已自动压缩上下文" : "已压缩上下文"} ${before == null ? "—" : fmtTokens(before)} → ${after == null ? "—" : fmtTokens(after)}${focus ? `，重点保留「${focus}」` : ""}`;
+// Claude Code reads its auto-compaction switch and threshold back through get_context_usage.
+const claudeAuto = s => s.claudeAuto || { on: true, at: modelInfo(s).window - 33000 };
+
 function compactContext(s, instructions) {
   if (isBusy(s)) { toast("正在运行，等这一轮结束再压缩", { kind: "warn", icon: "compress" }); return; }
-  const before = contextTokens(s);
+  const native = contextNative(s);
+  if (!native.compact) return;
+  const before = contextKnown(s) ? contextTokens(s) : null;
+  s.compacting = true;
   runTurn(s, async r => {
-    await think(s, r, 1400, "正在压缩上下文");
-    if (s.tokens != null) { s.ctx = s.tokens / 2000; delete s.tokens; }
-    s.ctx = Math.max(3, Math.round(s.ctx * 0.28));
-    // pi reports contextUsage.tokens as null after compaction until the next response.
-    s.ctxEstimated = true;
-    const focus = instructions ? `，重点保留「${instructions}」` : "";
-    push(s, { id: uid(), type: "note", icon: "compress", text: `已压缩上下文 ${fmtTokens(before)} → —${focus}` });
+    // Keep one timeline row; update it only when the simulated native event arrives.
+    const feedback = contextFeedback("正在压缩上下文…", "compress", "running");
+    push(s, feedback);
+    setActivity(s, "正在压缩上下文");
+    try {
+      await r.wait(1800);
+    } catch (error) {
+      removeItem(s, feedback);
+      throw error;
+    } finally {
+      s.compacting = false;
+    }
+    if (s.compactFails) {
+      settleContextFeedback(s, feedback, `压缩没有完成：${s.compactFails}。上下文没有变化`, "warn", "failed");
+      renderComposer(current());
+      return;
+    }
+    // Demo only: the agent's real size after compaction; shown only when its event reports it.
+    const real = Math.max(1000, Math.round(contextTokens(s) * 0.22));
+    const after = before != null && native.after ? real : null;
+    s.tokens = real;
+    s.ctxUnknown = after == null ? "compacted" : false;
+    settleContextFeedback(s, feedback, compactNoteText(before, after, native.compact === "note" ? instructions : ""), "compress");
     renderComposer(current());
   });
 }
 
 /* ---------- context panel: the data pi returns from get_session_stats ---------- */
-const modelInfo = s => ({window: picked(s).ctx, price: picked(s).price});
+// The window an agent reports (Gemini's usage_update size) wins over the catalog's.
+const modelInfo = s => ({window: s.window || picked(s).ctx, price: picked(s).price});
 const formatCost = value => value == null ? "暂无定价" : "$" + value.toFixed(2);
 const contextTokens = s => s.tokens ?? (s.ctx || 0) * 2000;
 const contextPercent = s => Math.min(100, contextTokens(s) / modelInfo(s).window * 100);
@@ -5197,6 +5349,7 @@ const trimNum = (n, digits) => String(+n.toFixed(digits));
 const fmtTokens = n => (n >= 1e6 ? `${trimNum(n / 1e6, 2)}M` : n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${trimNum(n / 1000, 1)}k` : String(n));
 
 function sessionStats(s) {
+  const native = contextNative(s);
   const count = type => s.items.filter(x => x.type === type).length;
   const userMessages = count("user");
   const assistantMessages = count("say");
@@ -5206,42 +5359,81 @@ function sessionStats(s) {
     input: 2400 + userMessages * 3100 + toolCalls * 1500,
     output: assistantMessages * 900 + toolCalls * 320,
     cacheRead: Math.round(ctx * (assistantMessages + toolCalls) * 0.7),
-    cacheWrite: Math.round(ctx * 0.55),
+    // Codex always reports cache writes; OpenAI models report 0. Gemini has no cache writes.
+    cacheWrite: !native.cacheWrite ? null : native.cacheWrite === "none" || agentKey(s) === "codex" ? 0 : Math.round(ctx * 0.55),
   };
-  tokens.total = tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite;
-  const price = modelInfo(s).price;
-  const cost = price == null ? null : (tokens.input * price[0] + tokens.output * price[1] + tokens.cacheRead * price[2] + tokens.cacheWrite * price[3]) / 1e6;
-  return { userMessages, assistantMessages, toolCalls, tokens, cost };
+  tokens.total = tokens.input + tokens.output + tokens.cacheRead + (tokens.cacheWrite || 0);
+  // Gemini's Auto picks a model per reply; its chats record which, so each reply is priced by its own model.
+  const price = modelInfo(s).price ?? (agentKey(s) === "gemini" && native.cost === "estimate" ? [1.25, 10, 0.125, 0] : null);
+  const cost = !native.cost || price == null ? null : (tokens.input * price[0] + tokens.output * price[1] + tokens.cacheRead * price[2] + (tokens.cacheWrite || 0) * price[3]) / 1e6;
+  // A reopened ACP session has no usage until the agent's next reply reports it.
+  const reported = s.ctxUnknown !== "pending";
+  return { userMessages, assistantMessages, toolCalls, tokens, cost, estimated: native.cost === "estimate", native, reported };
 }
 
 function sessionFile(s) {
   const dir = `--Users-weilai-code-${s.project || "scratch"}--`;
-  return `~/.pi/agent/sessions/${dir}/2026-12-03T09-41-07_${s.id}.jsonl`;
+  const project = s.project || "scratch";
+  // Each agent's own transcript; OpenCode keeps sessions in its database, so there is no file to show.
+  switch (agentKey(s)) {
+    case "codex": return `~/.codex/sessions/2026/12/03/rollout-2026-12-03T09-41-07-${s.id}.jsonl`;
+    case "claude": return `~/.claude/projects/-Users-weilai-code-${project}/${s.id}.jsonl`;
+    case "gemini": return `~/.gemini/tmp/${project}/chats/session-2026-12-03T09-41-${s.id}.json`;
+    case "opencode": return null;
+    default: return `~/.pi/agent/sessions/${dir}/2026-12-03T09-41-07_${s.id}.jsonl`;
+  }
 }
+const sessionFileShort = file => `${file.split("/").slice(0, file.startsWith("~/.pi/") ? 4 : 3).join("/")}/…/${file.split("/").pop()}`;
 
-function usageLabels({tokens, cost}) {
+function usageLabels({tokens, cost, estimated, reported = true}) {
+  if (!reported) return { input: "–", output: "–", hit: "–", cost: "–" };
   const sent = tokens.input + tokens.cacheRead;
   return {
     input: fmtTokens(tokens.input),
     output: fmtTokens(tokens.output),
     hit: sent > 0 ? `${Math.round(tokens.cacheRead / sent * 100)}%` : "–",
-    cost: cost == null ? "–" : formatCost(cost),
+    cost: cost == null ? "–" : (estimated ? "≈" : "") + formatCost(cost),
   };
 }
 
 function contextUsageHtml(stats) {
-  const {tokens} = stats;
+  const {tokens, native, reported} = stats;
   const labels = usageLabels(stats);
+  const unreported = what => `<span class="na" title="${esc(native.name)} 不上报${what}">–</span>`;
   const parts = [
     ["输入", tokens.input, "var(--slate)", labels.input],
     ["输出", tokens.output, "var(--accent)", labels.output],
-    ["缓存读取", tokens.cacheRead, "var(--green)", fmtTokens(tokens.cacheRead)],
-    ["缓存写入", tokens.cacheWrite, "#b58cf0", fmtTokens(tokens.cacheWrite)],
+    ["缓存读取", tokens.cacheRead, "var(--green)", reported ? fmtTokens(tokens.cacheRead) : "–"],
+    ["缓存写入", tokens.cacheWrite, "#b58cf0", tokens.cacheWrite == null ? unreported("缓存写入") : !reported ? "–"
+      : native.cacheWrite === "none" ? `<span title="Gemini 的缓存不收写入费用，没有这一项">0</span>` : fmtTokens(tokens.cacheWrite)],
   ];
-  return `<div class="h">本会话累计<span class="grow"></span><span>合计 · ${fmtTokens(tokens.total)} token</span></div>
-      <div class="stack">${parts.map(([, n, color]) => `<span style="flex:${n};background:${color}"></span>`).join("")}</div>
+  return `<div class="h">本会话累计<span class="grow"></span><span>${reported ? `合计 · ${fmtTokens(tokens.total)} token` : "–"}</span></div>
+      <div class="stack">${reported ? parts.filter(([, n]) => n != null).map(([, n, color]) => `<span style="flex:${n};background:${color}"></span>`).join("") : ""}</div>
       <div class="legend">${parts.map(([label, , color, count]) => `<div><i style="background:${color}"></i>${label}<b>${count}</b></div>`).join("")}</div>
       <div class="kv" style="margin-top:10px">缓存命中率<span class="grow"></span><span class="v" data-context-hit>${labels.hit}</span></div>`;
+}
+
+function contextControlsHtml(s) {
+  const native = contextNative(s);
+  const info = modelInfo(s);
+  let auto = "";
+  if (native.auto === "toggle") {
+    auto = `<button class="toggle" data-act="cp-auto"><span class="switch ${s.autoCompact !== false ? "on" : ""}"></span><div><div>自动压缩</div><div class="desc">剩余不足 ${fmtTokens(RESERVE_TOKENS)} 时，把较早的对话总结成摘要</div></div></button>`;
+  } else if (native.auto === "setting") {
+    const a = claudeAuto(s);
+    auto = `<div class="auto-note">${icon("compress")}<div><div>自动压缩${a.on ? "已开启" : "已关闭"}</div><div class="desc">${a.on ? `用到 ${fmtTokens(a.at)} 时压缩 · ` : ""}跟随 Claude Code 自己的设置</div></div></div>`;
+  } else if (native.auto === "managed") {
+    auto = `<div class="auto-note">${icon("compress")}<div><div>自动压缩由 ${esc(native.name)} 管理</div><div class="desc">按它自己的配置触发，完成后在对话里记一条</div></div></div>`;
+  } else if (!native.compact) {
+    auto = `<div class="auto-note">${icon("compress")}<div><div>${esc(native.name)} 没有提供压缩</div><div class="desc">它的 ACP 接口不能手动压缩，自己压缩时也不会通知 Peregrine</div></div></div>`;
+  }
+  const compact = !native.compact ? "" : `<button class="b" data-act="cp-compact-open" ${isBusy(s) ? "disabled" : ""}>${icon("compress", "s")}${s.compacting ? "正在压缩…" : `压缩上下文${native.compact === "note" ? "…" : ""}`}</button>`;
+  return `${auto}
+      <div class="acts" ${auto && native.auto === "toggle" ? 'style="margin-top:12px"' : ""}>
+        ${compact}
+        <button class="b" data-act="cp-clone">${icon("copy", "s")}复制一份会话</button>
+        <button class="b" data-act="cp-export">${icon("download", "s")}导出 HTML</button>
+      </div>`;
 }
 
 function contextPanelHtml(s) {
@@ -5256,40 +5448,35 @@ function contextPanelHtml(s) {
   }
   const info = modelInfo(s);
   const stats = sessionStats(s);
-  const used = contextTokens(s);
-  const pct = contextPercent(s);
-  const formattingAgent = agentKey(s);
-  const reservePct = formattingAgent === "pi" ? RESERVE_TOKENS / info.window * 100 : 0;
-  const untilCompact = info.window - RESERVE_TOKENS - used;
-  const autoCompact = formattingAgent === "pi" && s.autoCompact !== false;
-  let status = `还剩 ${fmtTokens(info.window - used)}`;
-  if (s.ctxEstimated) status = "刚压缩过，下一次回复后显示准确数值";
-  else if (autoCompact && untilCompact > 0) status += `，再用 ${fmtTokens(untilCompact)} 会自动压缩`;
+  const native = stats.native;
+  const known = contextKnown(s);
+  const used = known ? contextTokens(s) : null;
+  const pct = known ? contextPercent(s) : 0;
+  // Where auto-compaction starts, only when the agent tells us: pi's reserve, Claude Code's threshold.
+  const autoAt = native.auto === "toggle" && s.autoCompact !== false ? info.window - RESERVE_TOKENS
+    : native.auto === "setting" && claudeAuto(s).on ? claudeAuto(s).at : null;
+  const zonePct = autoAt == null ? 0 : (info.window - autoAt) / info.window * 100;
+  let status = known ? `还剩 ${fmtTokens(info.window - used)}` : contextPendingText(s);
+  if (known && autoAt != null && autoAt - used > 0) status += `，再用 ${fmtTokens(autoAt - used)} 会自动压缩`;
   const labels = usageLabels(stats);
-  const price = !info.price ? "暂无定价" : picked(s).free ? "免费" : info.price.some(Boolean) ? `输入 $${info.price[0]} · 输出 $${info.price[1]} / 百万 token` : "本地模型，不计费";
-  const busy = isBusy(s);
+  const price = !info.price ? (agentKey(s) === "gemini" ? "Auto 按每条回复实际用的模型计价" : "暂无定价") : picked(s).free ? "免费" : info.price.some(Boolean) ? `输入 $${info.price[0]} · 输出 $${info.price[1]} / 百万 token` : "本地模型，不计费";
+  const cost = native.cost ? labels.cost : `<span class="na" title="${esc(native.name)} 不上报花费">–</span>`;
+  const costTitle = stats.estimated && stats.cost != null && stats.reported ? `${native.name} 不上报花费，按单价折算的估计值${agentKey(s) === "codex" ? "；用 ChatGPT 订阅时不按这个扣费" : ""}` : "";
   return `
     <section>
-      <div class="h">上下文占用<span class="grow"></span><span>${esc(pickedName(picked(s)))} · ${esc(pickedGroup(picked(s)))} · ${fmtTokens(info.window)} 窗口</span></div>
-      <div class="big">${s.ctxEstimated ? "~" : ""}${percentLabel(pct)}<small>${fmtTokens(used)} / ${fmtTokens(info.window)}</small></div>
-      <div class="gauge"><div class="zone" style="width:${reservePct}%" title="预留 ${fmtTokens(RESERVE_TOKENS)}，用到这里自动压缩"></div><div class="fill ${s.ctxEstimated ? "est" : ""}" style="width:${pct}%"></div></div>
+      <div class="h">上下文占用<span class="grow"></span><span>${esc(pickedName(picked(s)))} · ${esc(pickedGroup(picked(s)))}${info.window ? ` · ${fmtTokens(info.window)} 窗口` : ""}</span></div>
+      <div class="big">${known ? percentLabel(pct) : "–"}${known ? `<small>${fmtTokens(used)} / ${fmtTokens(info.window)}</small>` : ""}</div>
+      <div class="gauge">${autoAt == null ? "" : `<div class="zone" style="width:${zonePct}%" title="用到 ${fmtTokens(autoAt)} 时自动压缩"></div>`}<div class="fill" style="width:${pct}%"></div></div>
       <div class="kv">${status}</div>
     </section>
     <section data-context-usage>${contextUsageHtml(stats)}</section>
     <section>
-      <div class="kv">花费<span class="grow"></span><span class="v" data-context-cost style="font-size:15px;color:var(--text)">${labels.cost}</span></div>
+      <div class="kv">花费<span class="grow"></span><span class="v" data-context-cost ${costTitle ? `title="${esc(costTitle)}"` : ""} style="font-size:15px;color:var(--text)">${cost}</span></div>
       <div class="kv">单价<span class="grow"></span><span class="v">${price}</span></div>
       <div class="kv">消息<span class="grow"></span><span class="v">你 ${stats.userMessages} 条 · 回复 ${stats.assistantMessages} 条 · 工具 ${stats.toolCalls} 次</span></div>
-      <div class="path mono" title="${esc(sessionFile(s))}"><span>~/.pi/agent/sessions/…/${esc(sessionFile(s).split("/").pop())}</span><button class="icon-btn" data-act="cp-copy-path" title="复制会话文件路径">${icon("copy", "xs")}</button></div>
+      ${sessionFile(s) ? `<div class="path mono" title="${esc(sessionFile(s))}"><span>${esc(sessionFileShort(sessionFile(s)))}</span><button class="icon-btn" data-act="cp-copy-path" title="复制会话文件路径">${icon("copy", "xs")}</button></div>` : ""}
     </section>
-    <section>
-      ${formattingAgent === "pi" ? `<button class="toggle" data-act="cp-auto"><span class="switch ${autoCompact ? "on" : ""}"></span><div><div>自动压缩</div><div class="desc">剩余不足 ${fmtTokens(RESERVE_TOKENS)} 时，把较早的对话总结成摘要</div></div></button>` : ""}
-      <div class="acts" style="margin-top:12px">
-        <button class="b" data-act="cp-compact-open" ${busy || formattingAgent === "opencode" ? "disabled" : ""}>${icon("compress", "s")}压缩上下文${agentKey(s) === "pi" ? "…" : ""}</button>
-        <button class="b" data-act="cp-clone">${icon("copy", "s")}复制一份会话</button>
-        <button class="b" data-act="cp-export">${icon("download", "s")}导出 HTML</button>
-      </div>
-    </section>`;
+    <section>${contextControlsHtml(s)}</section>`;
 }
 
 function contextPanel(anchor) {
@@ -5476,7 +5663,7 @@ function modelSettingsNote(before, after, oldEffort, newEffort) {
   const changes = [];
   if (before.id !== after.id) changes.push(modelChangeLabel(before, after));
   if (oldEffort !== newEffort) changes.push(`思考强度：${oldEffort} → ${newEffort}`);
-  return changes.length ? { id: uid(), type: "note", icon: "sparkle", text: changes.join(" · ") } : null;
+  return changes.length ? contextFeedback(changes.join(" · "), "sparkle") : null;
 }
 
 // `target` picks a default outside a chat (Settings → Models) with the same panel.
@@ -5861,9 +6048,9 @@ function automationHtml() {
       <div class="auto-name"><button data-act="auto-history" data-id="${esc(job.id)}">${esc(job.name)}</button>${autoStatus(job)}</div>
       <div class="auto-meta">${icon("folder", "xs")} ${esc(job.project)} <span>·</span> ${agentMark(job.agent)} ${esc(AGENTS[job.agent].name)} <span>·</span> 只读</div>
     </div></div>
-    <div class="auto-time">${esc(autoSchedule(job))}<small class="${job.enabled && !job.running ? "on" : ""}">${job.running ? "正在运行…" : job.enabled ? `下次：${esc(autoNext(job))}` : "已暂停 · 不会运行"}</small></div>
+    <div class="auto-time">${esc(autoSchedule(job))}<small class="${job.enabled && !job.running ? "on" : ""}">${job.running ? runningLabel("正在运行…") : job.enabled ? `下次：${esc(autoNext(job))}` : "已暂停 · 不会运行"}</small></div>
     <div class="auto-actions">
-      <button class="icon-btn" data-act="auto-run" data-id="${esc(job.id)}" title="${job.running ? "正在运行…" : "立即运行"}" aria-label="${job.running ? "正在运行" : "立即运行"} ${esc(job.name)}" ${job.running ? 'aria-disabled="true"' : ""}>${job.running ? '<span class="spin"></span>' : icon("play", "s")}</button>
+      <button class="icon-btn" data-act="auto-run" data-id="${esc(job.id)}" title="${job.running ? "正在运行…" : "立即运行"}" aria-label="${job.running ? "正在运行" : "立即运行"} ${esc(job.name)}" ${job.running ? 'aria-disabled="true"' : ""}>${job.running ? runningMark() : icon("play", "s")}</button>
       <button class="icon-btn" data-act="auto-menu" data-id="${esc(job.id)}" title="更多操作" aria-label="${esc(job.name)}的更多操作">${icon("more", "s")}</button>
     </div>
   </article>`;
@@ -6091,7 +6278,7 @@ function settingsHtml() {
     <div class="pg-body"><div class="pg-col">${settingsTab === "常规" ? generalHtml() : settingsTab === "快捷键" ? shortcutsHtml() : settingsTab === "模型" ? modelSettingsHtml() : `
       <div class="pg-head">
         <div><h1>智能体</h1><div class="sub">Peregrine 在本机用命令行驱动这些 Agent，登录和计费都走它们各自的账号。</div></div>
-        <div class="side">${agentSettings.checking ? `<span class="spin"></span>正在检测…` : `上次检测：${agentSettings.checkedAt}`}<button class="b sm" data-act="agents-recheck" ${agentSettings.checking ? "disabled" : ""}>${icon("refresh", "s")}重新检测</button></div>
+        <div class="side">${agentSettings.checking ? `<span class="shimmer">正在检测…</span>` : `上次检测：${agentSettings.checkedAt}`}<button class="b sm" data-act="agents-recheck" ${agentSettings.checking ? "disabled" : ""}>${icon("refresh", "s")}重新检测</button></div>
       </div>
       <div class="grp-h">已安装<span class="n">${installed.length}</span></div>
       <div class="list">${installed.map(agentRow).join("")}</div>
@@ -6193,7 +6380,7 @@ const msFiles = agents => [...new Set([...agents].map(a => MS_FILES[a]))].join("
 function modelSettingsHtml() {
   return `<div class="pg-head ms-head">
       <div><h1 tabindex="-1">模型</h1><div class="sub">供应商提供模型，Agent 从自己的配置文件读取供应商。这里直接改那些文件，不另存一份。</div></div>
-      <div class="side">${msReading ? `<span class="spin"></span>正在读取…` : "上次读取：刚刚"}
+      <div class="side">${msReading ? `<span class="shimmer">正在读取…</span>` : "上次读取：刚刚"}
         <button class="b sm" data-act="ms-refresh" aria-disabled="${msReading}">${icon("refresh", "s")}重新读取</button>
         <button class="b sm primary" data-act="ms-add">${icon("plus", "s")}添加供应商</button></div>
     </div>
@@ -6490,7 +6677,7 @@ function providerDialog(existing = null, seed = {}) {
   const valid = () => st.name.trim() && /^https?:\/\/\S+$/.test(st.url.trim()) && st.agents.size && st.models.some(m => m.on) && st.test !== "testing";
   const foundHtml = () => {
     const sel = st.models.filter(m => m.on).length;
-    const head = st.test === "testing" ? `<div class="fh"><span class="spin"></span>正在连接 ${esc(host())}…</div>`
+    const head = st.test === "testing" ? `<div class="fh"><span class="shimmer">正在连接 ${esc(host())}…</span></div>`
       : st.test === "bad" ? `<div class="fh bad">${icon("warn", "s")}<span class="grow">${esc(st.error)}</span><button class="b sm" data-f="test">重试</button></div>`
       : st.test === "ok" && st.models.length ? `<div class="fh ok">${icon("check-circle", "s")}<span class="grow">${editing && !st.refetched ? `${st.models.length} 个模型` : `连接成功，找到 ${st.models.length} 个模型`} · 已选 ${sel}</span><button class="b sm" data-f="test">${icon("refresh", "s")}重新获取</button></div>`
       : `<div class="fh"><span class="grow">填好地址和密钥后测试，会自动读取它的模型列表</span><button class="b sm" data-f="test">${icon("zap", "s")}测试并获取模型</button></div>`;
@@ -6746,7 +6933,7 @@ function overviewHtml() {
     return `<div class="ov-card${enter(s)}" data-id="${s.id}">${who(s, waited)}<div class="tt">${esc(s.title)}</div>${body}</div>`;
   };
   const runCard = s => `<button class="ov-card${enter(s)}" data-act="ov-open" data-id="${s.id}">${who(s, s.activity ? `<span class="took" data-sid="${s.id}">${elapsedText(s)}</span>` : "")}<div class="tt">${esc(s.title)}</div>
-      <div class="ov-now"><span class="spin"></span><span class="mono">${esc(s.activity || "思考中…")}</span></div></button>`;
+      <div class="ov-now"><span class="mono shimmer">${esc(s.activity || "思考中…")}</span></div></button>`;
   const doneCard = s => {
     const said = [...s.items].reverse().find(it => it.type === "say");
     const t = s.files?.length ? totals(s.files) : null;
@@ -6810,7 +6997,7 @@ function startTour() {
       <div class="tour-sample"><div class="tour-sample-top">${icon(current.icon)}<span class="grow">${esc(current.sample)}</span><span class="tour-badge">${action === "busy" ? "正在干活" : action === "done" ? "做完了" : esc(current.badge)}</span></div>
       <p>${esc(current.summary)}</p>
       ${current.action && action === "idle" ? `<button class="b" data-t="try">${esc(current.action)}</button>` : ""}
-      ${action === "busy" ? '<span class="tour-wait"><span class="spin"></span>正在运行演示…</span>' : ""}
+      ${action === "busy" ? '<span class="tour-wait"><span class="shimmer">正在运行演示…</span></span>' : ""}
       </div>
       <div class="tour-demo-foot"><span class="grow">演示不会运行真实任务或修改会话。</span>
       ${step > 0 ? '<button class="b ghost" data-t="prev">上一步</button>' : ""}
@@ -7058,11 +7245,11 @@ function commitDialog(preset = "") {
     const text = COMMIT_DRAFTS[s.id] || `Update ${s.files.map(f => f.path.split("/").pop()).slice(0, 3).join(", ")}\n\n- ${s.title}`;
     let shown = 0;
     msg.value = "";
-    setState(`<span class="spin"></span>正在读取 ${staged || s.files.length} ${staged ? "块改动" : "个文件"}，参考最近 20 条提交的写法…`);
+    setState(`<span class="shimmer">正在读取 ${staged || s.files.length} ${staged ? "块改动" : "个文件"}，参考最近 20 条提交的写法…</span>`);
     gen = { timer: setInterval(() => {
       if (fail && shown === 0 && (gen.ticks = (gen.ticks || 0) + 1) > 14) { finish("failed", "生成失败：模型 30 秒内没有响应"); return; }
       if (fail) return;
-      if (shown === 0) setState(`<span class="spin"></span>正在生成… <span style="color:var(--faint)">Esc 停止</span>`);
+      if (shown === 0) setState(`<span class="shimmer">正在生成…</span> <span style="color:var(--faint)">Esc 停止</span>`);
       shown = Math.min(text.length, shown + 3);
       msg.value = text.slice(0, shown);
       msg.scrollTop = msg.scrollHeight;
@@ -7566,7 +7753,7 @@ const ACTIONS = {
   },
   "cp-compact-open": (d, target) => {
     const s = current();
-    if (agentKey(s) === "pi") openCompactBox(target);
+    if (contextNative(s).compact === "note") openCompactBox(target);
     else { closeMenu(); compactContext(s, ""); }
   },
   "cp-compact": () => {
@@ -8007,7 +8194,7 @@ function roundHead(it) {
     ${early ? `<button class="b ghost sm" data-act="gc-sum-now" data-id="${it.id}" title="停止还在回答的成员，用已完成的 ${done} 份回答总结">不等了，先总结</button>` : ""}`;
 }
 function answerStatus(a) {
-  if (a.status === "running") return `<span class="gc-st run"><span class="spin"></span>${esc(a.phase || "正在思考")}</span>`;
+  if (a.status === "running") return `<span class="gc-st run">${runningPhase(a.phase || "正在思考")}</span>`;
   if (a.status === "failed") return `<span class="gc-st bad">${icon("x", "xs")}没有完成</span>`;
   if (a.status === "skipped") return `<span class="gc-st">已跳过</span>`;
   if (a.status === "stopped") return `<span class="gc-st">已停止</span>`;
@@ -8020,12 +8207,12 @@ function renderTile(it, a, i, s) {
   const stance = a.stance ? `<span class="gc-tag ${a.stance[0]}">${esc(a.stance[1])}</span>` : "";
   const body = a.status === "failed" ? `<p class="gc-err">${esc(a.error)}</p>`
     : `<div class="gc-text gc-prev ${a.text ? "" : "ph"}">${a.text ? streamingHtml(a.text, a.status === "running")
-      : a.status === "running" ? `<span class="shimmer">${esc(a.phase || "排队中")}…</span>` : "没有回答"}</div>`;
+      : a.status === "running" ? (a.phase === "排队中" || !a.phase ? "排队中…" : runningLabel(a.phase + "…")) : "没有回答"}</div>`;
   const dms = s.group && lastRound(s) === it ? dmOf(s, key) : [];
   const asked = dms.filter(m => m.role === "me").length;
   const pending = dms.some(m => m.role === "agent" && m.status === "done" && !m.merged);
   const talking = dms.some(m => m.status === "running");
-  const badge = asked ? `<span class="gc-dmb ${pending ? "pend" : ""}" title="${pending ? "单独聊过，有回复还没进总结" : `单独聊过 ${asked} 次`}">${talking ? '<span class="spin"></span>' : icon("message", "xs")}${asked}</span>` : "";
+  const badge = asked ? `<span class="gc-dmb ${pending ? "pend" : ""}" title="${pending ? "单独聊过，有回复还没进总结" : `单独聊过 ${asked} 次`}">${talking ? runningMark() : icon("message", "xs")}${asked}</span>` : "";
   const tail = a.status === "failed" ? `<button class="b sm" data-act="gc-retry" data-id="${it.id}" data-i="${i}">${icon("refresh", "s")}重试</button>` : `<button class="gc-read" data-act="gc-open" data-id="${it.id}" data-i="${i}" aria-label="查看全文：${esc(memberLabel(a))}">查看全文${icon("right", "xs")}</button>`;
   return `<article class="gc-tile ${a.status} ${s.side === key ? "on" : ""}" data-m="${i}" data-k="${esc(key)}">
     <div class="gc-th">${agentMark(a.agent, "md")}<div class="who"><span class="nm">${esc(AGENTS[a.agent].name)}</span><span class="md">${esc(modelName(a.model))}</span></div>${stance}</div>
@@ -8412,14 +8599,14 @@ function sideTabsHtml(s) {
     const key = memberKey(m);
     const on = key === s.side;
     const fresh = dmOf(s, key).some(x => x.unseen);
-    return `<button role="tab" aria-selected="${on}" class="${on ? "on" : ""} ${m.gone ? "gone" : ""}" data-act="gc-side" data-k="${esc(key)}" title="${esc(memberLabel(m))}${m.gone ? "（已移出群聊）" : ""}">${agentMark(m.agent)}<span>${esc(shortModel(m.model))}</span>${memberBusy(s, key) ? '<span class="spin"></span>' : fresh ? '<span class="dot"></span>' : ""}</button>`;
+    return `<button role="tab" aria-selected="${on}" class="${on ? "on" : ""} ${m.gone ? "gone" : ""}" data-act="gc-side" data-k="${esc(key)}" title="${esc(memberLabel(m))}${m.gone ? "（已移出群聊）" : ""}">${agentMark(m.agent)}<span>${esc(shortModel(m.model))}</span>${memberBusy(s, key) ? runningMark() : fresh ? '<span class="dot"></span>' : ""}</button>`;
   }).join("");
 }
 const streamingHtml = (text, running) => text ? (running ? paras(text).replace(/<\/p>$/, '<span class="caret"></span></p>') : paras(text)) : "";
 function sideAnswer(it, a) {
   const [title] = roundTitle(it);
   const stance = a.stance ? `<span class="gc-tag ${a.stance[0]}">${esc(a.stance[1])}</span>` : "";
-  const meta = a.status === "running" ? `<span class="spin"></span>${esc(a.phase || "正在思考")}` : a.status === "done" ? `${esc(a.took)} · ${esc(a.tokens)}` : { failed: "没有完成", skipped: "已跳过", stopped: "已停止" }[a.status];
+  const meta = a.status === "running" ? runningPhase(a.phase || "正在思考") : a.status === "done" ? `${esc(a.took)} · ${esc(a.tokens)}` : { failed: "没有完成", skipped: "已跳过", stopped: "已停止" }[a.status];
   const copy = a.status === "done" ? `<button class="icon-btn" data-act="gc-copy" data-id="${it.id}" title="复制">${icon("copy", "s")}</button>` : "";
   const body = a.status === "failed" ? `<p class="gc-err">${esc(a.error)}</p>` : `<div class="gc-text">${streamingHtml(a.text, a.status === "running")}</div>`;
   return `<section class="gs-ans" data-ans="${it.id}"><div class="gs-lbl"><span class="ttl">${title}</span>${stance}<span class="grow"></span><span class="gs-meta">${meta}</span>${copy}</div>${body}</section>`;
@@ -8427,7 +8614,7 @@ function sideAnswer(it, a) {
 function sideDm(m) {
   if (m.role === "me") return `<div class="gs-me"><div class="user">${esc(m.text)}</div></div>`;
   const running = m.status === "running";
-  const meta = running ? `<span class="spin"></span>${esc(m.phase)}` : `${esc(m.took)} · ${esc(m.tokens)}`;
+  const meta = running ? runningLabel(m.phase) : `${esc(m.took)} · ${esc(m.tokens)}`;
   const tag = !running && !m.merged ? `<span class="gs-pendtag">未进总结</span>` : "";
   const copy = running ? "" : `<button class="icon-btn" data-act="gc-copy" data-id="${m.id}" title="复制">${icon("copy", "s")}</button>`;
   return `<section class="gs-ans dm" data-dm="${m.id}"><div class="gs-lbl"><span class="ttl">单独回复</span>${tag}<span class="grow"></span><span class="gs-meta">${meta}</span>${copy}</div><div class="gc-text">${streamingHtml(m.text, running)}</div></section>`;
@@ -8973,7 +9160,7 @@ if (location.hash === "#sidebar-command-approval") {
   delete pendingAsk(scrollSession).native;
   demoPane("scroll");
 }
-if (location.hash === "#sidebar-command-full") {
+if (["#sidebar-command-full", "#running-feedback"].includes(location.hash)) {
   Object.assign(findSession("pool"), { agent: "pi", model: AGENTS.pi.defaultModel, mode: "full" });
   demoPane("pool");
 }
@@ -8997,8 +9184,54 @@ if (["#agent-menu", "#handoff"].includes(location.hash)) demoPane("rpc");
 if (location.hash === "#context-feedback") {
   demoPane("rpc");
   const s = findSession("rpc");
-  s.items.push(modelSettingsNote(pickerModels.find(m => m.id === "GPT-6.2 mini"), picked(s), "中", state.effort));
-  s.items.push({ id: uid(), type: "note", icon: "compress", text: "已压缩上下文 48k → —" });
+  s.items = [
+    { id: uid(), type: "user", text: "继续看滚动卡顿，先保留复现步骤。" },
+    { id: uid(), type: "say", text: "已记录复现步骤，接下来对照滚动前后的帧耗时。" },
+    contextFeedback("模型：GPT-6.2 Mini → GPT-6.2 Sol", "sparkle"),
+    contextFeedback("思考强度：中 → 高", "sparkle"),
+    contextFeedback("已压缩上下文 48k → —", "compress"),
+    contextFeedback("正在压缩上下文…", "compress", "running"),
+  ];
+}
+// Context and compaction per agent: #context-<agent>[-pending|-compacted|-auto|-failed].
+const contextScene = /^#context-(pi|codex|claude|opencode|gemini)(?:-(pending|compacted|auto|failed))?$/.exec(location.hash);
+if (contextScene) {
+  const [, agent, variant] = contextScene;
+  const s = findSession("rpc");
+  if (agent === "gemini") {
+    pickerGroups.gemini = ["Gemini CLI", "G", "#2d3450", "#b3c3f5"];
+    pickerModels.push({ id: "gemini/auto", group: "gemini", name: "Auto", free: false, ctx: 0, price: null });
+    if (variant !== "pending") s.window = 1048576;
+  }
+  if (["claude", "gemini"].includes(agent)) Object.assign(AGENTS[agent], { group: "installed", enabled: true, status: "ready", version: agent === "gemini" ? "0.72.0" : "2.1.337" });
+  const models = { pi: AGENTS.pi.defaultModel, codex: "codex/gpt-6.2-sol", claude: "Claude Opus 5.5", opencode: "opencode/big-pickle", gemini: "gemini/auto" };
+  Object.assign(s, { agent, model: models[agent], mode: AGENTS[agent].defaultMode, title: `${CONTEXT_NATIVE[agent].name} 的上下文与压缩`, ctx: agent === "gemini" ? 120 : 62 });
+  s.items = [
+    { id: uid(), type: "user", text: "结果表快速滚动时掉帧，先找出原因。" },
+    { id: uid(), type: "say", text: "掉帧来自每次滚动都重新计算行高。我把行高缓存到可见范围之外的两屏，并补了一条滚动基准测试。" },
+  ];
+  const before = contextTokens(s);
+  if (variant === "pending") s.ctxUnknown = "pending";
+  if (variant === "compacted") {
+    const real = Math.round(before * 0.22);
+    const after = CONTEXT_NATIVE[agent].after ? real : null;
+    s.items.push(contextFeedback(compactNoteText(before, after, agent === "claude" ? "滚动缓存的复现步骤" : ""), "compress"));
+    s.tokens = real;
+    if (after == null) s.ctxUnknown = "compacted";
+  }
+  if (variant === "auto") {
+    const real = Math.round(before * 0.2);
+    const after = CONTEXT_NATIVE[agent].after ? real : null;
+    s.items.push(contextFeedback(compactNoteText(before, after, "", true), "compress"));
+    s.tokens = real;
+    if (after == null) s.ctxUnknown = "compacted";
+  }
+  if (variant === "failed") {
+    s.compactFails = agent === "opencode" ? "OpenCode 报告模型调用失败" : "原生压缩返回失败";
+    s.items.push(contextFeedback(`压缩没有完成：${s.compactFails}。上下文没有变化`, "warn", "failed"));
+  }
+  demoPane("rpc");
+  setTimeout(() => contextPanel(focusedEl(".composer .ctx")), 400);
 }
 if (["#steer", "#steer-pi", "#steer-attachments"].includes(location.hash)) {
   const demo = location.hash === "#steer-pi" ? "rpc" : "scroll";
@@ -9216,7 +9449,7 @@ if (["#mention-inline", "#mention-inline-dupe"].includes(location.hash)) setTime
   }
 }, 300);
 if (location.hash === "#sidebar-scroll") setTimeout(() => scrollTitle(document.querySelector('.session[data-id="ime"]')), 300);
-if (location.hash !== "#sidebar-command-full") continuePool(sessions.find(s => s.id === "pool"));
+if (!["#sidebar-command-full", "#running-feedback"].includes(location.hash)) continuePool(sessions.find(s => s.id === "pool"));
 if (location.hash === "#review") toggleReview();
 if (location.hash.startsWith("#attachments-")) {
   newChat("Peregrine");

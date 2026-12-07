@@ -452,7 +452,7 @@ impl Render for VoiceDialog {
                     .font_semibold()
                     .child(Icon::new(Lucide::Mic).size(px(16.)))
                     .child(title)
-                    .children(working.then(|| crate::widgets::spinner(13.))),
+                    .children(working.then(|| crate::widgets::running_mark(13.))),
             )
             .child(
                 div()

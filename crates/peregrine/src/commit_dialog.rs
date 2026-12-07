@@ -376,7 +376,6 @@ impl Render for CommitDialog {
                                     .gap(px(5.))
                                     .border_t_1()
                                     .border_color(line)
-                                    .children(busy.then(|| crate::widgets::spinner(11.)))
                                     .child(
                                         div()
                                             .flex_1()
@@ -388,7 +387,8 @@ impl Render for CommitDialog {
                                             } else {
                                                 muted
                                             })
-                                            .child(status),
+                                            .child(if busy { crate::widgets::running_label("commit-draft-sweep", status) }
+                                                else { div().truncate().child(status).into_any_element() }),
                                     )
                                     .children(self.undo.then(|| {
                                         Button::new("undo-commit-draft")

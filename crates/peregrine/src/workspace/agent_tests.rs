@@ -2606,3 +2606,114 @@ fn entering_group_seat_scales_without_moving_its_slot(cx: &mut TestAppContext) {
         assert_eq!(window.find(("gs-seat", 0usize)).bounds(), slot);
     });
 }
+
+/// Exercise the real Agent and real model with an intentionally small automatic
+/// threshold, through the same Session and timeline as the desktop. Does not
+/// require a second macOS window and never sends a manual compaction command.
+#[gpui_kit::test]
+#[ignore = "requires an isolated real Agent configuration with a low automatic compaction threshold"]
+fn real_automatic_context_compaction(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let kind = AgentKind::from_id(&std::env::var("PEREGRINE_AUTO_QA_AGENT").unwrap()).unwrap();
+    let cwd = PathBuf::from(std::env::var_os("PEREGRINE_AUTO_QA_PROJECT").unwrap()).canonicalize().unwrap();
+    assert!(cwd.starts_with("/private/tmp") || cwd.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    for key in ["PEREGRINE_DATA_DIR", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
+        let path = PathBuf::from(std::env::var_os(key).unwrap()).canonicalize().unwrap();
+        assert!(path.starts_with(cwd.parent().unwrap()));
+    }
+    let store = store::conversation_store();
+    assert!(store.list().unwrap().conversations.is_empty(), "use a fresh Peregrine data directory");
+    palette_host(cx);
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        let runtime = AgentRuntime::probe(kind);
+        assert_eq!(runtime.status, AgentStatus::Ready, "{kind:?}: {:?}", runtime.error);
+        let host = cx.global_mut::<AgentHost>();
+        host.replace(kind, runtime);
+        host.set_fixture_default(kind);
+    });
+    let (mut window, workspace) = fixture_window(cx, &cwd);
+    let session = window.update(|_, cx| workspace.read(cx).focused_session(cx).unwrap());
+    let reply_count = |window: &mut VisualTestContext| window.update(|_, cx| {
+        session.read(cx).items.iter().filter(|item| matches!(&item.kind,
+            ItemKind::Assistant { text, streaming: false } if !text.trim().is_empty())).count()
+    });
+    let wait_reply = |window: &mut VisualTestContext, before| {
+        wait_loopback(window, "finished real model reply", |window| {
+            let idle = window.update(|_, cx| {
+                let s = session.read(cx);
+                assert!(s.last_error().is_none(), "{kind:?}: {:?}", s.last_error());
+                s.status() == Status::Idle
+            });
+            idle && reply_count(window) > before
+        });
+    };
+    let padding = std::env::var("PEREGRINE_AUTO_QA_PADDING").ok().and_then(|s| s.parse().ok()).unwrap_or(1400);
+    for n in 1..=4 {
+        let marker = format!("AUTO_CONTEXT_OK_{n}");
+        let prompt = format!("This is a no-tools test. Do not use tools. Reply with only {marker}. Ignore this harmless padding:\n{}",
+            " pear peach plum".repeat(padding / 3));
+        let before = reply_count(&mut window);
+        window.update(|_, cx| {
+            session.update(cx, |s, cx| {
+                assert_eq!(s.agent, kind);
+                assert!(s.submit(prompt, crate::session::Submission::Send, cwd.clone(), false, cx),
+                    "could not submit real {kind:?} turn {n}: {:?}", s.last_error());
+            });
+        });
+        wait_reply(&mut window, before);
+        let (used, reported, failed) = window.update(|_, cx| {
+            let s = session.read(cx);
+            let reported = s.items.iter().find_map(|item| match &item.kind {
+                ItemKind::Notice { text, .. } if text.starts_with("已自动压缩上下文 ") => Some(text.clone()),
+                _ => None,
+            });
+            let failed = s.items.iter().find_map(|item| match &item.kind {
+                ItemKind::Notice { text, .. } if text.starts_with("压缩没有完成：") => Some(text.clone()),
+                _ => None,
+            });
+            (s.state().context_tokens(), reported, failed)
+        });
+        assert!(failed.is_none(), "{kind:?}: {failed:?}");
+        println!("{kind:?} real turn {n}: used={used:?}, timeline={reported:?}");
+        if reported.is_some() {
+            let metadata = store.list().unwrap().conversations.remove(0);
+            let frames = agent_core::StageLog::read_stages(&store.active_stages(&metadata));
+            let native = frames.iter().flatten().any(|record| match record {
+                agent_core::Record::In { frame, .. } => match kind {
+                    AgentKind::Pi => frame["type"] == "compaction_end" && frame["aborted"] == false && frame["errorMessage"].is_null(),
+                    AgentKind::Codex => frame["method"] == "item/completed" && frame["params"]["item"]["type"] == "contextCompaction",
+                    AgentKind::Claude => frame["subtype"] == "compact_boundary" && frame["compact_metadata"]["trigger"] == "auto",
+                    AgentKind::OpenCode => frame["params"]["update"]["sessionUpdate"] == "compaction_update"
+                        && frame["params"]["update"]["status"] == "completed",
+                    AgentKind::Gemini => false,
+                },
+                _ => false,
+            });
+            assert!(native, "{kind:?} timeline entry had no native completion event");
+            assert!(!frames.iter().flatten().any(|record| matches!(record, agent_core::Record::Out { frame, .. }
+                if frame["type"] == "compact" || frame["method"] == "thread/compact/start")));
+            if used.is_none() {
+                // Pi can compact after finishing the reply that crossed the
+                // threshold. There is no measured post-compaction usage yet.
+                let marker = "AUTO_CONTEXT_AFTER_OK";
+                let before = reply_count(&mut window);
+                window.update(|_, cx| {
+                    session.update(cx, |s, cx| assert!(s.submit(
+                        format!("Reply only {marker}. Do not use tools."), crate::session::Submission::Send, cwd.clone(), false, cx,
+                    )));
+                });
+                wait_reply(&mut window, before);
+                wait_loopback(&mut window, "usage from the next real reply", |window| {
+                    window.update(|_, cx| session.read(cx).state().context_tokens().is_some())
+                });
+                let after = window.update(|_, cx| session.read(cx).state().context_tokens());
+                println!("{kind:?} next real reply after compaction: used={after:?}");
+            }
+            window.update(|_, cx| session.update(cx, |s, cx| s.release_if_idle(cx)));
+            return;
+        }
+    }
+    panic!("{kind:?} completed four real turns without an automatic compaction note");
+}

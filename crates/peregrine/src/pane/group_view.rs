@@ -7,7 +7,7 @@ use super::*;
 use agent_core::{ConversationId, GroupOrigin};
 use gpui_kit::base::{A11yDisabledExt, TestSupportExt};
 use gpui_kit::component::dialog::DialogEntrance;
-use gpui_kit::component::shimmer::ShimmerText;
+use crate::widgets::running_label;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::text::TextView;
 use gpui_kit::Animation;
@@ -928,7 +928,7 @@ impl Pane {
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                 .child(mark(member, 16.))
                 .child(member.short())
-                .when(busy, |tab| tab.child(spinner(10.)))
+                .when(busy, |tab| tab.child(running_mark(10.)))
                 .when(!busy && fresh, |tab| tab.child(div().size(px(6.)).rounded_full().bg(color(theme::ACCENT)))),
                 move |window, cx| {
                     if on { return; }
@@ -1043,7 +1043,8 @@ impl Pane {
                     if t <= 0.4 { 1. } else { 1. - (t - 0.4) / 0.6 }
                 });
                 let meta = match answer.state {
-                    State::Queued | State::Running => h_flex().gap(px(5.)).child(spinner(10.)).child(if answer.phase.is_empty() { "正在思考".to_owned() } else { answer.phase.clone() }),
+                    State::Queued => h_flex().child("排队中"),
+                    State::Running => h_flex().child(running_label(("group-reader-sweep", answer.id), if answer.phase.is_empty() { "正在思考".to_owned() } else { answer.phase.clone() })),
                     State::Done => h_flex().child(spent(answer.took_ms, answer.tokens)),
                     State::Failed => h_flex().child("没有完成"),
                     State::Skipped => h_flex().child("已跳过"),
@@ -1073,8 +1074,10 @@ impl Pane {
             SideRow::Dm(dm) => {
                 let running = dm.state.busy();
                 let (hover, shown) = fade(format!("gs-dm-{}-{}", session.entity_id().as_u64(), dm.id), window, cx);
-                let meta = if running {
-                    h_flex().gap(px(5.)).child(spinner(10.)).child(dm.phase.clone())
+                let meta = if dm.state == State::Queued {
+                    h_flex().child("排队中")
+                } else if running {
+                    h_flex().child(running_label(("group-private-sweep", dm.id), dm.phase.clone()))
                 } else if dm.state == State::Done { h_flex().child(spent(dm.took_ms, dm.tokens)) } else { h_flex().child("没有完成") };
                 v_flex().id(("gs-dm", dm.id)).gap(px(6.)).pl(px(12.)).border_l_2().border_color(color(theme::LINE))
                     .on_hover(move |over, _, cx| hover_to(&hover, *over, cx))
@@ -1305,15 +1308,20 @@ fn render_tile(pane: &WeakEntity<Pane>, session: &Entity<Session>, snap: &Snapsh
             .when(live, |body| body.child(div().w(px(7.)).h(px(15.)).rounded(px(1.)).bg(color(theme::ACCENT))))
             .into_any_element()
     } else if answer.state.busy() {
-        let phase = if answer.phase.is_empty() { "排队中".to_owned() } else { answer.phase.clone() };
         div().text_size(px(13.)).text_color(color(theme::FAINT))
-            .child(ShimmerText::new(format!("{phase}…")).id(("gc-tile-phase", answer.id)).highlight_color(color(theme::TEXT))).into_any_element()
+            .child(if answer.state == State::Queued {
+                div().child("排队中…").into_any_element()
+            } else {
+                let phase = if answer.phase.is_empty() { "正在思考" } else { &answer.phase };
+                running_label(("gc-tile-phase", answer.id), format!("{phase}…"))
+            }).into_any_element()
     } else {
         div().text_size(px(13.)).text_color(color(theme::FAINT)).child("没有回答").into_any_element()
     };
     let status = match answer.state {
-        State::Queued | State::Running => h_flex().gap(px(6.)).text_color(color(theme::MUTED)).child(spinner(11.))
-            .child(if answer.phase.is_empty() { "正在思考".to_owned() } else { answer.phase.clone() }),
+        State::Queued => h_flex().child("排队中"),
+        State::Running => h_flex().child(running_label(("gc-phase-sweep", answer.id),
+            if answer.phase.is_empty() { "正在思考".to_owned() } else { answer.phase.clone() })),
         State::Failed => h_flex().gap(px(6.)).text_color(color(theme::RED)).child(Icon::new(Lucide::X).size(px(12.))).child("没有完成"),
         State::Skipped => h_flex().child("已跳过"),
         State::Stopped => h_flex().child("已停止"),
@@ -1324,7 +1332,7 @@ fn render_tile(pane: &WeakEntity<Pane>, session: &Entity<Session>, snap: &Snapsh
         .text_color(color(if pending { theme::ACCENT_TEXT } else { theme::MUTED }))
         .bg(if pending { alpha(theme::ACCENT, 0.12) } else { color(theme::RAISED_2) })
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(if pending { "单独聊过，有回复还没进总结".to_owned() } else { format!("单独聊过 {asked} 次") }).build(window, cx))
-        .child(if talking { spinner(9.) } else { Icon::new(Lucide::MessageCircle).size(px(12.)).into_any_element() })
+        .child(if talking { running_mark(9.) } else { Icon::new(Lucide::MessageCircle).size(px(12.)).into_any_element() })
         .child(asked.to_string()));
     let retry_target = session.clone();
     let read_focus = window.use_keyed_state(format!("gc-read-focus-{owner}-{}", answer.id), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
@@ -1445,7 +1453,7 @@ fn render_summary(pane: &WeakEntity<Pane>, session: &Entity<Session>, snap: &Sna
                 .with_animation(("gc-sk-move", index), Animation::new(Duration::from_millis(1600)).repeat(), |shine, t| shine.left(relative(-0.34 + 1.34 * t))));
         return card.child(v_flex().gap(px(10.)).pb(px(4.))
                 .child(div().text_size(px(13.5)).text_color(color(theme::FAINT))
-                    .child(ShimmerText::new("正在整理这轮讨论…").id(("gc-wait", id)).highlight_color(color(theme::TEXT))))
+                    .child(running_label(("gc-wait", id), "正在整理这轮讨论…")))
                 .child(v_flex().gap(px(8.)).child(bar(0, relative(0.88))).child(bar(1, relative(0.56)))))
             .into_any_element();
     }

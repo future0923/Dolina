@@ -165,6 +165,7 @@ struct Compaction {
     before: Option<u64>,
     manual: bool,
     completed: bool,
+    post_tokens: Option<u64>,
 }
 
 impl CodexDriver {
@@ -281,7 +282,7 @@ impl CodexDriver {
                 {
                     compaction.completed = true;
                     self.state.compacting = compaction.manual;
-                    if let Some(stats) = &mut self.state.stats { stats.context_usage = None; }
+                    self.state.compacted(compaction.post_tokens);
                 }
             }
             "userMessage" => {
@@ -677,11 +678,16 @@ impl CodexDriver {
         self.optimistic_user = None;
         self.state.running = false;
         self.state.compacting = false;
-        if let Some(compaction) = self.compaction.take()
-            && compaction.completed && status == "completed"
-        {
-            let after = compaction.manual.then(|| self.context_tokens()).flatten();
-            self.signals.push(Signal::Compacted { before: compaction.before, after });
+        if let Some(compaction) = self.compaction.take() {
+            if compaction.completed {
+                let after = compaction.post_tokens;
+                if compaction.manual || self.state.context_tokens().is_none() {
+                    self.state.compacted(after);
+                }
+                self.signals.push(Signal::Compacted { before: compaction.before, after, auto: !compaction.manual });
+            } else if compaction.manual {
+                self.signals.push(Signal::CompactionFailed("Codex 未确认压缩完成".into()));
+            }
         }
         self.signals.push(Signal::FilesChanged);
         if status == "completed" && !self.stop_requested {
@@ -864,7 +870,7 @@ impl CodexDriver {
             "serverRequest/resolved" => {
                 self.resolve(&params["requestId"].to_string(), ApprovalOutcome::Cancelled)
             }
-            "thread/tokenUsage/updated" => self.usage(&params["tokenUsage"]),
+            "thread/tokenUsage/updated" => self.usage(params),
             "thread/name/updated" => {
                 if let Some(name) = params["threadName"].as_str().filter(|s| !s.is_empty()) {
                     self.state.title = Some(name.into());
@@ -887,13 +893,31 @@ impl CodexDriver {
         }
     }
 
-    fn usage(&mut self, usage: &Value) {
-        let tokens = |kind| usage["total"][kind].as_u64().unwrap_or_default();
+    fn usage(&mut self, params: &Value) {
+        let usage = &params["tokenUsage"];
+        let tokens = |kind| usage["total"][kind].as_u64();
         let last = usage["last"]["totalTokens"].as_u64();
-        let window = usage["modelContextWindow"].as_u64().unwrap_or_default();
+        if let Some(compaction) = &mut self.compaction {
+            let same_turn = self.turn.as_deref().is_some_and(|turn| params["turnId"] == turn);
+            // Codex can publish its context estimate before item/completed.
+            // In that snapshot last.totalTokens is the remaining context,
+            // not a request's input/output usage; its breakdown is zero.
+            let context_only = ["inputTokens", "outputTokens", "cachedInputTokens", "reasoningOutputTokens"]
+                .into_iter().all(|key| usage["last"][key].as_u64() == Some(0));
+            if (same_turn && context_only) || (compaction.completed && compaction.manual
+                && (same_turn || params["turnId"].is_null()))
+            {
+                compaction.post_tokens = last.or(compaction.post_tokens);
+            }
+        }
+        let window = usage["modelContextWindow"].as_u64().filter(|n| *n > 0)
+            .or_else(|| self.state.stats.as_ref()?.context_usage.as_ref().map(|usage| usage.context_window))
+            .unwrap_or_default();
+        self.state.context_after_compaction = last.is_none() && self.state.context_after_compaction;
         self.state.stats = Some(Stats {
             tokens: TokenTotals {
-                input: tokens("inputTokens"),
+                input: tokens("inputTokens").zip(tokens("cachedInputTokens")).map(|(input, read)|
+                    input.saturating_sub(read).saturating_sub(tokens("cacheWriteInputTokens").unwrap_or_default())),
                 output: tokens("outputTokens"),
                 cache_read: tokens("cachedInputTokens"),
                 cache_write: tokens("cacheWriteInputTokens"),
@@ -915,9 +939,9 @@ impl CodexDriver {
     }
 
     fn begin_compaction(&mut self, manual: bool) {
-        self.compaction = Some(Compaction { before: self.context_tokens(), manual, completed: false });
+        self.compaction = Some(Compaction { before: self.context_tokens(), manual, completed: false, post_tokens: None });
         self.state.compacting = true;
-        self.notice(Level::Info, "正在压缩上下文…");
+
     }
 
     fn sent(&mut self, at: u64, frame: &Value) {
@@ -1453,6 +1477,27 @@ mod tests {
     }
 
     #[test]
+    fn codex_keeps_the_native_context_snapshot_sent_before_item_completed() {
+        let mut d = driver(None);
+        start(&mut d, THREAD);
+        notify(&mut d, "thread/tokenUsage/updated", json!({"threadId":THREAD,
+            "tokenUsage":{"last":{"totalTokens":17317},"modelContextWindow":950000}}));
+        let frame = d.command(&SessionCommand::Compact { instructions: None }).unwrap().remove(0);
+        out(&mut d, frame.clone());
+        response(&mut d, &frame["id"], json!({}));
+        notify(&mut d, "turn/started", json!({"threadId":THREAD,"turn":{"id":"compact"}}));
+        let item = json!({"threadId":THREAD,"turnId":"compact","item":{"type":"contextCompaction","id":"item"}});
+        notify(&mut d, "item/started", item.clone());
+        notify(&mut d, "thread/tokenUsage/updated", json!({"threadId":THREAD,"turnId":"compact",
+            "tokenUsage":{"last":{"totalTokens":9953,"inputTokens":0,"outputTokens":0,
+                "cachedInputTokens":0,"reasoningOutputTokens":0},"modelContextWindow":950000}}));
+        assert!(!d.take_signals().iter().any(|s| matches!(s, Signal::Compacted { .. })));
+        notify(&mut d, "item/completed", item);
+        notify(&mut d, "turn/completed", json!({"threadId":THREAD,"turn":{"id":"compact","status":"completed"}}));
+        assert!(d.take_signals().contains(&Signal::Compacted { before: Some(17317), after: Some(9953), auto: false }));
+    }
+
+    #[test]
     fn manual_compaction_waits_for_native_completion_and_does_not_reuse_stale_usage() {
         let mut d = driver(None);
         start(&mut d, THREAD);
@@ -1476,7 +1521,7 @@ mod tests {
         notify(&mut d, "turn/completed", json!({"threadId":THREAD,"turn":{"id":"compact","status":"completed"}}));
         assert_eq!(d.activity(), Activity::Idle);
         assert_eq!(d.take_signals().into_iter().filter(|signal| matches!(signal, Signal::Compacted { .. })).collect::<Vec<_>>(),
-            [Signal::Compacted { before: Some(24000), after: Some(4000) }]);
+            [Signal::Compacted { before: Some(24000), after: Some(4000), auto: false }]);
     }
 
     fn start_turn(d: &mut CodexDriver) -> Value {

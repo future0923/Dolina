@@ -351,14 +351,15 @@ impl Workspace {
                 .child(agent.map_or("不可用", |agent| agent.descriptor().label)).child("·").child("只读")));
         let times = v_flex().gap(px(4.)).text_size(px(13.)).text_color(color(theme::TEXT_2)).child(plan.schedule())
             .child(div().text_size(px(12.)).text_color(color(if plan.enabled && !running { theme::MUTED } else { theme::FAINT }))
-                .child(if running { "正在运行…".into() } else if plan.enabled { plan.next_label(now_ms()) } else { "已暂停 · 不会运行".into() }));
+                .child(if running { crate::widgets::running_label(("automation-sweep", id), "正在运行…") }
+                    else { div().child(if plan.enabled { plan.next_label(now_ms()) } else { "已暂停 · 不会运行".into() }).into_any_element() }));
         let label = if running { "正在运行…" } else { "立即运行" };
         let buttons = h_flex().flex_none().w(px(62.)).gap(px(4.)).justify_end()
             .child(h_flex().id(("auto-run", id)).test_support().tab_index(0).role(Role::Button)
                 .aria_label(format!("{label} {}", plan.name)).size(px(28.)).justify_center().rounded(px(7.))
                 .text_color(color(theme::MUTED)).focus_visible(|style| style.bg(color(theme::HOVER)))
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx))
-                .when(running, |button| button.child(spinner(14.)))
+                .when(running, |button| button.child(running_mark(14.)))
                 .when(!running, |button| button.cursor_pointer().hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
                     .child(Icon::new(Lucide::Play).size(px(14.))).on_click(cx.listener(move |this, _, window, cx| {
                         this.start_automation(id, now_ms(), true, window, cx);

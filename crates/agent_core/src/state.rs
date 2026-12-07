@@ -92,15 +92,15 @@ pub struct ContextUsage {
 #[serde(rename_all = "camelCase")]
 pub struct TokenTotals {
     #[serde(default)]
-    pub input: u64,
+    pub input: Option<u64>,
     #[serde(default)]
-    pub output: u64,
+    pub output: Option<u64>,
     #[serde(default)]
-    pub cache_read: u64,
+    pub cache_read: Option<u64>,
     #[serde(default)]
-    pub cache_write: u64,
+    pub cache_write: Option<u64>,
     #[serde(default)]
-    pub total: u64,
+    pub total: Option<u64>,
 }
 
 /// Totals for the whole conversation, as the agent reports them.
@@ -116,8 +116,24 @@ pub struct Stats {
     #[serde(default)]
     pub tokens: TokenTotals,
     #[serde(default)]
-    pub cost: f64,
+    pub cost: Option<f64>,
     pub context_usage: Option<ContextUsage>,
+}
+
+impl TokenTotals {
+    /// Preserve the difference between a measured zero and an absent field.
+    pub fn add(field: &mut Option<u64>, reported: Option<u64>) {
+        if let Some(value) = reported {
+            *field = Some(field.unwrap_or_default().saturating_add(value));
+        }
+    }
+
+    pub fn estimate(&self, price: ModelCost) -> Option<f64> {
+        if price.input <= 0. || price.output <= 0. { return None; }
+        let value = self.input? as f64 * price.input + self.output? as f64 * price.output
+            + self.cache_read? as f64 * price.cache_read + self.cache_write? as f64 * price.cache_write;
+        (value.is_finite() && value >= 0.).then_some(value / 1_000_000.)
+    }
 }
 
 /// Messages waiting for the running turn: steering goes in mid-turn, follow-ups after it.
@@ -278,6 +294,8 @@ pub struct ChatState {
     pub effort: Option<Effort>,
     pub stats: Option<Stats>,
     pub auto_compaction: bool,
+    pub reported_auto_compaction: Option<(bool, Option<u64>)>,
+    pub context_after_compaction: bool,
     pub queue: Queue,
     /// The agent's name for the conversation, or its first message.
     pub title: Option<String>,
@@ -305,6 +323,8 @@ impl ChatState {
             effort: None,
             stats: None,
             auto_compaction: true,
+            reported_auto_compaction: None,
+            context_after_compaction: false,
             queue: Queue::default(),
             title: None,
             session_ref: None,
@@ -317,6 +337,26 @@ impl ChatState {
             live: None,
             last_turn: None,
         }
+    }
+
+    pub fn context_tokens(&self) -> Option<u64> {
+        self.stats.as_ref()?.context_usage.as_ref()?.tokens
+    }
+
+    pub fn set_context_usage(&mut self, tokens: Option<u64>, window: Option<u64>) {
+        let stats = self.stats.get_or_insert_with(Stats::default);
+        let context_window = window.filter(|size| *size > 0)
+            .or_else(|| stats.context_usage.as_ref().map(|usage| usage.context_window)).unwrap_or_default();
+        stats.context_usage = Some(ContextUsage {
+            tokens, context_window,
+            percent: tokens.filter(|_| context_window > 0).map(|n| (100. * n as f64 / context_window as f64).clamp(0., 100.)),
+        });
+        if tokens.is_some() { self.context_after_compaction = false; }
+    }
+
+    pub fn compacted(&mut self, after: Option<u64>) {
+        self.set_context_usage(after, None);
+        self.context_after_compaction = after.is_none();
     }
 
     pub fn context_percent(&self) -> Option<f64> {

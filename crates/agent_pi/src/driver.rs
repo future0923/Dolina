@@ -33,7 +33,7 @@ enum Request {
     ModeCommand,
     State,
     Commands,
-    Stats { compaction: Option<Option<u64>> },
+    Stats { compaction: Option<(Option<u64>, bool)> },
     ClearQueue,
     Abort,
     Setting { model: bool },
@@ -72,7 +72,8 @@ pub struct PiDriver {
     commands_requested: bool,
     model_confirmation_owed: bool,
     compaction_before: Option<u64>,
-    compaction_finished: Option<Option<u64>>,
+    compaction_auto: bool,
+    compaction_finished: Option<(Option<u64>, bool)>,
     /// Content index of the streaming assistant message -> item index.
     streaming_blocks: HashMap<usize, usize>,
     tool_items: HashMap<String, usize>,
@@ -101,6 +102,7 @@ impl PiDriver {
             commands_requested: false,
             model_confirmation_owed: false,
             compaction_before: None,
+            compaction_auto: false,
             compaction_finished: None,
             streaming_blocks: HashMap::new(),
             tool_items: HashMap::new(),
@@ -402,15 +404,17 @@ impl PiDriver {
                 let stats = response.success.then(|| SessionStats::deserialize(&response.data).ok()).flatten();
                 let after = stats.as_ref().and_then(|stats| stats.context_usage.as_ref()).and_then(|usage| usage.tokens);
                 if let Some(stats) = stats {
+                    if after.is_some() { self.state.context_after_compaction = false; }
                     self.state.stats = Some(stats);
                 } else if compaction.is_some()
                     && let Some(stats) = &mut self.state.stats
                 {
                     stats.context_usage = None;
                 }
-                if let Some(before) = compaction {
+                if let Some((before, auto)) = compaction {
                     self.state.compacting = false;
-                    self.signals.push(Signal::Compacted { before, after });
+                    self.state.compacted(after);
+                    self.signals.push(Signal::Compacted { before, after, auto });
                 }
                 self.state.synced = true;
             }
@@ -424,22 +428,23 @@ impl PiDriver {
                     }
                 }
             }
-            Request::Compact | Request::Fork | Request::ExportHtml => {
-                if request == Request::Compact {
-                    if response.success {
-                        let before = response.data["tokensBefore"].as_u64().or(self.compaction_before.take());
-                        self.compaction_finished = Some(before);
-                    } else {
-                        self.compaction_before = None;
-                        self.compaction_finished = None;
-                        self.state.compacting = false;
+            Request::Compact => {
+                self.refresh_owed = true;
+                // Session statistics settle the one timeline entry after
+                // the native operation; don't announce it a second time.
+                if response.success {
+                    let before = response.data["tokensBefore"].as_u64().or(self.compaction_before.take());
+                    self.compaction_finished = Some((before, false));
+                } else {
+                    self.compaction_before = None;
+                    self.compaction_finished = None;
+                    if std::mem::take(&mut self.state.compacting) {
+                        self.signals.push(Signal::CompactionFailed(failure));
                     }
                 }
-                let what = match request {
-                    Request::Compact => "压缩上下文",
-                    Request::Fork => "复制会话",
-                    _ => "导出 HTML",
-                };
+            }
+            Request::Fork | Request::ExportHtml => {
+                let what = if request == Request::Fork { "复制会话" } else { "导出 HTML" };
                 let message = if !response.success {
                     format!("{what}失败：{failure}")
                 } else if request == Request::Fork && response.data["cancelled"].as_bool() == Some(true) {
@@ -546,25 +551,27 @@ impl PiDriver {
             Event::QueueUpdate { steering, follow_up } => self.state.queue = QueueContents { steering, follow_up },
             Event::SessionInfoChanged { name: Some(name) } => self.state.title = Some(name),
             Event::ThinkingLevelChanged { level } => self.state.effort = Some(level),
-            Event::CompactionStart { .. } => {
+            Event::CompactionStart { reason } => {
+                self.compaction_auto = reason != "manual";
                 self.compaction_before = self.context_tokens();
                 self.state.compacting = true;
-                self.notice(Level::Info, "正在压缩上下文…".to_string());
+
             }
             Event::CompactionEnd { error_message: Some(error), .. } => {
                 self.compaction_before = None;
                 self.state.compacting = false;
-                self.notice(Level::Error, format!("压缩上下文失败：{error}"))
+                self.signals.push(Signal::CompactionFailed(error));
             }
             Event::CompactionEnd { aborted: false, .. } => {
                 if !self.requests.values().any(|request| *request == Request::Compact) {
-                    self.compaction_finished = Some(self.compaction_before.take());
+                    self.compaction_finished = Some((self.compaction_before.take(), self.compaction_auto));
                     self.refresh_owed = true;
                 }
             }
             Event::CompactionEnd { aborted: true, .. } => {
                 self.compaction_before = None;
                 self.state.compacting = false;
+                self.signals.push(Signal::CompactionFailed("已取消".into()));
             }
             Event::AutoRetryStart { attempt, max_attempts, error_message } => self.notice(
                 Level::Warning,
@@ -1776,7 +1783,7 @@ mod tests {
         assert!(!stage.live.take_signals().iter().any(|signal| matches!(signal, Signal::Compacted { .. })));
         stage.input(response(stats["id"].as_str().unwrap(), "get_session_stats",
             json!({"contextUsage":{"tokens":null,"contextWindow":64000,"percent":null}})));
-        assert_eq!(stage.live.take_signals(), vec![Signal::Compacted { before: Some(12000), after: None }]);
+        assert_eq!(stage.live.take_signals(), vec![Signal::Compacted { before: Some(12000), after: None, auto: false }]);
         assert_eq!(stage.live.activity(), Activity::Idle);
         let note = "已压缩上下文 12k → —".to_string();
         stage.record(Record::Note { at: 1099, level: Level::Info, text: note.clone() });

@@ -321,8 +321,9 @@ impl Workspace {
                 None => card,
             },
             Lane::Running => card.child(h_flex().mt(px(9.)).gap(px(8.)).text_color(color(theme::MUTED))
-                .child(spinner(12.)).child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis()
-                    .font_family(mono).text_size(px(12.)).whitespace_nowrap().child(activity(state)))),
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis()
+                    .font_family(mono).text_size(px(12.)).whitespace_nowrap()
+                    .child(crate::widgets::running_label("overview-activity-sweep", activity(state))))),
             Lane::Done => {
                 let start = state.items.iter().rposition(|item| matches!(item.kind, ItemKind::User { .. })).unwrap_or(0);
                 let turn = &state.items[start..];

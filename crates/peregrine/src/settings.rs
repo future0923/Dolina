@@ -19,7 +19,7 @@ use crate::agents::{self, AgentKind, AgentSetup};
 use crate::host::{AgentFix, AgentHost, AgentStatus};
 use crate::pane::{mode_color_of, mode_icon};
 use crate::theme::{self, Preference, alpha, color};
-use crate::widgets::{icon_button, spinner, switch, window_drag_area};
+use crate::widgets::{icon_button, running_label, switch, window_drag_area};
 use crate::workspace::{CloseSettings, Workspace};
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -365,7 +365,7 @@ fn agent_page(compact: bool, cx: &mut Context<Workspace>) -> AnyElement {
         .gap(px(10.))
         .text_size(px(12.))
         .text_color(color(theme::FAINT))
-        .when(checking, |r| r.child(spinner(14.)).child("正在检测…"))
+        .when(checking, |r| r.child(running_label("agents-checking-sweep", "正在检测…")))
         .when(!checking, |r| r.child(checked))
         .child(
             Button::new("agents-recheck")

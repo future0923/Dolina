@@ -70,6 +70,7 @@ pub fn file_reference_ranges(text: &str) -> Vec<(Range<usize>, String)> {
 
 pub fn is_context_feedback(text: &str) -> bool {
     text.starts_with("之后使用 ") || text.starts_with("已压缩上下文 ")
+        || text.starts_with("已自动压缩上下文 ") || text.starts_with("正在压缩上下文")
         || text.starts_with("模型：") || text.starts_with("思考强度：")
 }
 

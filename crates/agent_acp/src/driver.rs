@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use agent_core::{
     Activity, AgentCommand, Answer, ApprovalChoice, ApprovalOutcome, ApprovalPrompt, ChatDriver, ChatItem, ChatOption,
-    ChatState, ContextUsage, DriverOptions, Effort, FileDiff, ItemChange, ItemKind, Level, LiveTurn, ModelInfo,
+    ChatState, DriverOptions, Effort, FileDiff, ItemChange, ItemKind, Level, LiveTurn, ModelInfo,
     PermissionMode, Record, Rejection, ReplyUsage, SessionCommand, Signal, Stats, Todo, TodoStatus, Tool, ToolKind,
-    ToolLocation, ToolStatus, UserMessage,
+    TokenTotals, ToolLocation, ToolStatus, UserMessage,
 };
 use serde_json::{Value, json};
 
@@ -255,11 +255,47 @@ pub struct AcpDriver {
     dirs_announced: bool,
     turn_user: Option<(usize, String)>,
     detached: Option<u64>,
+    manual_compact: Option<u64>,
+    compaction_before: Option<u64>,
+    compaction_id: Option<String>,
+    last_compaction: Option<String>,
 }
 
 #[cfg(test)]
 mod detached_tests {
     use super::*;
+
+    #[test]
+    fn compaction_requires_the_native_event_after_the_prompt_ack() {
+        let mut driver = AcpDriver::new(&crate::OPENCODE_DIALECT, DriverOptions {
+            title: None, resume: None, mode: PermissionMode::AcceptEdits,
+        });
+        driver.bootstrap = Bootstrap::Initialize;
+        assert_eq!(driver.due()[0]["params"]["clientCapabilities"]["session"]["compaction"], json!({}));
+        driver.bootstrap = Bootstrap::Ready;
+        driver.configured = true;
+        driver.session = Some("ses_test".into());
+        driver.state.set_context_usage(Some(42000), Some(100000));
+        let frame = driver.command(&SessionCommand::Compact { instructions: None }).unwrap().remove(0);
+        let id = frame["id"].clone();
+        driver.sent(1, &frame);
+        driver.received(2, &json!({"id":id,"result":{"stopReason":"end_turn"}}));
+        assert_eq!(driver.activity(), Activity::Running);
+        assert!(driver.take_signals().is_empty());
+        let completed = json!({"sessionId":"ses_test","update":{"sessionUpdate":"compaction_update",
+            "status":"completed","compactionId":"comp_test"}});
+        driver.update(&completed, 3);
+        driver.update(&completed, 4);
+        assert!(driver.state.context_after_compaction);
+        assert_eq!(driver.state.context_tokens(), None);
+        assert_eq!(driver.take_signals(), [
+            Signal::Compacted { before: Some(42000), after: None, auto: false }, Signal::RefreshSessionUsage,
+        ]);
+        driver.update(&json!({"sessionId":"ses_test","update":{"sessionUpdate":"usage_update","used":12000,"size":100000}}), 5);
+        assert_eq!(driver.state.context_tokens(), Some(12000));
+        assert!(!driver.state.context_after_compaction);
+        assert_eq!(driver.state.stats.unwrap().cost, None);
+    }
 
     #[test]
     fn early_command_ack_keeps_the_queue_waiting_and_the_reply_replays_once() {
@@ -354,6 +390,10 @@ impl AcpDriver {
             dirs_announced: false,
             turn_user: None,
             detached: None,
+            manual_compact: None,
+            compaction_before: None,
+            compaction_id: None,
+            last_compaction: None,
         }
     }
 
@@ -465,7 +505,12 @@ impl AcpDriver {
                     self.check_read_only();
                 }
             }
+            "compaction_update" if self.dialect.id == "opencode" => self.compaction(update),
+            "compaction_summary_chunk" if self.dialect.id == "opencode" => {}
             "session_info_update" => {
+                if self.dialect.id == "opencode" && update["_meta"]["opencode/compaction"].is_object() {
+                    self.compaction(&update["_meta"]["opencode/compaction"]);
+                }
                 if let Some(title) = update["title"].as_str().filter(|title| !title.trim().is_empty()) {
                     self.state.title = Some(title.to_owned());
                 }
@@ -479,16 +524,11 @@ impl AcpDriver {
                 }
             }
             "usage_update" => {
-                let stats = self.state.stats.get_or_insert_with(Stats::default);
-                let used = update["used"].as_u64();
-                let size = update["size"].as_u64().unwrap_or_default();
-                stats.context_usage = Some(ContextUsage {
-                    tokens: used,
-                    context_window: size,
-                    percent: used.filter(|_| size > 0).map(|used| 100. * used as f64 / size as f64),
-                });
-                if let Some(cost) = update["cost"]["amount"].as_f64() {
-                    stats.cost = cost;
+                self.state.set_context_usage(update["used"].as_u64(), update["size"].as_u64());
+                if update["cost"]["currency"].as_str().is_none_or(|currency| currency.eq_ignore_ascii_case("USD"))
+                    && let Some(cost) = update["cost"]["amount"].as_f64()
+                {
+                    self.state.stats.get_or_insert_with(Stats::default).cost = Some(cost);
                 }
             }
             other => {
@@ -496,6 +536,45 @@ impl AcpDriver {
                     self.notice(Level::Info, format!("{} 发来了 Peregrine 还不认识的更新（{other}），已跳过。", self.dialect.name));
                 }
             }
+        }
+    }
+
+    fn fail_compaction(&mut self, message: &str) {
+        self.state.compacting = false;
+        self.compaction_before = None;
+        self.last_compaction = self.compaction_id.take().or(self.last_compaction.take());
+        self.signals.push(Signal::CompactionFailed(message.into()));
+    }
+
+    fn compaction(&mut self, event: &Value) {
+        let id = event["compactionId"].as_str();
+        if id.is_some() && id == self.last_compaction.as_deref() { return; }
+        match event["status"].as_str() {
+            Some("in_progress" | "started") => {
+                if !self.state.compacting { self.compaction_before = self.state.context_tokens(); }
+                self.state.compacting = true;
+                self.compaction_id = id.map(str::to_owned);
+            }
+            Some("completed" | "failed" | "cancelled") => {
+                if !self.state.compacting || self.compaction_id.as_deref().zip(id).is_some_and(|(a,b)| a != b) {
+                    return;
+                }
+                if event["status"] == "completed" {
+                    self.state.compacting = false;
+                    self.last_compaction = self.compaction_id.take().or_else(|| id.map(str::to_owned));
+                    self.state.compacted(None);
+                    let auto = event["reason"].as_str().map_or(self.manual_compact.is_none(), |reason| reason == "auto");
+                    self.signals.push(Signal::Compacted { before: self.compaction_before.take(), after: None, auto });
+                    self.signals.push(Signal::RefreshSessionUsage);
+                    if self.manual_compact.is_some_and(|call| !self.calls.contains_key(&call)) {
+                        self.manual_compact = None;
+                    }
+                } else {
+                    self.fail_compaction(event["error"]["message"].as_str()
+                        .or_else(|| event["error"].as_str()).unwrap_or(if event["status"] == "cancelled" { "已取消" } else { "OpenCode 压缩失败" }));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -780,6 +859,19 @@ impl AcpDriver {
             return;
         };
         let name = self.dialect.name;
+        if self.manual_compact == Some(id) {
+            if let Some(error) = frame["error"]["message"].as_str() {
+                if self.state.compacting { self.fail_compaction(error); }
+                self.manual_compact = None;
+            } else if !self.state.compacting {
+                self.manual_compact = None;
+            } else if frame["result"]["stopReason"] == "cancelled" {
+                self.fail_compaction("已取消");
+                self.manual_compact = None;
+            }
+            // An acknowledgement (even end_turn) is not proof of compaction.
+            return;
+        }
         if let Some(error) = frame.get("error") {
             let message = error["message"].as_str().unwrap_or("未知错误").to_owned();
             let session_lost = (self.dialect.session_lost)(&message)
@@ -877,13 +969,18 @@ impl AcpDriver {
                     output: usage["outputTokens"].as_u64().unwrap_or_default(),
                     cache_read: usage["cachedReadTokens"].as_u64().unwrap_or_default(),
                 });
-                if let Some(usage) = usage {
+                if let Some(reply) = usage {
                     let stats = self.state.stats.get_or_insert_with(Stats::default);
-                    stats.tokens.input += usage.input;
-                    stats.tokens.output += usage.output;
-                    stats.tokens.cache_read += usage.cache_read;
-                    stats.tokens.total += result["usage"]["totalTokens"].as_u64().unwrap_or(usage.input + usage.output);
+                    let cache = result["usage"]["cachedReadTokens"].as_u64();
+                    let input = result["usage"]["inputTokens"].as_u64();
+                    let output = result["usage"]["outputTokens"].as_u64();
+                    TokenTotals::add(&mut stats.tokens.input, input.map(|input| input.saturating_sub(cache.unwrap_or_default())));
+                    TokenTotals::add(&mut stats.tokens.output, output);
+                    TokenTotals::add(&mut stats.tokens.cache_read, cache);
+                    TokenTotals::add(&mut stats.tokens.total, result["usage"]["totalTokens"].as_u64()
+                        .or_else(|| input.zip(output).map(|_| reply.input + reply.output)));
                 }
+                self.signals.push(Signal::RefreshSessionUsage);
                 if self.dialect.id == "opencode" && stop == "end_turn" && usage.is_none()
                     && let Some((row, text)) = &self.turn_user && *row + 1 == self.items.len()
                     && let Some(name) = text.strip_prefix('/').and_then(|text| text.split_whitespace().next())
@@ -1065,6 +1162,10 @@ impl AcpDriver {
 
     fn received(&mut self, at: u64, frame: &Value) {
         match (frame["method"].as_str(), frame.get("id")) {
+            (Some("peregrine/opencode-compaction-unconfirmed"), None) if self.manual_compact.is_some() && self.state.compacting => {
+                self.fail_compaction("等待 OpenCode 的原生完成事件超时");
+                self.manual_compact = None;
+            }
             (Some(method), Some(id)) => self.agent_request(method, id, &frame["params"]),
             (Some("session/update"), None) => self.update(&frame["params"], at),
             (Some("peregrine/opencode-command-text"), None) => {
@@ -1153,6 +1254,12 @@ impl AcpDriver {
             "initialize" | "authenticate" | "session/new" | "session/resume" | "session/load" => {
                 self.bootstrap = Bootstrap::Waiting;
             }
+            "session/prompt" if self.dialect.id == "opencode"
+                && params["prompt"].as_array().is_some_and(|blocks| blocks.len() == 1 && blocks[0]["text"] == "/compact") => {
+                    self.manual_compact = frame["id"].as_u64();
+                    self.compaction_before = self.state.context_tokens();
+                    self.state.compacting = true;
+                }
             "session/prompt" => self.prompt_sent(at, params),
             "session/cancel" => self.cancel_sent = true,
             _ => {}
@@ -1160,6 +1267,7 @@ impl AcpDriver {
     }
 
     fn prompt_sent(&mut self, at: u64, params: &Value) {
+        self.manual_compact = None;
         let blocks = params["prompt"].as_array().cloned().unwrap_or_default();
         let text = blocks
             .iter()
@@ -1378,6 +1486,8 @@ impl ChatDriver for AcpDriver {
                 }
             }
             Record::Exit { at, code, .. } => {
+                if self.state.compacting { self.fail_compaction("OpenCode 已退出"); }
+                self.manual_compact = None;
                 if self.state.running {
                     let stopped = self.stop_requested;
                     self.finish_turn(*at, Ending::Stopped, None);
@@ -1436,7 +1546,13 @@ impl ChatDriver for AcpDriver {
 
     fn due(&self) -> Vec<Value> {
         let mut frames = match self.bootstrap {
-            Bootstrap::Initialize => vec![initialize(self.next)],
+            Bootstrap::Initialize => {
+                let mut frame = initialize(self.next);
+                if self.dialect.id == "opencode" {
+                    frame["params"]["clientCapabilities"]["session"] = json!({"compaction":{}});
+                }
+                vec![frame]
+            }
             Bootstrap::Authenticate => {
                 vec![request(self.next, "authenticate", json!({"methodId":self.dialect.auth_method}))]
             }
@@ -1502,7 +1618,7 @@ impl ChatDriver for AcpDriver {
     fn activity(&self) -> Activity {
         if !self.pending.is_empty() {
             Activity::Waiting
-        } else if self.state.running {
+        } else if self.state.running || self.state.compacting {
             Activity::Running
         } else {
             Activity::Idle
@@ -1558,7 +1674,7 @@ impl ChatDriver for AcpDriver {
     }
 
     fn interrupt(&self) -> Vec<Value> {
-        if self.cancel_sent || !(self.state.running || !self.pending.is_empty()) {
+        if self.cancel_sent || !(self.state.running || self.state.compacting || !self.pending.is_empty()) {
             return vec![];
         }
         let mut frames: Vec<Value> =
@@ -1603,8 +1719,16 @@ impl ChatDriver for AcpDriver {
         Ok(self.frames_for(mode, model, effort, self.next))
     }
 
-    fn command(&self, _: &SessionCommand) -> Result<Vec<Value>, Rejection> {
-        Err(Rejection(format!("此操作尚未接入 {}", self.dialect.name)))
+    fn command(&self, command: &SessionCommand) -> Result<Vec<Value>, Rejection> {
+        if self.dialect.id != "opencode" || !matches!(command, SessionCommand::Compact { instructions: None }) {
+            return Err(Rejection(format!("{} 不支持此压缩操作", self.dialect.name)));
+        }
+        if !self.ready_to_prompt() || self.state.running || self.state.compacting {
+            return Err(Rejection("OpenCode 正在连接或回复，请稍候".into()));
+        }
+        Ok(vec![request(self.next, "session/prompt", json!({
+            "sessionId":self.session, "prompt":[{"type":"text","text":"/compact"}]
+        }))])
     }
 
     fn logged(&self, frame: &Value) -> Option<Value> {
