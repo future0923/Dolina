@@ -215,8 +215,10 @@
     width: min(var(--chat-width), calc(100cqw - var(--side, 0px) - 2 * var(--chat-gutter)));
     margin-inline-start: max(var(--chat-gutter), calc((100cqw - var(--side, 0px) - var(--chat-width)) / 2));
     padding-block: 14px 28px;
-    display: flex; flex-direction: column; gap: 16px;
+    display: flex; flex-direction: column; gap: 10px;
   }
+  /* A new user turn gets a clear break from the reply before it. */
+  .col > .umsg:not(:first-child) { margin-top: 14px; }
   .it { animation: itemIn .32s var(--ease) both; }
   .no-anim .it { animation: none; }
   @keyframes itemIn { from { opacity: 0; transform: translateY(8px); } }
@@ -271,6 +273,34 @@
   .msg-tools { display: flex; gap: 2px; opacity: 0; transform: translateX(4px); transition: opacity .15s, transform .15s; }
   .user-row:hover .msg-tools { opacity: 1; transform: none; }
   .msg-tools .icon-btn { width: 26px; height: 26px; }
+
+  /* A user message: bubble on the right, time and actions under it on hover or keyboard focus. */
+  .umsg { display: flex; flex-direction: column; align-items: flex-end; outline: none; }
+  .umsg-meta { display: flex; align-items: center; gap: 2px; height: 24px; margin-top: 2px; margin-bottom: -8px; opacity: 0; transform: translateY(-3px); pointer-events: none; transition: opacity .15s ease, transform .15s ease; }
+  .umsg:hover .umsg-meta, .umsg:focus-within .umsg-meta, .umsg.peek .umsg-meta { opacity: 1; transform: none; pointer-events: auto; }
+  .umsg-meta .at { margin-right: 6px; color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .umsg-meta .icon-btn { width: 24px; height: 24px; color: var(--faint); }
+  .umsg-meta .icon-btn:hover { color: var(--text); }
+  .umsg-meta .icon-btn:focus-visible { outline: none; background: var(--hover); color: var(--text); box-shadow: 0 0 0 1.5px rgba(242,179,61,.55); }
+  .umsg.editing .umsg-meta { display: none; }
+  .pane.busy .umsg-meta [data-act=edit-msg] { display: none; }
+  .umsg.leaving, .col > .it.leaving { animation: leave .18s ease forwards; }
+
+  /* Editing a sent message in place: the bubble turns into a full-width editor. */
+  .msg-edit { width: 100%; border-radius: 18px; background: var(--raised); border: 1px solid var(--line); padding: 12px 12px 10px 16px; animation: editIn .2s var(--ease) both; transition: border-color .2s, box-shadow .2s; }
+  .msg-edit:focus-within { border-color: #3e3e45; box-shadow: 0 0 0 4px rgba(255,255,255,.025); }
+  @keyframes editIn { from { opacity: 0; transform: scale(.985); } }
+  .msg-edit .sent-atts { margin-bottom: 8px; justify-content: flex-start; }
+  .msg-edit textarea { display: block; width: 100%; min-height: 26px; max-height: 260px; font-size: 14.5px; line-height: 1.6; color: var(--text); resize: none; user-select: text; }
+  .msg-edit-foot { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+  .msg-edit-foot .hint { flex: 1; min-width: 0; color: var(--faint); font-size: 12px; line-height: 1.5; }
+  .msg-edit-foot .b { height: 30px; padding: 0 13px; }
+  .msg-edit-foot .b:focus-visible { outline: none; box-shadow: 0 0 0 1.5px rgba(242,179,61,.6); }
+  .msg-edit-foot .b.primary:disabled { opacity: .45; cursor: default; }
+  @media (prefers-reduced-motion: reduce) {
+    .umsg-meta { transition: none; transform: none; }
+    .msg-edit, .umsg.leaving, .col > .it.leaving { animation: none; }
+  }
   .session .fk { color: var(--slate); margin-right: -2px; }
   .session .auto-mk { color: var(--faint); margin-right: -2px; display: inline-flex; }
 
@@ -3280,13 +3310,18 @@ function renderItem(it, s) {
   if (it.type === "summary") return renderSummary(it, s);
   if (it.type === "user") {
     const files = it.files?.length ? `<div class="sent-atts">${it.files.map((file, index) => attTile(file, { scope: it.id, index })).join("")}</div>` : "";
+    if (msgEdit?.id === it.id) return renderMsgEdit(it, s, files);
     const bubble = it.text ? `<div class="user">${inlineRefs(it.text, it.parts, agentKey(s))}</div>` : "";
-    return `<div class="it user-row" data-item="${it.id}">
-      <div class="msg-tools">
-        <button class="icon-btn" data-act="copy-msg" data-id="${it.id}" title="复制">${icon("copy", "s")}</button>
-        <button class="icon-btn" data-act="fork" data-id="${it.id}" title="从这里分叉，原对话保持不变">${icon("fork", "s")}</button>
-      </div>
+    it.at ||= Date.now();
+    const edit = it.text && !isGroup(s) ? `<button class="icon-btn" data-act="edit-msg" data-id="${it.id}" title="编辑" aria-label="编辑">${icon("edit", "s")}</button>` : "";
+    return `<div class="it umsg" data-item="${it.id}" tabindex="-1">
       ${files ? `<div class="user-col">${files}${bubble}</div>` : bubble}
+      <div class="umsg-meta">
+        <span class="at" title="${esc(msgTime(it.at, true))}">${esc(msgTime(it.at))}</span>
+        <button class="icon-btn" data-act="copy-msg" data-id="${it.id}" title="复制" aria-label="复制">${icon("copy", "s")}</button>
+        ${edit}
+        <button class="icon-btn" data-act="fork" data-id="${it.id}" title="从这里分叉，原对话保持不变" aria-label="从这里分叉">${icon("fork", "s")}</button>
+      </div>
     </div>`;
   }
   if (it.type === "say") return `<p class="it say" data-item="${it.id}">${fmt(it.text)}${it.streaming ? '<span class="caret"></span>' : ""}</p>`;
@@ -3303,6 +3338,86 @@ function renderItem(it, s) {
   if (it.type === "gate") return renderGate(it);
   return "";
 }
+
+/* Editing a sent message: the bubble becomes an editor in place; sending restarts the conversation from that message. */
+let msgEdit = null;
+function msgTime(at, full = false) {
+  const d = new Date(at), now = new Date();
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  if (full) return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+  const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const ago = Math.round((day(now) - day(d)) / 86400000);
+  if (ago === 0) return hm;
+  if (ago === 1) return `昨天 ${hm}`;
+  if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+}
+function renderMsgEdit(it, s, files) {
+  const later = s.items.slice(s.items.indexOf(it) + 1).filter(x => x.type === "user").length;
+  const hint = later ? `发送后从这条重新开始，后面 ${later} 轮会被替换；已改动的文件不会撤回` : "发送后重新回答这一条；已改动的文件不会撤回";
+  return `<div class="it umsg editing" data-item="${it.id}" tabindex="-1">
+    <div class="msg-edit" role="group" aria-label="编辑消息">
+      ${files}
+      <textarea rows="1" aria-label="消息内容" spellcheck="false">${esc(it.text)}</textarea>
+      <div class="msg-edit-foot"><span class="hint">${esc(hint)}</span>
+        <button class="b" data-act="cancel-msg-edit">取消</button>
+        <button class="b primary" data-act="send-msg-edit">发送</button>
+      </div>
+    </div>
+  </div>`;
+}
+function sizeMsgEdit(input) {
+  input.style.height = "auto";
+  input.style.height = Math.min(260, input.scrollHeight) + "px";
+  input.closest(".msg-edit").querySelector("[data-act=send-msg-edit]").disabled = !input.value.trim();
+}
+function startMsgEdit(id) {
+  const s = current();
+  const it = s.items.find(x => x.id === id);
+  if (!it || isBusy(s)) return;
+  const previous = msgEdit && s.items.find(x => x.id === msgEdit.id);
+  msgEdit = { id };
+  if (previous && previous !== it) refresh(s, previous);
+  refresh(s, it);
+  const input = inPane(s, ".msg-edit textarea");
+  if (!input) return;
+  sizeMsgEdit(input);
+  input.focus({ preventScroll: true });
+  input.selectionStart = input.selectionEnd = input.value.length;
+  input.closest(".umsg").scrollIntoView({ block: "nearest" });
+}
+function cancelMsgEdit() {
+  const s = current();
+  const it = msgEdit && s.items.find(x => x.id === msgEdit.id);
+  msgEdit = null;
+  if (!it) return;
+  refresh(s, it);
+  inPane(s, `[data-item="${it.id}"]`)?.focus({ preventScroll: true });
+}
+function sendMsgEdit() {
+  const s = current();
+  const it = msgEdit && s.items.find(x => x.id === msgEdit.id);
+  const input = inPane(s, ".msg-edit textarea");
+  if (!it || !input || !input.value.trim()) return;
+  if (isBusy(s)) { toast("这一轮结束后再发送", { kind: "warn", icon: "clock" }); return; }
+  const text = input.value.trim();
+  const at = s.items.indexOf(it);
+  const files = it.files || [];
+  msgEdit = null;
+  s.items.slice(at).forEach(x => inPane(s, `[data-item="${x.id}"]`)?.classList.add("leaving"));
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  setTimeout(() => {
+    s.items = s.items.slice(0, at);
+    renderThread(s);
+    sendMessage(s, text, false, files);
+  }, reduce ? 0 : 180);
+}
+document.addEventListener("input", ev => { if (ev.target.matches?.(".msg-edit textarea")) sizeMsgEdit(ev.target); });
+document.addEventListener("keydown", ev => {
+  if (!ev.target.closest?.(".msg-edit") || ev.isComposing) return;
+  if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); cancelMsgEdit(); return; }
+  if (ev.key === "Enter" && !ev.shiftKey && ev.target.matches("textarea")) { ev.preventDefault(); ev.stopPropagation(); sendMsgEdit(); }
+}, true);
 
 // Each handoff starts a new stage: the divider names both agents, the card holds the note the new agent read first.
 function renderHandoff(it) {
@@ -4284,6 +4399,7 @@ function renderStatus() {
     renderTabs(p);
     renderComposer(s);
     renderCard(s);
+    paneEl(p)?.classList.toggle("busy", Boolean(s && isBusy(s)));
   }
   if (state.review) renderReview();
 }
@@ -7461,6 +7577,9 @@ const ACTIONS = {
   },
   "cp-copy-path": () => toast("已复制会话文件路径", { icon: "copy" }),
   "fork": d => forkAt(d.id),
+  "edit-msg": d => startMsgEdit(d.id),
+  "cancel-msg-edit": () => cancelMsgEdit(),
+  "send-msg-edit": () => sendMsgEdit(),
   "copy-msg": d => {
     const it = current().items.find(x => x.id === d.id);
     navigator.clipboard?.writeText(it.text).catch(() => {});
@@ -8940,6 +9059,28 @@ if (location.hash === "#next-failure") {
   s.items.push(s.failure);
 }
 if (location.hash === "#next-filter") findSession("hero").unread = true;
+if (["#message-actions", "#message-edit"].includes(location.hash)) {
+  const cmd = "sleep 16 && echo sidebar-fixture-ok";
+  const ago = minutes => Date.now() - minutes * 60000;
+  const turn = (text, at, approval) => [
+    { id: uid(), type: "user", text, at },
+    { id: uid(), type: "say", text: "我先看一下当前目录。" },
+    ...(approval ? [{ id: uid(), type: "approval", cmd, state: approval }] : []),
+    ...(approval === "cancelled" ? [{ id: uid(), type: "note", text: "已停止" }]
+      : [step("run", "运行了", { cmd, took: "16 秒", out: ["sidebar-fixture-ok"] }), { id: uid(), type: "say", text: "命令已经执行，输出是：sidebar-fixture-ok" }]),
+  ];
+  sessions.unshift({
+    id: "msgedit", project: "Peregrine", branch: "main", title: "Run the sidebar QA command.", time: "5 分钟前", ctx: 12, status: "idle", files: [],
+    agent: "pi", model: AGENTS.pi.defaultModel, mode: "edits", loaded: true,
+    items: [
+      ...turn("Run the sidebar QA command.", ago(24 * 60), "allowed"),
+      ...turn("Run the full access sidebar QA command.", ago(9)),
+      ...turn("Run the cancel sidebar QA command.", ago(7), "cancelled"),
+      ...turn("Run the dark sidebar QA command.", ago(5), "allowed"),
+    ],
+  });
+  demoPane("msgedit");
+}
 if (openOnNewChat) {
   const pane = focusedPane();
   const draft = makeDraft();
@@ -8960,6 +9101,14 @@ if (location.hash === "#next-search") palette("滚动");
 if (location.hash === "#next-failure") openPage("overview");
 if (location.hash === "#next-fork") forkAt(current().items.at(-1).id);
 if (location.hash === "#next-filter") filterSessions($('[data-act="filter-sessions"]'));
+if (["#message-actions", "#message-edit"].includes(location.hash)) setTimeout(() => {
+  const s = findSession("msgedit");
+  const second = s.items.filter(it => it.type === "user")[1];
+  if (location.hash === "#message-edit") { startMsgEdit(second.id); return; }
+  const row = inPane(s, `[data-item="${second.id}"]`);
+  row?.classList.add("peek");
+  inPane(s, ".thread")?.addEventListener("pointermove", () => row?.classList.remove("peek"), { once: true });
+}, 300);
 if (location.hash === "#next-shortcuts") { settingsTab = "快捷键"; openPage("settings"); }
 if (location.hash === "#next-handoff") handoffDialog(current());
 if (openOnNewChat) focusedEl("textarea.input").focus({ preventScroll: true });

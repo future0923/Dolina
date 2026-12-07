@@ -102,6 +102,7 @@ impl ClaudeDriver {
         self.items.push(ChatItem {
             id,
             revision: 0,
+            sent_at: None,
             kind,
         });
         self.changes.push(ItemChange::Added(id));
@@ -688,7 +689,8 @@ impl ClaudeDriver {
                             .collect(),
                     );
                 }
-                self.add(ItemKind::User { text });
+                let row = self.add(ItemKind::User { text });
+                self.items[row].sent_at = Some(at);
                 self.state
                     .stats
                     .get_or_insert_with(Stats::default)

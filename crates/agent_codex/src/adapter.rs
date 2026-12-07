@@ -196,6 +196,10 @@ impl Drop for Probe {
 }
 
 pub fn fork_before(program: &Path, reference: &NativeResume, turn: &str, mode: PermissionMode) -> io::Result<NativeResume> {
+    fork_before_with_history(program, reference, turn, mode).map(|(reference, _)| reference)
+}
+
+pub fn fork_before_with_history(program: &Path, reference: &NativeResume, turn: &str, mode: PermissionMode) -> io::Result<(NativeResume, Value)> {
     let thread = CODEX.resume_argument(reference)?;
     let mut probe = Probe::with_capabilities(program, true).map_err(io::Error::other)?;
     let source = probe.call("thread/read", json!({"threadId":thread,"includeTurns":true})).map_err(io::Error::other)?;
@@ -219,7 +223,7 @@ pub fn fork_before(program: &Path, reference: &NativeResume, turn: &str, mode: P
         return Err(io::Error::other("分支保留的轮次不符，未将它加入会话列表"));
     }
     let path = new["path"].as_str().map(PathBuf::from);
-    Ok(NativeResume::Provider { id: id.to_owned(), path })
+    Ok((NativeResume::Provider { id: id.to_owned(), path }, new.clone()))
 }
 
 impl AgentAdapter for CodexAdapter {

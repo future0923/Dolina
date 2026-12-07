@@ -442,7 +442,7 @@ fn index_summary(summary: SessionSummary) -> Vec<IndexedMessage> {
     let mut messages = Vec::new();
     let mut phase = |agent: AgentKind, reference: Option<&agent_core::NativeResume>, number: usize, archived| {
         let native = reference.and_then(|reference| agent.adapter().load_history(reference).ok());
-        let stages = summary.id().map(|id| StageLog::read_stages(&catalog.phase(id, number))).unwrap_or_default();
+        let stages = summary.record.as_ref().map(|meta| StageLog::read_stages(&catalog.revision_phase(meta, number))).unwrap_or_default();
         let mut driver = agent.adapter().create_driver(DriverOptions {
             mode: agent.descriptor().default_mode, title: None, resume: None,
         });

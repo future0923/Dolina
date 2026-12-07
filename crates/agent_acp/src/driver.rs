@@ -364,7 +364,7 @@ impl AcpDriver {
     fn push(&mut self, kind: ItemKind) -> usize {
         let index = self.items.len();
         let id = index as u64 + 1;
-        self.items.push(ChatItem { id, revision: 0, kind });
+        self.items.push(ChatItem { id, revision: 0, sent_at: None, kind });
         self.changes.push(ItemChange::Added(id));
         index
     }
@@ -1178,6 +1178,7 @@ impl AcpDriver {
         }
         self.turn += 1;
         let row = self.push(ItemKind::User { text: text.clone() });
+        self.items[row].sent_at = Some(at);
         self.turn_user = Some((row, text));
         self.dirs_announced = true;
         self.state.running = true;

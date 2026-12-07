@@ -13,6 +13,7 @@ pub type ItemId = u64;
 pub struct ChatItem {
     pub id: ItemId,
     pub revision: u64,
+    pub sent_at: Option<u64>,
     pub kind: ItemKind,
 }
 

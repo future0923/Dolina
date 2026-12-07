@@ -9,11 +9,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::shimmer::ShimmerText;
+use gpui_kit::component::input::{Escape as InputEscape, Textarea};
 use gpui_kit::component::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Element, ElementId, Entity,
+    AnyElement, App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Element, ElementId, Entity, FocusHandle, Focusable as _,
     FontWeight, GlobalElementId, HighlightStyle, Hsla, InspectorElementId, InteractiveElement as _, IntoElement,
     LayoutId, ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Style, Styled as _, TestSupportExt as _,
     Window, div, px, relative, size,
@@ -150,30 +151,36 @@ pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, 
     if hidden && fork_note.is_none() {
         return div().into_any_element();
     }
-    let (is_last, born) = {
-        let items = &session.read(cx).items;
-        (index + 1 == items.len() && !session.read(cx).gate, items.get(index).and_then(|item| item.born))
+    let (is_last, born, starts_turn, leaving) = {
+        let state = session.read(cx);
+        let item = state.items.get(index);
+        let leaving = state.message_edit.as_ref().and_then(|edit| {
+            (index >= state.index_of(edit.row)?).then_some(edit.leaving).flatten()
+        });
+        (index + 1 == state.items.len() && !state.gate, item.and_then(|item| item.born),
+            index > 0 && item.is_some_and(|item| matches!(item.kind, ItemKind::User { .. })), leaving)
     };
     let highlight = session.read(cx).search_hit.filter(|(id, _)| session.read(cx).items.get(index).is_some_and(|item| item.id == *id))
         .map_or(0., |(_, since)| 1. - entrance(Some(since), Duration::from_millis(1600), window));
     // New items fade in and rise 8px.
     let shown = entrance(born, ITEM_ENTRANCE, window);
-    // Rows sit 16px apart, like the prototype's column gap. The last row adds the column's bottom padding.
+    let leaving = leaving.map_or(0., |since| entrance(Some(since), Duration::from_millis(180), window));
     let note = fork_note.map(|text| h_flex().gap(px(8.)).text_size(px(12.5)).text_color(color(theme::FAINT))
         .child(Icon::new(Lucide::GitFork).size(px(16.))).child(text));
     let mut row = div()
         .relative()
-        .top(px((1. - shown) * 8.))
-        .opacity(shown)
+        .top(px((1. - shown) * 8. + leaving * 6.))
+        .opacity(shown * (1. - leaving))
         .w_full()
+        .when(starts_turn, |row| row.pt(px(14.)))
         .when(highlight > 0., |row| row.rounded(px(12.)).bg(theme::alpha(theme::ACCENT, highlight * 0.13)))
-        .pb(px(if is_last { 20. } else { 16. }));
+        .pb(px(if is_last { 20. } else { 10. }));
     let note = if note_first {
-        if let Some(note) = note { row = row.child(note.mb(px(if hidden { 0. } else { 16. }))); }
+        if let Some(note) = note { row = row.child(note.mb(px(if hidden { 0. } else { 10. }))); }
         None
     } else { note };
     row.when(!hidden, |row| row.child(render_item(session, index, window, cx)))
-        .when_some(note, |row, note| row.child(note.mt(px(if hidden { 0. } else { 16. }))))
+        .when_some(note, |row, note| row.child(note.mt(px(if hidden { 0. } else { 10. }))))
         .into_any_element()
 }
 
@@ -539,9 +546,47 @@ pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attach
             move |origin, window, cx| crate::attachments::preview(preview.clone(), index, origin, window, cx),
             None::<fn(&mut Window, &mut App)>, window, cx)
     }).collect::<Vec<_>>();
-    h_flex()
-        .id(("user-row", id))
-        .group("user-row")
+    let focus = window.use_keyed_state(format!("message-focus-{}-{id}", source.entity_id().as_u64()), cx, |_, cx| cx.focus_handle());
+    let focus: FocusHandle = focus.read(cx).clone();
+    let session = source.read(cx);
+    let group = session.group.is_some();
+    if let Some(edit) = session.message_edit.as_ref().filter(|edit| edit.row == id) {
+        return message_editor(source, edit, tiles, window, cx);
+    }
+    let can_edit = session.can_edit_message(id, cx);
+    let timestamp = session.index_of(id).and_then(|index| session.items[index].sent_at).and_then(message_time);
+    let edit_source = source.clone();
+    let edit_focus = focus.clone();
+    let controls = h_flex().id(("message-actions", id)).relative().gap(px(2.)).opacity(opacity)
+        .when(group, |bar| bar.left(px((1. - opacity) * 4.)))
+        .when(!group && !cx.reduce_motion(), |bar| bar.top(px((opacity - 1.) * 3.)))
+        .in_focus(|style| style.opacity(1.).left(px(0.)).top(px(0.)))
+        .when_some(timestamp.filter(|_| !group), |bar, (short, full)| bar.child(
+            div().id(("message-time", id)).mr(px(6.)).text_size(px(12.)).text_color(color(theme::FAINT))
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx))
+                .child(short),
+        ))
+        .child(keyboard(icon_button(("copy-message", id), Lucide::Copy, if group { 26. } else { 24. }), "复制")
+            .test_support()
+            .when(!group, |button| button.text_color(color(theme::FAINT)))
+            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("复制").build(window, cx))
+            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()))))
+        .when(can_edit, |bar| bar.child(keyboard(icon_button(("edit-message", id), Lucide::Pencil, 24.), "编辑")
+            .test_support().text_color(color(theme::FAINT))
+            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("编辑").build(window, cx))
+            .on_click(move |_, window, cx| edit_source.update(cx, |session, cx| session.start_message_edit(id, edit_focus.clone(), window, cx)))))
+        .when(fork, |bar| bar.child(keyboard(icon_button(("fork-message", id), Lucide::GitFork, 24.), "从这里分叉")
+            .test_support().text_color(color(theme::FAINT))
+            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("从这里分叉，原对话保持不变").build(window, cx))
+            .on_click(move |_, window, cx| {
+                let source = fork_source.clone();
+                Workspace::with_global(window, cx, move |workspace, window, cx| workspace.fork_at(source, id, window, cx));
+            })));
+    let body = v_flex().min_w_0().max_w(relative(0.78)).items_end().gap(px(6.))
+        .when(!tiles.is_empty(), |body| body.child(h_flex().min_w_0().flex_wrap().justify_end().gap(px(6.)).children(tiles)))
+        .when(!text.is_empty(), |body| body.child(div().px(px(16.)).py(px(10.)).rounded(px(18.))
+            .bg(color(theme::USER_BG)).text_color(color(theme::USER_TEXT)).text_size(px(14.)).line_height(relative(1.6)).child(message)));
+    let row = div().id(("user-row", id)).test_support()
         .on_hover(move |over, _, cx| state.update(cx, |state, cx| {
             if state.over != *over {
                 state.from = state.opacity().0;
@@ -550,34 +595,63 @@ pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attach
                 cx.notify();
             }
         }))
-        .w_full()
-        .justify_end()
-        .items_center()
-        .gap(px(6.))
-        .child(
-            h_flex().id(("message-actions", id)).focusable().relative().left(px((1. - opacity) * 4.)).gap(px(2.)).opacity(opacity)
-                .in_focus(|style| style.opacity(1.).left(px(0.))).child(
-                keyboard(icon_button(("copy-message", id), Lucide::Copy, 26.), "复制")
-                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("复制").build(window, cx))
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()))),
-            ).when(fork, |actions| actions.child(
-                keyboard(icon_button(("fork-message", id), Lucide::GitFork, 26.), "从这里分叉，原对话保持不变")
-                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("从这里分叉，原对话保持不变").build(window, cx))
-                    .on_click(move |_, window, cx| {
-                        let source = fork_source.clone();
-                        crate::workspace::Workspace::with_global(window, cx, move |workspace, window, cx| workspace.fork_at(source, id, window, cx));
-                    })
-            )),
-        )
-        .child(
-            v_flex()
-                .min_w_0()
-                .max_w(relative(0.78))
-                .items_end().gap(px(6.))
-                .when(!tiles.is_empty(), |body| body.child(h_flex().min_w_0().flex_wrap().justify_end().gap(px(6.)).children(tiles)))
-                .when(!text.is_empty(), |body| body.child(div().px(px(16.)).py(px(10.)).rounded(px(18.))
-                    .bg(color(theme::USER_BG)).text_color(color(theme::USER_TEXT)).text_size(px(14.)).line_height(relative(1.6)).child(message))),
-        )
+        .flex().w_full();
+    if group {
+        row.justify_end().items_center().gap(px(6.)).child(controls).child(body).into_any_element()
+    } else {
+        row.flex_col().items_end().child(body)
+            .child(controls.track_focus(&focus).h(px(24.)).mt(px(2.)).mb(px(-8.))).into_any_element()
+    }
+}
+
+fn message_time(at: u64) -> Option<(String, String)> {
+    use chrono::Datelike as _;
+    let sent = chrono::DateTime::from_timestamp_millis(i64::try_from(at).ok()?)?.with_timezone(&chrono::Local);
+    let today = chrono::Local::now().date_naive();
+    let clock = sent.format("%H:%M");
+    let short = match (today - sent.date_naive()).num_days() {
+        0 => clock.to_string(),
+        1 => format!("昨天 {clock}"),
+        _ if today.year() == sent.year() => sent.format("%-m月%-d日 %H:%M").to_string(),
+        _ => sent.format("%Y年%-m月%-d日").to_string(),
+    };
+    Some((short, sent.format("%Y年%-m月%-d日 %H:%M").to_string()))
+}
+
+fn message_editor(source: &Entity<Session>, edit: &crate::session::MessageEdit, tiles: Vec<AnyElement>, window: &mut Window, cx: &App) -> AnyElement {
+    let state = source.read(cx);
+    let later = state.index_of(edit.row).map_or(0, |index| state.items[index + 1..].iter()
+        .filter(|item| matches!(item.kind, ItemKind::User { .. })).count());
+    let hint = if later > 0 { format!("发送后从这条重新开始，后面 {later} 轮会被替换；已改动的文件不会撤回") }
+        else { "发送后重新回答这一条；已改动的文件不会撤回".to_owned() };
+    let send_enabled = state.can_edit_message(edit.row, cx) && !edit.input.read(cx).value().trim().is_empty();
+    let shown = if cx.reduce_motion() { 1. } else { entrance(Some(edit.shown), Duration::from_millis(200), window) };
+    let cancel = source.clone();
+    let escape = source.clone();
+    let send = source.clone();
+    let focused = edit.input.read(cx).focus_handle(cx).is_focused(window);
+    let button = |button: gpui_kit::Stateful<gpui_kit::Div>| button.h(px(30.)).px(px(13.))
+        .focus_visible(|style| style.border_color(color(theme::ACCENT)));
+    v_flex().id(("message-editor", edit.row)).test_support()
+        .w_full().rounded(px(18.)).pl(px(16.)).pr(px(12.)).pt(px(12.)).pb(px(10.))
+        .bg(color(theme::RAISED)).border_1().border_color(color(if focused { theme::BORDER_HOVER } else { theme::LINE }))
+        .opacity(shown)
+        .capture_action(move |_: &InputEscape, window, cx| {
+            cx.stop_propagation();
+            escape.update(cx, |session, cx| session.cancel_message_edit(window, cx));
+        })
+        .when(!tiles.is_empty(), |editor| editor.child(h_flex().flex_wrap().gap(px(6.)).mb(px(8.)).children(tiles)))
+        .child(Textarea::new(&edit.input).appearance(false).aria_label("消息内容").disabled(edit.pending)
+            .text_size(px(14.5)).line_height(relative(1.6)))
+        .child(h_flex().mt(px(10.)).gap(px(6.)).child(div().flex_1().min_w_0().text_size(px(12.))
+            .line_height(relative(1.5)).text_color(color(theme::FAINT)).child(hint))
+            .child(button(crate::widgets::plain_button("cancel-message-edit", "取消")).test_support()
+                .when(!edit.pending, |button| button.role(Role::Button).tab_index(0)
+                    .on_click(move |_, window, cx| cancel.update(cx, |session, cx| session.cancel_message_edit(window, cx)))))
+            .child(button(crate::widgets::primary_button("send-message-edit", "发送")).test_support()
+                .when(send_enabled, |button| button.role(Role::Button).tab_index(0)
+                    .on_click(move |_, window, cx| send.update(cx, |session, cx| session.send_message_edit(window, cx))))
+                .when(!send_enabled, |button| button.opacity(0.45))))
         .into_any_element()
 }
 
@@ -679,7 +753,7 @@ fn tool_row(
         StepKind::Other => other_step(session, id, tool, expanded, fold, cx),
     };
     match approval_line {
-        Some(line) => v_flex().w_full().gap(px(16.)).child(line).child(step).into_any_element(),
+        Some(line) => v_flex().w_full().gap(px(10.)).child(line).child(step).into_any_element(),
         None => step,
     }
 }

@@ -208,6 +208,7 @@ impl CodexDriver {
         self.items.push(ChatItem {
             id,
             revision: 0,
+            sent_at: None,
             kind,
         });
         self.changes.push(ItemChange::Added(id));
@@ -298,6 +299,9 @@ impl CodexDriver {
                         .insert(id.to_owned(), self.optimistic_user.take().unwrap());
                 } else {
                     self.upsert(id, ItemKind::User { text });
+                }
+                if at > 0 && let Some(&row) = self.rows.get(id) {
+                    self.items[row].sent_at.get_or_insert(at);
                 }
             }
             "agentMessage" | "plan" | "reasoning" => {
@@ -962,7 +966,9 @@ impl CodexDriver {
                 if self.state.title.is_none() {
                     self.state.title = Some(agent_core::text::first_line(&text));
                 }
-                self.optimistic_user = Some(self.push(ItemKind::User { text: text.clone() }));
+                let row = self.push(ItemKind::User { text: text.clone() });
+                self.items[row].sent_at = Some(at);
+                self.optimistic_user = Some(row);
                 self.starting_text = Some(text);
                 self.state.running = true;
                 self.state.live = Some(LiveTurn::new(at));
@@ -1108,7 +1114,9 @@ impl ChatDriver for CodexDriver {
                         }
                         if let Some(items) = turn["items"].as_array() {
                             for item in items {
-                                self.item(item, true, *at);
+                                let at = turn["startedAt"].as_u64().filter(|at| *at > 0)
+                                    .map_or(*at, |at| if at < 100_000_000_000 { at * 1000 } else { at });
+                                self.item(item, true, at);
                             }
                             if let Some(first) = items.iter().find(|item| item["type"] == "userMessage") {
                                 self.mark_fork_boundary(&turn["id"], first);

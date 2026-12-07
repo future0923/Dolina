@@ -112,6 +112,8 @@ pub struct ConversationMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_mode: Option<crate::PermissionMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_revision: Option<ConversationId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_first_prompt: bool,
@@ -146,6 +148,7 @@ impl ConversationMeta {
             resume: None,
             fork_origin: None,
             fork_mode: None,
+            history_revision: None,
             automation: None,
             awaiting_first_prompt: false,
             handoffs: Vec::new(),
@@ -244,6 +247,17 @@ impl ConversationStore {
     pub fn phase(&self, id: ConversationId, phase: usize) -> PathBuf {
         if phase == 0 { return self.stages(id); }
         self.root.join(id.to_string()).join("phases").join(phase.to_string())
+    }
+
+    pub fn active_stages(&self, meta: &ConversationMeta) -> PathBuf {
+        self.revision_phase(meta, meta.handoffs.len())
+    }
+
+    pub fn revision_phase(&self, meta: &ConversationMeta, phase: usize) -> PathBuf {
+        if let Some(revision) = meta.history_revision {
+            return self.root.join(meta.id.to_string()).join("revisions").join(revision.to_string()).join(phase.to_string());
+        }
+        self.phase(meta.id, phase)
     }
 
     pub fn handoff_file(&self, id: ConversationId, number: usize) -> PathBuf {

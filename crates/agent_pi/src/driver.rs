@@ -144,7 +144,7 @@ impl PiDriver {
     fn push(&mut self, kind: ItemKind) -> usize {
         let id = self.next_item;
         self.next_item += 1;
-        self.items.push(ChatItem { id, revision: 0, kind });
+        self.items.push(ChatItem { id, revision: 0, sent_at: None, kind });
         self.changes.push(ItemChange::Added(id));
         self.items.len() - 1
     }
@@ -164,6 +164,7 @@ impl PiDriver {
 
     fn push_user(&mut self, message: &AgentMessage) {
         let index = self.push(ItemKind::User { text: message.content.plain_text() });
+        self.items[index].sent_at = message.timestamp;
         if let Some(at) = message.timestamp {
             self.user_times.insert(index, at);
         }
@@ -988,7 +989,10 @@ impl ChatDriver for PiDriver {
         } else {
             // No native file: local output is still useful to read, but the
             // host must not restart the conversation from these frames.
-            for item in recorded.items { self.push_recovered(item.kind); }
+            for item in recorded.items {
+                self.push_recovered(item.kind);
+                if let Some(row) = self.items.last_mut() { row.sent_at = item.sent_at; }
+            }
             self.state.last_turn = recorded.state.last_turn;
         }
         // A bare tool call can survive on disk without a result, but it cannot

@@ -773,6 +773,22 @@ impl Workspace {
             || !self.slot_available(target.agent, cx)
     }
 
+    pub(crate) fn should_queue_edit(session: &Entity<Session>, agent: AgentKind, cx: &App) -> bool {
+        let Some(workspace) = cx.try_global::<CurrentWorkspace>().and_then(|current| current.0.upgrade()) else { return false; };
+        let others = workspace.read(cx).open_sessions.iter().filter(|other| *other != session);
+        let mut total = 0;
+        let mut same = 0;
+        for other in others {
+            let state = other.read(cx);
+            if state.scheduled_order().is_some() { return true; }
+            if state.occupies_slot() {
+                total += 1;
+                same += usize::from(state.agent == agent);
+            }
+        }
+        !cx.global::<AgentHost>().concurrency().can_start(total, same)
+    }
+
     fn slot_available(&self, agent: AgentKind, cx: &App) -> bool {
         let running = self.open_sessions.iter().map(|session| session.read(cx)).filter(|session| session.occupies_slot());
         let (total, same) = running.fold((0, 0), |(total, same), session|
