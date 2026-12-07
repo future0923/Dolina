@@ -516,7 +516,7 @@ impl Pane {
         true
     }
 
-    fn save_draft(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_draft(&mut self, cx: &mut Context<Self>) {
         if self._session_observer.is_none() {
             return;
         }
@@ -1282,12 +1282,14 @@ impl Pane {
         let review_open = self.review_open;
         let compact = self.width <= COMPACT_WIDTH;
         let window_buttons = self.is_last.then(|| {
+            let update = self.workspace.upgrade().and_then(|owner| owner.read(cx).render_update_pill(self.workspace.clone()));
             h_flex()
                 .flex_none()
                 .gap(px(if compact { 0. } else { 2. }))
                 .pl(px(if compact { 0. } else { 8. }))
+                .children(update.map(|pill| div().flex_none().mr(px(6.)).child(pill)))
                 .child(
-                    icon_button("split", Lucide::Columns2, 30.).tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("向右拆分 ⌘D").build(window, cx)).on_click(
+                    icon_button("split", Lucide::Columns2, 30.).test_support().tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("向右拆分 ⌘D").build(window, cx)).on_click(
                         cx.listener(|this, _, window, cx| {
                             let id = cx.entity_id();
                             let session = this.active_session().cloned();

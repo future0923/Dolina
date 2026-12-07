@@ -260,6 +260,12 @@ impl Session {
         Session::with_options(cwd, agent, options, cx)
     }
 
+    pub(crate) fn restored_update_draft(cwd: PathBuf, agent: AgentKind, mode: Option<PermissionMode>, cx: &mut Context<Self>) -> Self {
+        let descriptor = agent.descriptor();
+        let mode = mode.filter(|mode| descriptor.mode(*mode).is_some()).unwrap_or(descriptor.default_mode);
+        Self::with_options(cwd, agent, DriverOptions { title: None, resume: None, mode }, cx)
+    }
+
     fn with_options(cwd: PathBuf, agent: AgentKind, options: DriverOptions, cx: &mut Context<Self>) -> Self {
         Session {
             cwd,

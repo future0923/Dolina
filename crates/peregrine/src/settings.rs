@@ -22,12 +22,13 @@ use crate::theme::{self, Preference, alpha, color};
 use crate::widgets::{icon_button, spinner, switch, window_drag_area};
 use crate::workspace::{CloseSettings, Workspace};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SettingsTab {
     General,
     Agents,
     Models,
     Shortcuts,
+    About,
 }
 
 pub fn fade(since: Option<Instant>, window: &mut Window) -> f32 {
@@ -45,6 +46,7 @@ pub fn render(
     viewport: f32,
     entered: f32,
     models: Option<gpui_kit::Entity<crate::model_settings::ModelsPage>>,
+    about: Option<AnyElement>,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let models_narrow = tab == SettingsTab::Models && viewport < 720.;
@@ -81,6 +83,7 @@ pub fn render(
                 ("智能体", Lucide::Bot, Some(SettingsTab::Agents)),
                 ("模型", Lucide::Sparkles, Some(SettingsTab::Models)),
                 ("快捷键", Lucide::Keyboard, Some(SettingsTab::Shortcuts)),
+                ("关于", Lucide::Info, Some(SettingsTab::About)),
             ]
             .into_iter()
             .map(|(label, glyph, target)| {
@@ -114,6 +117,7 @@ pub fn render(
         SettingsTab::Agents => agent_page(compact, cx),
         SettingsTab::General => general_page(cx),
         SettingsTab::Shortcuts => shortcuts_page(cx),
+        SettingsTab::About => about.unwrap_or_else(|| div().into_any_element()),
         SettingsTab::Models => models.map_or_else(|| div().into_any_element(), |page| page.into_any_element()),
     };
     h_flex()

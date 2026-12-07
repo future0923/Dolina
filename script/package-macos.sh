@@ -37,8 +37,18 @@ bundle="$staging/Peregrine.app"
 mkdir -p "$bundle/Contents/MacOS"
 install -m 755 "$binary" "$bundle/Contents/MacOS/peregrine"
 install -m 644 "$root/crates/peregrine/macos/Info.plist" "$bundle/Contents/Info.plist"
+if [[ -n "${PEREGRINE_PACKAGE_VERSION:-}" ]]; then
+    plutil -replace CFBundleShortVersionString -string "$PEREGRINE_PACKAGE_VERSION" "$bundle/Contents/Info.plist"
+fi
+if [[ -n "${PEREGRINE_PACKAGE_BUILD:-}" ]]; then
+    plutil -replace CFBundleVersion -string "$PEREGRINE_PACKAGE_BUILD" "$bundle/Contents/Info.plist"
+fi
 plutil -lint "$bundle/Contents/Info.plist"
-codesign --force --sign "${PEREGRINE_CODESIGN_IDENTITY:--}" "$bundle"
+if [[ "${PEREGRINE_CODESIGN_IDENTITY:--}" == "-" ]]; then
+    codesign --force --sign - "$bundle"
+else
+    codesign --force --options runtime --timestamp --sign "$PEREGRINE_CODESIGN_IDENTITY" "$bundle"
+fi
 codesign --verify --strict "$bundle"
 if [[ -e "$output" ]]; then
     mv "$output" "$staging/previous.app"

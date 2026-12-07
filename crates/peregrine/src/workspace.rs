@@ -35,6 +35,7 @@ mod overview;
 mod organize;
 mod palette;
 mod session_filter;
+mod updates;
 
 const CONTEXT: &str = "Workspace";
 const RAIL_WIDTH: f32 = 56.;
@@ -147,6 +148,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     bindings.extend(palette::key_bindings());
     bindings.extend(session_filter::key_bindings());
     bindings.extend(automation::key_bindings());
+    bindings.extend(updates::key_bindings());
     bindings
 }
 
@@ -191,6 +193,7 @@ enum SidebarConversation<'a> {
 pub struct Workspace {
     focus_handle: FocusHandle,
     settings: Option<SettingsTab>,
+    updates: updates::Updates,
     settings_focus: FocusHandle,
     settings_entered: Option<Instant>,
     models_page: Option<Entity<crate::model_settings::ModelsPage>>,
@@ -239,7 +242,7 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // A folder passed on the command line becomes the first project.
-        let argument = std::env::args_os().nth(1).map(PathBuf::from).and_then(|path| path.canonicalize().ok());
+        let argument = peregrine_update::arguments().1.into_iter().next().map(PathBuf::from).and_then(|path| path.canonicalize().ok());
         Self::new_with(window, cx, argument, None)
     }
 
@@ -260,6 +263,7 @@ impl Workspace {
         let mut workspace = Workspace {
             focus_handle: cx.focus_handle(),
             settings: None,
+            updates: updates::Updates::new(use_disk),
             settings_focus: cx.focus_handle(),
             settings_entered: None,
             models_page: None,
@@ -313,12 +317,16 @@ impl Workspace {
         workspace.panes.push(pane);
         workspace.pane_shares.push(1.);
         if use_disk {
+            workspace.restore_update_workspace(window, cx);
             workspace.load_projects(cx);
             workspace.probe_agents(window, cx);
             workspace.start_automation_timer(window, cx);
+            workspace.start_update_timer(window, cx);
         }
-        let first = workspace.panes[0].clone();
-        window.defer(cx, move |window, cx| first.update(cx, |pane, cx| pane.focus_input(window, cx)));
+        if workspace.settings.is_none() && workspace.automation.opened.is_none() && !workspace.overview.is_open() {
+            let first = workspace.panes[workspace.focused].clone();
+            window.defer(cx, move |window, cx| first.update(cx, |pane, cx| pane.focus_input(window, cx)));
+        }
         workspace
     }
 
@@ -2394,6 +2402,7 @@ impl Render for Workspace {
             .font_family(cx.theme().font_family.clone())
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.show_palette(window, cx)))
             .child(self.render_page(window, cx))
+            .children(self.update_entry_overlay(cx))
             .children(palette)
     }
 }
@@ -2409,12 +2418,13 @@ impl Workspace {
         if let Some(tab) = self.settings {
             let entered = settings::fade(self.settings_entered, window);
             let width = f32::from(window.viewport_size().width) - RAIL_WIDTH;
+            let about = (tab == SettingsTab::About).then(|| self.render_about_update(cx));
             return qa_resize_root(h_flex()).id("settings-workspace").key_context(CONTEXT).relative().size_full().bg(color(theme::MAIN))
                 .text_color(color(theme::TEXT)).font_family(cx.theme().font_family.clone())
                 .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_agent_settings(window, cx)))
                 .on_action(cx.listener(|this, _: &OpenOverview, window, cx| this.show_overview(window, cx)))
                 .child(self.render_rail(window, cx))
-                .child(settings::render(tab, &self.settings_focus.clone(), width, width + RAIL_WIDTH, entered, self.models_page.clone(), cx))
+                .child(settings::render(tab, &self.settings_focus.clone(), width, width + RAIL_WIDTH, entered, self.models_page.clone(), about, cx))
                 .children(self.render_session_toasts(window, cx))
                 .into_any_element();
         }

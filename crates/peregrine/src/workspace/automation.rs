@@ -62,6 +62,8 @@ pub(super) struct Automation {
 }
 
 impl Automation {
+    pub(super) fn owns_data(&self) -> bool { self._lease.is_some() }
+    pub(super) fn busy(&self) -> bool { self.journal.as_ref().is_some_and(|journal| journal.runs.iter().any(|run| run.status == RunStatus::Running)) }
     pub(super) fn new(focus: FocusHandle, on_disk: bool, window: &mut Window, cx: &mut App) -> Self {
         let folder = on_disk.then(crate::host::data_dir);
         let (journal, lease) = if let Some(dir) = &folder {

@@ -33,11 +33,13 @@ use crate::host::AgentHost;
 use crate::workspace::Workspace;
 
 fn main() {
+    if let Some(status) = peregrine_update::helper() { std::process::exit(status); }
+    let (update_health, _) = peregrine_update::arguments();
     #[cfg(target_os = "macos")]
     disable_font_smoothing();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("peregrine=info,agent_core=info,agent_pi=info,agent_codex=info,agent_acp=info")).init();
 
-    gpui_kit::application().with_assets(assets::Assets).run(|cx| {
+    gpui_kit::application().with_assets(assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         theme::load_fonts(cx);
         theme::apply(cx);
@@ -60,9 +62,12 @@ fn main() {
             }),
             ..TitleBar::window_options()
         };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(window, cx)))
+        let window = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(window, cx)))
             .expect("failed to open the Peregrine window");
         cx.activate(true);
+        if let Some(health) = update_health {
+            let _ = window.0.update(cx, move |_, window, _| window.on_next_frame(move |_, _| health.ready()));
+        }
     });
 }
 
