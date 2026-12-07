@@ -1869,10 +1869,11 @@ impl Workspace {
                 }
             }
         };
-        let activity = state.activity().filter(|_| status != Status::Idle).map(|what| {
-            let elapsed = state.state().live.as_ref().map(|live| elapsed_text(live.elapsed(agent_core::now_ms()))).unwrap_or_default();
+        let activity = state.sidebar_activity().map(|(what, elapsed)| {
+            let elapsed = elapsed.map(elapsed_text).unwrap_or_default();
             let tint = if status == Status::NeedsApproval { alpha(theme::ACCENT_TEXT, if theme::is_dark() { 0.7 } else { 0.85 }) } else { color(theme::FAINT) };
-            h_flex().w_full().h(px(16.)).flex_none().gap(px(8.))
+            gpui_kit::TestSupportExt::test_support(h_flex().id(("sidebar-activity", session.entity_id().as_u64())))
+                .w_full().h(px(16.)).flex_none().gap(px(8.))
                 .font_family(cx.theme().mono_font_family.clone()).text_size(px(11.5)).text_color(tint)
                 .whitespace_nowrap()
                 .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(what))

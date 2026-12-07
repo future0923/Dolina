@@ -2524,18 +2524,23 @@ const waitLabel = it => WAIT_LABEL[it.type === "approval" ? "approval" : it.meth
 /* ---------- sidebar ---------- */
 function sessionRow(s, flat) {
   let meta;
+  const pending = s.status === "approval" ? pendingAsk(s) : null;
   if (s.status === "running") meta = `<span class="spin"></span>`;
-  else if (s.status === "approval") meta = `<span class="pill wait">${pendingAsk(s) ? waitLabel(pendingAsk(s)) : "待审批"}</span>`;
+  else if (s.status === "approval") meta = `<span class="pill wait">${pending ? waitLabel(pending) : "待审批"}</span>`;
   else if (s.unread) meta = `<span class="unread"></span>`;
   else if (s.files.length) { const t = totals(s.files); meta = diffNums(t.add, t.del); }
   else meta = `<span class="meta">${s.time}</span>`;
-  const live = isBusy(s) && Boolean(s.activity);
+  // Running commands stay in the transcript and overview. The sidebar only
+  // previews a shell command while the current request needs a decision.
+  const command = pending?.type === "approval" && (!pending.native || pending.native.kind === "command") ? pending.cmd?.trim() : "";
+  const what = command ? `$ ${command}` : s.activity?.startsWith("$ ") ? "" : s.activity;
+  const live = isBusy(s) && Boolean(what);
   const classes = ["session", flat ? "flat" : "", isFocused(s) ? "on" : isActive(s) ? "vis" : "", s.justAdded ? "enter" : "", live ? "two" : "", s.status === "approval" ? "wait-row" : ""].join(" ");
   s.justAdded = false;
   const forkMark = s.forkOf ? `<span class="fk" title="从「${esc(s.forkOf)}」分叉">${icon("fork", "xs")}</span>` : "";
   const groupFrom = s.fromGroup ? `<span class="fk" title="来自群聊「${esc(s.fromGroup)}」">${icon("users", "xs")}</span>` : "";
   const autoMark = s.auto ? `<span class="auto-mk" title="自动化：${esc(autoJob(s.auto)?.name || s.title)}">${icon("clock", "xs")}</span>` : "";
-  const activity = live ? `<span class="act"><span class="what">${esc(s.activity)}</span><span class="took" data-sid="${s.id}">${elapsedText(s)}</span></span>` : "";
+  const activity = live ? `<span class="act"><span class="what">${esc(what)}</span><span class="took" data-sid="${s.id}">${elapsedText(s)}</span></span>` : "";
   return `<button class="${classes}" data-act="open" data-id="${s.id}">${isGroup(s) ? groupMark(s) : agentMark(agentKey(s))}${forkMark}${groupFrom}${autoMark}<span class="t"><span class="tx">${esc(s.title)}</span></span>${meta}${activity}</button>`;
 }
 
@@ -8963,6 +8968,15 @@ const demoPane = id => {
   state.panes = [{ id: "p1", tabs: [...new Set(["scroll", "pool", id])], active: id, grow: 1, dock: null }];
   findSession(id).loaded = true;
 };
+if (location.hash === "#sidebar-command-approval") {
+  Object.assign(scrollSession, { agent: "pi", model: AGENTS.pi.defaultModel, mode: "edits" });
+  delete pendingAsk(scrollSession).native;
+  demoPane("scroll");
+}
+if (location.hash === "#sidebar-command-full") {
+  Object.assign(findSession("pool"), { agent: "pi", model: AGENTS.pi.defaultModel, mode: "full" });
+  demoPane("pool");
+}
 if (["#codex-approval", "#codex-approval-session", "#codex-file-approval", "#codex-permission-approval"].includes(location.hash)) {
   const item = scrollSession.items.find(it => it.type === "approval");
   if (location.hash === "#codex-approval-session") {
@@ -9202,7 +9216,7 @@ if (["#mention-inline", "#mention-inline-dupe"].includes(location.hash)) setTime
   }
 }, 300);
 if (location.hash === "#sidebar-scroll") setTimeout(() => scrollTitle(document.querySelector('.session[data-id="ime"]')), 300);
-continuePool(sessions.find(s => s.id === "pool"));
+if (location.hash !== "#sidebar-command-full") continuePool(sessions.find(s => s.id === "pool"));
 if (location.hash === "#review") toggleReview();
 if (location.hash.startsWith("#attachments-")) {
   newChat("Peregrine");

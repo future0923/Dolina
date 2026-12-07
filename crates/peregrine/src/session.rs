@@ -108,6 +108,8 @@ pub struct Item {
     pub fresh_lines: Option<(usize, Instant)>,
     /// When a question answers itself.
     pub deadline: Option<Instant>,
+    /// When the current command approval appeared, not when its tool row first appeared.
+    approval_since: Option<Instant>,
     /// When the row appeared during this run. Rows read from history have none and do not animate in.
     pub born: Option<Instant>,
     /// When the row was last expanded or collapsed.
@@ -155,6 +157,7 @@ struct Shown {
     title: Option<String>,
     file: Option<String>,
     activity: Activity,
+    pending: Option<u64>,
     running: bool,
     has_process: bool,
     model: Option<String>,
@@ -795,7 +798,8 @@ impl Session {
         let id = base + ARCHIVE_BASE - 1;
         self.handoff_rows.insert(id, phase);
         self.append_row(Item { id, sent_at: None, kind: ItemKind::Notice { level: Level::Info, text: String::new() },
-            attachments: Vec::new(), markdown: None, expanded: born.is_some(), fresh_lines: None, deadline: None, born, toggled: None });
+            attachments: Vec::new(), markdown: None, expanded: born.is_some(), fresh_lines: None, deadline: None,
+            approval_since: None, born, toggled: None });
     }
 
     pub(crate) fn archived_item_id(phase: usize, item: u64) -> u64 { (phase as u64 + 1) * ARCHIVE_BASE + item }
@@ -1094,8 +1098,27 @@ impl Session {
         self.items.iter().filter(|item| matches!(item.kind, ItemKind::User { .. })).count()
     }
 
-    /// What the agent is doing right now, for the sidebar's second line.
+    /// What the agent is doing right now, including running commands in the overview.
     pub fn activity(&self) -> Option<String> {
+        self.activity_label(true)
+    }
+
+    pub(crate) fn sidebar_activity(&self) -> Option<(String, Option<Duration>)> {
+        let status = self.status();
+        if status == Status::Idle { return None; }
+        if let Some(Pending::Approval { item_id, tool }) = self.pending()
+            && is_shell_command(tool)
+        {
+            let command = crate::timeline::command_of(tool);
+            return (status == Status::NeedsApproval && !command.trim().is_empty()).then(|| {
+                let waited = self.row(item_id).and_then(|row| row.approval_since).map_or(Duration::ZERO, |at| at.elapsed());
+                (format!("$ {}", command.trim()), Some(waited))
+            });
+        }
+        self.activity_label(false).map(|what| (what, self.state().live.as_ref().map(|live| live.elapsed(agent_core::now_ms()))))
+    }
+
+    fn activity_label(&self, show_running_command: bool) -> Option<String> {
         if let Some(group) = &self.group { return group.activity(); }
         if self.scheduled.is_some() { return Some("等待并发名额".into()); }
         if let Some(pending) = self.pending() {
@@ -1107,12 +1130,11 @@ impl Session {
         if !self.is_running() {
             return None;
         }
-        self.items.iter().rev().find_map(|item| match &item.kind {
-            ItemKind::Tool(tool) if matches!(tool.status, ToolStatus::Running | ToolStatus::Pending) => {
-                Some(crate::timeline::tool_activity(tool))
-            }
+        let tool = self.items.iter().rev().find_map(|item| match &item.kind {
+            ItemKind::Tool(tool) if matches!(tool.status, ToolStatus::Running | ToolStatus::Pending) => Some(tool),
             _ => None,
-        })
+        })?;
+        (show_running_command || !is_shell_command(tool)).then(|| crate::timeline::tool_activity(tool))
     }
 
     pub fn is_running(&self) -> bool {
@@ -1992,10 +2014,14 @@ impl Session {
 
     fn shown(&self) -> Shown {
         let state = self.state();
+        let activity = self.runner.driver().activity();
         Shown {
             title: state.title.clone(),
             file: state.session_ref.clone(),
-            activity: self.runner.driver().activity(),
+            activity,
+            pending: (activity == Activity::Waiting).then(|| self.pending()).flatten().map(|pending| match pending {
+                Pending::Approval { item_id, .. } | Pending::Dialog { item_id, .. } => item_id,
+            }),
             running: state.running,
             has_process: self.runner.has_process(),
             model: state.model.as_ref().map(|model| format!("{}/{}", model.provider, model.id)),
@@ -2039,7 +2065,7 @@ impl Session {
                 if todo.status == TodoStatus::InProgress { todo.status = TodoStatus::Pending; }
             }
             self.append_row(Item { id, sent_at: None, kind: ItemKind::Todos(todos), attachments: Vec::new(), markdown: None, expanded: false,
-                fresh_lines: None, deadline: None, born, toggled: None });
+                fresh_lines: None, deadline: None, approval_since: None, born, toggled: None });
         }
         if let Some(plan) = &mut self.plan && plan.leaving.is_none() {
             plan.leaving = born;
@@ -2106,8 +2132,9 @@ impl Session {
             _ => None,
         };
         let is_tool = matches!(kind, ItemKind::Tool(_));
+        let approval_since = is_awaiting_approval(&kind).then(Instant::now);
         let attachments = extract_attachments(&mut kind);
-        self.append_row(Item { id, sent_at, kind, attachments, markdown, expanded: false, fresh_lines: None, deadline, born, toggled: None });
+        self.append_row(Item { id, sent_at, kind, attachments, markdown, expanded: false, fresh_lines: None, deadline, approval_since, born, toggled: None });
         if is_tool {
             self.mark_group_head(self.items.len() - 1);
         }
@@ -2138,6 +2165,11 @@ impl Session {
                 }
             }
             _ => {}
+        }
+        if is_awaiting_approval(&chat.kind) {
+            item.approval_since.get_or_insert_with(Instant::now);
+        } else {
+            item.approval_since = None;
         }
         item.kind = chat.kind.clone();
         if matches!(item.kind, ItemKind::User { .. }) {
@@ -2185,6 +2217,14 @@ impl Session {
     pub fn index_of(&self, item_id: u64) -> Option<usize> {
         self.rows.get(&item_id).copied()
     }
+}
+
+fn is_shell_command(tool: &Tool) -> bool {
+    tool.name == "bash" || tool.kind == Some(agent_core::ToolKind::Execute)
+}
+
+fn is_awaiting_approval(kind: &ItemKind) -> bool {
+    matches!(kind, ItemKind::Tool(tool) if tool.status == ToolStatus::AwaitingApproval)
 }
 
 fn markdown(cx: &mut Context<Session>) -> Entity<TextViewState> {

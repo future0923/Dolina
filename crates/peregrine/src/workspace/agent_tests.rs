@@ -781,6 +781,81 @@ fn overview_failure_jumps_to_original_and_does_not_retry(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn sidebar_shell_command_preview_only_exists_while_the_request_is_pending(cx: &mut TestAppContext) {
+    use agent_core::{Answer, ApprovalChoice, ConversationMeta, Record, ToolStatus};
+    use serde_json::json;
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    let mut record = ConversationMeta::new("侧栏测试".into(), cwd.path().into(), cwd.path().into(),
+        AgentKind::Pi.descriptor().id.into(), agent_core::now_ms());
+    record.awaiting_first_prompt = true;
+    let summary = SessionSummary::from_record(record);
+    window.update(|window, cx| workspace.update(cx, |w, cx| w.open_stored(&summary, window, cx)));
+    window.run_until_parked();
+    let session = window.update(|_, cx| workspace.read(cx).focused_session(cx).unwrap());
+    let preview = ("sidebar-activity", session.entity_id().as_u64());
+    let incoming = |frame| Record::In { at: agent_core::now_ms(), frame };
+    let update = |window: &mut VisualTestContext, records: &[Record]| {
+        window.update(|window, cx| {
+            session.update(cx, |state, cx| state.apply_records_for_test(records, false, cx));
+            window.render_frame(cx);
+        });
+    };
+    let command = |id: &str, script: &str| incoming(json!({
+        "type":"tool_execution_start", "toolCallId":id, "toolName":"bash", "args":{"command":script},
+    }));
+    let ask = |id: &str| incoming(json!({
+        "type":"extension_ui_request", "id":format!("request-{id}"), "method":"select",
+        "title":format!("peregrine-approval:{id}"), "options":["allow","allow-session","deny"],
+    }));
+    let answer = |id: &str, choice| Record::Answer { at: agent_core::now_ms(), request_id: format!("request-{id}"),
+        answer: Answer::Approval { choice, edited: None, reason: String::new() } };
+
+    update(&mut window, &[
+        Record::Out { at: agent_core::now_ms(), frame: json!({"type":"prompt","message":"侧栏测试"}) },
+        incoming(json!({"type":"agent_start"})),
+        incoming(json!({"type":"message_start","message":{"role":"user","content":"侧栏测试"}})),
+        command("first", "echo first"),
+    ]);
+    window.update(|window, cx| {
+        let state = session.read(cx);
+        assert_eq!(state.status(), Status::Running);
+        assert_eq!(state.activity().as_deref(), Some("$ echo first"));
+        assert!(window.try_find(preview).is_none());
+    });
+    update(&mut window, &[ask("first")]);
+    window.update(|window, cx| {
+        assert_eq!(session.read(cx).sidebar_activity().unwrap().0, "$ echo first");
+        assert!(window.find(preview).visible());
+    });
+    update(&mut window, &[answer("first", ApprovalChoice::AllowForSession)]);
+    window.update(|window, cx| {
+        let state = session.read(cx);
+        assert_eq!(state.status(), Status::Running);
+        assert!(state.items.iter().any(|item| matches!(&item.kind, ItemKind::Tool(tool)
+            if tool.status == ToolStatus::Running && tool.input["command"] == "echo first")));
+        assert!(window.try_find(preview).is_none());
+    });
+    update(&mut window, &[command("automatic", "echo automatic")]);
+    window.update(|window, _| assert!(window.try_find(preview).is_none()));
+    update(&mut window, &[command("next", "echo next"), ask("next")]);
+    window.update(|window, cx| {
+        assert_eq!(session.read(cx).sidebar_activity().unwrap().0, "$ echo next");
+        assert!(window.find(preview).visible());
+    });
+    update(&mut window, &[answer("next", ApprovalChoice::Deny)]);
+    window.update(|window, _| assert!(window.try_find(preview).is_none()));
+    update(&mut window, &[incoming(json!({
+        "type":"tool_execution_start", "toolCallId":"read", "toolName":"read", "args":{"path":"README.md"},
+    }))]);
+    window.update(|window, cx| {
+        assert_eq!(session.read(cx).sidebar_activity().unwrap().0, "读取 README.md");
+        assert!(window.find(preview).visible(), "non-command activity is unchanged");
+    });
+}
+
+#[gpui_kit::test]
 fn handoff_does_not_grant_codex_automatic_commands_from_pi_prompt_mode(cx: &mut TestAppContext) {
     use agent_core::PermissionMode;
     let cwd = tempfile::tempdir().unwrap();
