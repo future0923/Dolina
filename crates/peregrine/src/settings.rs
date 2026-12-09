@@ -31,7 +31,8 @@ pub enum SettingsTab {
     About,
 }
 
-pub fn fade(since: Option<Instant>, window: &mut Window) -> f32 {
+pub fn fade(since: Option<Instant>, window: &mut Window, cx: &gpui_kit::App) -> f32 {
+    if cx.reduce_motion() { return 1.; }
     let t = since.map_or(1., |since| (since.elapsed().as_secs_f32() / 0.16).min(1.));
     if t < 1. {
         window.request_animation_frame();
@@ -895,6 +896,24 @@ fn stepper(total: bool, value: usize, cx: &mut Context<Workspace>) -> AnyElement
 
 fn general_page(cx: &mut Context<Workspace>) -> AnyElement {
     let current = theme::preference(cx);
+    let enabled = !cx.reduce_motion();
+    let motion = switch(enabled)
+        .id("general-motion")
+        .test_support()
+        .role(Role::Switch)
+        .aria_label("动效")
+        .aria_toggled(enabled.into())
+        .tab_index(0)
+        .cursor_pointer()
+        .focus_visible(|style| style.shadow(vec![gpui_kit::BoxShadow {
+            color: color(theme::ACCENT), offset: gpui_kit::point(px(0.), px(0.)),
+            blur_radius: px(0.), spread_radius: px(2.), inset: false,
+        }]))
+        .on_click(cx.listener(move |_, _, window, cx| {
+            if let Err(error) = theme::set_motion(!enabled, cx) {
+                window.push_notification(format!("无法保存动效偏好：{error}"), cx);
+            }
+        }));
     let controls = h_flex()
         .gap(px(2.))
         .p(px(2.))
@@ -931,10 +950,9 @@ fn general_page(cx: &mut Context<Workspace>) -> AnyElement {
     v_flex()
         .child(heading("常规", "外观和基础行为。"))
         .child(group("外观", None, ""))
-        .child(list(vec![setting_row(
-            "主题",
-            "选「跟随系统」时，macOS 切换深浅色会跟着变",
-            controls.into_any_element(),
-        )]))
+        .child(list(vec![
+            setting_row("主题", "选「跟随系统」时，macOS 切换深浅色会跟着变", controls.into_any_element()),
+            setting_row("动效", "控制执行状态的扫光，以及整个应用的界面动画。", motion.into_any_element()),
+        ]))
         .into_any_element()
 }

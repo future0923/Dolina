@@ -330,12 +330,13 @@ impl Workspace {
     pub(super) fn render_palette(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let palette = self.palette.as_ref()?;
         let visible = palette.closing.map_or(1., |closing| {
+            if cx.reduce_motion() { return 0.; }
             window.request_animation_frame();
             let progress = (closing.elapsed().as_secs_f32() / DISMISS_TIME.as_secs_f32()).min(1.);
             (1. - progress).powi(2)
         });
-        let backdrop = entrance(Some(palette.opened), Duration::from_millis(180), window);
-        let panel = entrance(Some(palette.opened), Duration::from_millis(200), window);
+        let backdrop = entrance(Some(palette.opened), Duration::from_millis(180), window, cx);
+        let panel = entrance(Some(palette.opened), Duration::from_millis(200), window, cx);
         let viewport = window.viewport_size();
         let top = viewport.height * 0.14;
         let width = px(580.).min(viewport.width - px(32.)) * (0.96 + 0.04 * panel);

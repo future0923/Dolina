@@ -151,7 +151,7 @@ impl Workspace {
         let running_count = running.iter().filter(|(session, _)| session.read(cx).scheduled_order().is_none()).count();
         let summary = summary(waiting.len(), running_count, done.len());
         let narrow = f32::from(window.viewport_size().width) <= 1080.;
-        let entered = settings::fade(self.overview.opened, window);
+        let entered = settings::fade(self.overview.opened, window, cx);
         let rail = self.render_rail(window, cx).into_any_element();
         let lanes = [(Lane::Waiting, waiting), (Lane::Running, running), (Lane::Done, done)]
             .map(|(lane, cards)| self.render_overview_lane(lane, cards, narrow, window, cx));
@@ -229,9 +229,10 @@ impl Workspace {
     fn render_overview_card(&self, lane: Lane, session: &Entity<Session>, entered: Option<Instant>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let state = session.read(cx);
         let id = session.entity_id();
-        let shown = entrance(entered, ENTER, window);
+        let shown = entrance(entered, ENTER, window, cx);
         let leaving = self.overview.leaving.get(&id).filter(|_| lane == Lane::Waiting);
         let fade = leaving.map_or(0., |start| {
+            if cx.reduce_motion() { return 1.; }
             window.request_animation_frame();
             (start.elapsed().as_secs_f32() / LEAVE.as_secs_f32()).min(1.)
         });
@@ -457,9 +458,10 @@ impl Workspace {
             if elapsed < 1. && !cx.reduce_motion() { window.request_animation_frame(); }
             let enter = if cx.reduce_motion() { 1. } else { crate::timeline::ease(elapsed, [0.2, 0.8, 0.2, 1.]) };
             let exit = toast.leaving.map_or(0., |leaving| {
+                if cx.reduce_motion() { return 1.; }
                 window.request_animation_frame();
                 let elapsed = (leaving.elapsed().as_secs_f32() / TOAST_OUT.as_secs_f32()).min(1.);
-                if cx.reduce_motion() { 1. } else { crate::timeline::ease(elapsed, [0.25, 0.1, 0.25, 1.]) }
+                crate::timeline::ease(elapsed, [0.25, 0.1, 0.25, 1.])
             });
             let id = toast.id;
             let (id_name, icon, line_height) = match &toast.kind {

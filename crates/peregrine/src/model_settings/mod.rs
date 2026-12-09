@@ -1178,7 +1178,7 @@ impl ModelsPage {
             };
             meta = meta.child(dot()).child(div().min_w_0().child(format!("{} 个模型", provider.models.len())));
         }
-        let motion = Motion::new(card.open, card.changed, window);
+        let motion = Motion::new(card.open, card.changed.filter(|_| !cx.reduce_motion()), window);
         let toggle_label = format!("{} {} 的模型", if card.open { "收起" } else { "展开" }, provider.name);
         let page = cx.entity().downgrade();
         let controls = h_flex().flex_none().h(px(32.)).gap(px(4.))

@@ -161,13 +161,13 @@ impl ReviewPanel {
     }
 
     /// Advance a pending jump by one frame.
-    fn step_jump(&mut self, window: &mut Window) {
+    fn step_jump(&mut self, window: &mut Window, cx: &gpui_kit::App) {
         let Some(jump) = self.jump.as_mut() else {
             return;
         };
         window.request_animation_frame();
         if jump.scroll.is_none() {
-            if jump.requested.elapsed() < JUMP_DELAY {
+            if !cx.reduce_motion() && jump.requested.elapsed() < JUMP_DELAY {
                 return;
             }
             let index = self.changes.files.iter().position(|file| file.path == jump.path);
@@ -179,12 +179,12 @@ impl ReviewPanel {
             let top_in_content = f32::from(item.top() - self.scroll_handle.bounds().top());
             let to = -top_in_content.clamp(0., f32::from(self.scroll_handle.max_offset().y));
             jump.scroll = Some((from, to, Instant::now()));
-            self.flash = Some((jump.path.clone(), Instant::now()));
+            self.flash = (!cx.reduce_motion()).then(|| (jump.path.clone(), Instant::now()));
         }
         let Some((from, to, started)) = jump.scroll else {
             return;
         };
-        let progress = entrance(Some(started), JUMP_SCROLL, window);
+        let progress = entrance(Some(started), JUMP_SCROLL, window, cx);
         self.scroll_handle.set_offset(point(px(0.), px(from + (to - from) * progress)));
         if progress >= 1. {
             self.jump = None;
@@ -192,7 +192,8 @@ impl ReviewPanel {
     }
 
     /// Accent wash on a file header: full for the first 40% of the flash, then fading out.
-    fn flash_alpha(&self, path: &str, window: &mut Window) -> f32 {
+    fn flash_alpha(&self, path: &str, window: &mut Window, cx: &gpui_kit::App) -> f32 {
+        if cx.reduce_motion() { return 0.; }
         let Some((flashed, started)) = &self.flash else {
             return 0.;
         };
@@ -529,7 +530,7 @@ fn diff_colors(line: &str) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
 
 impl Render for ReviewPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.step_jump(window);
+        self.step_jump(window, cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let file_count = self.changes.files.len();
@@ -571,7 +572,7 @@ impl Render for ReviewPanel {
         let files: Vec<AnyElement> = (0..file_count)
             .map(|index| {
                 let file = self.changes.files[index].clone();
-                let flash = self.flash_alpha(&file.path, window);
+                let flash = self.flash_alpha(&file.path, window, cx);
                 self.render_file(index, &file, flash, cx)
             })
             .collect();
@@ -583,7 +584,7 @@ impl Render for ReviewPanel {
             let scrolled_bottom = bounds.bottom() + scroll_offset;
             if self.is_expanded(file) && scrolled_top < viewport.top() && scrolled_bottom > viewport.top() {
                 let top = (scrolled_bottom - viewport.top() - px(FILE_HEADER_HEIGHT)).min(px(0.));
-                let flash = self.flash_alpha(&file.path, window);
+                let flash = self.flash_alpha(&file.path, window, cx);
                 Some(div().id("sticky-review-file").absolute().left_0().right_0().top(top).occlude()
                     .child(self.render_file_header(index, file, flash, cx)))
             } else {

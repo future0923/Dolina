@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
+use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::{App, Global, Hsla, WindowAppearance, rgb};
 use serde::{Deserialize, Serialize};
 
@@ -143,7 +144,7 @@ fn load(path: &Path) -> Preference {
     }
 }
 
-fn save(path: &Path, preference: Preference) -> std::io::Result<()> {
+fn save(path: &Path, preference: impl Serialize) -> std::io::Result<()> {
     let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     std::fs::create_dir_all(parent)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
@@ -161,6 +162,32 @@ fn change(mode: ThemeMode, cx: &mut App) {
 /// Follow macOS until the user makes an explicit choice with the rail button.
 pub fn apply(cx: &mut App) {
     install(load(&path()), cx);
+    apply_motion(load_motion(&motion_path()), cx);
+}
+
+fn motion_path() -> PathBuf { crate::host::data_dir().join("motion.json") }
+
+fn load_motion(path: &Path) -> bool {
+    match std::fs::read(path).and_then(|bytes| Ok(serde_json::from_slice(&bytes)?)) {
+        Ok(enabled) => enabled,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("cannot read motion preference: {error}");
+            }
+            true
+        }
+    }
+}
+
+fn apply_motion(enabled: bool, cx: &mut App) {
+    let preference = if enabled { ReduceMotionPreference::Allow } else { ReduceMotionPreference::Reduce };
+    set_reduce_motion_preference(preference, cx);
+}
+
+pub fn set_motion(enabled: bool, cx: &mut App) -> std::io::Result<()> {
+    save(&motion_path(), enabled)?;
+    apply_motion(enabled, cx);
+    Ok(())
 }
 
 #[cfg(all(test, feature = "ui-test"))]
@@ -201,6 +228,17 @@ pub fn set_preference(choice: Preference, cx: &mut App) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_defaults_on_and_remembers_either_choice() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("motion.json");
+        assert!(load_motion(&path));
+        for enabled in [false, true] {
+            save(&path, enabled).unwrap();
+            assert_eq!(load_motion(&path), enabled);
+        }
+    }
 
     #[test]
     fn explicit_choice_survives_restart_and_overrides_system_appearance() {

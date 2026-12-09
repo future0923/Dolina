@@ -276,7 +276,7 @@ impl Workspace {
         let narrow = window.viewport_size().width <= px(640.);
         let compact = window.viewport_size().width <= px(900.);
         let rail = self.render_rail(window, cx).into_any_element();
-        let enter = settings::fade(self.automation.opened, window);
+        let enter = settings::fade(self.automation.opened, window, cx);
         let mut content = v_flex().w_full().max_w(px(1000.)).mx_auto()
             .px(px(if narrow { 14. } else if compact { 24. } else { 40. }))
             .pt(px(if compact { 48. } else { 60. })).pb(px(if narrow { 28. } else if compact { 40. } else { 64. })).opacity(enter)

@@ -173,10 +173,10 @@ pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, 
             index > 0 && item.is_some_and(|item| matches!(item.kind, ItemKind::User { .. })), leaving)
     };
     let highlight = session.read(cx).search_hit.filter(|(id, _)| session.read(cx).items.get(index).is_some_and(|item| item.id == *id))
-        .map_or(0., |(_, since)| 1. - entrance(Some(since), Duration::from_millis(1600), window));
+        .map_or(0., |(_, since)| 1. - entrance(Some(since), Duration::from_millis(1600), window, cx));
     // New items fade in and rise 8px.
-    let shown = entrance(born, ITEM_ENTRANCE, window);
-    let leaving = leaving.map_or(0., |since| entrance(Some(since), Duration::from_millis(180), window));
+    let shown = entrance(born, ITEM_ENTRANCE, window, cx);
+    let leaving = leaving.map_or(0., |since| entrance(Some(since), Duration::from_millis(180), window, cx));
     let note = fork_note.map(|text| h_flex().gap(px(8.)).text_size(px(12.5)).text_color(color(theme::FAINT))
         .child(Icon::new(Lucide::GitFork).size(px(16.))).child(text));
     let mut row = div()
@@ -219,7 +219,7 @@ fn render_item(session: &Entity<Session>, index: usize, window: &mut Window, cx:
                 .on_click(move |_, _, cx| session.update(cx, |state, cx| state.handle_failure(id, cx))))))
             .into_any_element();
     }
-    let motion = entrance(item.toggled, TOGGLE_DURATION, window);
+    let motion = entrance(item.toggled, TOGGLE_DURATION, window, cx);
     let fold = Fold::new(item.expanded, item.toggled, cx.reduce_motion());
     let is_last = index + 1 == session_ref.items.len();
     let running = session_ref.is_running();
@@ -636,7 +636,7 @@ fn message_editor(source: &Entity<Session>, edit: &crate::session::MessageEdit, 
     let hint = if later > 0 { format!("发送后从这条重新开始，后面 {later} 轮会被替换；已改动的文件不会撤回") }
         else { "发送后重新回答这一条；已改动的文件不会撤回".to_owned() };
     let send_enabled = state.can_edit_message(edit.row, cx) && !edit.input.read(cx).value().trim().is_empty();
-    let shown = if cx.reduce_motion() { 1. } else { entrance(Some(edit.shown), Duration::from_millis(200), window) };
+    let shown = if cx.reduce_motion() { 1. } else { entrance(Some(edit.shown), Duration::from_millis(200), window, cx) };
     let cancel = source.clone();
     let escape = source.clone();
     let send = source.clone();
@@ -972,7 +972,7 @@ fn run_step(
         let skip = lines.len().saturating_sub(OUTPUT_LINES);
         // Lines from the latest live update fade in.
         let (fresh_count, fresh_started) = fresh_lines.map_or((0, None), |(count, started)| (count, Some(started)));
-        let fresh_opacity = entrance(fresh_started, LINE_FADE, window);
+        let fresh_opacity = entrance(fresh_started, LINE_FADE, window, cx);
         let first_fresh = lines.len().saturating_sub(fresh_count);
         let contents = lines.iter().skip(skip).copied().collect::<Vec<_>>().join("\n");
         let body = step_body(vec![

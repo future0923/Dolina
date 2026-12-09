@@ -192,12 +192,12 @@ impl Reveal {
     }
 
     /// How open the panel is, 0 to 1, now that `shown` is where it should end up.
-    pub fn amount(&mut self, shown: bool, window: &mut Window) -> f32 {
+    pub fn amount(&mut self, shown: bool, window: &mut Window, cx: &App) -> f32 {
         if shown != self.shown {
             self.shown = shown;
             self.changed = Some(Instant::now());
         }
-        let progress = entrance(self.changed, Duration::from_millis(280), window);
+        let progress = entrance(self.changed, Duration::from_millis(280), window, cx);
         if shown { progress } else { 1. - progress }
     }
 }
@@ -205,8 +205,8 @@ impl Reveal {
 /// How far an animation that started at `started` has come, eased from 0 to 1.
 /// While it runs it asks for the next frame, so callers only draw with the value.
 /// `None` means nothing is animating.
-pub fn entrance(started: Option<Instant>, duration: Duration, window: &mut Window) -> f32 {
-    let Some(started) = started else {
+pub fn entrance(started: Option<Instant>, duration: Duration, window: &mut Window, cx: &App) -> f32 {
+    let Some(started) = started.filter(|_| !cx.reduce_motion()) else {
         return 1.;
     };
     let linear = started.elapsed().as_secs_f32() / duration.as_secs_f32();

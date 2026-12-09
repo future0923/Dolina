@@ -641,7 +641,7 @@ impl Pane {
                     menu.min_w(px(220.)).max_w(px(320.))
                 }));
         // The board drops in when the group switch turns on.
-        let shown = if in_dialog { 1. } else { entrance(switched.filter(|_| !reduce), Duration::from_millis(320), window) };
+        let shown = if in_dialog { 1. } else { entrance(switched.filter(|_| !reduce), Duration::from_millis(320), window, cx) };
         v_flex().id("gs-board").track_focus(&self.group_ui.board).role(Role::Group).aria_label("群聊成员").gap(px(10.))
             .relative().top(px(-6. * (1. - shown))).opacity(shown)
             .child(head)
@@ -802,10 +802,10 @@ impl Pane {
             Some(key) => {
                 self.group_ui.last_side = Some(key.clone());
                 let opened = group.side_opened.filter(|_| !reduce);
-                (entrance(opened, Duration::from_millis(300), window), Some(key))
+                (entrance(opened, Duration::from_millis(300), window, cx), Some(key))
             }
             None => {
-                let closing = group.side_closed.filter(|_| !reduce).map_or(0., |started| 1. - entrance(Some(started), Duration::from_millis(300), window));
+                let closing = group.side_closed.filter(|_| !reduce).map_or(0., |started| 1. - entrance(Some(started), Duration::from_millis(300), window, cx));
                 let key = self.group_ui.last_side.clone().filter(|_| closing > 0.);
                 (closing, key)
             }
@@ -961,7 +961,7 @@ impl Pane {
         } else {
             rows.into_iter().map(|row| self.render_side_row(session, row, focus, window, cx)).collect()
         };
-        let swap = swapped.filter(|_| !reduce).map_or(1., |started| entrance(Some(started), Duration::from_millis(220), window));
+        let swap = swapped.filter(|_| !reduce).map_or(1., |started| entrance(Some(started), Duration::from_millis(220), window, cx));
 
         let draft_empty = self.group_ui.dm.read(cx).value().trim().is_empty();
         let dm_focused = self.group_ui.dm.read(cx).focus_handle(cx).contains_focused(window, cx);
@@ -1214,7 +1214,7 @@ fn snapshot(session: &Entity<Session>, index: usize, cx: &App) -> Option<Snapsho
 
 pub(super) fn render_row(pane: &WeakEntity<Pane>, session: &Entity<Session>, index: usize, frame: RowFrame, window: &mut Window, cx: &mut App) -> AnyElement {
     let Some(snap) = snapshot(session, index, cx) else { return div().into_any_element() };
-    let shown = entrance(snap.born.filter(|_| !cx.reduce_motion()), Duration::from_millis(320), window);
+    let shown = entrance(snap.born.filter(|_| !cx.reduce_motion()), Duration::from_millis(320), window, cx);
     let last = snap.last;
     let body = match &snap.entry {
         Entry::User { id, text, count } => v_flex().w_full().max_w(px(CHAT_WIDTH)).mx_auto().items_end().gap(px(5.))

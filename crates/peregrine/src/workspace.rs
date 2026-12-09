@@ -1367,7 +1367,7 @@ impl Workspace {
                 !state.archived() && (state.failure().is_some() || state.status() == Status::NeedsApproval &&
                     (self.overview.is_open() || self.settings.is_some() || !self.is_visible(session, cx)))
             });
-        let badge = self.overview_badge_reveal.amount(waiting_elsewhere, window);
+        let badge = self.overview_badge_reveal.amount(waiting_elsewhere, window, cx);
         let rail_button = |id: &'static str, glyph: Lucide| {
             h_flex()
                 .id(id)
@@ -1531,7 +1531,7 @@ impl Workspace {
                 let hover_cwd = cwd.clone();
                 let row_corner = Rc::new(Cell::new(point(px(SIDEBAR_WIDTH + RAIL_WIDTH), px(144.))));
                 let prepaint_corner = row_corner.clone();
-                let shown = entrance(self.project_added.get(&cwd).copied(), Duration::from_millis(450), window);
+                let shown = entrance(self.project_added.get(&cwd).copied(), Duration::from_millis(450), window, cx);
                 rows.push(
                     h_flex()
                         .on_children_prepainted(move |children, _, _| {
@@ -1852,7 +1852,7 @@ impl Workspace {
 
     fn render_open_row(&self, session: &Entity<Session>, flat: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // A new conversation slides in from the left with a brief accent wash.
-        let shown = entrance(self.row_added.get(&session.entity_id()).copied(), Duration::from_millis(450), window);
+        let shown = entrance(self.row_added.get(&session.entity_id()).copied(), Duration::from_millis(450), window, cx);
         let focused = self.focused_session(cx).as_ref() == Some(session);
         let visible = self.is_visible(session, cx);
         let state = session.read(cx);
@@ -2344,7 +2344,7 @@ fn session_row(
     let mut shift = px(0.);
     let mut scroll = false;
     let title: SharedString = title.replace(['\n', '\r'], " ").into();
-    if let Some(since) = hover.since.get() {
+    if let Some(since) = hover.since.get().filter(|_| !cx.reduce_motion()) {
         let full = window.text_system().shape_line(title.clone(), px(14.), &[TextRun {
             len: title.len(), font: gpui_kit::font(cx.theme().font_family.clone()), color: color(theme::TEXT),
             background_color: None, underline: None, strikethrough: None,
@@ -2461,7 +2461,7 @@ impl Workspace {
             return self.render_overview(window, cx);
         }
         if let Some(tab) = self.settings {
-            let entered = settings::fade(self.settings_entered, window);
+            let entered = settings::fade(self.settings_entered, window, cx);
             let width = f32::from(window.viewport_size().width) - RAIL_WIDTH;
             let about = (tab == SettingsTab::About).then(|| self.render_about_update(cx));
             return qa_resize_root(h_flex()).id("settings-workspace").key_context(CONTEXT).relative().size_full().bg(color(theme::MAIN))
@@ -2490,9 +2490,9 @@ impl Workspace {
             preferred_review.min((inline_room - self.panes.len() as f32 * MIN_PANE_WIDTH).max(MIN_REVIEW_WIDTH))
         };
 
-        let sidebar_width = SIDEBAR_WIDTH * self.sidebar_reveal.amount(sidebar_inline, window);
-        let overlay_sidebar_width = SIDEBAR_WIDTH * self.sidebar_overlay_reveal.amount(sidebar_overlay, window);
-        let shown_review_width = review_width * self.review_reveal.amount(self.review_open, window);
+        let sidebar_width = SIDEBAR_WIDTH * self.sidebar_reveal.amount(sidebar_inline, window, cx);
+        let overlay_sidebar_width = SIDEBAR_WIDTH * self.sidebar_overlay_reveal.amount(sidebar_overlay, window, cx);
+        let shown_review_width = review_width * self.review_reveal.amount(self.review_open, window, cx);
         let pane_room = room - sidebar_width - if review_overlay { 0. } else { shown_review_width };
         let widths = pane_widths(pane_room, &self.pane_shares);
         self.sync_panes(&widths, sidebar_inline, cx);

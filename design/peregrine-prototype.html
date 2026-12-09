@@ -302,12 +302,12 @@
   .context-feedback .feedback-mark .i { width: 14px; height: 14px; }
   .context-feedback .feedback-label { min-width: 0; overflow-wrap: anywhere; }
   .context-feedback[data-phase="failed"] { color: var(--orange); }
-  @media (prefers-reduced-motion: reduce) {
-    .shimmer.sweeping { animation: none; background: none; color: var(--muted); }
-    .run-sweep.sweeping::before { animation: none; background: var(--slate); }
-    .run-line.sweeping .run-line-glint { display: none; animation: none; }
-    .gc-sk i { animation: none; }
+  [data-motion="off"], [data-motion="off"] *, [data-motion="off"] *::before, [data-motion="off"] *::after {
+    animation: none !important; transition: none !important; scroll-behavior: auto !important;
   }
+  [data-motion="off"] .shimmer.sweeping { background: none; color: var(--muted); }
+  [data-motion="off"] .run-sweep.sweeping::before { background: var(--slate); }
+  [data-motion="off"] .run-line.sweeping .run-line-glint { display: none; }
 
   /* Hover tools on user messages: copy and fork */
   .user-row { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
@@ -338,10 +338,7 @@
   .msg-edit-foot .b { height: 30px; padding: 0 13px; }
   .msg-edit-foot .b:focus-visible { outline: none; box-shadow: 0 0 0 1.5px rgba(242,179,61,.6); }
   .msg-edit-foot .b.primary:disabled { opacity: .45; cursor: default; }
-  @media (prefers-reduced-motion: reduce) {
-    .umsg-meta { transition: none; transform: none; }
-    .msg-edit, .umsg.leaving, .col > .it.leaving { animation: none; }
-  }
+  [data-motion="off"] .umsg-meta { transform: none; }
   .session .fk { color: var(--slate); margin-right: -2px; }
   .session .auto-mk { color: var(--faint); margin-right: -2px; display: inline-flex; }
 
@@ -965,7 +962,6 @@
   .palette .mi .desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .it.search-hit { border-radius: 12px; animation: search-hit 1.6s var(--ease); }
   @keyframes search-hit { from { box-shadow: 0 0 0 2px var(--accent); } to { box-shadow: 0 0 0 2px transparent; } }
-  @media (prefers-reduced-motion: reduce) { .it.search-hit { animation-timing-function: steps(1, end); } }
   .next-note { margin-bottom: 14px; color: var(--muted); font-size: 13px; }
   .next-links { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 10px; }
   .next-link { display: block; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--line); background: var(--raised); color: var(--text); text-decoration: none; }
@@ -1380,6 +1376,7 @@
   .set-row .body { flex: 1; min-width: 0; }
   .set-row .t { color: var(--text); font-size: 14px; }
   .set-row .d { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
+  .set-row [data-act="motion-toggle"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .set-row .b.sel { height: 30px; padding: 0 10px; font-size: 13px; font-weight: 400; gap: 7px; }
   .stepper { display: inline-flex; align-items: center; height: 30px; border-radius: 9px; border: 1px solid var(--line); background: var(--raised); }
   .stepper button { width: 28px; height: 28px; display: grid; place-items: center; color: var(--muted); border-radius: 8px; }
@@ -1830,6 +1827,7 @@
   <symbol id="house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
   <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
   <symbol id="terminal" viewBox="0 0 24 24"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2"/></symbol>
+  <symbol id="wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94z"/></symbol>
   <symbol id="cog" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3"/><path d="M12 19v3"/><path d="m4.9 4.9 2.1 2.1"/><path d="m17 17 2.1 2.1"/><path d="M2 12h3"/><path d="M19 12h3"/><path d="m4.9 19.1 2.1-2.1"/><path d="m17 7 2.1-2.1"/></symbol>
   <symbol id="pen" viewBox="0 0 24 24"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></symbol>
   <symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
@@ -3362,7 +3360,7 @@ function stepMeta(it) {
 }
 
 function renderStep(it, s) {
-  const kindIcon = { read: "eye", edit: "edit", run: "terminal" }[it.kind];
+  const kindIcon = { read: "eye", edit: "edit", run: "terminal", call: "wrench" }[it.kind];
   let head = esc(it.title);
   let body = "";
   if (it.kind === "read") {
@@ -3375,8 +3373,8 @@ function renderStep(it, s) {
     if (it.status !== "running") head += " " + diffNums(t.add, t.del);
     body = `<div class="flist mono">${list.map(f => `<button data-act="jump-file" data-path="${esc(f.path)}">${icon("file", "s dim")}<span>${esc(f.path)}</span>${diffNums(f.add, f.del)}</button>`).join("")}</div>`;
   }
-  if (it.kind === "run") {
-    head += ` <span class="mono cmd">${esc(it.cmd)}</span>`;
+  if (it.kind === "run" || it.kind === "call") {
+    head += ` <span class="mono cmd">${esc(it.kind === "call" ? it.tool : it.cmd)}</span>`;
     body = `<div class="out mono">${it.out.map(l => `<div class="line">${esc(l) || " "}</div>`).join("")}</div>`;
   }
   const content = `${icon(kindIcon, "ic")}${head}${stepMeta(it)}${icon("right", "s chev")}`;
@@ -3511,12 +3509,11 @@ function sendMsgEdit() {
   const files = it.files || [];
   msgEdit = null;
   s.items.slice(at).forEach(x => inPane(s, `[data-item="${x.id}"]`)?.classList.add("leaving"));
-  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   setTimeout(() => {
     s.items = s.items.slice(0, at);
     renderThread(s);
     sendMessage(s, text, false, files);
-  }, reduce ? 0 : 180);
+  }, motionEnabled() ? 180 : 0);
 }
 document.addEventListener("input", ev => { if (ev.target.matches?.(".msg-edit textarea")) sizeMsgEdit(ev.target); });
 document.addEventListener("keydown", ev => {
@@ -3717,7 +3714,8 @@ function refresh(s, it) {
 function flashItem(s, it) {
   const el = inPane(s, `[data-item="${it.id}"]`);
   if (!el) return;
-  el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  el.scrollIntoView({ block: "nearest", behavior: motionEnabled() ? "smooth" : "instant" });
+  if (!motionEnabled()) return;
   el.animate([{ borderColor: "rgba(242,179,61,.7)" }, { borderColor: "rgba(242,179,61,.26)" }], { duration: 600, easing: "ease-out" });
 }
 function removeItem(s, it) {
@@ -4008,7 +4006,7 @@ function lightbox(scope, startIndex) {
   const tileOf = () => document.querySelector(`.att[data-scope="${scope}"][data-index="${gallery[at].index}"]`);
   const fly = (img, reverse) => {
     const tile = tileOf();
-    if (!tile || !img) return null;
+    if (!motionEnabled() || !tile || !img) return null;
     const a = tile.getBoundingClientRect(), b = img.getBoundingClientRect();
     if (!b.width || a.bottom < 0 || a.top > innerHeight) return null;
     const from = `translate(${a.left - b.left}px, ${a.top - b.top}px) scale(${a.width / b.width}, ${a.height / b.height})`;
@@ -5559,7 +5557,7 @@ function jumpToFile(path) {
   openReview("changes");
   const el = document.querySelector(`.fblock[data-file="${CSS.escape(path)}"]`);
   setTimeout(() => {
-    $("#rvBody").scrollTo({ top: el.offsetTop, behavior: "smooth" });
+    $("#rvBody").scrollTo({ top: el.offsetTop, behavior: motionEnabled() ? "smooth" : "instant" });
     el.classList.add("flash");
   }, 320);
 }
@@ -5969,6 +5967,7 @@ function openPage(view) {
   page.classList.add("enter");
   page.innerHTML = "";
   renderPage();
+  if (view === "settings" && settingsTab === "常规") page.querySelector("h1").focus({ preventScroll: true });
 }
 
 function renderPage() {
@@ -6810,7 +6809,7 @@ function providerDialog(existing = null, seed = {}) {
     close();
     renderPage();
     const card = $(`#page .ms-card[data-p="${id}"]`);
-    card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    card.scrollIntoView({ block: "nearest", behavior: motionEnabled() ? "smooth" : "instant" });
     card.querySelector(".chev").focus({ preventScroll: true });
     toast(`已添加 ${esc(st.name.trim())} 和 ${chosen.length} 个模型，写入 ${esc(msFiles(st.agents))}`, { icon: "check-circle" });
   };
@@ -6904,13 +6903,31 @@ function shortcutsHtml() {
 
 function generalHtml() {
   const opts = [["system", "monitor", "跟随系统"], ["light", "sun", "浅色"], ["dark", "moon", "深色"]];
-  return `<div class="pg-head"><div><h1>常规</h1><div class="sub">外观和基础行为。</div></div></div>
+  return `<div class="pg-head"><div><h1 tabindex="-1">常规</h1><div class="sub">外观和基础行为。</div></div></div>
       <div class="grp-h">外观</div>
       <div class="list">
         <div class="set-row"><div class="body"><div class="t">主题</div><div class="d">选「跟随系统」时，macOS 切换深浅色会跟着变</div></div>
           <span class="seg-pick">${opts.map(([key, ic, label]) => `<button class="${themePref === key ? "on" : ""}" data-act="theme-set" data-k="${key}">${icon(ic, "s")}${label}</button>`).join("")}</span></div>
+        <div class="set-row"><div class="body"><div class="t">动效</div><div class="d" id="motion-description">控制执行状态的扫光，以及整个应用的界面动画。</div></div>
+          <button type="button" class="switch ${motionEnabled() ? "on" : ""}" role="switch" aria-label="动效" aria-describedby="motion-description" aria-checked="${motionEnabled()}" data-act="motion-toggle"></button></div>
       </div>`;
 }
+
+const MOTION_KEY = "peregrine-motion";
+const motionEnabled = () => document.documentElement.dataset.motion !== "off";
+function applyMotion(value) {
+  document.documentElement.dataset.motion = value === "off" ? "off" : "on";
+  const control = document.querySelector('[data-act="motion-toggle"]');
+  control?.classList.toggle("on", motionEnabled());
+  control?.setAttribute("aria-checked", String(motionEnabled()));
+  if (!motionEnabled()) {
+    for (const animation of document.getAnimations()) animation.cancel();
+  }
+}
+applyMotion(localStorage.getItem(MOTION_KEY));
+window.addEventListener("storage", event => {
+  if (event.key === MOTION_KEY || event.key === null) applyMotion(localStorage.getItem(MOTION_KEY));
+});
 
 /* ---------- theme ---------- */
 // "system" follows macOS; the rail button flips straight to the other theme.
@@ -7713,6 +7730,11 @@ const ACTIONS = {
   "ov-open": d => { openPage("chat"); openSession(d.id); },
   "theme-toggle": () => setTheme(resolvedTheme() === "dark" ? "light" : "dark"),
   "theme-set": d => setTheme(d.k),
+  "motion-toggle": () => {
+    const value = motionEnabled() ? "off" : "on";
+    localStorage.setItem(MOTION_KEY, value);
+    applyMotion(value);
+  },
   "settings-tab": d => { settingsTab = d.tab; renderPage(); if (settingsTab === "模型") $("#page .ms-head h1").focus({ preventScroll: true }); },
   "ms-refresh": (_, target) => {
     if (msReading) return;
@@ -9287,6 +9309,13 @@ if (location.hash === "#sidebar-command-approval") {
 if (["#sidebar-command-full", "#running-feedback"].includes(location.hash)) {
   Object.assign(findSession("pool"), { agent: "pi", model: AGENTS.pi.defaultModel, mode: "full" });
   demoPane("pool");
+  if (location.hash === "#running-feedback" && new URLSearchParams(location.search).get("review") === "editor") {
+    findSession("pool").items = [
+      step("run", "正在运行", { cmd: "cargo test -p driver-mysql", status: "running", out: ["正在运行连接池测试…"] }),
+      step("call", "正在调用", { tool: "知识库 · 搜索连接池配置", status: "running", out: [] }),
+      contextFeedback("正在压缩上下文…", "compress", "running"),
+    ];
+  }
 }
 if (["#codex-approval", "#codex-approval-session", "#codex-file-approval", "#codex-permission-approval"].includes(location.hash)) {
   const item = scrollSession.items.find(it => it.type === "approval");

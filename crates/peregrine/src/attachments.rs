@@ -499,7 +499,7 @@ pub fn tile(
     let previewable = file.meta.kind != Kind::File;
     let mono = cx.theme().mono_font_family.clone();
     let keyboard_focus = window.last_input_was_keyboard() && focus.as_ref().is_some_and(|handle| handle.is_focused(window));
-    let shown = entrance(file.born.filter(|_| !cx.reduce_motion()), Duration::from_millis(220), window);
+    let shown = entrance(file.born.filter(|_| !cx.reduce_motion()), Duration::from_millis(220), window, cx);
     let hover = remove.as_ref().map(|_| window.use_keyed_state(("draft-tile-hover", index), cx, |_, _| (false, false)));
     let button_progress = hover.as_ref().map_or(0., |state| {
         use gpui_kit::base::motion::{Transition, transition};
@@ -1169,12 +1169,12 @@ impl Render for Gallery {
         let fit = entrance(
             Some(self.motion),
             Duration::from_millis(if self.direction == 0. { 240 } else { 180 }),
-            window,
+            window, cx,
         );
         let travel = if self.at != self.first || self.origin.size.width <= px(0.) {
             1.
         } else if self.closing.is_some() {
-            1. - entrance(self.closing, Duration::from_millis(170), window)
+            1. - entrance(self.closing, Duration::from_millis(170), window, cx)
         } else if self.direction == 0. {
             fit
         } else {

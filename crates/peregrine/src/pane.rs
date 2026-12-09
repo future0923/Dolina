@@ -1359,7 +1359,7 @@ impl Pane {
     fn render_tab(&self, index: usize, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let pane_id = cx.entity_id();
         // A new tab fades in and drops 4px into place.
-        let shown = entrance(self.tab_added.get(&session.entity_id()).copied(), Duration::from_millis(300), window);
+        let shown = entrance(self.tab_added.get(&session.entity_id()).copied(), Duration::from_millis(300), window, cx);
         let is_active = index == self.active;
         let (title, status, unread, agent, forked) = {
             let session = session.read(cx);
@@ -2075,7 +2075,6 @@ impl Pane {
         let token_shown = self.slash_token_shown;
         let owner = cx.entity().downgrade();
         let hover_owner = owner.clone();
-        let reduce_motion = cx.reduce_motion();
         v_flex()
             .id("project-composer")
             .test_support()
@@ -2175,9 +2174,9 @@ impl Pane {
                         true
                     }
                 })
-                .token(move |context, window, _| {
+                .token(move |context, window, cx| {
                     let Some(name) = slash::token_name(context.token()) else { return file_reference_label(context).into_any_element(); };
-                    let progress = entrance(token_shown.filter(|_| !reduce_motion), Duration::from_millis(320), window);
+                    let progress = entrance(token_shown, Duration::from_millis(320), window, cx);
                     let cap = (context.available_width() - px(8.)).max(px(24.));
                     h_flex().relative().h(context.line_height()).pr(px(7.)).max_w(context.available_width())
                         .child(slash::chip(name, mono.clone(), true, false, context.is_selected(), token_hover)
@@ -2251,8 +2250,8 @@ impl Pane {
         let solo = width < 500.;
         let row_height = if solo { 50. } else { 38. };
         let motion = !cx.reduce_motion();
-        let entry = entrance(Some(menu.shown).filter(|_| motion), Duration::from_millis(200), window);
-        let change = entrance(menu.changed.filter(|_| motion), Duration::from_millis(240), window);
+        let entry = entrance(Some(menu.shown).filter(|_| motion), Duration::from_millis(200), window, cx);
+        let change = entrance(menu.changed.filter(|_| motion), Duration::from_millis(240), window, cx);
         let selected = menu.selected.and_then(|index| menu.results.get(index));
         let look = slash::look(selected.map_or("", |command| command.name.as_str()));
         let count = menu.results.len();
@@ -2285,7 +2284,7 @@ impl Pane {
                 let picked = menu.selected == Some(index);
                 let look = slash::look(&command.name);
                 let row_entry = entrance(Some(menu.shown + Duration::from_millis(50 + 24 * index.min(12) as u64))
-                    .filter(|_| motion), Duration::from_millis(340), window).max(0.);
+                    .filter(|_| motion), Duration::from_millis(340), window, cx).max(0.);
                 let hot = if picked { change } else { 0. };
                 let highlight = (!menu.query.is_empty()).then(|| command.name.to_lowercase().find(&menu.query)).flatten()
                     .map(|at| at..at + menu.query.len()).filter(|range| command.name.get(range.clone()).is_some());
@@ -2382,13 +2381,13 @@ impl Pane {
 
     fn render_plan_bar(&self, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let plan = session.read(cx).plan.as_ref()?;
-        let exit = plan.leaving.map_or(0., |time| entrance(Some(time), Duration::from_millis(240), window));
+        let exit = plan.leaving.map_or(0., |time| entrance(Some(time), Duration::from_millis(240), window, cx));
         if exit >= 1. { return None; }
-        let entry = entrance(Some(plan.shown), Duration::from_millis(250), window);
-        let expanded = entrance(plan.toggled, Duration::from_millis(260), window);
+        let entry = entrance(Some(plan.shown), Duration::from_millis(250), window, cx);
+        let expanded = entrance(plan.toggled, Duration::from_millis(260), window, cx);
         let height = if plan.opened { expanded } else { 1. - expanded };
-        let row_motion = entrance(plan.changed, Duration::from_millis(220), window);
-        let progress = entrance(plan.changed, Duration::from_millis(450), window);
+        let row_motion = entrance(plan.changed, Duration::from_millis(220), window, cx);
+        let progress = entrance(plan.changed, Duration::from_millis(450), window, cx);
         let count = plan.todos.iter().filter(|todo| todo.status == TodoStatus::Done).count();
         let total = plan.todos.len();
         let share = (plan.previous_count as f32 + (count as f32 - plan.previous_count as f32) * progress) / total as f32;
@@ -2829,7 +2828,7 @@ impl Pane {
                     _ => None,
                 }), |this, (deadline, timeout)| {
                     // The bar drains every frame. The 1-second ticker only redraws the countdown text.
-                    window.request_animation_frame();
+                    if !cx.reduce_motion() { window.request_animation_frame(); }
                     let fraction = deadline.saturating_duration_since(Instant::now()).as_millis() as f32 / timeout.max(1) as f32;
                     this.child(div().absolute().top_0().left_0().h(px(2.)).w(relative(fraction.clamp(0., 1.))).bg(color(theme::ACCENT)).opacity(0.7))
                 })
@@ -3289,9 +3288,9 @@ impl Render for Pane {
             .children(self.render_queue(&session, dock.is_none() && !asking, cx))
             .children(dock.map(|dock| {
                 // The panel rises 10px into the composer's place.
-                let shown = entrance(self.dock.shown, Duration::from_millis(340), window);
+                let shown = entrance(self.dock.shown, Duration::from_millis(340), window, cx);
                 let leaving = if self.dock.leaving.is_some() {
-                    entrance(self.dock.leaving, Duration::from_millis(200), window)
+                    entrance(self.dock.leaving, Duration::from_millis(200), window, cx)
                 } else { 0. };
                 let scale = 1. - 0.015 * (1. - shown) - 0.01 * leaving;
                 div().w(relative(scale)).max_w(px(CHAT_WIDTH * scale)).mx_auto()

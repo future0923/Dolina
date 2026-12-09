@@ -305,9 +305,9 @@ pub fn open(
     let focus = dialog.read(cx).focus.clone();
     let close = dialog.downgrade();
     let opened = Instant::now();
-    window.open_dialog(cx, move |modal, window, _| {
+    window.open_dialog(cx, move |modal, window, cx| {
         let close = close.clone();
-        let rise = crate::widgets::entrance(Some(opened), Duration::from_millis(220), window);
+        let rise = crate::widgets::entrance(Some(opened), Duration::from_millis(220), window, cx);
         modal
             .centered()
             .width(px(460.))
