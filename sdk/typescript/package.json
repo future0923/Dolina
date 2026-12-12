@@ -1,0 +1,13 @@
+{
+  "name": "@peregrine/plugin-sdk",
+  "version": "0.1.0",
+  "description": "Peregrine trusted Worker SDK (local developer preview)",
+  "type": "module",
+  "private": true,
+  "files": ["index.mjs", "index.d.ts", "worker-manifest.schema.json"],
+  "engines": { "node": ">=20" },
+  "exports": {
+    ".": { "types": "./index.d.ts", "default": "./index.mjs" },
+    "./worker-manifest.schema.json": "./worker-manifest.schema.json"
+  }
+}

@@ -78,7 +78,7 @@ impl Workspace {
         }
 
         if state.loading {
-            // A saved row must restore its queue before we can archive it.
+            // A saved row must restore its queue before we can archive it, and the hooks need its history.
             let ready = cx.observe_in(&session, window, move |workspace, session, window, cx| {
                 if session.read(cx).loading { return; }
                 workspace.pending_archives.remove(&id);
@@ -96,7 +96,10 @@ impl Workspace {
             }
         };
         // The saved session may not be tracked by the workspace yet.
-        session.update(cx, |state, cx| state.update_catalog_record(record.clone(), cx));
+        session.update(cx, |state, cx| {
+            state.update_catalog_record(record.clone(), cx);
+            state.run_turn_hooks(crate::plugins::Moment::Archive, cx);
+        });
         self.apply_catalog(record, cx);
         self.remember_summary(&session, cx);
         if let Some(index) = self.pane_of(&session, cx) {

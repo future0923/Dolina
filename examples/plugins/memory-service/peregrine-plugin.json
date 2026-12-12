@@ -1,0 +1,18 @@
+{
+  "manifestVersion": 1,
+  "id": "example.memory-service",
+  "name": "示例记忆服务",
+  "version": "0.1.0",
+  "description": "把一个独立的 MCP 服务作为记忆后端：实现 memory_search、memory_save、memory_forget，Peregrine 在内置记忆所在的范围里让它接管。",
+  "api": "^1.0",
+  "engines": { "peregrine": ">=0.1.0" },
+  "execution": "declarative",
+  "contributes": {
+    "mcpServers": {
+      "memory": {
+        "command": "python3",
+        "args": ["${PLUGIN_ROOT}/server.py"]
+      }
+    }
+  }
+}

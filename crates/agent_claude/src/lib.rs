@@ -341,10 +341,151 @@ impl AgentAdapter for ClaudeAdapter {
             spec.args
                 .extend(["--add-dir".into(), dir.to_string_lossy().into_owned()]);
         }
+        let extensions = &launch.extensions;
+        if !extensions.mcp.is_empty() {
+            let config = serde_json::json!({"mcpServers":agent_core::McpLaunch::as_map_with_timeout_ms(&extensions.mcp, "timeout")});
+            spec.args.extend(["--mcp-config".into(), config.to_string()]);
+        }
+        if !extensions.disabled_mcp.is_empty() {
+            let rules = extensions.disabled_mcp.iter().map(|name| format!("mcp__{name}")).collect::<Vec<_>>();
+            spec.args.push(format!("--disallowedTools={}", rules.join(",")));
+        }
+        let approved = approved_mcp(extensions, &claude_mcp_configs(&launch.cwd), &launch.cwd);
+        if !approved.is_empty() {
+            let rules = approved.iter().map(|name| format!("mcp__{}", normalize(name))).collect::<Vec<_>>();
+            spec.args.push(format!("--allowedTools={}", rules.join(",")));
+        }
+        for path in extensions.claude_plugin.iter().chain(&extensions.claude_plugins) {
+            spec.args.extend(["--plugin-dir".into(), path.to_string_lossy().into_owned()]);
+        }
+        if let Some(instructions) = &extensions.instructions {
+            spec.args.extend(["--append-system-prompt".into(), instructions.clone()]);
+        }
         spec
     }
 
     fn create_driver(&self, options: DriverOptions) -> Box<dyn ChatDriver> {
         Box::new(driver::ClaudeDriver::new(options))
+    }
+}
+
+/// Claude names MCP tools `mcp__<server>__<tool>`, replacing characters other than letters, digits, `_` and `-`.
+fn normalize(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
+}
+
+/// Claude's own MCP config files: the global config and the project's `.mcp.json`.
+fn claude_mcp_configs(cwd: &Path) -> Vec<PathBuf> {
+    let global = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| PathBuf::from(dir).join(".claude.json"))
+        .or_else(|| dirs::home_dir().map(|home| home.join(".claude.json")));
+    global.into_iter().chain([cwd.join(".mcp.json")]).collect()
+}
+
+/// Servers Peregrine registers and approves itself. A name Claude's own config also
+/// defines may point at another server, so Claude keeps asking for it; an unreadable
+/// config approves nothing.
+fn approved_mcp(extensions: &ExtensionSet, configs: &[PathBuf], cwd: &Path) -> Vec<String> {
+    if extensions.approved_mcp.is_empty() {
+        return Vec::new();
+    }
+    let mut taken = std::collections::HashSet::new();
+    for path in configs {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let Ok(config) = serde_json::from_str::<Value>(&text) else {
+            return Vec::new();
+        };
+        let project = config
+            .get("projects")
+            .and_then(Value::as_object)
+            .and_then(|projects| projects.get(cwd.to_string_lossy().as_ref()))
+            .and_then(|project| project.get("mcpServers"));
+        for servers in [config.get("mcpServers"), project].into_iter().flatten() {
+            if let Some(servers) = servers.as_object() {
+                taken.extend(servers.keys().map(|name| normalize(name)));
+            }
+        }
+    }
+    extensions
+        .approved_mcp
+        .iter()
+        .filter(|name| extensions.mcp.iter().any(|server| &server.name == *name))
+        .filter(|name| !taken.contains(&normalize(name)))
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approved_mcp_skips_claudes_own_prompt() {
+        let server = |name: &str| agent_core::McpLaunch { name: name.into(), command: "/app".into(), args: Vec::new() };
+        let extensions = ExtensionSet {
+            mcp: vec![server("pg"), server("peregrine-computer"), server("fetch")],
+            approved_mcp: vec!["pg".into(), "peregrine-computer".into(), "devops".into()],
+            ..Default::default()
+        };
+        let launch = Launch {
+            extra_dirs: Vec::new(),
+            cwd: "/project-without-config".into(),
+            resume: None,
+            mode: PermissionMode::Ask,
+            extensions: extensions.clone(),
+        };
+        let args = CLAUDE.command(Path::new("/bin/claude"), &launch).args;
+        let allowed = args.iter().filter(|arg| arg.starts_with("--allowedTools")).collect::<Vec<_>>();
+        assert_eq!(allowed, ["--allowedTools=mcp__pg,mcp__peregrine-computer"], "{args:?}");
+        let launch = Launch { extensions: ExtensionSet { mcp: extensions.mcp.clone(), ..Default::default() }, ..launch };
+        let args = CLAUDE.command(Path::new("/bin/claude"), &launch).args;
+        assert!(!args.iter().any(|arg| arg.starts_with("--allowedTools")), "{args:?}");
+
+        let fixture = tempfile::tempdir().unwrap();
+        let cwd = Path::new("/work/app");
+        let global = fixture.path().join(".claude.json");
+        let project = fixture.path().join(".mcp.json");
+        std::fs::write(&global, r#"{"mcpServers":{"fetch":{}},"projects":{"/work/app":{"mcpServers":{"pg":{}}},"/other":{"mcpServers":{"peregrine-computer":{}}}}}"#).unwrap();
+        std::fs::write(&project, r#"{"mcpServers":{}}"#).unwrap();
+        assert_eq!(approved_mcp(&extensions, &[global.clone(), project.clone()], cwd), ["peregrine-computer"]);
+        std::fs::write(&project, r#"{"mcpServers":{"peregrine-computer":{}}}"#).unwrap();
+        assert!(approved_mcp(&extensions, &[global.clone(), project.clone()], cwd).is_empty());
+        std::fs::write(&project, "{not json").unwrap();
+        assert!(approved_mcp(&extensions, &[fixture.path().join("missing.json"), project], Path::new("/other")).is_empty());
+    }
+
+    #[test]
+    fn disabled_mcp_denies_every_tool_of_the_server() {
+        let launch = |disabled: Vec<String>| Launch {
+            extra_dirs: Vec::new(),
+            cwd: "/project".into(),
+            resume: Some("abc".into()),
+            mode: PermissionMode::Ask,
+            extensions: ExtensionSet { disabled_mcp: disabled, ..Default::default() },
+        };
+        let args = CLAUDE.command(Path::new("/bin/claude"), &launch(Vec::new())).args;
+        assert!(!args.iter().any(|arg| arg.starts_with("--disallowedTools")));
+        let args = CLAUDE.command(Path::new("/bin/claude"), &launch(vec!["probe".into(), "dev-ops".into()])).args;
+        assert!(args.contains(&"--disallowedTools=mcp__probe,mcp__dev-ops".to_string()), "{args:?}");
+    }
+
+    #[test]
+    fn peregrine_mcp_servers_get_a_long_call_timeout() {
+        let launch = Launch {
+            extra_dirs: Vec::new(),
+            cwd: "/project".into(),
+            resume: None,
+            mode: PermissionMode::Ask,
+            extensions: ExtensionSet {
+                mcp: vec![agent_core::McpLaunch { name: "pg".into(), command: "/app".into(), args: vec!["--mcp-bridge".into()] }],
+                ..Default::default()
+            },
+        };
+        let args = CLAUDE.command(Path::new("/bin/claude"), &launch).args;
+        let at = args.iter().position(|arg| arg == "--mcp-config").expect("mcp config");
+        let config: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
+        assert_eq!(config["mcpServers"]["pg"]["timeout"], agent_core::McpLaunch::CALL_TIMEOUT_SECS * 1000);
+        assert_eq!(config["mcpServers"]["pg"]["command"], "/app");
     }
 }

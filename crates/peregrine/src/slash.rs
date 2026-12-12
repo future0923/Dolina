@@ -10,6 +10,35 @@ use crate::theme::{self, alpha};
 
 pub fn available(session: &Session, cx: &App) -> bool {
     session.agent.adapter().has_project_commands() || !suggestion_commands(session, cx).is_empty()
+        || !managed(session).is_empty()
+}
+
+pub fn managed(session: &Session) -> Vec<AgentCommand> {
+    if session.group.is_some() || session.link.is_some() {
+        return vec![];
+    }
+    let grants = &session.extension_overrides.plugin_on;
+    let project = session.project();
+    crate::plugins::declarative::slash_entries(&crate::extensions::root(), project, grants)
+}
+
+pub fn expand_managed(
+    text: &str, project: &std::path::Path, session: &Session, cx: &App,
+) -> Result<String, String> {
+    let Some(command) = text.strip_prefix('/') else { return Ok(text.to_owned()); };
+    let end = command.find(char::is_whitespace).unwrap_or(command.len());
+    let name = &command[..end];
+    let grants = &session.extension_overrides.plugin_on;
+    use crate::plugins::declarative::{is_manual_skill, resolve_slash};
+    if session.group.is_some() || session.link.is_some() {
+        if is_manual_skill(name) { return Err("这次对话不能调用 Peregrine 技能".into()); }
+        return Ok(text.to_owned());
+    }
+    if !is_manual_skill(name) && native(session, name, cx) {
+        return Ok(text.to_owned());
+    }
+    resolve_slash(&crate::extensions::root(), project, grants, name, &command[end..])
+        .map(|prompt| prompt.unwrap_or_else(|| text.to_owned()))
 }
 
 pub fn commands<'a>(session: &'a Session, cx: &'a App) -> &'a [AgentCommand] {
@@ -34,6 +63,22 @@ pub fn suggestion_commands<'a>(session: &'a Session, cx: &'a App) -> &'a [AgentC
 }
 
 const TOKEN_ID: &str = "peregrine:slash:";
+const PLUGIN_TOKEN_ID: &str = "peregrine:plugin-slash:";
+
+pub fn native(session: &Session, name: &str, cx: &App) -> bool {
+    commands(session, cx).iter().chain(suggestion_commands(session, cx)).any(|command| command.name == name)
+}
+
+pub fn plugin_owner(session: &Session, name: &str, cx: &App) -> Option<String> {
+    if session.group.is_some() || session.link.is_some() || native(session, name, cx) { return None; }
+    crate::plugins::declarative::slash_owner(
+        &crate::extensions::root(), session.project(), &session.extension_overrides.plugin_on, name,
+    )
+}
+
+pub fn plugin_token(token: &InlineToken) -> Option<(&str, &str)> {
+    token.id().strip_prefix(PLUGIN_TOKEN_ID)?.split_once(':')
+}
 
 #[derive(Clone, Copy)]
 pub struct Look {
@@ -67,7 +112,7 @@ pub fn look(name: &str) -> Look {
 }
 
 pub fn token_name(token: &InlineToken) -> Option<&str> {
-    token.id().strip_prefix(TOKEN_ID)
+    token.id().strip_prefix(TOKEN_ID).or_else(|| plugin_token(token).map(|(_, name)| name))
 }
 
 pub fn leading<'a>(text: &str, commands: &'a [AgentCommand]) -> Option<(&'a AgentCommand, usize)> {
@@ -78,8 +123,16 @@ pub fn leading<'a>(text: &str, commands: &'a [AgentCommand]) -> Option<(&'a Agen
 }
 
 pub fn annotate(content: InputContent, command: &AgentCommand, end: usize) -> InputContent {
+    annotate_owned(content, command, end, None)
+}
+
+pub fn annotate_owned(content: InputContent, command: &AgentCommand, end: usize, owner: Option<&str>) -> InputContent {
     let end = end + usize::from(content.text().as_bytes().get(end) == Some(&b' '));
-    let token = InlineToken::new(format!("{TOKEN_ID}{}", command.name), content.text()[..end].to_owned())
+    let id = match owner {
+        Some(owner) => format!("{PLUGIN_TOKEN_ID}{owner}:{}", command.name),
+        None => format!("{TOKEN_ID}{}", command.name),
+    };
+    let token = InlineToken::new(id, content.text()[..end].to_owned())
         .with_label(command.name.clone());
     content.clone().with_token(0..end, token).unwrap_or(content)
 }

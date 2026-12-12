@@ -4,6 +4,7 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::input::{Enter as InputEnter, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::ScrollHandle;
+use crate::plugins::declarative::{self, CommandRow, CommandTarget, MenuLocation};
 
 const PALETTE_CONTEXT: &str = "PeregrinePalette";
 const SEARCH_CONTEXT: &str = "PeregrinePalette > Input";
@@ -77,6 +78,8 @@ enum Target {
     LiveMessage(Entity<Session>, u64),
     SavedMessage(SessionSummary, u64),
     Command(Command),
+    PluginCommand(CommandTarget),
+    WorkerCommand(CommandTarget),
 }
 
 impl Target {
@@ -86,6 +89,8 @@ impl Target {
             (Self::Saved(left), Self::Saved(right)) => left.same_conversation(right),
             (Self::Live(session), Self::Saved(summary)) | (Self::Saved(summary), Self::Live(session)) => session.read(cx).matches(summary),
             (Self::Command(left), Self::Command(right)) => left == right,
+            (Self::PluginCommand(left), Self::PluginCommand(right)) => left == right,
+            (Self::WorkerCommand(left), Self::WorkerCommand(right)) => left == right,
             (Self::LiveMessage(left, item), Self::LiveMessage(right, other)) => left == right && item == other,
             (Self::SavedMessage(left, item), Self::SavedMessage(right, other)) => item == other && left.same_conversation(right),
             _ => false,
@@ -98,7 +103,7 @@ struct Match {
     label: SharedString,
     project: Option<String>,
     icon: Lucide,
-    shortcut: &'static str,
+    shortcut: String,
 }
 
 #[derive(Default)]
@@ -106,20 +111,107 @@ struct Matches {
     chats: Vec<Match>,
     messages: Vec<Match>,
     commands: Vec<Match>,
+    plugin_commands: Vec<Match>,
 }
 
 impl Matches {
     fn rows(&self) -> impl Iterator<Item = &Match> {
-        self.chats.iter().chain(self.messages.iter()).chain(self.commands.iter())
+        self.chats.iter().chain(self.messages.iter()).chain(self.commands.iter()).chain(self.plugin_commands.iter())
     }
 
     fn row_for_scroll(&self, index: usize) -> usize {
         index + 1 + usize::from(!self.chats.is_empty() && index >= self.chats.len())
             + usize::from(!self.messages.is_empty() && index >= self.chats.len() + self.messages.len())
+            + usize::from(!self.commands.is_empty() && index >= self.chats.len() + self.messages.len() + self.commands.len())
     }
 }
 
 impl Workspace {
+    fn plugin_command_session<'a>(&'a self, cx: &'a App) -> Option<&'a Session> {
+        if self.settings.is_some() || self.overview.is_open() || self.automation.opened.is_some() {
+            return None;
+        }
+        let session = self.panes.get(self.focused)?.read(cx).active_session()?.read(cx);
+        (session.group.is_none() && session.link.is_none() && !session.archived()).then_some(session)
+    }
+
+    fn plugin_command_rows(&self, cx: &App) -> Vec<CommandRow> {
+        let Some(session) = self.plugin_command_session(cx) else { return vec![]; };
+        let grants = &session.extension_overrides.plugin_on;
+        let root = crate::extensions::root();
+        declarative::commands(&root, session.project(), grants).into_iter().filter(|row| {
+            !crate::slash::native(session, &row.alias, cx)
+        }).collect()
+    }
+
+    pub(super) fn plugin_menu_rows(&self, place: MenuLocation, scope: Option<&Path>, cx: &App) -> Vec<(EntityId, CommandRow)> {
+        let Some(session) = self.plugin_command_session(cx) else { return vec![]; };
+        if scope.is_some_and(|path| self.project_key(session.project()) != self.project_key(path)) {
+            return vec![];
+        }
+        let Some(id) = self.focused_session(cx).map(|session| session.entity_id()) else { return vec![]; };
+        declarative::menu_rows(session, place, cx).into_iter().map(|row| (id, row)).collect()
+    }
+
+    pub(crate) fn run_plugin_menu(&mut self, place: MenuLocation, target: &CommandTarget, id: EntityId,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        if !self.plugin_menu_rows(place, None, cx).into_iter().any(|(session, row)| session == id && row.target == *target) {
+            return;
+        }
+        self.run_plugin_command(target, window, cx);
+    }
+
+    fn run_plugin_command(&mut self, target: &CommandTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.plugin_command_session(cx) else { return; };
+        let Some(slash) = declarative::command_slash(
+            &crate::extensions::root(), session.project(), &session.extension_overrides.plugin_on, target
+        ) else { return; };
+        if crate::slash::native(session, &slash.name, cx) { return; }
+        if let Some(pane) = self.panes.get(self.focused) {
+            pane.update(cx, |pane, cx| pane.insert_plugin_command(&slash.name, &target.plugin, window, cx));
+        }
+    }
+
+    fn run_worker_command(&mut self, target: CommandTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.plugin_command_session(cx) else { return; };
+        let root = crate::extensions::root();
+        let project = session.project().to_path_buf();
+        let grants = session.extension_overrides.plugin_on.clone();
+        cx.spawn_in(window, async move |owner, cx| {
+            let result = cx.background_spawn(async move { crate::plugins::worker::run(&root, &project, &grants, &target) }).await;
+            let _ = owner.update_in(cx, |_, window, cx| {
+                match result {
+                    Ok((value, notices)) => {
+                        for notice in notices { window.push_notification(notice, cx); }
+                        if !value.is_null() {
+                            let rendered = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+                            let shown: String = rendered.chars().take(240).collect();
+                            let ellipsis = if shown.len() < rendered.len() { "…" } else { "" };
+                            window.push_notification(format!("插件结果：{shown}{ellipsis}"), cx);
+                        }
+                    }
+                    Err(error) => window.push_notification(error, cx),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    pub(super) fn plugin_shortcut(&mut self, event: &gpui_kit::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = event.keystroke.modifiers;
+        let primary = if cfg!(target_os = "macos") { modifiers.platform && !modifiers.control } else { modifiers.control && !modifiers.platform };
+        if !primary || !modifiers.shift || modifiers.alt || modifiers.function
+            || self.palette.as_ref().is_some_and(Palette::is_open) || window.has_active_dialog(cx) { return; }
+        let key = event.keystroke.key.as_bytes();
+        if key.len() != 1 || !key[0].is_ascii_alphabetic() { return; }
+        let letter = char::from(key[0].to_ascii_lowercase());
+        if let Some(row) = self.plugin_command_rows(cx).into_iter().find(|row| row.key == Some(letter)) {
+            self.run_plugin_command(&row.target, window, cx);
+            cx.stop_propagation();
+        }
+    }
+
     pub(super) fn show_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(palette) = self.palette.as_ref().filter(|palette| palette.is_open()) {
             window.focus(&palette.query.read(cx).focus_handle(cx), cx);
@@ -207,12 +299,29 @@ impl Workspace {
                 }
                 SidebarConversation::Stored(summary) => (Target::Saved(summary.clone()), summary.title.clone().into(), Lucide::Folder),
             };
-            Match { target, label, project: Some(project), icon, shortcut: "" }
+            Match { target, label, project: Some(project), icon, shortcut: String::new() }
         }).collect();
         let commands = Command::ALL.into_iter().filter_map(|command| {
             let (label, icon, shortcut) = command.display();
-            matches(label, "").then(|| Match { target: Target::Command(command), label: label.into(), project: None, icon, shortcut })
+            matches(label, "").then(|| Match { target: Target::Command(command), label: label.into(), project: None, icon, shortcut: shortcut.into() })
         }).collect();
+        let mut plugin_commands: Vec<_> = self.plugin_command_rows(cx).into_iter().filter(|row| {
+            matches(&row.title, &row.source) || matches(&row.alias, "")
+        }).map(|row| Match {
+            target: Target::PluginCommand(row.target), label: row.title.into(),
+            project: Some(format!("{} · 填入草稿，不自动发送", row.source)), icon: Lucide::WandSparkles,
+            shortcut: row.key.map_or_else(String::new, |key| {
+                let modifier = if cfg!(target_os = "macos") { "⌘⇧" } else { "Ctrl+Shift+" };
+                format!("{modifier}{}", key.to_ascii_uppercase())
+            }),
+        }).collect();
+        if let Some(session) = self.plugin_command_session(cx) {
+            plugin_commands.extend(crate::plugins::worker::commands(&crate::extensions::root(), session.project(), &session.extension_overrides.plugin_on)
+                .into_iter().filter_map(|(target, title, source)| matches(&title, &source).then(|| Match {
+                    target: Target::WorkerCommand(target), label: title.into(), project: Some(format!("{source} · 本地运行")),
+                    icon: Lucide::WandSparkles, shortcut: String::new(),
+                })));
+        }
         let mut messages = Vec::new();
         if !query.is_empty() {
             for session in &self.open_sessions {
@@ -237,7 +346,7 @@ impl Workspace {
                 }
             }
         }
-        Matches { chats, messages, commands }
+        Matches { chats, messages, commands, plugin_commands }
     }
 
     fn load_search_history(&mut self, cx: &mut Context<Self>) {
@@ -324,6 +433,8 @@ impl Workspace {
                     Command::CommandLog => self.open_review(true, cx),
                 }
             }
+            Target::PluginCommand(target) => self.run_plugin_command(&target, window, cx),
+            Target::WorkerCommand(target) => self.run_worker_command(target, window, cx),
         }
     }
 
@@ -348,7 +459,7 @@ impl Workspace {
         } else {
             let mut body = Vec::new();
             let mut index = 0;
-            for (label, rows) in [("对话", matches.chats), ("消息正文", matches.messages), ("命令", matches.commands)] {
+            for (label, rows) in [("对话", matches.chats), ("消息正文", matches.messages), ("命令", matches.commands), ("插件命令", matches.plugin_commands)] {
                 if rows.is_empty() { continue; }
                 body.push(div().px(px(10.)).pt(px(8.)).pb(px(4.)).text_size(px(11.5)).line_height(px(16.))
                     .text_color(color(theme::FAINT)).child(label).into_any_element());
@@ -465,7 +576,7 @@ fn index_summary(summary: SessionSummary) -> Vec<IndexedMessage> {
 }
 
 fn message_match(target: Target, label: SharedString, author: &str, snippet: String) -> Match {
-    Match { target, label, project: Some(format!("{author} · {snippet}")), icon: Lucide::TextAlignStart, shortcut: "" }
+    Match { target, label, project: Some(format!("{author} · {snippet}")), icon: Lucide::TextAlignStart, shortcut: String::new() }
 }
 
 fn snippet(text: &str, query: &str) -> Option<String> {

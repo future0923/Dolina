@@ -1,0 +1,18 @@
+{
+  "manifestVersion": 1,
+  "id": "example.zentao",
+  "name": "禅道",
+  "description": "直接连接禅道，读取我的待办和有权查看的 Bug、任务与研发需求。",
+  "version": "0.7.0",
+  "api": "^1.7",
+  "execution": "worker",
+  "capabilities": ["network"],
+  "main": "main.mjs",
+  "files": ["sdk.mjs"],
+  "contributes": {
+    "views": [
+      {"id": "zentao", "title": "禅道", "surface": "taskSource", "taskConnection": "sharedPassword"},
+      {"id": "pick", "title": "禅道…", "surface": "composerSource", "taskSource": "zentao"}
+    ]
+  }
+}

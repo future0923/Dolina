@@ -12,6 +12,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
+    menu::{DropdownMenu as _, PopupMenuItem},
     checkbox::Checkbox,
     dialog::DialogEntrance,
     h_flex,
@@ -27,6 +28,7 @@ use crate::{
     agents::AgentKind,
     git::{self, CommitScope},
     host::AgentHost,
+    plugins::worker::points::{self, Offer},
     review::{ReviewEvent, ReviewPanel},
     session::Session,
     theme::{self, color},
@@ -58,7 +60,8 @@ pub fn open(
             model: session.model(cx)?,
         })
     });
-    let content = cx.new(|cx| CommitDialog::new(cwd, generator, panel, window, cx));
+    let plugins = points::commit_generators(&crate::extensions::root(), &cwd);
+    let content = cx.new(|cx| CommitDialog::new(cwd, generator, plugins, panel, window, cx));
     let input = content.read(cx).input.clone();
     let close = content.downgrade();
     window.open_dialog(cx, move |dialog, _, _| {
@@ -85,6 +88,8 @@ struct CommitDialog {
     cwd: PathBuf,
     scope: Option<Arc<CommitScope>>,
     generator: Option<Generator>,
+    plugins: Vec<Offer>,
+    via: Option<usize>,
     input: Entity<TextareaState>,
     push: bool,
     panel: WeakEntity<ReviewPanel>,
@@ -102,6 +107,7 @@ impl CommitDialog {
     fn new(
         cwd: PathBuf,
         generator: Option<Generator>,
+        plugins: Vec<Offer>,
         panel: WeakEntity<ReviewPanel>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -138,6 +144,8 @@ impl CommitDialog {
             cwd,
             scope: None,
             generator,
+            plugins,
+            via: None,
             input,
             push: false,
             panel,
@@ -157,14 +165,32 @@ impl CommitDialog {
             self.finish(Err("已停止，说明没有改动".into()), false, window, cx);
             return;
         }
-        let (Some(scope), Some(generator)) = (self.scope.clone(), self.generator.clone()) else {
-            return;
-        };
+        let Some(scope) = self.scope.clone() else { return; };
+        let plugin = self.via.and_then(|index| self.plugins.get(index)).cloned();
+        if plugin.is_none() && self.generator.is_none() { return; }
         let cwd = self.cwd.clone();
         self.previous = Some(self.input.read(cx).value().to_string());
-        self.status = "正在读取这次改动和最近的提交…".into();
+        self.status = match &plugin {
+            Some(offer) => format!("插件「{}」正在生成，最多等 30 秒… Esc 停止", offer.plugin_name),
+            None => "正在读取这次改动和最近的提交…".into(),
+        };
         self.undo = false;
         self.failed = false;
+        if let Some(offer) = plugin {
+            self.generation = Some(cx.spawn_in(window, async move |this, cx| {
+                let result = cx.background_spawn(async move {
+                    points::generate_commit(&crate::extensions::root(), &cwd, &offer.point, points::changes(&cwd, &scope.diff))
+                        .map_err(|error| format!("插件「{}」没有生成：{error}", offer.plugin_name))
+                }).await;
+                this.update_in(cx, |this, window, cx| {
+                    this.generation.take();
+                    this.finish(result, true, window, cx);
+                }).ok();
+            }));
+            cx.notify();
+            return;
+        }
+        let Some(generator) = self.generator.clone() else { return; };
         self.generation = Some(cx.spawn_in(window, async move |this, cx| {
             let prompt = cx
                 .background_spawn(async move {
@@ -182,6 +208,37 @@ impl CommitDialog {
             .ok();
         }));
         cx.notify();
+    }
+
+    /// 用什么生成: the conversation's model by default, or a `commitMessage` plugin.
+    fn render_via(&self, busy: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let dialog = cx.entity().downgrade();
+        let model = self.generator.as_ref().map(|generator| if generator.model.name.is_empty() { generator.model.id.clone() } else { generator.model.name.clone() });
+        let plugins = self.plugins.clone();
+        let via = self.via;
+        Button::new("commit-generate-via").ghost().xsmall().ml(px(-6.)).px(px(5.))
+            .icon(Icon::new(Lucide::ChevronDown)).accessibility_label("选择生成方式").tooltip("选择生成方式")
+            .disabled(busy)
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
+                menu = menu.check_side(gpui_kit::component::Side::Right).label("用什么生成");
+                let item = |glyph: Lucide, title: String, detail: String| PopupMenuItem::element(move |_, _| h_flex().gap(px(8.)).items_start().py(px(3.))
+                        .child(Icon::new(glyph).size(px(14.)).mt(px(2.)))
+                        .child(v_flex().gap(px(2.)).child(div().text_size(px(13.)).child(title.clone()))
+                            .child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child(detail.clone()))));
+                if let Some(model) = model.clone() {
+                    let dialog = dialog.clone();
+                    menu = menu.item(item(Lucide::Sparkles, model.clone(), "当前对话的模型，只读改动".into()).accessibility_label(model).checked(via.is_none())
+                        .on_click(move |_, _, cx| { dialog.update(cx, |this, cx| { this.via = None; this.status.clear(); this.failed = false; cx.notify(); }).ok(); }));
+                }
+                for (index, offer) in plugins.iter().enumerate() {
+                    let dialog = dialog.clone();
+                    menu = menu.item(item(Lucide::Grid2x2, offer.title.clone(), format!("来自插件「{}」", offer.plugin_name))
+                        .accessibility_label(offer.title.clone()).checked(via == Some(index))
+                        .on_click(move |_, _, cx| { dialog.update(cx, |this, cx| { this.via = Some(index); this.status.clear(); this.failed = false; cx.notify(); }).ok(); }));
+                }
+                menu.min_w(px(240.))
+            })
+            .into_any_element()
     }
 
     fn finish(
@@ -297,8 +354,11 @@ impl Render for CommitDialog {
                 format!("{range} · +{} −{}", scope.additions, scope.deletions)
             })
             .unwrap_or_else(|| "正在核对提交范围…".into());
+        let via = self.via.and_then(|index| self.plugins.get(index));
         let status = if !self.status.is_empty() {
             self.status.clone()
+        } else if let Some(offer) = via {
+            format!("插件「{}」只读这次要提交的改动，按它的规范生成", offer.plugin_name)
         } else if let Some(generator) = &self.generator {
             format!(
                 "AI 只读这次要提交的改动，用 {} 生成",
@@ -411,7 +471,7 @@ impl Render for CommitDialog {
                                         Button::new("generate-commit")
                                             .ghost()
                                             .xsmall()
-                                            .disabled(!ready || self.generator.is_none())
+                                            .disabled(!ready || (self.generator.is_none() && via.is_none()))
                                             .icon(Icon::new(if busy {
                                                 Lucide::X
                                             } else if self.failed {
@@ -431,7 +491,8 @@ impl Render for CommitDialog {
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.toggle_generation(window, cx)
                                             })),
-                                    ),
+                                    )
+                                    .children((!self.plugins.is_empty()).then(|| self.render_via(busy, cx))),
                             ),
                     )
                     .child(
@@ -516,6 +577,7 @@ async fn generate(
         mode,
         extra_dirs: vec![],
         resume: None,
+        extensions: Default::default(),
     };
     let mut spawn = if generator.agent == AgentKind::Claude {
         agent_claude::CLAUDE.text_only_command(&generator.binary, &launch.cwd)

@@ -21,7 +21,11 @@ pub enum Record {
     /// The agent process started.
     Start { at: u64 },
     /// Process launch context for drivers that negotiate the native target over RPC.
-    Launch { at: u64, resume: Option<String>, cwd: PathBuf, extra_dirs: Vec<PathBuf> },
+    Launch {
+        at: u64, resume: Option<String>, cwd: PathBuf, extra_dirs: Vec<PathBuf>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        subagent_display: std::collections::BTreeMap<String, Value>,
+    },
     /// A stop may precede the server assigning a turn ID.
     Interrupt { at: u64 },
     /// A frame from the agent.
@@ -126,6 +130,8 @@ pub enum Signal {
     RefreshSessionUsage,
     /// A registered OpenCode command was dispatched but ACP did not follow its turn.
     RecoverOpenCodeReply { id: u64, session: String, sent_at: u64 },
+    /// ACP reported the launcher complete while the child is still running.
+    RecoverOpenCodeSubagent { call: String, child: String, parent: String, sent_at: u64 },
 }
 
 /// Why the stage cannot take an action now, in words for the user.
@@ -142,6 +148,7 @@ impl std::error::Error for Rejection {}
 
 pub trait ChatDriver: Send {
     fn apply(&mut self, record: &Record);
+    fn configure_extensions(&mut self, _extensions: &crate::ExtensionSet) {}
     /// Reconstruct history once, treating native history and local frames as
     /// potentially overlapping sources, not two consecutive conversations.
     fn restore(&mut self, native: Option<Value>, stages: &[Vec<Record>]);

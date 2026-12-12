@@ -362,6 +362,7 @@ pub struct Group {
     next_id: u64,
     runners: Vec<Runner>,
     run: Option<Run>,
+    pub(crate) extension_snapshot: crate::extensions::Overrides,
     queued: VecDeque<String>,
     /// The member open beside the thread, by key.
     pub side: Option<String>,
@@ -387,7 +388,7 @@ impl Group {
     pub fn empty() -> Self {
         Group {
             seats: Vec::new(), host: 0, debate: false, entries: Vec::new(), dms: Vec::new(), conversations: BTreeMap::new(),
-            next_id: 1, runners: Vec::new(), run: None, queued: VecDeque::new(), side: None, side_opened: None, side_closed: None,
+            next_id: 1, runners: Vec::new(), run: None, extension_snapshot: Default::default(), queued: VecDeque::new(), side: None, side_opened: None, side_closed: None,
             side_swapped: None, side_focus: None, drafts: HashMap::new(), board_flash: None, seat_entered: None, mode_switched: None,
             born: HashMap::new(), open_old: HashSet::new(), views: HashMap::new(),
             answer_views: HashMap::new(), answer_scrolls: RefCell::new(HashMap::new()), dirty: false,
@@ -560,7 +561,7 @@ impl Group {
         let host = cx.global::<AgentHost>();
         let mut group = Group::empty();
         group.seats.push(Seat { who: first.clone(), effort });
-        for agent in AgentKind::ALL {
+        for agent in AgentKind::BUILTIN {
             if group.seats.len() >= 3 { break; }
             if agent.descriptor().id == first.agent || !host.usable(agent) { continue; }
             let runtime = host.get(agent);
@@ -662,7 +663,7 @@ impl Group {
     /// Common lineups, built from the Agents and models available here.
     pub fn presets(cx: &App) -> Vec<(&'static str, Vec<Who>)> {
         let host = cx.global::<AgentHost>();
-        let agents: Vec<AgentKind> = AgentKind::ALL.into_iter().filter(|agent| host.usable(*agent)).collect();
+        let agents: Vec<AgentKind> = AgentKind::BUILTIN.into_iter().filter(|agent| host.usable(*agent)).collect();
         let first = |agent: AgentKind| Who::of(agent, Group::models_for(agent, cx).first());
         let mut presets = Vec::new();
         if agents.len() >= 3 {
@@ -885,6 +886,7 @@ impl Session {
             group.mode_switched = Some(Instant::now());
             self.group = Some(group);
         } else if let Some(group) = self.group.take() {
+            self.extension_overrides.group_mcp_on.clear();
             if let Some(agent) = group.host_who().and_then(Who::kind).filter(|agent| *agent != self.agent) {
                 let _ = self.pick_agent(agent, cx);
             }
@@ -940,6 +942,7 @@ impl Session {
     fn start_turn(&mut self, text: String, cx: &mut Context<Self>) {
         let label = self.project_label();
         let Some(mut group) = self.group.take() else { return };
+        group.extension_snapshot.clone_from(&self.extension_overrides);
         let user = group.next();
         let seats: Vec<_> = group.respondents().cloned().collect();
         group.entries.push(Entry::User { id: user, text: text.clone(), count: seats.len() });
@@ -1020,9 +1023,15 @@ impl Session {
             if !ready { continue; }
             let job = runner.queue.pop_front().expect("queued job");
             let session = runner.session.clone();
+            let selection = &group.extension_snapshot;
             runner.notice = None;
             let users_before = session.read(cx).turns();
-            let sent = session.update(cx, |session, cx| session.submit(job.prompt, Submission::Send, project.clone(), false, cx));
+            let sent = session.update(cx, |session, cx| {
+                session.extension_overrides.group_mcp_on.clone_from(&selection.group_mcp_on);
+                session.extension_overrides.knowledge_off.clone_from(&selection.knowledge_off);
+                session.extension_overrides.memory_off = selection.memory_off;
+                session.submit(job.prompt, Submission::Send, project.clone(), false, cx)
+            });
             let busy = session.read(cx).status() != Status::Idle;
             let group = self.group.as_mut().expect("group");
             if sent {
@@ -1341,6 +1350,7 @@ impl Session {
         } else { Vec::new() };
         if group.run.is_none() {
             let summarized = group.entries.iter().skip_while(|entry| entry.id() != round).any(|entry| matches!(entry, Entry::Summary { .. }));
+            group.extension_snapshot.clone_from(&self.extension_overrides);
             group.run = Some(Run { stage: Stage::Answering { round }, then_debate: false, summarize: !summarized, rounds: vec![round] });
         }
         let effort = group.seats.iter().find(|seat| seat.who.key() == who.key()).and_then(|seat| seat.effort);
@@ -1363,6 +1373,7 @@ impl Session {
         let note = group.next();
         group.entries.push(Entry::Note { id: note, icon: NoteIcon::Refresh, text: format!("你发起了第 {n} 轮：每位成员先读其他人的回答，再回应") });
         group.born.insert(note, Instant::now());
+        group.extension_snapshot.clone_from(&self.extension_overrides);
         group.run = Some(Run { stage: Stage::Answering { round: previous }, then_debate: true, summarize: true, rounds: vec![previous] });
         self.start_debate(previous, cx);
         self.after_group_change(cx);
@@ -1381,6 +1392,7 @@ impl Session {
         let since = group.entries.iter().rposition(|entry| matches!(entry, Entry::User { .. })).unwrap_or(0);
         let rounds: Vec<u64> = group.entries[since..].iter().filter(|entry| matches!(entry, Entry::Round { .. })).map(Entry::id).collect();
         if rounds.is_empty() { return; }
+        group.extension_snapshot.clone_from(&self.extension_overrides);
         group.run = Some(Run { stage: Stage::Answering { round: *rounds.last().expect("round") }, then_debate: false, summarize: true, rounds });
         self.start_summary(cx);
         self.after_group_change(cx);
@@ -1405,6 +1417,9 @@ impl Session {
         let Some(group) = &mut self.group else { return };
         let Some(who) = group.respondents().find(|seat| seat.who.key() == key).map(|seat| seat.who.clone()) else { return };
         if text.is_empty() { return; }
+        if group.run.is_none() {
+            group.extension_snapshot.clone_from(&self.extension_overrides);
+        }
         let at = group.entries.len();
         let mine = group.next();
         group.dms.push(Dm { id: mine, key: key.to_owned(), mine: true, text: text.clone(), state: State::Done, at, merged: false, took_ms: None, tokens: None, phase: String::new(), unseen: false });

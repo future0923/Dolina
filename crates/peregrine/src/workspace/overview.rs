@@ -74,6 +74,7 @@ enum ToastKind {
 
 impl Workspace {
     pub(super) fn show_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.plugin_surface.close();
         if self.overview.is_open() { return; }
         self.automation.opened = None;
         self.settings = None;

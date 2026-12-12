@@ -9,6 +9,7 @@ mod driver;
 mod environment;
 mod model;
 mod process;
+pub use process::spawn_with_child_signal_delivery;
 mod stage;
 mod state;
 mod store;

@@ -66,17 +66,17 @@ pub(crate) fn outline(radius: f32) -> gpui_kit::Div {
 type MenuAction = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 struct Entry {
-    label: &'static str,
+    label: SharedString,
     icon: Lucide,
-    note: Option<&'static str>,
+    note: Option<SharedString>,
     shortcut: Option<&'static str>,
     enabled: bool,
     run: MenuAction,
 }
 
 impl Entry {
-    fn new(label: &'static str, icon: Lucide, run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) -> Self {
-        Self { label, icon, note: None, shortcut: None, enabled: true, run: Rc::new(run) }
+    fn new(label: impl Into<SharedString>, icon: Lucide, run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) -> Self {
+        Self { label: label.into(), icon, note: None, shortcut: None, enabled: true, run: Rc::new(run) }
     }
 
     fn enabled(mut self, enabled: bool) -> Self {
@@ -84,8 +84,8 @@ impl Entry {
         self
     }
 
-    fn note(mut self, note: Option<&'static str>) -> Self {
-        self.note = note;
+    fn note(mut self, note: Option<impl Into<SharedString>>) -> Self {
+        self.note = note.map(Into::into);
         self
     }
 
@@ -98,6 +98,7 @@ impl Entry {
 enum Line {
     Item(Entry),
     Rule,
+    Heading,
 }
 
 impl Line {
@@ -106,6 +107,7 @@ impl Line {
             Line::Item(entry) if entry.note.is_some() => ROW_HEIGHT + NOTE_HEIGHT,
             Line::Item(_) => ROW_HEIGHT,
             Line::Rule => 2. * RULE_MARGIN + RULE_THICKNESS,
+            Line::Heading => 22.,
         }
     }
 }
@@ -123,6 +125,7 @@ pub(super) struct SessionMenu {
     height: f32,
     /// Counts menus opened, so each one plays its entrance and a stale outside click cannot close a newer one.
     generation: usize,
+    label: &'static str,
 }
 
 pub(crate) fn copy_path(file: Option<&Path>, window: &mut Window, cx: &mut App) {
@@ -141,7 +144,45 @@ impl Workspace {
         &mut self, conversation: MenuConversation, outlined: Option<ElementId>, place: MenuPlace,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
-        let lines: Rc<[Line]> = self.session_menu_lines(conversation, cx).into();
+        use crate::plugins::declarative::MenuLocation;
+        let location = if matches!(place, MenuPlace::Below(_)) { MenuLocation::Toolbar } else { MenuLocation::Session };
+        let lines = self.session_menu_lines(conversation, location, cx);
+        self.open_menu_lines(lines, "会话操作", outlined, place, window, cx);
+    }
+
+    pub(crate) fn open_message_plugin_menu(&mut self, id: EntityId, message: u64, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::plugins::declarative::{self, MenuLocation};
+        let place = MenuLocation::Message;
+        let rows = self.plugin_menu_rows(place, None, cx);
+        let mut lines = vec![Line::Heading];
+        if let Some(session) = self.open_sessions.iter().find(|session| session.entity_id() == id).cloned()
+            && let Some(card) = session.read(cx).manual_task_card(message)
+            && crate::task_sources::target_for(session.read(cx).project(), &card.link).is_some() {
+            lines.push(Line::Item(Entry::new(format!("写回{}…", card.link.provider), Lucide::Target, move |_, _, cx| {
+                session.update(cx, |session, cx| {
+                    if let Some(card) = session.manual_task_card(message) {
+                        session.task_card_editor = None;
+                        session.task_duplicate_editor = None;
+                        session.set_task_card(card, cx);
+                    }
+                });
+            })));
+        }
+        lines.extend(rows.into_iter().filter(|(session_id, _)| *session_id == id).map(|(_, row)| {
+            let note = declarative::menu_subtitle(&row);
+            let target = row.target;
+            Line::Item(Entry::new(row.title, Lucide::WandSparkles,
+                move |workspace, window, cx| workspace.run_plugin_menu(place, &target, id, window, cx)).note(Some(note)))
+        }));
+        if lines.len() > 1 {
+            self.open_menu_lines(lines, "消息的插件动作", None, MenuPlace::Pointer(at), window, cx);
+        }
+    }
+
+    fn open_menu_lines(&mut self, lines: Vec<Line>, label: &'static str, outlined: Option<ElementId>, place: MenuPlace,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let lines: Rc<[Line]> = lines.into();
         let height = 2. * (MENU_PADDING + MENU_BORDER) + lines.iter().map(Line::height).sum::<f32>();
         let (anchor_top, anchor_bottom, anchor_left, gap) = match place {
             MenuPlace::Pointer(at) => (at.y, at.y, at.x, px(2.)),
@@ -165,6 +206,7 @@ impl Workspace {
             above,
             height,
             generation: self.session_menus_opened,
+            label,
         });
         cx.set_global(OutlinedTarget(outlined));
         cx.refresh_windows();
@@ -212,7 +254,7 @@ impl Workspace {
         }
     }
 
-    fn session_menu_lines(&self, conversation: MenuConversation, cx: &App) -> Vec<Line> {
+    fn session_menu_lines(&self, conversation: MenuConversation, location: crate::plugins::declarative::MenuLocation, cx: &App) -> Vec<Line> {
         let can_split = self.can_split();
         let split_note = (!can_split).then_some(SPLIT_LIMIT_NOTE);
         let live = match &conversation {
@@ -272,6 +314,19 @@ impl Workspace {
         }).enabled(id.is_some())));
         lines.push(Line::Item(Entry::new("复制会话文件路径", Lucide::Copy,
             move |_, window, cx| copy_path(file.as_deref(), window, cx)).enabled(has_file)));
+        if focused {
+            let actions = self.plugin_menu_rows(location, None, cx);
+            if !actions.is_empty() {
+                lines.extend([Line::Rule, Line::Heading]);
+                lines.extend(actions.into_iter().map(|(id, row)| {
+                    let note = crate::plugins::declarative::menu_subtitle(&row);
+                    let target = row.target;
+                    Line::Item(Entry::new(row.title, Lucide::WandSparkles,
+                        move |workspace, window, cx| workspace.run_plugin_menu(location, &target, id, window, cx))
+                        .note(Some(note)))
+                }));
+            }
+        }
         lines.push(Line::Rule);
         lines.push(Line::Item(Entry::new("归档", Lucide::Archive,
             move |workspace, window, cx| workspace.archive_from_menu(conversation.clone(), window, cx))
@@ -285,7 +340,7 @@ impl Workspace {
         let (lines, rows) = (menu.lines.clone(), menu.rows.clone());
         let (above, height) = (menu.above, menu.height);
         let owner = cx.entity().downgrade();
-        let panel = v_flex().id(("session-menu", generation)).test_support().role(Role::Menu).aria_label("会话操作")
+        let panel = v_flex().id(("session-menu", generation)).test_support().role(Role::Menu).aria_label(menu.label)
             .key_context(MENU_CONTEXT).track_focus(&menu.focus).occlude()
             .on_action(cx.listener(|this, _: &SessionMenuPrevious, window, cx| this.step_session_menu(-1, window, cx)))
             .on_action(cx.listener(|this, _: &SessionMenuNext, window, cx| this.step_session_menu(1, window, cx)))
@@ -312,6 +367,8 @@ impl Workspace {
                         .children(lines.iter().enumerate().map(|(index, line)| match line {
                             Line::Rule => div().mx(scaled(11.)).my(scaled(RULE_MARGIN)).h(scaled(RULE_THICKNESS))
                                 .flex_none().bg(color(theme::MENU_RULE)).into_any_element(),
+                            Line::Heading => div().h(scaled(22.)).px(scaled(12.)).pt(scaled(3.))
+                                .text_size(scaled(11.5)).text_color(color(theme::FAINT)).child("插件动作").into_any_element(),
                             Line::Item(entry) => render_row(index, entry, &rows[index], scaled, &owner),
                         }))
                 });
@@ -348,13 +405,13 @@ fn render_row(
 ) -> AnyElement {
     let owner = owner.clone();
     let text = v_flex().flex_1().min_w_0().whitespace_nowrap()
-        .child(div().h(scaled(LABEL_HEIGHT)).line_height(scaled(LABEL_HEIGHT)).child(entry.label))
-        .when_some(entry.note, |text, note| text.child(div().h(scaled(NOTE_HEIGHT))
+        .child(div().h(scaled(LABEL_HEIGHT)).line_height(scaled(LABEL_HEIGHT)).truncate().child(entry.label.clone()))
+        .when_some(entry.note.clone(), |text, note| text.child(div().h(scaled(NOTE_HEIGHT)).truncate()
             .text_size(scaled(11.)).line_height(scaled(NOTE_HEIGHT)).text_color(color(theme::FAINT)).child(note)));
-    h_flex().id(("session-menu-item", index)).test_support().role(Role::MenuItem).aria_label(entry.label)
-        .when_some(entry.note, |row, note| row.aria_description(note))
+    h_flex().id(("session-menu-item", index)).test_support().role(Role::MenuItem).aria_label(entry.label.clone())
+        .when_some(entry.note.clone(), |row, note| row.aria_description(note))
         .when_some(entry.shortcut, |row, keys| row.aria_keyshortcuts(keys))
-        .flex_none().h(scaled(ROW_HEIGHT + entry.note.map_or(0., |_| NOTE_HEIGHT)))
+        .flex_none().h(scaled(ROW_HEIGHT + entry.note.as_ref().map_or(0., |_| NOTE_HEIGHT)))
         .px(scaled(12.)).gap(scaled(7.)).rounded(scaled(6.))
         .text_size(scaled(13.)).text_color(color(theme::TEXT))
         .child(Icon::new(entry.icon).size(scaled(14.)).text_color(color(theme::TEXT_2)))

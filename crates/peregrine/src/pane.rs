@@ -13,7 +13,7 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Escape as InputEscape, InlineTokenContext, Input, InputContent, InputEvent, InputState, MoveDown, MoveUp, Position, Textarea, TextareaState};
+use gpui_kit::component::input::{Escape as InputEscape, InlineToken, InlineTokenContext, Input, InputContent, InputEvent, InputState, MoveDown, MoveUp, Position, Textarea, TextareaState};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::message_scroller::MessageScroller;
@@ -43,6 +43,8 @@ use crate::workspace::Workspace;
 use crate::workspace::session_menu::{self, MenuConversation, MenuPlace};
 
 pub(crate) mod group_view;
+mod plugin_status;
+pub(crate) mod composer_plugins;
 
 const PANE_CONTEXT: &str = "Pane";
 const DOCK_CONTEXT: &str = "PeregrineDock";
@@ -73,7 +75,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("8", DockPick8, Some(DOCK_CONTEXT)),
         KeyBinding::new("9", DockPick9, Some(DOCK_CONTEXT)),
         KeyBinding::new("tab", MentionAccept, Some(MENTION_CONTEXT)),
-    ]
+    ].into_iter().chain(crate::extensions::settings::group_extension_keys()).collect()
 }
 
 /// Where a dragged tab lands inside a pane's body.
@@ -118,6 +120,8 @@ impl Render for DraggedTab {
 #[derive(Default)]
 struct Dock {
     item_id: Option<u64>,
+    /// The MCP write request Peregrine itself is asking about.
+    extension: Option<u64>,
     selected: Option<usize>,
     leaving: Option<Instant>,
     /// The "tell it to do something else" field is open.
@@ -132,11 +136,12 @@ struct MentionMenu {
     results: Vec<mention::File>,
     /// Group members matching the query, listed before the files.
     members: Vec<crate::group::Who>,
+    knowledge: Vec<crate::extensions::Base>,
     selected: usize,
 }
 
 impl MentionMenu {
-    fn len(&self) -> usize { self.members.len() + self.results.len() }
+    fn len(&self) -> usize { self.members.len() + self.knowledge.len() + self.results.len() }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -190,7 +195,7 @@ fn slash_hits(commands: &[AgentCommand], query: &str) -> Vec<AgentCommand> {
     hits
 }
 
-fn insert_slash(content: &InputContent, cursor: usize, command: &AgentCommand) -> Option<InputContent> {
+fn insert_slash(content: &InputContent, cursor: usize, command: &AgentCommand, owner: Option<&str>) -> Option<InputContent> {
     slash_query(content.text(), cursor)?;
     let suffix = &content.text()[cursor..];
     let rest = suffix.trim_start_matches(|ch: char| !ch.is_whitespace()).trim_start();
@@ -202,7 +207,7 @@ fn insert_slash(content: &InputContent, cursor: usize, command: &AgentCommand) -
         let end = prefix.len() + span.range().end - rest_start;
         result = result.with_token(start..end, span.token().clone()).ok()?;
     }
-    Some(slash::annotate(result, command, prefix.len() - 1))
+    Some(slash::annotate_owned(result, command, prefix.len() - 1, owner))
 }
 
 /// Paint only the compact label; the editor still copies and submits the
@@ -235,6 +240,20 @@ fn file_reference_label(context: &InlineTokenContext) -> gpui_kit::Div {
             .when(!source.is_empty(), |label| label.child(div().ml(px(3.)).min_w_0().max_w(relative(0.50))
                 .overflow_hidden().whitespace_nowrap().text_ellipsis()
                 .text_color(color(theme::FILE_REF_SOURCE)).child(source.trim_start().to_owned()))))
+}
+
+struct ClaudePromptCheck {
+    session: Entity<Session>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    plugin: String,
+    detail: String,
+    started: Instant,
+}
+
+impl Drop for ClaudePromptCheck {
+    fn drop(&mut self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 pub struct Pane {
@@ -272,6 +291,9 @@ pub struct Pane {
     model_highlight: Option<(String, String)>,
     model_rows_scroll: ScrollHandle,
     mention: Option<MentionMenu>,
+    knowledge_query: bool,
+    claude_check: Option<ClaudePromptCheck>,
+    claude_blocked: Option<(gpui_kit::EntityId, String, String)>,
     slash: Option<SlashMenu>,
     composer_bounds: ScrollHandle,
     slash_token_shown: Option<Instant>,
@@ -285,6 +307,8 @@ pub struct Pane {
     mention_indexed_at: Option<Instant>,
     drop_zone: Option<DropZone>,
     group_ui: group_view::GroupUi,
+    plugin_status: plugin_status::State,
+    composer_picker: Option<composer_plugins::Picker>,
     _session_observer: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -399,6 +423,9 @@ impl Pane {
             model_highlight: None,
             model_rows_scroll: ScrollHandle::new(),
             mention: None,
+            knowledge_query: false,
+            claude_check: None,
+            claude_blocked: None,
             slash: None,
             composer_bounds: ScrollHandle::new(),
             slash_token_shown: None,
@@ -412,6 +439,8 @@ impl Pane {
             mention_indexed_at: None,
             drop_zone: None,
             group_ui,
+            plugin_status: plugin_status::State::default(),
+            composer_picker: None,
             _session_observer: None,
             _subscriptions: subscriptions,
         };
@@ -525,8 +554,12 @@ impl Pane {
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer_picker = None;
         if self.model_picker_open {
             self.set_model_picker_open(false, window, cx);
+        }
+        if self.claude_check.as_ref().is_some_and(|check| self.tabs.get(index) != Some(&check.session)) {
+            self.claude_check = None;
         }
         self.active = index;
         self.mention = None;
@@ -607,7 +640,14 @@ impl Pane {
         }
         let query = value[range.start + 1..range.end].to_string();
         let members = self.active_session().map(|session| group_view::member_hits(session, &query, cx)).unwrap_or_default();
-        self.mention = Some(MentionMenu { results: mention::find(&self.mention_files, &query), members, query, selected: 0 });
+        let knowledge = self.active_session().map(|session| {
+            let state = session.read(cx);
+            if state.group.is_some() { return vec![]; }
+            crate::plugins::input_context::mentions(
+                &crate::extensions::root(), state.project(), &query, &state.extension_overrides,
+            )
+        }).unwrap_or_default();
+        self.mention = Some(MentionMenu { results: mention::find(&self.mention_files, &query), members, knowledge, query, selected: 0 });
         if !roots.is_empty() && self.mention_scan.is_none()
             && self.mention_indexed_at.is_none_or(|at| at.elapsed() > Duration::from_secs(15))
         {
@@ -662,12 +702,19 @@ impl Pane {
         if opens_project_menu && let Some(session) = &session {
             session.update(cx, |state, _| state.project_commands = None);
         }
-        let commands = session.as_ref().map_or(&[][..], |session| slash::suggestion_commands(session.read(cx), cx));
+        let managed = session.as_ref().filter(|_| query.is_some() || text.starts_with('/'))
+            .map_or_else(Vec::new, |session| slash::managed(session.read(cx)));
+        let native = session.as_ref().map_or(&[][..], |session| slash::suggestion_commands(session.read(cx), cx));
+        let combined = (!managed.is_empty()).then(|| native.iter().cloned().chain(
+            managed.into_iter().filter(|item| !native.iter().any(|other| other.name == item.name))
+        ).collect::<Vec<_>>());
+        let commands = combined.as_deref().unwrap_or(native);
         if !is_composing && !has_token
             && let Some((command, end)) = slash::leading(&text, commands)
             && text.as_bytes().get(end) == Some(&b' ')
         {
-            let annotated = slash::annotate(self.composer.read(cx).content(), command, end);
+            let owner = session.as_ref().and_then(|session| slash::plugin_owner(session.read(cx), &command.name, cx));
+            let annotated = slash::annotate_owned(self.composer.read(cx).content(), command, end, owner.as_deref());
             self.slash = None;
             if self.composer.update(cx, |input, cx| input.set_tokens(annotated, cx)).is_ok() {
                 self.slash_token_shown = Some(Instant::now());
@@ -734,7 +781,8 @@ impl Pane {
         let Some(command) = index.or(menu.selected).and_then(|index| menu.results.get(index)) else { return true; };
         let composer = self.composer.read(cx);
         if composer.is_composing() { return false; }
-        let Some(content) = insert_slash(&composer.content(), composer.cursor(), command) else { return true; };
+        let owner = self.active_session().and_then(|session| slash::plugin_owner(session.read(cx), &command.name, cx));
+        let Some(content) = insert_slash(&composer.content(), composer.cursor(), command, owner.as_deref()) else { return true; };
         let column = format!("/{} ", command.name).encode_utf16().count() as u32;
         self.slash = None;
         self.slash_token_shown = Some(Instant::now());
@@ -753,7 +801,7 @@ impl Pane {
         if let Some(who) = menu.members.get(index).cloned() {
             return self.pick_member(who, window, cx);
         }
-        let Some(file) = menu.results.get(index - menu.members.len()) else { return false; };
+        let index = index - menu.members.len();
         let composer = self.composer.read(cx);
         let text = composer.value();
         let cursor = composer.cursor();
@@ -761,7 +809,13 @@ impl Pane {
         let Some(range) = mention::range(&text, cursor) else { return false; };
         if text[range.start + 1..range.end] != menu.query { return false; }
         let Some(session) = self.active_session() else { return false; };
-        let token = file.token(&session.read(cx).cwd, self.mention_roots.first().map(PathBuf::as_path), &self.mention_files);
+        let token = if let Some(base) = menu.knowledge.get(index) {
+            InlineToken::new(format!("peregrine:knowledge:{}", base.id), format!("@kb:{} ", base.id))
+                .with_label(base.name.clone())
+        } else {
+            let Some(file) = menu.results.get(index - menu.knowledge.len()) else { return false; };
+            file.token(&session.read(cx).cwd, self.mention_roots.first().map(PathBuf::as_path), &self.mention_files)
+        };
         let inserted = self.composer.update(cx, |composer, cx| composer.replace_range_with_token(range, token, window, cx));
         if let Err(error) = inserted {
             log::warn!("cannot insert file reference: {error}");
@@ -810,10 +864,20 @@ impl Pane {
     }
 
     fn submit(&mut self, action: Submission, window: &mut Window, cx: &mut Context<Self>) {
+        if self.knowledge_query || self.claude_check.is_some() { return; }
         let text = self.composer.read(cx).value().trim().to_string();
         let Some(session) = self.active_session().cloned() else {
             return;
         };
+        if session.read(cx).composer_job.is_some() { return; }
+        let content = self.composer.read(cx).content();
+        if let Some((owner, alias)) = content.tokens().iter().find(|span| span.range().start == 0)
+            .and_then(|span| slash::plugin_token(span.token()))
+            && slash::plugin_owner(session.read(cx), alias, cx).as_deref() != Some(owner)
+        {
+            window.push_notification(format!("插件命令 /{alias} 已不可用，草稿已保留"), cx);
+            return;
+        }
         if text.is_empty() && session.read(cx).draft_attachments.is_empty() {
             return;
         }
@@ -822,15 +886,284 @@ impl Pane {
             let workspace = workspace.read(cx);
             (workspace.project_key(&key), workspace.should_schedule(&session, cx))
         });
-        if !session.update(cx, |session, cx| session.submit(text, action, project, queue, cx)) {
+        if session.read(cx).group.is_none()
+            && let Some(provider) = crate::plugins::input_context::for_text(&text)
+        {
+            if !provider.available(&crate::extensions::root()) {
+                window.push_notification(format!("{}插件已关闭，草稿已保留", provider.name), cx);
+                return;
+            }
+            let query = text.clone();
+            let project_dir = project.clone();
+            let selected = session.read(cx).extension_overrides.clone();
+            let lookup = selected.clone();
+            self.knowledge_query = true;
+            cx.notify();
+            cx.spawn_in(window, async move |owner, cx| {
+                let (result, revision) = cx.background_spawn(async move {
+                    let root = crate::extensions::root();
+                    let revision = crate::extensions::Library::load(&root).ok().map(|state| state.revision);
+                    (provider.lookup(&root, &project_dir, &query, &lookup), revision)
+                }).await;
+                let _ = owner.update_in(cx, |pane, window, cx| {
+                    pane.knowledge_query = false;
+                    cx.notify();
+                    let live = crate::extensions::Library::load(&crate::extensions::root()).ok().map(|state| state.revision);
+                    if pane.active_session() != Some(&session) || pane.composer.read(cx).value().trim() != text
+                        || session.read(cx).extension_overrides != selected || live != revision
+                        || !provider.available(&crate::extensions::root()) {
+                        window.push_notification("草稿或知识库设置已改变，请重新发送", cx);
+                        return;
+                    }
+                    match result {
+                        Ok(hits) if !hits.is_empty() => pane.dispatch_prompt(session, text, action, project, queue, hits, window, cx),
+                        Ok(_) => window.push_notification("引用的知识库未找到相关片段，草稿已保留", cx),
+                        Err(error) => window.push_notification(error, cx),
+                    }
+                });
+            }).detach();
             return;
         }
+        if session.read(cx).revising_message() { return; }
+        self.dispatch_prompt(session, text, action, project, queue, vec![], window, cx);
+    }
+
+    fn dispatch_prompt(&mut self, session: Entity<Session>, text: String, action: Submission, project: PathBuf, queue: bool,
+        hits: Vec<crate::extensions::knowledge::Hit>, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        self.claude_blocked = None;
+        if self.start_claude_check(&session, &text, action, &project, queue, &hits, window, cx) { return; }
+        if !session.update(cx, |state, cx| state.submit_with_context(text, action, project, queue, hits, cx)) { return; }
         self.composer.update(cx, |composer, cx| composer.set_value("", window, cx));
         self.with_workspace(window, cx, move |workspace, _, cx| workspace.session_started(session, cx));
     }
 
+    fn start_claude_check(
+        &mut self, session: &Entity<Session>, draft: &str, action: Submission, project: &std::path::Path,
+        queue: bool, hits: &[crate::extensions::knowledge::Hit], window: &mut Window, cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::extensions::{self, claude_commands, claude_plugin};
+        use serde_json::json;
+        use std::sync::atomic::Ordering;
+
+        let state = session.read(cx);
+        if state.group.is_some() || state.link.is_some() || state.automation_id().is_some()
+            || !cx.global::<AgentHost>().usable(state.agent) { return false; }
+        let root = extensions::root();
+        let project = extensions::canonical(project);
+        let Ok(library) = extensions::Library::load(&root) else { return false; };
+        let grants = &state.extension_overrides.plugin_on;
+        let starting = !state.has_agent_process();
+        let plugins = claude_plugin::prompt_hooks(&library, &project, grants, starting);
+        let command = draft.strip_prefix('/').and_then(|slash| {
+            let end = slash.find(char::is_whitespace).unwrap_or(slash.len());
+            let alias = &slash[..end];
+            if slash::native(state, alias, cx) { return None; }
+            claude_commands::lookup(&library, &project, grants, alias).ok().flatten()
+                .filter(|(_, command)| !command.inline.is_empty())
+                .map(|(plugin, command)| (plugin.clone(), command.clone(), alias.to_owned()))
+        });
+        if plugins.is_empty() && command.is_none() { return false; }
+        if action == Submission::Steer && !state.can_steer() { return false; }
+        let supports = attachments::supports_images(state.agent, state.model(cx).as_ref());
+        if state.draft_attachments.iter().any(|file| file.blocked(supports)) { return true; }
+        let (prompt, images) = match attachments::prepare(draft, &state.draft_attachments) {
+            Ok(prepared) => prepared,
+            Err(error) => { window.push_notification(format!("无法发送附件：{error}"), cx); return true; }
+        };
+        let expanded = if command.is_none() {
+            match slash::expand_managed(&prompt, &project, state, cx) {
+                Ok(text) => text,
+                Err(error) => { window.push_notification(error, cx); return true; }
+            }
+        } else { prompt };
+        let cwd = state.cwd.clone();
+        if !cwd.exists() && crate::store::is_chat_dir(&cwd) && let Err(error) = std::fs::create_dir_all(&cwd) {
+            window.push_notification(format!("无法创建聊天目录：{error}"), cx);
+            return true;
+        }
+        let cwd = if cwd.is_dir() { cwd } else { project.clone() };
+        let conversation = state.hook_conversation(project.clone());
+        let mode = state.mode();
+        let permission = match mode {
+            PermissionMode::ReadOnly | PermissionMode::Plan => "plan",
+            PermissionMode::Ask => "default",
+            PermissionMode::AcceptEdits => "acceptEdits",
+            PermissionMode::Bypass => "bypassPermissions",
+        };
+        let agent = state.agent;
+        let attachments = state.draft_attachments.clone();
+        let session_id = conversation.id.clone().unwrap_or_else(|| format!("{:?}", session.entity_id()));
+        let draft = draft.to_owned();
+        let session = session.clone();
+        let hits = hits.to_vec();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let check_id = cancel.clone();
+        let (plugin, detail) = if let Some((plugin, _, alias)) = &command {
+            (plugin.name.clone(), format!("发送前运行的命令 · /{alias}"))
+        } else {
+            let plugin = &plugins[0];
+            let hook = plugin.claude.hooks.iter().find(|hook| hook.event == "UserPromptSubmit")
+                .or_else(|| plugin.claude.hooks.iter().find(|hook| hook.event == "SessionStart")).expect("active hook");
+            (plugin.name.clone(), format!("{}钩子 · {}", hook.label(), hook.command))
+        };
+        self.claude_check = Some(ClaudePromptCheck { session: session.clone(), cancel: cancel.clone(), plugin, detail, started: Instant::now() });
+        cx.notify();
+        let revision = library.revision;
+        let selected = conversation.overrides.clone();
+        cx.spawn_in(window, async move |owner, cx| {
+            let sent_from = project.clone();
+            let result = cx.background_spawn(async move {
+                let text = if let Some((plugin, command, alias)) = command {
+                    let args = &expanded[alias.len() + 1..];
+                    let mut output = Vec::new();
+                    for script in &command.inline {
+                        if cancel.load(Ordering::Acquire) { return Err("已取消".to_owned()); }
+                        output.push(match claude_plugin::run_command(&root, &cwd, &plugin, script, None, 10, &cancel) {
+                            Ok((0, stdout, _)) => stdout,
+                            Ok((code, stdout, stderr)) => format!("[退出码 {code}]\n{stdout}{stderr}"),
+                            Err(error) => format!("[{error}]"),
+                        });
+                    }
+                    claude_commands::expand_with_output(&root, &sent_from, &plugin, &command, args, &output)?
+                } else { expanded };
+                let source = if conversation.id.is_some() { "resume" } else { "startup" };
+                let mut outcome = crate::plugins::before_prompt(crate::plugins::Prompt { conversation, text });
+                let mut warnings = vec![];
+                let mut blocked = None;
+                if outcome.denied.is_none() && !cancel.load(Ordering::Acquire) {
+                    let input = |event| json!({
+                        "session_id":session_id, "cwd":cwd, "transcript_path":"", "hook_event_name":event,
+                        "permission_mode":permission,
+                    });
+                    let mut prompt_input = input("UserPromptSubmit");
+                    prompt_input["prompt"] = json!(outcome.text);
+                    let checked = claude_plugin::run_hooks(&root, &cwd, &plugins, "UserPromptSubmit", &prompt_input, &cancel);
+                    if starting && checked.blocked.is_none() {
+                        let mut start_input = input("SessionStart");
+                        start_input["source"] = json!(source);
+                        let started = claude_plugin::run_hooks(&root, &cwd, &plugins, "SessionStart", &start_input, &cancel);
+                        outcome.notes.extend(started.notes);
+                        warnings.extend(started.warnings);
+                    }
+                    outcome.notes.extend(checked.notes);
+                    warnings.extend(checked.warnings);
+                    blocked = checked.blocked;
+                }
+                Ok((outcome, warnings, blocked))
+            }).await;
+            let _ = owner.update_in(cx, |pane, window, cx| {
+                if !pane.claude_check.as_ref().is_some_and(|check| std::sync::Arc::ptr_eq(&check.cancel, &check_id)) { return; }
+                pane.claude_check = None;
+                cx.notify();
+                let state = session.read(cx);
+                if pane.active_session() != Some(&session) { return; }
+                if pane.composer.read(cx).value().trim() != draft || state.agent != agent || state.mode() != mode
+                    || state.extension_overrides != selected
+                    || extensions::Library::load(&extensions::root()).ok().map(|library| library.revision) != Some(revision)
+                    || state.draft_attachments.len() != attachments.len()
+                    || !state.draft_attachments.iter().zip(&attachments).all(|(current, previous)| current.same_draft(previous)) {
+                    window.push_notification("草稿或插件设置已改变，请重新发送", cx);
+                    return;
+                }
+                match result {
+                    Ok((_, _, Some((plugin, reason)))) => {
+                        pane.claude_blocked = Some((session.entity_id(), plugin, reason));
+                        pane.focus_input(window, cx);
+                    }
+                    Ok((outcome, warnings, None)) => {
+                        let sent = session.update(cx, |state, cx| {
+                            let sent = state.submit_prompt(draft, action, project, queue, (hits, Some((outcome, images))), cx);
+                            if sent && !warnings.is_empty() { state.claude_hook_warnings(warnings, cx); }
+                            sent
+                        });
+                        if sent {
+                            pane.composer.update(cx, |composer, cx| composer.set_value("", window, cx));
+                            pane.with_workspace(window, cx, move |workspace, _, cx| workspace.session_started(session, cx));
+                        }
+                    }
+                    Err(error) => window.push_notification(error, cx),
+                }
+            });
+        }).detach();
+        true
+    }
+
+    fn render_claude_check(&self, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (title, detail, elapsed) = if let Some(check) = self.claude_check.as_ref().filter(|check| &check.session == session) {
+            if !cx.reduce_motion() { window.request_animation_frame(); }
+            (format!("{}正在检查这条消息", check.plugin), check.detail.clone(), Some(check.started.elapsed().as_secs()))
+        } else {
+            let (_, plugin, reason) = self.claude_blocked.as_ref().filter(|(id, _, _)| *id == session.entity_id())?;
+            (format!("{plugin}拦下了这条消息，草稿已保留"), reason.clone(), None)
+        };
+        let close = cx.listener(|this, _, window, cx| {
+            this.claude_check = None;
+            this.claude_blocked = None;
+            this.focus_input(window, cx);
+            cx.notify();
+        });
+        let control = if elapsed.is_some() {
+            Button::new("claude-cancel-send").ghost().small().label("取消发送").on_click(close).into_any_element()
+        } else {
+            Button::new("claude-dismiss-block").ghost().small().icon(Icon::new(Lucide::X).size(px(13.)))
+                .accessibility_label("关闭提示").on_click(close).into_any_element()
+        };
+        let title = if elapsed.is_some() {
+            crate::running_feedback::running_label("claude-check-running", title)
+        } else {
+            div().whitespace_nowrap().text_ellipsis().child(title).into_any_element()
+        };
+        Some(div().w_full().max_w(px(CHAT_WIDTH)).mx_auto().px(px(14.)).mb(px(-14.))
+            .child(h_flex().id("claude-prompt-check").test_support().min_h(px(58.)).pt(px(6.)).pb(px(16.)).px(px(14.)).gap(px(8.))
+                .rounded_t(px(16.)).border_1().border_b_0().border_color(color(theme::LINE)).bg(color(theme::QUEUE_TRAY))
+                .child(Icon::new(if elapsed.is_some() { Lucide::Zap } else { Lucide::ShieldX }).size(px(14.))
+                    .flex_none().text_color(color(if elapsed.is_some() { theme::ACCENT_TEXT } else { theme::RED })))
+                .child(v_flex().flex_1().min_w_0().gap(px(3.))
+                    .child(div().min_w_0().text_size(px(13.)).text_color(color(theme::TEXT)).child(title))
+                    .child(div().id("claude-check-detail").text_size(px(12.)).text_color(color(theme::MUTED)).whitespace_nowrap().text_ellipsis()
+                        .tooltip({ let detail = detail.clone(); move |window, cx| gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(window, cx) })
+                        .child(detail)))
+                .when_some(elapsed, |row, seconds| row.child(div().flex_none().text_size(px(12.)).text_color(color(theme::FAINT)).child(format!("{seconds} 秒"))))
+                .child(control)).into_any_element())
+    }
+
+    pub(crate) fn insert_plugin_command(&mut self, name: &str, plugin: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.read(cx);
+        if composer.is_composing() || self.active_session().is_none_or(|session| session.read(cx).pending().is_some()) {
+            window.push_notification("请先结束输入或处理当前审批", cx);
+            return;
+        }
+        let draft = composer.content();
+        let prefix = format!("/{name} ");
+        if draft.text().starts_with(&prefix) {
+            self.focus_input(window, cx);
+            return;
+        }
+        let mut content = InputContent::new(format!("{prefix}{}", draft.text()));
+        for span in draft.tokens() {
+            let range = span.range();
+            let offset = prefix.len();
+            let Ok(updated) = content.with_token(range.start + offset..range.end + offset, span.token().clone()) else {
+                return;
+            };
+            content = updated;
+        }
+        let command = agent_core::AgentCommand { name: name.into(), description: String::new(), hint: None };
+        let content = slash::annotate_owned(content, &command, prefix.len() - 1, Some(plugin));
+        let column = prefix.len() as u32;
+        self.slash = None;
+        self.slash_token_shown = Some(Instant::now());
+        self.composer.update(cx, |input, cx| {
+            input.set_value(content, window, cx);
+            input.set_cursor_position(Position::new(0, column), window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     pub fn restore_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (text, files) = attachments::restore(text);
+        let (text, files) = attachments::restore(crate::extensions::knowledge::split_context(text).0);
         if !files.is_empty() && let Some(session) = self.active_session() {
             session.update(cx, |session, cx| { session.draft_attachments.extend(files); cx.notify(); });
         }
@@ -907,12 +1240,17 @@ impl Pane {
         let owner = cx.entity().downgrade();
         let tiles = files.iter().enumerate().map(|(index, file)| {
             let preview = files.clone();
+            let workspace = self.workspace.clone();
             let session = session.clone();
             let owner = owner.clone();
             let focus = window.use_keyed_state(format!("draft-attachment-focus-{}-{index}", session.entity_id().as_u64()), cx,
                 |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
             attachments::tile(file, index, false, file.blocked(supported), Some(focus),
-                move |origin, window, cx| attachments::preview(preview.clone(), index, origin, window, cx),
+                move |origin, window, cx| {
+                    if let Some(link) = preview[index].task_link()
+                        && workspace.update(cx, |workspace, cx| workspace.open_attached_task(link, window, cx)).unwrap_or(false) { return; }
+                    attachments::preview(preview.clone(), index, origin, window, cx);
+                },
                 Some(move |window: &mut Window, cx: &mut App| {
                     session.update(cx, |session, cx| {
                         if index < session.draft_attachments.len() { session.draft_attachments.remove(index); }
@@ -948,12 +1286,16 @@ impl Pane {
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.claude_check.take().is_some() {
+            cx.notify();
+            return;
+        }
         if let Some(session) = self.active_session() {
             session.update(cx, |session, cx| session.stop(cx));
         }
     }
 
-    fn open_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.active_session().map(Entity::entity_id) else { return; };
         let composer = self.composer.read(cx);
         if composer.is_composing() {
@@ -1077,16 +1419,17 @@ impl Pane {
         let Some(session) = self.active_session().cloned() else {
             return;
         };
-        let pending = session.read(cx).pending().map(|pending| match pending {
+        let extension = session.read(cx).extension_prompt().map(|prompt| prompt.id);
+        let pending = session.read(cx).pending().filter(|_| extension.is_none()).map(|pending| match pending {
             Pending::Approval { item_id, tool } => (item_id, Some(tool.input.get("command").and_then(|c| c.as_str()).unwrap_or_default().to_string()), None),
             Pending::Dialog { item_id, question, .. } => (item_id, None, Some(question.prefill.clone().unwrap_or_default())),
         });
         let current = pending.as_ref().map(|(id, _, _)| *id);
-        if current == self.dock.item_id {
+        if current == self.dock.item_id && extension == self.dock.extension {
             return;
         }
-        let had_dock = self.dock.item_id.is_some();
-        self.dock = Dock { item_id: current, shown: Some(Instant::now()), ..Dock::default() };
+        let had_dock = self.dock.item_id.is_some() || self.dock.extension.is_some();
+        self.dock = Dock { item_id: current, extension, shown: Some(Instant::now()), ..Dock::default() };
         match pending {
             Some((_, command, prefill)) => {
                 let command = command.unwrap_or_default();
@@ -1094,6 +1437,11 @@ impl Pane {
                 self.dock_command.update(cx, |input, cx| input.set_value(command, window, cx));
                 self.dock_reason.update(cx, |input, cx| input.set_value("", window, cx));
                 self.dock_field.update(cx, |input, cx| input.set_value(prefill.unwrap_or_default(), window, cx));
+                if self.focused {
+                    window.focus(&self.dock_focus, cx);
+                }
+            }
+            None if extension.is_some() => {
                 if self.focused {
                     window.focus(&self.dock_focus, cx);
                 }
@@ -1108,6 +1456,17 @@ impl Pane {
             return Vec::new();
         };
         let session = session.read(cx);
+        if let Some(prompt) = session.extension_prompt() {
+            if prompt.app.is_some() {
+                return vec![("仅本次允许".into(), false), ("始终允许".into(), false), ("拒绝".into(), true)];
+            }
+            let mut options: Vec<(SharedString, bool)> = vec![("允许这一次".into(), false)];
+            if let Some(project) = &prompt.project_rule {
+                options.push((format!("在 {} 内总是允许 {}", store::project_name(Path::new(project)), prompt.tool).into(), false));
+            }
+            options.push(("拒绝".into(), true));
+            return options;
+        }
         match session.pending() {
             Some(Pending::Approval { tool, .. }) if tool.approval_prompt.is_some() => {
                 let prompt = tool.approval_prompt.as_ref().unwrap();
@@ -1164,7 +1523,10 @@ impl Pane {
 
     fn dock_handoff(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dock.leaving.is_some() { return; }
-        let Some(source) = self.active_session().filter(|session| session.read(cx).pending().is_some()).cloned() else { return; };
+        let Some(source) = self.active_session().filter(|session| {
+            let session = session.read(cx);
+            session.pending().is_some() || session.extension_prompt().is_some()
+        }).cloned() else { return; };
         Workspace::with_global(window, cx, move |workspace, window, cx| workspace.open_handoff(source, window, cx));
     }
 
@@ -1172,16 +1534,26 @@ impl Pane {
         let Some(session) = self.active_session().cloned() else {
             return;
         };
+        if self.dock.leaving.is_some() { return; }
+        if let Some(prompt) = session.read(cx).extension_prompt().filter(|prompt| self.dock.extension == Some(prompt.id)) {
+            let (id, remembers) = (prompt.id, prompt.project_rule.is_some() || prompt.app.is_some());
+            let Some(selected) = self.dock.selected else { return; };
+            match (selected, remembers) {
+                (0, _) => self.leave_dock(session, cx, move |s, cx| s.decide_extension(id, true, cx)),
+                (1, true) => self.leave_dock(session, cx, move |s, cx| s.remember_extension(id, cx)),
+                _ => self.leave_dock(session, cx, move |s, cx| s.decide_extension(id, false, cx)),
+            }
+            return;
+        }
         let Some(item_id) = self.dock.item_id else {
             return;
         };
-        if self.dock.leaving.is_some() { return; }
         let selected = self.dock.selected;
         let (kind, options) = match session.read(cx).pending() {
             Some(Pending::Approval { tool, .. }) if tool.approval_prompt.is_some() => {
                 let prompt = tool.approval_prompt.as_ref().unwrap();
                 let Some(choice) = selected.and_then(|i| prompt.choices.get(i)).copied() else { return; };
-                self.leave_dock(session, item_id, cx, move |s, cx| s.answer_approval(item_id, choice, None, String::new(), cx));
+                self.leave_dock(session, cx, move |s, cx| s.answer_approval(item_id, choice, None, String::new(), cx));
                 return;
             }
             Some(Pending::Approval { .. }) => (None, Vec::new()),
@@ -1204,7 +1576,7 @@ impl Pane {
             };
             let reason = self.dock_reason.read(cx).value().to_string();
             let edited = if choice == ApprovalChoice::Deny { None } else { edited };
-            self.leave_dock(session, item_id, cx, move |s, cx| s.answer_approval(item_id, choice, edited, reason, cx));
+            self.leave_dock(session, cx, move |s, cx| s.answer_approval(item_id, choice, edited, reason, cx));
             return;
         };
         let answer = match kind {
@@ -1220,12 +1592,13 @@ impl Pane {
             },
             QuestionKind::Input | QuestionKind::Editor => QuestionAnswer::Entered(self.dock_field.read(cx).value().to_string()),
         };
-        self.leave_dock(session, item_id, cx, move |s, cx| s.answer_dialog(item_id, answer, cx));
+        self.leave_dock(session, cx, move |s, cx| s.answer_dialog(item_id, answer, cx));
     }
 
-    fn leave_dock<R: 'static>(&mut self, session: Entity<Session>, item_id: u64, cx: &mut Context<Self>,
+    fn leave_dock<R: 'static>(&mut self, session: Entity<Session>, cx: &mut Context<Self>,
         answer: impl FnOnce(&mut Session, &mut Context<Session>) -> R + 'static) {
         if self.dock.leaving.is_some() { return; }
+        let key = (self.dock.item_id, self.dock.extension);
         if cx.reduce_motion() {
             session.update(cx, answer);
             return;
@@ -1236,7 +1609,7 @@ impl Pane {
             cx.background_executor().timer(Duration::from_millis(200)).await;
             session.update(cx, answer);
             this.update(cx, |pane, cx| {
-                if pane.active_session() == Some(&session) && pane.dock.item_id == Some(item_id) {
+                if pane.active_session() == Some(&session) && (pane.dock.item_id, pane.dock.extension) == key {
                     pane.dock.leaving = None;
                     pane.dock.selected = None;
                 }
@@ -1249,11 +1622,15 @@ impl Pane {
         let (Some(session), Some(item_id)) = (self.active_session().cloned(), self.dock.item_id) else {
             return;
         };
-        self.leave_dock(session, item_id, cx, move |s, cx| s.answer_dialog(item_id, QuestionAnswer::Skipped, cx));
+        self.leave_dock(session, cx, move |s, cx| s.answer_dialog(item_id, QuestionAnswer::Skipped, cx));
     }
 
     fn on_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dock.leaving.is_some() { return; }
+        if self.composer_picker.is_some() {
+            self.close_composer_picker(window, cx);
+            return;
+        }
         if self.slash.take().is_some() || self.mention.take().is_some() {
             cx.notify();
             return;
@@ -1468,6 +1845,7 @@ impl Pane {
         let (anchor, measured) = (self.more_button.clone(), self.more_button.clone());
         div().relative().flex_none()
             .child(Button::new("session-more")
+                .accessibility_label("会话更多操作")
                 .custom(picker_variant(color(theme::MUTED), cx))
                 .size(px(30.))
                 .rounded(px(7.))
@@ -1539,7 +1917,11 @@ impl Pane {
                         } else if gate {
                             render_gate(&render_session, &probe_owner, &pane, cx)
                         } else {
-                            timeline::render_row(&render_session, index, window, cx)
+                            let row = timeline::render_row(&render_session, index, window, cx);
+                            let task = crate::task_card::render(&render_session, &probe_owner, index, window, cx);
+                            let blocks = crate::message_blocks::render(&render_session, &probe_owner, index, cx);
+                            if task.is_none() && blocks.is_none() { row }
+                            else { v_flex().w_full().child(row).children(task).children(blocks).into_any_element() }
                         })
                         .into_any_element()
                 })
@@ -1704,14 +2086,16 @@ impl Pane {
         let host = cx.global::<AgentHost>();
         let default = host.default_agent();
         let width = self.width;
-        let entries = AgentKind::ALL.map(|agent| {
+        let entries = AgentKind::all().into_iter().map(|agent| {
             let runtime = host.get(agent);
             let status = runtime.status;
             let desc = if !host.enabled(agent) { "已停用".into() }
+                else if let Some(entry) = agent.plugin() { format!("来自插件「{}」 · {}", entry.plugin_name, status.label()) }
                 else if let Some(version) = &runtime.version { format!("{} · {}", status.label(), version) }
                 else { status.label().into() };
             (agent, status, desc, host.usable(agent))
-        });
+        }).collect::<Vec<_>>();
+        let handoff = !current.is_plugin() && crate::plugins::worker::points::on(crate::plugins::worker::points::HANDOFF);
         let candidates: Vec<_> = host.candidates.iter().filter(|(setup, path)| setup.install.is_some() && path.is_none())
             .map(|(setup, _)| *setup).collect();
         let session = session.clone();
@@ -1725,9 +2109,17 @@ impl Pane {
                 menu = menu.check_side(gpui_kit::component::Side::Right);
                 if unlocked {
                     menu = menu.label("用哪个 Agent");
-                    for (agent, status, desc, enabled) in &entries {
+                    let plugins = entries.iter().any(|(agent, status, _, _)| agent.is_plugin() && *status != AgentStatus::Missing);
+                    let builtin = entries.iter().filter(|(agent, _, _, _)| !agent.is_plugin()).map(|entry| (false, entry));
+                    let provided = entries.iter().filter(|(agent, _, _, _)| agent.is_plugin()).map(|entry| (true, entry));
+                    let mut opened = false;
+                    for (from_plugin, (agent, status, desc, enabled)) in builtin.chain(provided) {
                         let agent = *agent;
                         if *status == AgentStatus::Missing { continue; }
+                        if from_plugin && plugins && !opened {
+                            opened = true;
+                            menu = menu.separator().label("插件提供");
+                        }
                         let desc = desc.clone();
                         let target = session.clone();
                         let setup = agent.setup();
@@ -1754,6 +2146,8 @@ impl Pane {
                             .child(div().flex_1().child(setup.name)).child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child("未安装")))
                             .accessibility_label(format!("{}，未安装", setup.name)).disabled(true));
                     }
+                } else if !handoff {
+                    menu = menu.label(format!("这个对话由 {} 运行", setup.name));
                 } else {
                     menu = menu.label(format!("这个对话由 {} 运行", setup.name));
                     let source = session.clone();
@@ -1775,7 +2169,7 @@ impl Pane {
         let state = session.read(cx);
         let host = cx.global::<AgentHost>();
         let runtime = host.get(state.agent);
-        let can_send = host.usable(state.agent) || (host.enabled(state.agent) && AgentFix::for_runtime(state.agent, host.get(state.agent)).is_some());
+        let can_send = state.agent.provided() && (host.usable(state.agent) || (host.enabled(state.agent) && AgentFix::for_runtime(state.agent, host.get(state.agent)).is_some()));
         let agent_picker = self.render_agent_picker(session, cx);
         let busy = state.status() != Status::Idle;
         let empty_thread = state.items.is_empty();
@@ -1799,7 +2193,7 @@ impl Pane {
         let reading_state = state.reading_state;
         let context_percent = if reading_state { None } else { state.context_percent() };
         let supports = attachments::supports_images(state.agent, model.as_ref());
-        let can_send = can_send && !state.draft_attachments.iter().any(|file| file.blocked(supports))
+        let can_send = can_send && self.claude_check.is_none() && state.composer_job.is_none() && !state.draft_attachments.iter().any(|file| file.blocked(supports))
             && state.group.as_ref().is_none_or(|group| group.seats.len() >= crate::group::GROUP_MIN);
         let has_text = !self.composer.read(cx).value().trim().is_empty() || !state.draft_attachments.is_empty();
         let composer_focused = self.composer.read(cx).focus_handle(cx).contains_focused(window, cx);
@@ -1906,6 +2300,7 @@ impl Pane {
         };
 
         let group = state.group.is_some();
+        let (plugin_bar, plugin_menu) = composer_plugins::entries(self, state, cx);
         let offers_slash = !group && slash::available(state, cx);
         let attach = Button::new("attach")
             .custom(picker_variant(color(theme::MUTED), cx))
@@ -1914,6 +2309,7 @@ impl Pane {
             .icon(Icon::new(Lucide::Plus))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, {
                 let pane = cx.entity_id();
+                let target_session = session.entity_id();
                 let owner = cx.entity().downgrade();
                 move |menu, _, _| {
                     let file_owner = owner.clone();
@@ -1936,8 +2332,8 @@ impl Pane {
                     }));
                     let menu = if offers_slash {
                         menu.item(PopupMenuItem::new("斜杠命令").icon(Icon::new(Lucide::SquareSlash)).on_click(move |_, window, cx| {
-                        let owner = slash_owner.clone();
-                        window.defer(cx, move |window, cx| {
+                            let owner = slash_owner.clone();
+                            window.defer(cx, move |window, cx| {
                             owner.update(cx, |pane, cx| {
                                 pane.composer.update(cx, |composer, cx| {
                                     let end = composer.value().len();
@@ -1950,6 +2346,7 @@ impl Pane {
                         });
                         }))
                     } else { menu };
+                    let menu = Self::composer_menu(menu, &plugin_menu, target_session, &owner);
                     menu.separator()
                     .item(PopupMenuItem::new("在其他项目里新建对话…").icon(Icon::new(Lucide::FolderOpen)).on_click(move |_, window, cx| {
                         Workspace::with_global(window, cx, move |workspace, window, cx| workspace.open_project_into(pane, window, cx));
@@ -2042,19 +2439,6 @@ impl Pane {
             .content(move |_, window, cx| context_panel(&panel_session, &pane, window, cx))
         });
 
-        let mic = (!very_narrow).then(|| {
-            icon_button("mic", Lucide::Mic, 28.).test_support().role(Role::Button).aria_label("语音输入").tab_index(0)
-                .focus_visible(|button| button.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
-                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("语音输入").build(window, cx))
-                .on_click(cx.listener(|this, _, window, cx| this.open_voice(window, cx)))
-                .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        cx.stop_propagation();
-                        this.open_voice(window, cx);
-                    }
-                }))
-        });
-
         let mono = cx.theme().mono_font_family.clone();
         let command_hint = {
             let value = self.composer.read(cx).value();
@@ -2144,7 +2528,8 @@ impl Pane {
                 this.focus_input(window, cx);
             }))
             .children(self.render_attachments(session, supports, attachment_model, window, cx))
-            .child(div().relative().child(Textarea::new(&self.composer).appearance(false).xsmall()
+            .children(self.composer_job_row(session, cx))
+            .child(div().relative().child(Textarea::new(&self.composer).disabled(self.claude_check.as_ref().is_some_and(|check| &check.session == session)).appearance(false).xsmall()
                 .text_size(px(14.5)).line_height(relative(1.6))
                 .on_paste({
                     let session = session.downgrade();
@@ -2225,15 +2610,18 @@ impl Pane {
                     .ml(px(-6.))
                     .gap(px(6.))
                     .child(attach)
+                    .when(!very_narrow && !group, |bar| bar.child(crate::extensions::settings::session_menu(session, cx)))
                     .child(if group { self.render_members_button(session, cx) } else { agent_picker })
                     .child(if group { self.render_read_only_button(cx) } else { mode_picker.into_any_element() })
+                    .when(group, |bar| bar.child(crate::extensions::settings::group_session_menu(session, self.width >= 640., window, cx)))
                     .child(div().flex_1().min_w_0())
                     .children(context)
                     .when(!group, |bar| bar.child(model_picker))
-                    .children(mic)
+                    .children(plugin_bar.into_iter().map(|entry| self.composer_button(session, entry, cx)).collect::<Vec<_>>())
                     .child(send),
             )
             .children(mention)
+            .children(self.render_composer_picker(session, window, cx))
             .into_any_element()
     }
 
@@ -2379,6 +2767,27 @@ impl Pane {
         Some(div().absolute().left(px(8.)).right(px(8.)).bottom(relative(1.)).mb(px(6.)).child(body).into_any_element())
     }
 
+    /// 「正在操作 · 应用」 with 「停止控制」, while the agent is using an app.
+    fn render_computer_bar(&self, session: &Entity<Session>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let state = session.read(cx);
+        if state.status() == Status::Idle {
+            return None;
+        }
+        let app = state.computer_app()?.to_owned();
+        let stop = session.clone();
+        Some(h_flex().id("computer-bar").test_support().w_full().max_w(px(CHAT_WIDTH)).mx_auto().mb(px(8.))
+            .h(px(36.)).gap(px(8.)).pl(px(12.)).pr(px(5.)).rounded(px(11.))
+            .bg(color(theme::QUEUE)).border_1().border_color(color(theme::LINE_SOFT))
+            .text_size(px(13.)).text_color(color(theme::TEXT_2))
+            .child(div().size(px(7.)).flex_none().rounded_full().bg(color(theme::ACCENT)))
+            .child(div().flex_none().child("正在操作"))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
+                .text_color(color(theme::TEXT)).child(app))
+            .child(Button::new("stop-computer").small().icon(Lucide::Square).label("停止控制")
+                .on_click(move |_, _, cx| stop.update(cx, |session, cx| session.stop_computer(cx))))
+            .into_any_element())
+    }
+
     fn render_plan_bar(&self, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let plan = session.read(cx).plan.as_ref()?;
         let exit = plan.leaving.map_or(0., |time| entrance(Some(time), Duration::from_millis(240), window, cx));
@@ -2453,12 +2862,23 @@ impl Pane {
                         .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(color(theme::FAINT))
                             .child(who.name.clone()))
                 })))
-            .when(people == 0 || directories > 0, |body| body.child(header(format!("引用文件 · 在 {directories} 个目录里找"))))
-            .when(menu.results.is_empty() && (people == 0 || directories > 0), |body| body.child(div().p(px(10.)).text_size(px(13.)).text_color(color(theme::FAINT))
+            .when(!menu.knowledge.is_empty(), |body| body.child(header("引用知识库".into()))
+                .children(menu.knowledge.iter().enumerate().map(|(index, base)| {
+                    let index = index + people;
+                    h_flex().id(("mention-knowledge", index)).role(Role::Button).aria_label(format!("引用知识库 {}", base.name))
+                        .min_h(px(32.)).gap(px(9.)).px(px(10.)).rounded(px(8.)).cursor_pointer()
+                        .hover(|row| row.bg(color(theme::MENU_HOVER)))
+                        .when(index == menu.selected, |row| row.bg(color(theme::MENU_HOVER)))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |this, _, window, cx| { this.pick_mention(Some(index), window, cx); }))
+                        .child(Icon::new(Lucide::FileText).size(px(14.))).child(base.name.clone())
+                })))
+            .when(menu.knowledge.is_empty() && people == 0 || directories > 0, |body| body.child(header(format!("引用文件 · 在 {directories} 个目录里找"))))
+            .when(menu.results.is_empty() && menu.knowledge.is_empty() && (people == 0 || directories > 0), |body| body.child(div().p(px(10.)).text_size(px(13.)).text_color(color(theme::FAINT))
                 .child(if directories == 0 { "这个对话还没关联项目，先选一个项目" }
                     else if self.mention_scan.is_some() { "正在查找文件…" } else { "没有匹配的文件" })))
             .child(v_flex().id("file-mention-items").max_h(px(256.)).overflow_y_scroll().children(menu.results.iter().enumerate().map(|(i, file)| {
-                let i = i + people;
+                let i = i + people + menu.knowledge.len();
                 h_flex().id(("mention-file", i)).role(Role::Button)
                     .aria_label(format!("{}, {}", file.relative.display(), file.root.display()))
                     .min_h(px(32.)).flex_none().px(px(10.)).gap(px(10.)).rounded(px(8.))
@@ -2617,13 +3037,49 @@ impl Pane {
 
     fn render_dock(&self, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = session.read(cx);
-        let pending = state.pending()?;
+        let extension = state.extension_prompt().cloned();
+        let pending = state.pending().filter(|_| extension.is_none());
+        if extension.is_none() && pending.is_none() {
+            return None;
+        }
         let options = self.dock_options(cx);
         let mono = cx.theme().mono_font_family.clone();
         let saying = self.dock.saying;
         let selected = self.dock.selected;
 
-        let (glyph, title, body, method, deadline): (Lucide, SharedString, Option<AnyElement>, Option<QuestionKind>, Option<Instant>) = match &pending {
+        let (glyph, title, body, method, deadline): (Lucide, SharedString, Option<AnyElement>, Option<QuestionKind>, Option<Instant>) = match (&extension, &pending) {
+            (Some(prompt), _) if prompt.app.is_some() => {
+                let app = prompt.app.as_ref().unwrap();
+                let setup = state.agent.setup();
+                let via = h_flex().flex_wrap().gap(px(6.)).ml(px(4.)).mb(px(2.)).text_size(px(12.)).text_color(color(theme::MUTED))
+                    .child(agents::mark(setup, 16.))
+                    .child(format!("{} 想在这段对话里使用你电脑上的应用", setup.name));
+                let card = h_flex().id("computer-app-request").test_support().mt(px(12.)).gap(px(12.)).px(px(12.)).py(px(10.))
+                    .rounded(px(11.)).bg(color(theme::FIELD)).border_1().border_color(color(theme::LINE_SOFT))
+                    .child(crate::extensions::settings::app_icon(&app.bundle_id, 32.))
+                    .child(v_flex().min_w_0().gap(px(2.))
+                        .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(color(theme::TEXT)).child(app.name.clone()))
+                        .child(div().text_size(px(12.5)).line_height(relative(1.5)).text_color(color(theme::MUTED))
+                            .child(format!("允许后，{} 能看到「{}」的窗口内容，并在里面点击和输入。随时可以停止控制。", setup.name, app.name))));
+                let body = v_flex().mt(px(4.)).child(via).child(card);
+                (Lucide::Monitor, format!("允许操作「{}」吗？", app.name).into(), Some(body.into_any_element()), None, None)
+            }
+            (Some(prompt), _) => {
+                let setup = state.agent.setup();
+                let single = state.agent == AgentKind::Pi && !state.mcp_prompt_asked_by_agent(prompt.id);
+                let via = h_flex().flex_wrap().gap(px(6.)).ml(px(4.)).mb(px(2.)).text_size(px(12.)).text_color(color(theme::MUTED))
+                    .child(agents::mark(setup, 16.))
+                    .child(format!("{} 要调用本机 MCP 服务", setup.name))
+                    .child(div().font_family(mono.clone()).text_color(color(theme::TEXT_2)).child(prompt.server.clone()))
+                    .child(if single { format!("· 会改动数据 · 选一次就好，{} 不会再单独问你", setup.name) } else { "· 会改动数据".to_owned() });
+                let target = div().id("mcp-approval-preview").test_support().mt(px(12.)).px(px(12.)).py(px(9.)).rounded(px(11.))
+                    .max_h(px(145.)).overflow_y_scroll().bg(color(theme::FIELD)).border_1().border_color(color(theme::LINE_SOFT))
+                    .font_family(mono.clone()).text_size(px(13.)).child(prompt.preview.clone());
+                let body = v_flex().mt(px(4.)).child(via).child(target);
+                (Lucide::ShieldCheck, format!("允许 {} 执行 {}？", prompt.server, prompt.tool).into(), Some(body.into_any_element()), None, None)
+            }
+            (None, None) => return None,
+            (None, Some(pending)) => match pending {
             Pending::Approval { tool, .. } if tool.approval_prompt.is_some() => {
                 let prompt = tool.approval_prompt.as_ref().unwrap();
                 let command = tool.name == "bash" && !prompt.target.is_empty();
@@ -2696,6 +3152,7 @@ impl Pane {
                 let body = (!parts.is_empty()).then(|| v_flex().children(parts).into_any_element());
                 (glyph, question.title.clone().into(), body, Some(question.kind), *deadline)
             }
+            },
         };
 
         let option_rows: Vec<AnyElement> = options
@@ -2714,7 +3171,7 @@ impl Pane {
                     _ => color(theme::MUTED),
                 };
                 h_flex()
-                    .id(("dock-option", index)).role(Role::Button).aria_label(label.clone()).tab_index(0)
+                    .id(("dock-option", index)).test_support().role(Role::Button).aria_label(label.clone()).tab_index(0)
                     .w_full()
                     .min_h(px(38.))
                     .gap(px(12.))
@@ -2742,6 +3199,9 @@ impl Pane {
                             .child((index + 1).to_string()),
                     )
                     .child(label.clone())
+                    .when(index == 1 && extension.as_ref().is_some_and(|prompt| prompt.project_rule.is_some()), |this| {
+                        this.child(div().ml_auto().flex_none().text_size(px(11.5)).text_color(color(theme::FAINT)).child("可在设置里撤回"))
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| this.dock_pick(index, window, cx)))
                     .on_action(cx.listener(move |this, _: &DockConfirm, window, cx| this.dock_pick(index, window, cx)))
                     .into_any_element()
@@ -2766,7 +3226,7 @@ impl Pane {
             format!("{left} {suffix}")
         });
 
-        let handoff = state.can_handoff().then(|| {
+        let handoff = (state.can_handoff() && crate::plugins::worker::points::on(crate::plugins::worker::points::HANDOFF)).then(|| {
             h_flex().id("dock-handoff").test_support().role(Role::Button).aria_label("交给其他 Agent…").tab_index(0)
                 .flex_none().h(px(30.)).px(px(10.)).gap(px(6.)).rounded(px(9.)).border_1()
                 .border_color(gpui_kit::transparent_black()).whitespace_nowrap().cursor_pointer()
@@ -2824,7 +3284,7 @@ impl Pane {
                 .px(px(14.))
                 .pb(px(10.))
                 .when_some(deadline.zip(match &pending {
-                    Pending::Dialog { question, .. } => question.timeout_ms,
+                    Some(Pending::Dialog { question, .. }) => question.timeout_ms,
                     _ => None,
                 }), |this, (deadline, timeout)| {
                     // The bar drains every frame. The 1-second ticker only redraws the countdown text.
@@ -2878,7 +3338,7 @@ impl Pane {
         )
     }
 
-    fn render_status(&self, session: &Entity<Session>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_status(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) -> AnyElement {
         let state = session.read(cx);
         let turns = state.turns();
         let branch = state.branch.clone();
@@ -3011,6 +3471,7 @@ impl Pane {
                 )
             })
             .when(width <= 640., |this| this.child(div().flex_1()))
+            .children(self.render_plugin_status(&session.read(cx).project().to_owned(), cx))
             .child(stats)
             .into_any_element()
     }
@@ -3284,8 +3745,10 @@ impl Render for Pane {
             .pl(gutter)
             .pr(gutter + px(side_inset))
             .pb(px(if empty && compact { 10. } else { 16. }))
+            .children(self.render_computer_bar(&session, cx))
             .children(self.render_plan_bar(&session, window, cx))
             .children(self.render_queue(&session, dock.is_none() && !asking, cx))
+            .children(self.render_claude_check(&session, window, cx))
             .children(dock.map(|dock| {
                 // The panel rises 10px into the composer's place.
                 let shown = entrance(self.dock.shown, Duration::from_millis(340), window, cx);
@@ -3370,14 +3833,14 @@ fn render_gate(session: &Entity<Session>, workspace: &WeakEntity<Workspace>, pan
     let host = cx.global::<AgentHost>();
     let runtime = host.get(agent);
     let checking = host.checking;
-    let fix = host.enabled(agent).then(|| AgentFix::for_runtime(agent, runtime)).flatten();
-    let status = if host.enabled(agent) { runtime.status.label() } else { "已停用" };
+    let fix = (agent.provided() && host.enabled(agent)).then(|| AgentFix::for_runtime(agent, runtime)).flatten();
+    let status = if !agent.provided() { crate::agents::PLUGIN_OFF } else if host.enabled(agent) { runtime.status.label() } else { "已停用" };
     let Some(fix) = fix else {
         let ready = host.usable(agent);
         return h_flex().pb(px(20.)).gap(px(8.)).text_size(px(12.5)).text_color(color(theme::FAINT))
             .child(div().flex_1().border_t_1().border_color(color(theme::LINE)))
             .child(Icon::new(if ready { Lucide::CircleCheck } else { Lucide::Lock }).size(px(13.)))
-            .child(if ready { format!("{} 已就绪，可以继续发送", agent.setup().name) } else { format!("{} {status}", agent.setup().name) })
+            .child(if ready { format!("{} 已就绪，可以继续发送", agent.setup().name) } else if !agent.provided() { format!("{} · {status}", agent.setup().name) } else { format!("{} {status}", agent.setup().name) })
             .child(div().flex_1().border_t_1().border_color(color(theme::LINE))).into_any_element();
     };
     let owner = workspace.clone();
@@ -3562,6 +4025,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, window: &mut Wi
             (Some(label.into()), auto_at.map_or_else(|| "跟随 Claude Code 自己的设置".into(), |at| format!("用到 {} 时压缩 · 跟随 Claude Code 自己的设置", format_tokens(at))))
         }
         AgentKind::Gemini => (Some("Gemini CLI 没有提供压缩".into()), "它的 ACP 接口不能手动压缩，自己压缩时也不会通知 Peregrine".into()),
+        AgentKind::Plugin(_) => (Some(format!("{} 没有提供压缩", state.descriptor().label)), "标准 ACP 接口不能手动压缩".into()),
         AgentKind::Pi => (None, String::new()),
     };
     let file = state.context_file();
@@ -3779,7 +4243,7 @@ fn context_panel(session: &Entity<Session>, pane: &Entity<Pane>, window: &mut Wi
                             AgentKind::Codex => "~/.codex/sessions",
                             AgentKind::Claude => "~/.claude/projects",
                             AgentKind::Gemini => "~/.gemini/tmp",
-                            AgentKind::OpenCode => "",
+                            AgentKind::OpenCode | AgentKind::Plugin(_) => "",
                         };
                         format!("{root}/…/{}", name.to_string_lossy())
                     }).unwrap_or_default();

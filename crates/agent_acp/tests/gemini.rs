@@ -13,6 +13,7 @@ fn open(stage: &mut Stage, resume: Option<&str>) -> Value {
         resume: resume.map(str::to_owned),
         cwd: "/work/repo".into(),
         extra_dirs: vec![],
+        subagent_display: Default::default(),
     });
     stage.record(Record::Start { at: 1 });
     let initialize = stage.pump().pop().unwrap();
@@ -117,6 +118,21 @@ fn startup_does_not_send_with_the_wrong_permission_mode() {
     stage.input(json!({"jsonrpc":"2.0","id":mode["id"],"error":{"code":-32602,"message":"Denied"}}));
     assert!(!stage.driver.ready());
     assert!(stage.pump().is_empty());
+}
+
+#[test]
+fn a_refused_mode_reports_the_agents_reason() {
+    let mut stage = Stage::new(&GEMINI_DIALECT, None, PermissionMode::Bypass);
+    let call = open(&mut stage, None);
+    let mut fresh = metadata();
+    fresh["sessionId"] = json!(SESSION);
+    stage.input(result(&call, fresh));
+    let mode = stage.pump().pop().unwrap();
+    assert_eq!(mode["params"]["modeId"], "yolo");
+    stage.input(json!({"jsonrpc":"2.0","id":mode["id"],"error":{"code":-32603,"message":"Internal error",
+        "data":{"details":"Cannot enable privileged approval modes in an untrusted folder."}}}));
+    let error = stage.driver.startup_error().unwrap();
+    assert!(error.contains("untrusted folder") && !error.contains("Internal error"), "{error}");
 }
 
 #[test]

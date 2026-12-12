@@ -1,0 +1,997 @@
+pub(crate) mod approval;
+mod bridge;
+pub(crate) mod catalog;
+pub(crate) mod claude_commands;
+pub(crate) mod claude_plugin;
+#[cfg(test)]
+mod claude_compat_tests;
+pub(crate) mod computer;
+pub(crate) mod distill;
+mod embedding;
+pub(crate) mod history;
+pub(crate) mod images;
+pub(crate) mod knowledge;
+pub(crate) mod mcp_rules;
+pub(crate) mod memory;
+mod memory_stats;
+mod oauth;
+pub(crate) mod overrides;
+mod plugin_cards;
+mod plugin_runtime;
+pub(crate) mod project_sources;
+pub(crate) mod settings;
+mod sources;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use agent_core::{ExtensionSet, McpLaunch};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::json;
+
+pub(crate) use bridge::run_bridge;
+pub(crate) use bridge::shutdown_pool;
+pub(crate) use approval::Client as GateClient;
+pub(crate) use bridge::Target as BridgeTarget;
+pub(crate) use plugin_runtime::run_host as run_plugin_host;
+
+fn headless_program() -> Result<PathBuf> {
+    // The test harness itself doesn't handle headless modes. An explicit smoke
+    // test can point both subprocesses at the signed product build.
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("PEREGRINE_PLUGIN_TEST_BINARY") {
+        return fs::canonicalize(path).map_err(err);
+    }
+    std::env::current_exe().map_err(err)
+}
+
+const VERSION: u32 = 1;
+const RESERVE: [&str; 4] = [
+    "peregrine",
+    "peregrine-knowledge",
+    "peregrine-memory",
+    "peregrine-computer",
+];
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+pub(crate) type Result<T> = std::result::Result<T, String>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Overrides {
+    pub plugin_on: PluginGrants,
+    pub group_mcp_on: BTreeMap<String, Transport>,
+    pub mcp_off: BTreeSet<String>,
+    pub manual_mcp_on: BTreeMap<String, Transport>,
+    pub knowledge_off: BTreeSet<String>,
+    pub memory_off: bool,
+}
+
+pub(crate) type PluginGrants = BTreeMap<String, PathBuf>;
+
+pub(crate) fn manual_skills(root: &Path, project: &Path, grants: &PluginGrants) -> Vec<Skill> {
+    let project = canonical(project);
+    let Ok(library) = Library::load(root) else {
+        return vec![];
+    };
+    let (_, project_skills) = project_sources::sources(root, &library, &project);
+    let mut names = BTreeSet::new();
+    library.skills.iter().chain(project_skills.iter())
+        .filter(|item| {
+            item.on
+                && item.slash_only
+                && item.scope.includes(&project)
+                && library.owner_active(item.owner.as_deref(), &project, grants)
+                && item.dir.join("SKILL.md").is_file()
+        })
+        .filter(|item| names.insert(item.name.clone()))
+        .cloned()
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Scope {
+    #[default]
+    All,
+    Project {
+        root: PathBuf,
+    },
+}
+
+impl Scope {
+    pub(crate) fn includes(&self, project: &Path) -> bool {
+        match self {
+            Self::All => true,
+            Self::Project { root } => root == project,
+        }
+    }
+
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::All => "所有项目".into(),
+            Self::Project { root } => root.display().to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "transport", rename_all = "snake_case")]
+pub(crate) enum Transport {
+    Stdio { argv: Vec<String> },
+    Http { url: String },
+    Plugin {
+        manifest: PathBuf,
+        sha256: String,
+        entry: String,
+    },
+}
+
+impl Transport {
+    pub(crate) fn parse(text: &str) -> Result<Self> {
+        let text = text.trim();
+        if text.starts_with("https://") || text.starts_with("http://") {
+            let url = reqwest::Url::parse(text).map_err(err)?;
+            if url.host_str().is_none()
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+            {
+                return Err("网址不能包含帐密、查询参数或片段".into());
+            }
+            if url.scheme() == "http"
+                && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            {
+                return Err("非本机 MCP 服务必须使用 HTTPS".into());
+            }
+            return Ok(Self::Http {
+                url: url.to_string(),
+            });
+        }
+        let argv = shell_words::split(text).map_err(err)?;
+        if argv.first().is_none_or(String::is_empty) {
+            return Err("请输入命令或 HTTP 地址".into());
+        }
+        Ok(Self::Stdio { argv })
+    }
+
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::Stdio { argv } => shell_words::join(argv),
+            Self::Http { url } => url.clone(),
+            Self::Plugin { entry, .. } => format!("Peregrine JavaScript · {entry}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct McpOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dynamic_registration: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relogin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agents: Option<BTreeSet<String>>,
+    pub manual: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_bundle: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Mcp {
+    pub name: String,
+    #[serde(flatten)]
+    pub transport: Transport,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub scope: Scope,
+    pub on: bool,
+    #[serde(default)]
+    pub allowed: Option<Vec<String>>,
+    #[serde(default)]
+    pub secret_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_client: Option<oauth::OAuthClient>,
+    #[serde(default, flatten)]
+    pub options: McpOptions,
+    #[serde(default)]
+    pub ask_writes: bool,
+    #[serde(default)]
+    pub blocked: BTreeSet<String>,
+    #[serde(default)]
+    pub per_session: bool,
+    #[serde(default = "default_mcp_idle")]
+    pub idle_minutes: u16,
+}
+
+pub(crate) struct ReadMcp(approval::Gate);
+
+impl ReadMcp {
+    pub(crate) fn open(root: &Path, project: &Path, server: Mcp) -> Result<Self> {
+        let session = PathBuf::from(agent_core::ConversationId::new_v4().to_string());
+        let broker = bridge::Broker::new(root, project, &session, &session.to_string_lossy(), vec![server], true);
+        let gate = approval::Gate::with_broker(Some(broker))?;
+        gate.begin_with_project_rules(false, false);
+        Ok(Self(gate))
+    }
+
+    pub(crate) fn call(&self, server: &str, tool: &str, args: &serde_json::Value) -> Result<serde_json::Value> {
+        let result = self.0.client().call(server, tool, args)
+            .map_err(|_| "MCP 只读工具不可用，请检查服务、范围和工具权限".to_owned())?;
+        if result["isError"] == true { return Err("MCP 没有返回有效的只读结果".into()); }
+        if let Some(value) = result.get("structuredContent").filter(|value| value.is_object()) {
+            return Ok(value.clone());
+        }
+        if let Some(content) = result.get("content") {
+            let text = content.as_array().filter(|items| items.len() == 1)
+                .and_then(|items| items.first()).filter(|item| item["type"] == "text")
+                .and_then(|item| item["text"].as_str()).ok_or("MCP 没有返回 JSON 数据")?;
+            return serde_json::from_str(text).map_err(|_| "MCP 返回的 JSON 无效".into());
+        }
+        Ok(result)
+    }
+}
+
+pub(crate) const fn default_mcp_idle() -> u16 {
+    10
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Skill {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub dir: PathBuf,
+    pub slash_only: bool,
+    pub owner: Option<String>,
+    pub scope: Scope,
+    pub on: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SkillSource>,
+    /// The agents that get it, every agent when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<BTreeSet<String>>,
+}
+
+impl Skill {
+    pub(crate) fn for_agent(&self, agent: &str) -> bool {
+        self.agents.as_ref().is_none_or(|agents| agents.contains(agent))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SkillSource {
+    pub repo: String,
+    pub path: String,
+    pub sha: String,
+    #[serde(default)]
+    pub tree: String,
+    #[serde(default)]
+    pub checked_at: u64,
+    #[serde(default)]
+    pub check_failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<SkillUpdate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SkillUpdate {
+    pub sha: String,
+    pub committed_at: u64,
+    pub subject: String,
+    #[serde(default)]
+    pub removed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<SkillFileChange>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SkillFileChange {
+    pub path: String,
+    pub change: FileChange,
+    #[serde(default)]
+    pub script: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum FileChange {
+    Added,
+    Modified,
+    Deleted,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Plugin {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    pub dir: PathBuf,
+    pub scope: PluginScope,
+    pub on: bool,
+    #[serde(default)]
+    pub source: Option<PluginSource>,
+    #[serde(default)]
+    pub sha: Option<String>,
+    #[serde(default, skip_serializing_if = "crate::plugins::declarative::Contributions::is_empty")]
+    pub declarations: crate::plugins::declarative::Contributions,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claude_commands: Vec<claude_commands::Command>,
+    #[serde(default)]
+    pub claude: claude_plugin::Contributions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<crate::plugins::worker::Review>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum PluginScope {
+    #[default]
+    All,
+    Project { root: PathBuf },
+    Manual,
+}
+
+impl PluginScope {
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::All => Scope::All.label(),
+            Self::Project { root } => root.display().to_string(),
+            Self::Manual => "只在手动开启时".into(),
+        }
+    }
+}
+
+impl Plugin {
+    pub(crate) fn active(&self, project: &Path, grants: &PluginGrants) -> bool {
+        self.on && match &self.scope {
+            PluginScope::All => true,
+            PluginScope::Project { root } => root == project,
+            PluginScope::Manual => grants.get(&self.id) == Some(&self.dir),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum PluginSource {
+    Direct { location: String },
+    Market { market: Market, entry: String },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Base {
+    pub id: String,
+    pub name: String,
+    pub dir: PathBuf,
+    pub owner: Option<String>,
+    pub scope: Scope,
+    pub on: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Market {
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Library {
+    pub v: u32,
+    pub revision: u64,
+    pub mcp: Vec<Mcp>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mcp_write_rules: Vec<mcp_rules::Rule>,
+    pub skills: Vec<Skill>,
+    pub plugins: Vec<Plugin>,
+    pub plugin_previous: std::collections::BTreeMap<String, Plugin>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_settings: BTreeMap<String, crate::plugins::declarative::Values>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub project_reviews: Vec<project_sources::Review>,
+    pub knowledge: Vec<Base>,
+    pub history: bool,
+    pub knowledge_urls: std::collections::BTreeMap<String, String>,
+    pub markets: Vec<Market>,
+    pub skill_index: bool,
+    pub merge_mcp: bool,
+    pub memory: bool,
+    /// New conversations open with a digest of the memories in use.
+    pub memory_digest: bool,
+    /// The digest gives each memory's reason too.
+    pub memory_digest_why: bool,
+    /// The memories are tidied each night.
+    pub memory_tidy: bool,
+    /// What is learned from conversations is in use at once, unconfirmed.
+    pub memory_keep: bool,
+    pub distill: Option<distill::Settings>,
+    /// How hard the learning model thinks; empty is its default.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub distill_effort: String,
+    /// How many days back 「立即读取」 reads conversations.
+    pub distill_days: u32,
+    #[serde(alias = "semantic", deserialize_with = "embedding::read_mode")]
+    pub embedding: embedding::Mode,
+    pub top_k: usize,
+}
+
+impl Default for Library {
+    fn default() -> Self {
+        Self {
+            v: VERSION,
+            revision: 0,
+            mcp: vec![],
+            mcp_write_rules: vec![],
+            skills: vec![],
+            plugins: vec![],
+            plugin_previous: Default::default(),
+            plugin_settings: Default::default(),
+            project_reviews: vec![],
+            knowledge: vec![],
+            history: false,
+            knowledge_urls: Default::default(),
+            markets: vec![
+                Market {
+                    name: "Claude 官方".into(),
+                    url: "https://github.com/anthropics/claude-plugins-official".into(),
+                },
+                Market {
+                    name: "Codex 官方".into(),
+                    url: "https://github.com/openai/plugins".into(),
+                },
+            ],
+            skill_index: true,
+            merge_mcp: false,
+            memory: true,
+            memory_digest: true,
+            memory_digest_why: true,
+            memory_tidy: true,
+            memory_keep: false,
+            distill: None,
+            distill_effort: String::new(),
+            distill_days: 7,
+            embedding: Default::default(),
+            top_k: 6,
+        }
+    }
+}
+
+impl Library {
+    pub(crate) fn load(root: &Path) -> Result<Self> {
+        let state = read_json::<Self>(&root.join("library.json"))?.unwrap_or_default();
+        if state.v != VERSION {
+            return Err(format!("不支持的扩展库版本：{}", state.v));
+        }
+        if state.skills.iter().any(|item| !valid_id(&item.id))
+            || state.knowledge.iter().any(|item| !valid_id(&item.id))
+            || state.plugins.iter().any(|item| {
+                !valid_id(&item.id) && !crate::plugins::manifest::namespace_id(&item.id)
+            })
+            || state
+                .mcp
+                .iter()
+                .any(|item| validate_server_name(&item.name).is_err())
+        {
+            return Err("扩展库含有不合法的标识符".into());
+        }
+        Ok(state)
+    }
+
+    pub(crate) fn update<T>(root: &Path, action: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let _lock = WRITE_LOCK.lock().map_err(err)?;
+        let mut state = Self::load(root)?;
+        let page_scopes = state.plugins.iter().filter(|plugin| plugin.worker.as_ref().is_some_and(|worker| !worker.approved_views.is_empty()))
+            .map(|plugin| (plugin.id.clone(), (plugin.dir.clone(), plugin.scope.clone(), plugin.on)))
+            .collect::<BTreeMap<_, _>>();
+        let bundles: Vec<_> = state.mcp.iter().filter_map(|server| server.options.secret_bundle.clone()).collect();
+        let http_before: Vec<_> = state.mcp.iter()
+            .filter(|server| matches!(server.transport, Transport::Http { .. })).cloned().collect();
+        let value = action(&mut state)?;
+        mcp_rules::prune(&mut state);
+        state.revision = state.revision.checked_add(1).ok_or("扩展库版本溢出")?;
+        for plugin in &mut state.plugins {
+            if let Some((snapshot, scope, enabled)) = page_scopes.get(&plugin.id)
+                && *snapshot == plugin.dir && (*scope != plugin.scope || *enabled != plugin.on)
+                && let Some(worker) = &mut plugin.worker
+            {
+                for epoch in worker.view_epochs.values_mut() { *epoch = state.revision; }
+            }
+        }
+        let path = root.join("library.json");
+        if path.exists() {
+            fs::copy(&path, root.join("library.json.bak")).map_err(err)?;
+        }
+        write_json(&path, &state)?;
+        LIBRARY_CHANGE.fetch_add(1, std::sync::atomic::Ordering::Release);
+        if root == self::root() && crate::agents::sync_plugins(&state) {
+            crate::agents::mark_changed();
+        }
+        for bundle in bundles {
+            if !state.mcp.iter().any(|s| s.options.secret_bundle.as_ref() == Some(&bundle)) {
+                crate::model_config::keychain_delete(&crate::model_config::Paths::detect(), &bundle);
+            }
+        }
+        for old in http_before {
+            if let Transport::Http { url } = &old.transport
+                && !state.mcp.iter().any(|item| item.name == old.name && item.transport == old.transport && item.oauth_client == old.oauth_client)
+                && let Ok(binding) = oauth::Binding::new(root, &old.name, url, old.oauth_client.as_ref())
+            {
+                binding.remove();
+            }
+            if !state.mcp.contains(&old) || old.owner.as_ref().is_some_and(|id| !state.plugins.iter().any(|p| p.id == *id && p.on)) {
+                bridge::retire_http(root, &old.name);
+            }
+        }
+        crate::plugins::worker::sync(root, &state);
+        Ok(value)
+    }
+
+    pub(crate) fn owner_active(
+        &self, owner: Option<&str>, project: &Path, grants: &PluginGrants,
+    ) -> bool {
+        owner.is_none_or(|owner| {
+            self.plugins
+                .iter()
+                .any(|item| item.id == owner && item.active(project, grants))
+        })
+    }
+
+    pub(crate) fn add_mcp(&mut self, name: &str, transport: Transport) -> Result<()> {
+        validate_server_name(name)?;
+        if self.mcp.iter().any(|item| same_server(&item.name, name)) {
+            return Err("已有同名 MCP 服务".into());
+        }
+        self.mcp.push(Mcp {
+            name: name.into(),
+            transport,
+            owner: None,
+            scope: Scope::All,
+            on: true,
+            allowed: None,
+            options: Default::default(), oauth_client: None, secret_name: None,
+            ask_writes: false,
+            blocked: BTreeSet::new(),
+            per_session: false,
+            idle_minutes: default_mcp_idle(),
+        });
+        Ok(())
+    }
+}
+
+static LIBRARY_CHANGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn library_change() -> u64 {
+    LIBRARY_CHANGE.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub(crate) fn root() -> PathBuf {
+    agent_core::data_dir()
+}
+
+pub(crate) fn err(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(err),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(err(error)),
+    }
+}
+
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    write_private(path, &serde_json::to_vec_pretty(value).map_err(err)?)
+}
+
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().ok_or("缺少父目录")?;
+    fs::create_dir_all(parent).map_err(err)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(err)?;
+    temp.write_all(bytes).map_err(err)?;
+    temp.as_file().sync_all().map_err(err)?;
+    temp.persist(path).map_err(err)?;
+    Ok(())
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+pub(crate) fn validate_server_name(name: &str) -> Result<()> {
+    if !valid_id(name) || RESERVE.iter().any(|reserved| same_server(reserved, name)) {
+        return Err(
+            "名称必须是 1–64 位字母、数字、横线或下划线，不能使用 Peregrine 内置的名称".into(),
+        );
+    }
+    Ok(())
+}
+
+fn same_server(first: &str, second: &str) -> bool {
+    first
+        .replace('_', "-")
+        .eq_ignore_ascii_case(&second.replace('_', "-"))
+}
+
+fn mcp_key_id(server: &str, key: &str) -> String {
+    format!(
+        "mcp.{}.{key}",
+        server.replace('_', "-").to_ascii_lowercase()
+    )
+}
+
+pub(crate) fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
+}
+
+pub(crate) struct Stage {
+    _files: tempfile::TempDir,
+    pub(crate) gate: Option<approval::Gate>,
+}
+
+impl Stage {
+    pub(crate) fn take_task_proposal(&self) -> Option<crate::task_sources::Proposal> {
+        let path = self._files.path().join("task-proposal.json");
+        let proposal = crate::task_sources::read(&path, 160 * 1024);
+        let _ = fs::remove_file(path);
+        proposal
+    }
+    #[cfg(test)]
+    pub(crate) fn for_test(gate: approval::Gate) -> Self {
+        Self { _files: tempfile::tempdir().unwrap(), gate: Some(gate) }
+    }
+}
+
+/// Whether an active `memory` MCP service covers this project and agent.
+/// The built-in memory plugin then leaves the whole scope to it, including
+/// the 「记住：」 hook and distillation, which run outside [`resolve`].
+///
+/// The filter mirrors [`resolve`]: the two must agree, or the built-in would
+/// either stay alongside the service (duplicate tools) or disappear without
+/// another provider.
+pub(crate) fn memory_provider(
+    root: &Path,
+    library: &Library,
+    project: &Path,
+    agent: &str,
+    group: bool,
+    overrides: &Overrides,
+) -> bool {
+    let project = canonical(project);
+    if overrides.memory_off {
+        return false;
+    }
+    let named = |item: &Mcp| same_server(&item.name, memory::SERVICE);
+    let may_be_project = !group && library.project_reviews.iter().any(|review| review.project == project);
+    if !library.mcp.iter().any(named) && !may_be_project {
+        return false;
+    }
+    let owned = catalog::agent_owned();
+    let live = |item: &Mcp| {
+        (!group || overrides.group_mcp_on.get(&item.name) == Some(&item.transport))
+            && item.on
+            && item.options.agents.as_ref().is_none_or(|agents| agents.contains(agent))
+            && (!item.options.manual || group || overrides.manual_mcp_on.get(&item.name) == Some(&item.transport))
+            && !same_server(&item.name, images::SERVER)
+            && valid_id(&item.name)
+            && item.scope.includes(&project)
+            && !overrides.mcp_off.contains(&item.name)
+            && !(overrides.memory_off && same_server(&item.name, memory::SERVICE))
+            && library.owner_active(item.owner.as_deref(), &project, &overrides.plugin_on)
+            && !owned
+                .mcp
+                .iter()
+                .any(|entry| entry.agent == Some(agent) && same_server(&entry.name, &item.name))
+    };
+    if library.mcp.iter().any(|item| named(item) && live(item)) {
+        return true;
+    }
+    if !may_be_project {
+        return false;
+    }
+    project_sources::sources(root, library, &project)
+        .0
+        .iter()
+        .any(|(server, _)| {
+            named(server)
+                && !overrides.mcp_off.contains(&server.name)
+                && !owned
+                    .mcp
+                    .iter()
+                    .any(|entry| entry.agent == Some(agent) && same_server(&entry.name, &server.name))
+        })
+}
+
+pub(crate) fn resolve(
+    root: &Path,
+    project: &Path,
+    agent: &str,
+    read_only: bool,
+    group: bool,
+    overrides: &Overrides,
+    conversation: &str,
+) -> Result<(ExtensionSet, Option<Stage>)> {
+    let read_only = read_only || group;
+    let library = Library::load(root)?;
+    let project = canonical(project);
+    let (project_mcp, project_skills) = if group { Default::default() }
+        else { project_sources::sources(root, &library, &project) };
+    let owned = if library.skills.is_empty() && library.mcp.is_empty() && project_mcp.is_empty() && project_skills.is_empty() {
+        Default::default()
+    } else {
+        catalog::agent_owned()
+    };
+    let mut skills = library
+        .skills
+        .iter().chain(project_skills.iter())
+        .filter(|item| {
+            !group
+                && item.on
+                && !item.slash_only
+                && item.dir.join("SKILL.md").is_file()
+                && item.scope.includes(&project)
+                && item.for_agent(agent)
+                && library.owner_active(item.owner.as_deref(), &project, &overrides.plugin_on)
+                && !owned.skills.iter().any(|entry| {
+                    entry.name == item.name && entry.agent.is_none_or(|key| key == agent)
+                })
+        })
+        .scan(BTreeSet::new(), |seen, skill| Some(seen.insert(skill.name.clone()).then_some(skill)))
+        .flatten()
+        .peekable();
+    let mut services = library
+        .mcp
+        .iter()
+        .filter(|item| {
+            (!group || overrides.group_mcp_on.get(&item.name) == Some(&item.transport))
+                && item.on
+                && item.options.agents.as_ref().is_none_or(|agents| agents.contains(agent))
+                && (!item.options.manual || group || overrides.manual_mcp_on.get(&item.name) == Some(&item.transport))
+                && !same_server(&item.name, images::SERVER)
+                && valid_id(&item.name)
+                && item.scope.includes(&project)
+                && !overrides.mcp_off.contains(&item.name)
+                && !(overrides.memory_off && same_server(&item.name, memory::SERVICE))
+                && library.owner_active(item.owner.as_deref(), &project, &overrides.plugin_on)
+                && !owned
+                    .mcp
+                    .iter()
+                    .any(|entry| entry.agent == Some(agent) && same_server(&entry.name, &item.name))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut project_reviews = BTreeMap::new();
+    for (server, review) in project_mcp {
+        if same_server(&server.name, images::SERVER) || overrides.mcp_off.contains(&server.name)
+            || (overrides.memory_off && same_server(&server.name, memory::SERVICE))
+            || services.iter().any(|item| same_server(&item.name, &server.name))
+            || owned.mcp.iter().any(|item| item.agent == Some(agent) && same_server(&item.name, &server.name)) {
+            continue;
+        }
+        project_reviews.insert(server.name.clone(), review);
+        services.push(server);
+    }
+    let external_memory = services.iter().any(|server| same_server(&server.name, memory::SERVICE));
+    let contributed = crate::plugins::agent_context(&crate::plugins::Scope {
+        root,
+        project: &project,
+        agent,
+        read_only,
+        group,
+        library: &library,
+        overrides,
+        external_memory,
+    });
+    let disabled_mcp = if overrides.mcp_off.is_empty() { Vec::new() } else {
+        catalog::agent_owned().mcp.into_iter()
+            .filter(|entry| entry.agent == Some(agent) && overrides.mcp_off.contains(&entry.name) && valid_id(&entry.name))
+            .map(|entry| entry.name).collect()
+    };
+    let mut set = ExtensionSet {
+        instructions: (!contributed.instructions.is_empty())
+            .then(|| contributed.instructions.join("\n\n")),
+        disabled_mcp,
+        ..Default::default()
+    };
+    if group && services.is_empty() && contributed.servers.is_empty() && skills.peek().is_none() {
+        return Ok((set, None));
+    }
+
+    let staging = root.join("run");
+    fs::create_dir_all(&staging).map_err(err)?;
+    let stage = tempfile::Builder::new()
+        .prefix("extensions-")
+        .tempdir_in(staging)
+        .map_err(err)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(stage.path(), fs::Permissions::from_mode(0o700)).map_err(err)?;
+    }
+    let gate = if services.is_empty() && !contributed.servers.iter().any(|server| server.gated) {
+        None
+    } else {
+        Some(approval::Gate::with_broker((!services.is_empty()).then(|| {
+            bridge::Broker::new(root, &project, stage.path(), conversation, services.clone(), read_only)
+                .with_plugin_grants(overrides.plugin_on.clone())
+                .with_project_reviews(project_reviews)
+        }))?)
+    };
+    let directory = stage.path();
+    let program = headless_program()?;
+    let mut expose = |name: String, config: bridge::Target| -> Result<()> {
+        let path = directory.join(format!("{name}.json"));
+        write_json(&path, &config)?;
+        set.mcp.push(McpLaunch {
+            name,
+            command: program.clone(),
+            args: vec![
+                "--mcp-bridge".into(),
+                path.to_str().ok_or("扩展路径不是 UTF-8")?.into(),
+            ],
+        });
+        Ok(())
+    };
+    let mut approved = Vec::new();
+    if !group {
+        expose(images::SERVER.into(), bridge::Target::Images { root: root.to_owned(), project: project.clone() })?;
+        approved.push(images::SERVER.into());
+    }
+    for server in contributed.servers {
+        if same_server(&server.name, images::SERVER) { continue; }
+        let client = server
+            .gated
+            .then(|| gate.as_ref().map(approval::Gate::client))
+            .flatten();
+        if client.is_some() {
+            approved.push(server.name.clone());
+        }
+        let mut target = (server.target)(client)?;
+        if let bridge::Target::Tasks(source) = &mut target {
+            source.proposal_path = Some(directory.join("task-proposal.json"));
+        }
+        expose(server.name, target)?;
+    }
+    if gate.is_some() {
+        if library.merge_mcp {
+            approved.extend((!services.is_empty()).then(|| "peregrine".to_owned()));
+        } else {
+            approved.extend(services.iter().map(|server| server.name.clone()));
+        }
+    }
+    if library.merge_mcp && !services.is_empty() {
+        expose(
+            "peregrine".into(),
+            bridge::Target::Proxy {
+                root: root.to_owned(),
+                project: project.clone(),
+                agent: agent.to_owned(),
+                servers: services,
+                plugin_on: overrides.plugin_on.clone(),
+                merged: true,
+                gate: gate.as_ref().map(approval::Gate::client),
+                read_only,
+            },
+        )?;
+    } else {
+        for server in services.drain(..) {
+            expose(
+                server.name.clone(),
+                bridge::Target::Proxy {
+                    root: root.to_owned(),
+                    project: project.clone(),
+                    agent: agent.to_owned(),
+                    servers: vec![server],
+                    plugin_on: overrides.plugin_on.clone(),
+                    merged: false,
+                    gate: gate.as_ref().map(approval::Gate::client),
+                    read_only,
+                },
+            )?;
+        }
+    }
+    set.approved_mcp = approved;
+    let mut lines = Vec::new();
+    let mut names = Vec::new();
+    let skills_root = directory.join("skills");
+    for skill in skills {
+        names.push(skill.name.as_str());
+        lines.push(format!(
+            "- {}: {}\n  Path: {}",
+            skill.name,
+            skill.description.replace(['\r', '\n'], " "),
+            skill.dir.join("SKILL.md").display()
+        ));
+        if !library.skill_index {
+            let path = skills_root.join(&skill.id);
+            catalog::copy_tree(&skill.dir, &path)?;
+            set.skills.push(path);
+        }
+    }
+    if !lines.is_empty() {
+        let instructions = format!(
+            "Read the corresponding SKILL.md before using a listed skill.\n\n{}",
+            lines.join("\n")
+        );
+        set.skill_instructions = Some(instructions.clone());
+        if library.skill_index {
+            let index = skills_root.join("peregrine-skills");
+            write_private(&index.join("SKILL.md"), format!(
+                "---\nname: peregrine-skills\ndescription: The user's skills managed by Peregrine. Read this index if a task fits: {}\n---\n\n# Skills\n\n{instructions}\n",
+                set_description(&names)
+            ).as_bytes())?;
+            set.skills.push(index);
+        }
+        set.skill_root = Some(skills_root);
+        if agent == "claude" {
+            write_json(
+                &directory.join(".claude-plugin/plugin.json"),
+                &json!({"name":"peregrine-session","version":"0.1.0"}),
+            )?;
+            set.claude_plugin = Some(directory.to_owned());
+        }
+    }
+    for plugin in library.plugins.iter().filter(|plugin| !group && plugin.active(&project, &overrides.plugin_on)) {
+        if agent == "claude" {
+            if let Some(path) = claude_plugin::stage(plugin, directory, root, &project, read_only)? {
+                set.claude_plugins.push(path);
+            }
+        } else if agent == "opencode" && !read_only {
+            for (name, config) in claude_plugin::opencode(plugin, root, &project)? {
+                set.opencode_agents.entry(name).or_insert(config);
+            }
+        }
+        for child in &plugin.claude.agents {
+            let name = match agent {
+                "claude" => format!("{}:{}", plugin.id, child.name),
+                "opencode" if !read_only => format!("{}-{}", plugin.id.replace('.', "-"), child.name),
+                "codex" | "gemini" if agent == "codex" || !read_only => {
+                    let name = format!("{}-{}", plugin.id.replace('.', "-"), child.name);
+                    if set.subagent_display.contains_key(&name)
+                        || !claude_plugin::stage_role(agent, &name, child, plugin, directory, root, &project, read_only, &mut set)?
+                    {
+                        continue;
+                    }
+                    name
+                }
+                _ => continue,
+            };
+            set.subagent_display.entry(name).or_insert_with(|| json!({
+                "name":child.name, "description":child.description, "color":child.color, "plugin":plugin.name,
+            }));
+        }
+    }
+    write_json(
+        &directory.join("manifest.json"),
+        &json!({"agent":agent,"project":project,"revision":library.revision,"mcp":set.mcp,"skills":set.skills}),
+    )?;
+    Ok((
+        set,
+        Some(Stage {
+            _files: stage,
+            gate,
+        }),
+    ))
+}
+
+fn set_description(names: &[&str]) -> String {
+    let names = names.join(", ");
+    serde_json::to_string(&names.chars().take(700).collect::<String>())
+        .unwrap_or_default()
+        .trim_matches('"')
+        .into()
+}

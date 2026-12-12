@@ -1,0 +1,43 @@
+{
+  "manifestVersion": 1,
+  "id": "example.extra-agents",
+  "name": "额外 Agent",
+  "version": "0.2.0",
+  "description": "用声明式清单接入第三方 ACP Agent 的示例：Kimi CLI 和 OpenCode。",
+  "api": "^1.3",
+  "execution": "declarative",
+  "contributes": {
+    "agents": [
+      {
+        "id": "kimi",
+        "name": "Kimi CLI",
+        "protocol": "acp",
+        "command": "kimi",
+        "args": [
+          "acp"
+        ],
+        "mark": "K",
+        "modes": [
+          {
+            "mode": "ask",
+            "value": "default"
+          },
+          {
+            "mode": "bypass",
+            "value": "yolo"
+          }
+        ]
+      },
+      {
+        "id": "opencode-acp",
+        "name": "OpenCode（ACP）",
+        "protocol": "acp",
+        "command": "opencode",
+        "args": [
+          "acp"
+        ],
+        "mark": "o"
+      }
+    ]
+  }
+}

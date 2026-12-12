@@ -123,13 +123,14 @@ pub struct StageRunner {
     log_dir: Option<PathBuf>,
     log: Option<StageLog>,
     log_attempted: bool,
+    launch_record: Option<Record>,
     process: Option<Process>,
     stderr: VecDeque<String>,
 }
 
 impl StageRunner {
     pub fn new(driver: Box<dyn ChatDriver>, log_dir: Option<PathBuf>) -> Self {
-        StageRunner { driver, log_dir, log: None, log_attempted: false, process: None, stderr: VecDeque::new() }
+        StageRunner { driver, log_dir, log: None, log_attempted: false, launch_record: None, process: None, stderr: VecDeque::new() }
     }
 
     /// If browsing already started a process, start a replayable log for
@@ -139,7 +140,10 @@ impl StageRunner {
         self.log_dir = Some(dir);
         self.log = None;
         self.log_attempted = false;
-        if self.has_process() { self.log(&Record::Start { at: now_ms() }); }
+        if self.has_process() {
+            if let Some(launch) = self.launch_record.clone() { self.log(&launch); }
+            self.log(&Record::Start { at: now_ms() });
+        }
     }
 
     pub fn driver(&self) -> &dyn ChatDriver {
@@ -171,9 +175,13 @@ impl StageRunner {
         let (process, output) = Process::spawn(spawn)?;
         self.process = Some(process);
         self.stderr.clear();
+        self.launch_record = None;
         if let Some(launch) = launch {
-            self.record(Record::Launch { at: now_ms(), resume: launch.resume.clone(), cwd: launch.cwd.clone(),
-                extra_dirs: launch.extra_dirs.clone() });
+            self.driver.configure_extensions(&launch.extensions);
+            let record = Record::Launch { at: now_ms(), resume: launch.resume.clone(), cwd: launch.cwd.clone(),
+                extra_dirs: launch.extra_dirs.clone(), subagent_display: launch.extensions.subagent_display.clone() };
+            self.launch_record = Some(record.clone());
+            self.record(record);
         }
         self.record(Record::Start { at: now_ms() });
         self.pump();

@@ -1,6 +1,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=src/attachment_media.m");
     println!("cargo:rerun-if-changed=src/voice_native.m");
+    println!("cargo:rerun-if-changed=src/computer_access.m");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
@@ -13,7 +14,7 @@ fn main() {
         "x86_64"
     };
     let archive = out.join("libperegrine_native.a");
-    let objects = ["attachment_media", "voice_native"].map(|name| {
+    let objects = ["attachment_media", "voice_native", "computer_access"].map(|name| {
         let object = out.join(format!("{name}.o"));
         assert!(
             std::process::Command::new("xcrun")
@@ -40,6 +41,7 @@ fn main() {
     println!("cargo:rustc-link-lib=static=peregrine_native");
     for framework in [
         "AppKit",
+        "ApplicationServices",
         "ImageIO",
         "AVFoundation",
         "CoreVideo",

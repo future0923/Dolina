@@ -508,7 +508,15 @@ fn keychain_command(id: &str) -> String {
     format!("!security find-generic-password -s {} -a {KEYCHAIN_ACCOUNT} -w", keychain_service(id))
 }
 
-fn keychain_set(paths: &Paths, id: &str, secret: &str) -> Result<(), String> {
+pub(crate) fn keychain_set(paths: &Paths, id: &str, secret: &str) -> Result<(), String> {
+    keychain_write(paths, id, secret, &mask(secret).replace('•', "*"))
+}
+
+pub(crate) fn keychain_set_hidden(paths: &Paths, id: &str, secret: &str) -> Result<(), String> {
+    keychain_write(paths, id, secret, "OAuth")
+}
+
+fn keychain_write(paths: &Paths, id: &str, secret: &str, hint: &str) -> Result<(), String> {
     if !paths.keychain {
         return Err("这里用不了钥匙串，请把密钥存在配置文件里".into());
     }
@@ -517,9 +525,8 @@ fn keychain_set(paths: &Paths, id: &str, secret: &str) -> Result<(), String> {
     }
     // The secret goes through stdin so it never shows up in the process list.
     let quote = |text: &str| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
-    let hint = mask(secret).replace('•', "*");
     let line = format!("add-generic-password -U -s {} -a {} -l {} -j {} -w {}\n", quote(&keychain_service(id)), quote(KEYCHAIN_ACCOUNT),
-        quote(&format!("Peregrine · {id}")), quote(&hint), quote(secret));
+        quote(&format!("Peregrine · {id}")), quote(hint), quote(secret));
     let mut child = Command::new("/usr/bin/security").arg("-i").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped())
         .spawn().map_err(|error| format!("打不开钥匙串：{error}"))?;
     child.stdin.take().ok_or("打不开钥匙串")?.write_all(line.as_bytes()).map_err(|error| format!("写入钥匙串失败：{error}"))?;
@@ -542,14 +549,14 @@ fn keychain_hint(paths: &Paths, id: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.replace('*', "•"))
 }
 
-fn keychain_get(paths: &Paths, id: &str) -> Option<String> {
+pub(crate) fn keychain_get(paths: &Paths, id: &str) -> Option<String> {
     if !paths.keychain { return None; }
     let output = Command::new("/usr/bin/security").args(["find-generic-password", "-s", &keychain_service(id), "-a", KEYCHAIN_ACCOUNT, "-w"])
         .stderr(Stdio::null()).output().ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()).filter(|key| !key.is_empty())
 }
 
-fn keychain_delete(paths: &Paths, id: &str) {
+pub(crate) fn keychain_delete(paths: &Paths, id: &str) {
     if paths.keychain {
         let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", &keychain_service(id), "-a", KEYCHAIN_ACCOUNT])
             .stdout(Stdio::null()).stderr(Stdio::null()).status();

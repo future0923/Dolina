@@ -50,6 +50,7 @@ fn launch(stage: &mut Stage, resume: Option<&str>, extra_dirs: Vec<&str>) -> Val
         resume: resume.map(str::to_owned),
         cwd: "/work/repo".into(),
         extra_dirs: extra_dirs.into_iter().map(Into::into).collect(),
+        subagent_display: Default::default(),
     });
     stage.record(Record::Start { at: 1 });
     let frames = stage.pump();

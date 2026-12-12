@@ -11,6 +11,10 @@
 //   {"choice": "allow" | "allow-session" | "deny", "command"?: string, "reason"?: string}
 // `command` replaces a bash command the user edited before allowing it.
 // `reason` is passed back to the model when the user declines.
+//
+// PEREGRINE_APPROVED_MCP lists MCP servers whose write calls the Peregrine window
+// already approves at its bridge. Their tools skip pi's own prompt so the user is
+// asked once; read-only mode still blocks them.
 
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "tool_search"]);
 const EDIT_TOOLS = new Set(["edit", "write"]);
@@ -31,6 +35,24 @@ function parseAnswer(raw: string | undefined): { choice?: string; command?: stri
 }
 
 export default function (pi: any) {
+  const servers = process.env.PEREGRINE_SESSION_MCP;
+  const approvedPrefixes: string[] = [];
+  try {
+    for (const name of JSON.parse(process.env.PEREGRINE_APPROVED_MCP ?? "[]")) {
+      approvedPrefixes.push(`mcp__${String(name).replace(/[^A-Za-z0-9_]/g, "_")}__`);
+    }
+  } catch {}
+  if (servers && typeof pi.registerMcpServer === "function") {
+    for (const [name, config] of Object.entries(JSON.parse(servers))) {
+      try {
+        // Peregrine already applies tool filtering/merging at the bridge.
+        // Direct exposure uses Pi's normal tool-call approval, not code mode.
+        pi.registerMcpServer(name, { ...(config as object), exposure: "direct" });
+      } catch (error) {
+        console.error(`Peregrine could not register MCP server ${name}: ${error}`);
+      }
+    }
+  }
   // read: block everything but reading. ask: confirm commands. full: never ask.
   let mode = MODES.includes(process.env.PEREGRINE_APPROVAL ?? "") ? process.env.PEREGRINE_APPROVAL : "ask";
   const allowedForSession = new Set<string>();
@@ -47,10 +69,12 @@ export default function (pi: any) {
     if (ctx.mode !== "rpc" || mode === "full") return;
     const tool = event.toolName as string;
     if (READ_ONLY_TOOLS.has(tool)) return;
+    if (tool === "mcp__peregrine_images__view_image" && approvedPrefixes.includes("mcp__peregrine_images__")) return;
     if (mode === "read") {
       return { block: true, reason: "Peregrine is in read-only mode. Only read and search tools are allowed." };
     }
     if (EDIT_TOOLS.has(tool) || allowedForSession.has(tool)) return;
+    if (approvedPrefixes.some((prefix) => tool.startsWith(prefix))) return;
 
     const answer = parseAnswer(await ctx.ui.select(`peregrine-approval:${event.toolCallId}`, [ALLOW, ALLOW_SESSION, DENY]));
     if (answer.choice === ALLOW || answer.choice === ALLOW_SESSION) {

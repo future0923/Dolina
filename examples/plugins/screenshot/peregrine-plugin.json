@@ -1,0 +1,15 @@
+{
+  "manifestVersion": 1,
+  "id": "example.screenshot",
+  "name": "快速截图",
+  "description": "把当前 Peregrine 窗口的截图放进草稿。只在 macOS 可截图，需要系统屏幕录制权限。",
+  "version": "0.1.0",
+  "api": "^1.7",
+  "execution": "worker",
+  "capabilities": ["process"],
+  "main": "main.mjs",
+  "files": ["sdk.mjs", "window.js"],
+  "contributes": {
+    "views": [{"id": "capture", "title": "截当前窗口", "surface": "composerButton"}]
+  }
+}

@@ -12,11 +12,14 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, EventEmitter, HighlightStyle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Task, Window,
-    TestSupportExt as _, WeakEntity, div, point, px,
+    ParentElement as _, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Task, Window,
+    TestSupportExt as _, WeakEntity, div, point, px, relative,
 };
 
 use crate::git::{self, Changes, FileDiff, FileStatus, LineKind};
+use crate::plugins::worker::points::{self, Offer};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use peregrine_plugin_api::points::{Comment, Severity};
 use crate::session::Session;
 use crate::theme::{self, color};
 use crate::widgets::entrance;
@@ -34,6 +37,15 @@ const FILE_HEADER_HEIGHT: f32 = 38.;
 
 pub enum ReviewEvent {
     Message(SharedString),
+}
+
+/// What a `reviewProviders` plugin said about the changes about to be committed.
+struct Notes {
+    plugin: String,
+    comments: Option<Vec<Comment>>,
+    open: bool,
+    toggled: Option<Instant>,
+    run: u64,
 }
 
 /// A requested scroll to one file's diff.
@@ -56,6 +68,10 @@ pub struct ReviewPanel {
     jump: Option<Jump>,
     flash: Option<(String, Instant)>,
     _refresh: Option<Task<()>>,
+    reviewers: Vec<Offer>,
+    reviewer_revision: u64,
+    notes: Option<Notes>,
+    runs: u64,
 }
 
 impl EventEmitter<ReviewEvent> for ReviewPanel {}
@@ -74,6 +90,10 @@ impl ReviewPanel {
             jump: None,
             flash: None,
             _refresh: None,
+            reviewers: Vec::new(),
+            reviewer_revision: crate::extensions::library_change(),
+            notes: None,
+            runs: 0,
         }
     }
 
@@ -98,12 +118,14 @@ impl ReviewPanel {
             return;
         }
         self.cwd = cwd;
+        self.notes = None;
         self.changes = Changes::default();
         self.expanded.clear();
         self.refresh(cx);
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.reviewer_revision = crate::extensions::library_change();
         let Some(cwd) = self.cwd.clone() else {
             return;
         };
@@ -114,11 +136,13 @@ impl ReviewPanel {
                 .background_spawn(async move {
                     let is_repository = git::is_repository(&cwd);
                     let changes = if is_repository { git::changes(&cwd).map(Some) } else { Ok(None) };
-                    (is_repository, changes)
+                    let reviewers = points::review_providers(&crate::extensions::root(), &cwd);
+                    (is_repository, changes, reviewers)
                 })
                 .await;
             this.update(cx, |this, cx| {
                 this.loading = false;
+                this.reviewers = result.2;
                 this.is_repository = result.0;
                 match result.1 {
                     Ok(changes) => {
@@ -203,6 +227,89 @@ impl ReviewPanel {
         }
         window.request_animation_frame();
         0.18 * (1. - ((linear - 0.4) / 0.6).max(0.))
+    }
+
+    /// Hands what is about to be committed to one plugin. Only the newest run
+    /// counts; 停止 drops it and the plugin's late answer is ignored.
+    fn run_review(&mut self, offer: Offer, cx: &mut Context<Self>) {
+        let Some(cwd) = self.cwd.clone() else { return; };
+        self.runs += 1;
+        let run = self.runs;
+        self.notes = Some(Notes { plugin: offer.plugin_name.clone(), comments: None, open: true, toggled: None, run });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move {
+                let scope = git::commit_scope(&cwd)?;
+                points::review(&crate::extensions::root(), &cwd, &offer.point, points::changes(&cwd, &scope.diff))
+            }).await;
+            this.update(cx, |this, cx| {
+                if this.notes.as_ref().is_none_or(|notes| notes.run != run) { return; }
+                match result {
+                    Ok(comments) => if let Some(notes) = this.notes.as_mut() { notes.comments = Some(comments); },
+                    Err(error) => {
+                        let plugin = this.notes.take().map(|notes| notes.plugin).unwrap_or_default();
+                        cx.emit(ReviewEvent::Message(format!("「{plugin}」没有完成审查：{error}").into()));
+                    }
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
+    fn render_notes(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notes = self.notes.as_ref()?;
+        let shell = v_flex().id("review-notes").test_support().mx(px(14.)).mt(px(10.)).mb(px(4.)).border_1()
+            .border_color(color(theme::LINE)).rounded(px(10.)).bg(color(theme::RAISED)).overflow_hidden();
+        let Some(comments) = &notes.comments else {
+            return Some(shell.child(h_flex().h(px(36.)).px(px(12.)).gap(px(8.)).text_size(px(12.5)).text_color(color(theme::TEXT_2))
+                .child(crate::widgets::running_label("review-notes-running", format!("插件「{}」正在审查，最多等 30 秒…", notes.plugin)))
+                .child(div().flex_1())
+                .child(Button::new("review-notes-stop").ghost().small().label("停止").on_click(cx.listener(|this, _, _, cx| {
+                    this.notes = None;
+                    cx.emit(ReviewEvent::Message("已停止审查".into()));
+                    cx.notify();
+                })))).into_any_element());
+        };
+        let open = notes.open;
+        let progress = entrance(notes.toggled, Duration::from_millis(200), window, cx);
+        let rotation = if open { progress } else { 1. - progress };
+        let header = h_flex().id("review-notes-toggle").test_support().tab_index(0).h(px(36.)).px(px(12.)).gap(px(8.))
+            .role(Role::Button).aria_label(format!("「{}」的审查意见，{} 条", notes.plugin, comments.len()))
+            .text_size(px(12.5)).text_color(color(theme::TEXT_2)).cursor_pointer()
+            .focus_visible(|style| style.border_1().border_color(color(theme::ACCENT_TEXT)))
+            .child(Icon::new(Lucide::ChevronRight).size(px(14.)).rotate(gpui_kit::radians(rotation * std::f32::consts::FRAC_PI_2)))
+            .child(format!("「{}」的审查意见", notes.plugin))
+            .child(div().text_color(color(theme::FAINT)).child(comments.len().to_string()))
+            .child(div().flex_1())
+            .child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child("只读了要提交的改动"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(notes) = this.notes.as_mut() {
+                    notes.open = !notes.open;
+                    notes.toggled = Some(Instant::now());
+                }
+                cx.notify();
+            }));
+        let rows = comments.iter().enumerate().map(|(index, comment)| {
+            let (tint, background) = match comment.severity {
+                Severity::Error => (color(theme::RED), theme::alpha(theme::RED, 0.1)),
+                Severity::Warning => (color(theme::ACCENT_TEXT), theme::alpha(theme::ACCENT, 0.1)),
+                Severity::Info => (color(theme::MUTED), color(theme::HOVER)),
+            };
+            let path = comment.path.clone();
+            let location = match comment.line { Some(line) => format!("{}:{line}", comment.path), None => comment.path.clone() };
+            h_flex().id(("review-note", index)).test_support().tab_index(0).items_start().gap(px(10.)).px(px(12.)).py(px(8.))
+                .role(Role::Button).aria_label(format!("{location}，{}，{}", comment.severity.label(), comment.text))
+                .text_size(px(12.5)).cursor_pointer().hover(|style| style.bg(color(theme::HOVER)))
+                .focus_visible(|style| style.border_1().border_color(color(theme::ACCENT_TEXT)))
+                .child(div().flex_none().px(px(6.)).py(px(1.)).rounded(px(5.)).text_size(px(11.)).text_color(tint).bg(background)
+                    .child(comment.severity.label()))
+                .child(v_flex().min_w_0().gap(px(2.))
+                    .child(div().truncate().text_size(px(11.5)).text_color(color(theme::FAINT)).font_family(cx.theme().mono_font_family.clone()).child(location))
+                    .child(div().text_color(color(theme::TEXT)).line_height(relative(1.5)).child(comment.text.clone())))
+                .on_click(cx.listener(move |this, _, _, cx| this.jump_to(&path, cx)))
+                .into_any_element()
+        }).collect::<Vec<_>>();
+        Some(shell.child(header).when(open, |shell| shell.child(v_flex().border_t_1().border_color(color(theme::LINE_SOFT)).children(rows))).into_any_element())
     }
 
     pub fn open_commit_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -531,6 +638,10 @@ fn diff_colors(line: &str) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
 impl Render for ReviewPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step_jump(window, cx);
+        if self.reviewer_revision != crate::extensions::library_change() {
+            self.reviewers.clear();
+            self.refresh(cx);
+        }
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let file_count = self.changes.files.len();
@@ -549,6 +660,26 @@ impl Render for ReviewPanel {
             .when(file_count > 0, |this| this.child(div().text_size(px(12.))
                 .text_color(if staged_blocks > 0 { color(theme::GREEN) } else { muted })
                 .child(if staged_blocks > 0 { format!("{staged_blocks} / {} 块已暂存", staged_blocks + unstaged_blocks) } else { "未暂存".into() })))
+            .when(file_count > 0 && !self.reviewers.is_empty(), |this| {
+                let reviewers = self.reviewers.clone();
+                let panel = cx.entity().downgrade();
+                this.child(Button::new("review-plugins").ghost().small().icon(Icon::new(Lucide::ScanEye)).label("审查")
+                    .disabled(self.notes.as_ref().is_some_and(|notes| notes.comments.is_none()))
+                    .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
+                        menu = menu.label("用哪个插件审查");
+                        for offer in reviewers.clone() {
+                            let panel = panel.clone();
+                            let detail = format!("来自插件「{}」 · 只读要提交的改动", offer.plugin_name);
+                            let title = offer.title.clone();
+                            menu = menu.item(PopupMenuItem::element(move |_, _| h_flex().gap(px(8.)).items_start()
+                                    .child(Icon::new(Lucide::ScanEye).size(px(14.)).mt(px(2.)))
+                                    .child(v_flex().child(title.clone()).child(div().text_size(px(11.5)).text_color(color(theme::MUTED)).child(detail.clone()))))
+                                .accessibility_label(offer.title.clone())
+                                .on_click(move |_, _, cx| { panel.update(cx, |panel, cx| panel.run_review(offer.clone(), cx)).ok(); }));
+                        }
+                        menu
+                    }))
+            })
             .child(
                 Button::new("refresh-review")
                     .ghost()
@@ -652,6 +783,7 @@ impl Render for ReviewPanel {
                                 .child(text),
                         )
                     })
+                    .children(self.render_notes(window, cx))
                     .children(files))
                     .children(sticky_file),
             )

@@ -313,9 +313,27 @@ pub struct ChatState {
     pub synced: bool,
     pub live: Option<LiveTurn>,
     pub last_turn: Option<TurnSummary>,
+    /// Each finished turn, under the user message that started it.
+    pub turns: Vec<(crate::model::ItemId, TurnSummary)>,
 }
 
 impl ChatState {
+    /// Keeps a finished turn as the last one and under the user message that started it.
+    pub fn finish_turn(&mut self, items: &[crate::model::ChatItem], summary: TurnSummary) {
+        self.last_turn = Some(summary);
+        let Some(user) = items.iter().rev()
+            .find(|item| matches!(item.kind, crate::model::ItemKind::User { .. }))
+            .map(|item| item.id) else { return };
+        match self.turns.iter_mut().find(|(id, _)| *id == user) {
+            Some(entry) => entry.1 = summary,
+            None => self.turns.push((user, summary)),
+        }
+    }
+
+    pub fn turn_of(&self, user: crate::model::ItemId) -> Option<&TurnSummary> {
+        self.turns.iter().find(|(id, _)| *id == user).map(|(_, summary)| summary)
+    }
+
     pub fn new(mode: PermissionMode) -> Self {
         ChatState {
             mode,
@@ -336,6 +354,7 @@ impl ChatState {
             synced: false,
             live: None,
             last_turn: None,
+            turns: Vec::new(),
         }
     }
 
@@ -361,5 +380,30 @@ impl ChatState {
 
     pub fn context_percent(&self) -> Option<f64> {
         self.stats.as_ref().and_then(|stats| stats.context_usage.as_ref()).and_then(|usage| usage.percent)
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+    use crate::model::{ChatItem, ItemKind};
+
+    fn user(id: u64) -> ChatItem {
+        ChatItem { id, revision: 0, sent_at: None, kind: ItemKind::User { text: "hi".into() } }
+    }
+
+    #[test]
+    fn finished_turns_stay_under_the_user_message_that_started_them() {
+        let mut state = ChatState::new(PermissionMode::Ask);
+        let first = LiveTurn::new(1_000).summary(3_000);
+        let second = LiveTurn::new(5_000).summary(9_000);
+        state.finish_turn(&[user(1)], first);
+        state.finish_turn(&[user(1), user(4)], second);
+        state.finish_turn(&[user(1), user(4)], second);
+        assert_eq!(state.turns, vec![(1, first), (4, second)]);
+        assert_eq!(state.turn_of(1).unwrap().total, Duration::from_secs(2));
+        assert_eq!(state.last_turn, Some(second));
+        state.finish_turn(&[], first);
+        assert_eq!(state.turns.len(), 2);
     }
 }

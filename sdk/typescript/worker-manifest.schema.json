@@ -1,0 +1,509 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Peregrine trusted Worker manifest",
+  "description": "The host additionally verifies file containment, byte limits, and duplicate command IDs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "manifestVersion",
+    "id",
+    "name",
+    "version",
+    "api",
+    "execution",
+    "main"
+  ],
+  "properties": {
+    "manifestVersion": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^(?!peregrine\\.)[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 300
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "api": {
+      "enum": [
+        "^1.3",
+        "^1.4",
+        "^1.5",
+        "^1.6",
+        "^1.7"
+      ]
+    },
+    "execution": {
+      "const": "worker"
+    },
+    "main": {
+      "type": "string",
+      "allOf": [
+        {
+          "pattern": "^(?!\\.)(?!.*(?:/\\.|//))[^\\\\/:\\x00-\\x1f]+(?:/[^\\\\/:\\x00-\\x1f]+)*$"
+        },
+        {
+          "pattern": "\\.mjs$"
+        }
+      ]
+    },
+    "files": {
+      "type": "array",
+      "maxItems": 125,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^(?!\\.)(?!.*(?:/\\.|//))[^\\\\/:\\x00-\\x1f]+(?:/[^\\\\/:\\x00-\\x1f]+)*$"
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "storage:own",
+          "settings:own",
+          "notifications",
+          "network",
+          "process",
+          "changes:read",
+          "automation:read"
+        ]
+      }
+    },
+    "contributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "commands": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "title"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            }
+          }
+        },
+        "hooks": {
+          "type": "array",
+          "maxItems": 1,
+          "items": {
+            "const": "prompt.before"
+          }
+        },
+        "views": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "title",
+              "surface"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "surface": {
+                "enum": [
+                  "sidebarPage",
+                  "taskSource",
+                  "composerButton",
+                  "composerSource"
+                ]
+              },
+              "taskSource": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "taskConnection": {
+                "const": "sharedPassword"
+              },
+              "taskMcp": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "server",
+                  "routes"
+                ],
+                "properties": {
+                  "server": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                  },
+                  "routes": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "kind",
+                        "list",
+                        "detail",
+                        "idParam"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "enum": [
+                            "bug",
+                            "task",
+                            "story"
+                          ]
+                        },
+                        "list": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                        },
+                        "detail": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                        },
+                        "idParam": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "statusBarItems": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "title",
+              "view"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32
+              },
+              "view": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              }
+            }
+          }
+        },
+        "messageBlocks": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "title",
+              "view"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "view": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              }
+            }
+          }
+        },
+        "commitMessage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "title"
+          ],
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        },
+        "reviewProviders": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "title"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            }
+          }
+        },
+        "handoffTargets": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "title"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 120
+              }
+            }
+          }
+        },
+        "automationActions": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "title"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            }
+          }
+        },
+        "automationTriggers": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "title",
+              "minutes"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "minutes": {
+                "type": "integer",
+                "minimum": 5,
+                "maximum": 1440
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "api": {
+            "const": "^1.3"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "contributes": {
+            "properties": {
+              "views": {
+                "maxItems": 0
+              },
+              "statusBarItems": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "api": {
+            "not": {
+              "enum": [
+                "^1.5",
+                "^1.6",
+                "^1.7"
+              ]
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "contributes": {
+            "properties": {
+              "messageBlocks": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "api": {
+            "not": {
+              "enum": [
+                "^1.6",
+                "^1.7"
+              ]
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "contributes": {
+            "properties": {
+              "views": {
+                "items": {
+                  "properties": {
+                    "surface": {
+                      "enum": [
+                        "sidebarPage",
+                        "taskSource"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "api": {
+            "not": {
+              "const": "^1.7"
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "capabilities": {
+            "items": {
+              "enum": [
+                "storage:own",
+                "settings:own",
+                "notifications"
+              ]
+            }
+          },
+          "contributes": {
+            "properties": {
+              "commitMessage": false,
+              "reviewProviders": {
+                "maxItems": 0
+              },
+              "handoffTargets": {
+                "maxItems": 0
+              },
+              "automationActions": {
+                "maxItems": 0
+              },
+              "automationTriggers": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

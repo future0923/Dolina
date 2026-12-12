@@ -11,7 +11,7 @@ use gpui_kit::assets::IconName as Lucide;
 use crate::running_feedback::{running_label, running_line, running_mark};
 use gpui_kit::component::input::{Escape as InputEscape, Textarea};
 use gpui_kit::component::text::{TextView, TextViewState, TextViewStyle};
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Element, ElementId, Entity, FocusHandle, Focusable as _,
@@ -57,6 +57,7 @@ pub fn step_kind(tool_name: &str) -> StepKind {
 fn groupable(item: &Item) -> Option<StepKind> {
     match &item.kind {
         ItemKind::Tool(tool) if tool.approval.is_none() && tool.status != ToolStatus::AwaitingApproval => {
+            if crate::extensions::images::has_records(&tool.output) { return None; }
             Some(step_kind(&tool.name)).filter(|kind| matches!(kind, StepKind::Browse | StepKind::Edit))
         }
         _ => None,
@@ -93,6 +94,9 @@ pub fn command_of(tool: &Tool) -> String {
 
 /// A short description of a running tool, for the sidebar and the changes card.
 pub fn tool_activity(tool: &Tool) -> String {
+    if let Some((source, action)) = mcp_title(tool) {
+        return format!("调用 {source} · {action}");
+    }
     match tool.name.as_str() {
         "bash" => format!("$ {}", command_of(tool)),
         "edit" | "write" => format!("编辑 {}", arg(tool, "path")),
@@ -101,6 +105,216 @@ pub fn tool_activity(tool: &Tool) -> String {
         "ls" => format!("列出 {}", arg(tool, "path")),
         name => format!("调用 {name}"),
     }
+}
+
+/// `(来源, 动作)` for an MCP call, e.g. `("禅道", "读取 Bug 21021")`.
+pub(crate) fn mcp_title(tool: &Tool) -> Option<(String, String)> {
+    let (server, name, args) = mcp_identity(tool)?;
+    let source = match server {
+        "peregrine-memory" | "peregrine_memory" => "记忆".to_owned(),
+        "peregrine-knowledge" | "peregrine_knowledge" => "知识库".to_owned(),
+        "peregrine-computer" | "peregrine_computer" => "电脑控制".to_owned(),
+        "peregrine-images" | "peregrine_images" => "图像".to_owned(),
+        "peregrine" => "Peregrine".to_owned(),
+        other => crate::task_sources::agent_label(other).unwrap_or_else(|| other.to_owned()),
+    };
+    let text = |key: &str| match &args[key] {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        _ => String::new(),
+    };
+    let kind = |value: &str| match value { "bug" => "Bug", "task" => "任务", "story" => "需求", _ => "事项" };
+    let task_tool = server.starts_with("peregrine-");
+    let action = match name {
+        "get_task" if task_tool => format!("读取 {} {}", kind(&text("kind")), text("id")),
+        "find_task" if task_tool => format!("按编号查 {}", text("id")),
+        "list_my_tasks" if task_tool => "读取我的待办".to_owned(),
+        "propose_writeback" if task_tool => format!("提议写回 Bug {}", text("id")),
+        "memory_search" => format!("搜索「{}」", text("query")),
+        "knowledge_search" => format!("搜索「{}」", text("query")),
+        "view_image" if image_server(server) => "查看图像".to_owned(),
+        "run_script" if computer_server(server) => {
+            let title: String = text("title").chars().filter(|ch| !ch.is_control()).take(60).collect();
+            if title.trim().is_empty() { "执行脚本".into() } else { title }
+        }
+        "do_actions" if computer_server(server) => {
+            let count = args["actions"].as_array().map_or(0, Vec::len);
+            format!("连续操作 {count} 步")
+        }
+        "click" if computer_server(server) => match clicked_label(&tool.output) {
+            Some(label) => format!("点击「{label}」"),
+            None => computer_action(name, &text),
+        },
+        _ if computer_server(server) => computer_action(name, &text),
+        _ => name.to_owned(),
+    };
+    Some((source, action))
+}
+
+fn computer_server(server: &str) -> bool {
+    matches!(server, "peregrine-computer" | "peregrine_computer")
+}
+
+/// The name of the element a click pressed, from the driver's report in the
+/// result: `Performed AXPress on [6] AXButton "设置"`. The result may be stored
+/// as JSON, where the quotes are escaped.
+fn clicked_label(output: &str) -> Option<String> {
+    let performed = &output[output.find("Performed AX")?..];
+    let element = performed.lines().next()?;
+    let (_, after_role) = element[element.find("] AX")? + 2..].split_once(' ')?;
+    let quoted = after_role.strip_prefix('"').or_else(|| after_role.strip_prefix("\\\""))?;
+    let label: String = quoted.chars().take_while(|ch| !matches!(ch, '"' | '\\')).take(24).collect();
+    (!label.trim().is_empty()).then_some(label)
+}
+
+fn image_server(server: &str) -> bool {
+    matches!(server, "peregrine-images" | "peregrine_images")
+}
+
+/// What a computer-control call did, in words: 「读取 微信」, 「输入文字」.
+fn computer_action(name: &str, text: &dyn Fn(&str) -> String) -> String {
+    let app = text("app");
+    let on = |verb: &str| if app.is_empty() { verb.to_owned() } else { format!("{verb} {app}") };
+    let quoted = |verb: &str, key: &str| {
+        let value: String = text(key).chars().take(24).collect();
+        if value.is_empty() { verb.to_owned() } else { format!("{verb}「{value}」") }
+    };
+    match name {
+        "get_app_state" | "get_window_state" | "launch_app" => on("读取"),
+        "list_apps" => "列出应用".to_owned(),
+        "list_windows" => "列出窗口".to_owned(),
+        "click" => on("点击"),
+        "perform_secondary_action" => on("执行操作"),
+        "type_text" => quoted("输入", "text"),
+        "paste" => quoted("粘贴", "text"),
+        "press_key" | "hotkey" => quoted("按键", "key"),
+        "scroll" => on("滚动"),
+        "drag" => on("拖动"),
+        "set_value" => quoted("设置为", "value"),
+        "select_menu" => on("执行菜单"),
+        "view_image" => "查看图像".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn mcp_identity(tool: &Tool) -> Option<(&str, &str, &Value)> {
+    if tool.name == "mcpToolCall" {
+        return Some((tool.input["server"].as_str()?, tool.input["tool"].as_str()?, &tool.input["arguments"]));
+    }
+    let (server, name) = tool.name.strip_prefix("mcp__")?.split_once("__")?;
+    Some((server, name, &tool.input))
+}
+
+fn render_recall(session: &Entity<Session>, index: usize, cx: &App) -> Option<AnyElement> {
+    use crate::extensions::{self, knowledge::{self, Hit}, memory::{self, Memory}};
+    let state = session.read(cx);
+    let next = state.items.get(index + 1);
+    if state.group.is_some() || next.is_some_and(|item| !matches!(item.kind, ItemKind::User { .. }))
+        || next.is_none() && state.is_running()
+    {
+        return None;
+    }
+    let items = state.items.get(..=index)?;
+    let start = items.iter().rposition(|item| matches!(item.kind, ItemKind::User { .. }))?;
+    let user = &items[start];
+    let ItemKind::User { text } = &user.kind else { return None; };
+    let (_, mut hits) = knowledge::split_context(text);
+    let mut memories = Vec::<Memory>::new();
+    let mut known = None;
+    for item in &items[start + 1..] {
+        let ItemKind::Tool(tool) = &item.kind else { continue; };
+        if tool.status != ToolStatus::Done || tool.output.len() > 256 * 1024 { continue; }
+        match mcp_identity(tool) {
+            Some(("peregrine-memory" | "peregrine_memory", "memory_search", _)) => {
+                let known = known.get_or_insert_with(|| memory::memories(&extensions::root()).unwrap_or_default());
+                for id in memory::ids_in(&tool.output) {
+                    if let Some(found) = known.iter().find(|entry| entry.id == id)
+                        && memories.len() < 20
+                        && !memories.iter().any(|entry| entry.id == id)
+                    {
+                        memories.push(found.clone());
+                    }
+                }
+            }
+            Some(("peregrine-knowledge" | "peregrine_knowledge", "knowledge_search" | "knowledge_read", _)) => {
+                if let Ok(result) = serde_json::from_str::<Vec<Hit>>(&tool.output) {
+                    for hit in result {
+                        if hits.len() < 20 && !hits.iter().any(|entry| entry.base == hit.base && entry.path == hit.path && entry.lines == hit.lines) {
+                            hits.push(hit);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if hits.is_empty() && memories.is_empty() { return None; }
+    let mut counts = vec![];
+    if !memories.is_empty() { counts.push(format!("{} 条记忆", memories.len())); }
+    if !hits.is_empty() { counts.push(format!("{} 段知识库", hits.len())); }
+    let label = format!("参考了 {}", counts.join(" · "));
+    let id = user.id;
+    let open = state.recall_open.contains(&id);
+    let toggle = session.clone();
+    let key_toggle = toggle.clone();
+    let head = step_head(("recall-toggle", id))
+        .aria_label(label.clone())
+        .aria_expanded(open)
+        .child(icon(Lucide::Brain).size(px(16.)))
+        .child(label)
+        .child(chevron(open, 1.))
+        .on_click(move |_, _, cx| toggle.update(cx, |state, cx| state.toggle_recall(id, index, cx)))
+        .on_key_down(move |event: &gpui_kit::KeyDownEvent, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                key_toggle.update(cx, |state, cx| state.toggle_recall(id, index, cx));
+            }
+        });
+    let mut block = v_flex().w_full().child(head);
+    if !open { return Some(block.into_any_element()); }
+    let project = state.project().to_owned();
+    let mut rows = Vec::new();
+    for (position, memory) in memories.into_iter().enumerate() {
+        let marked = memory.recall_feedback.is_some();
+        let body = recall_row(memory::kind_name(&memory.kind), memory.text.clone(), memory.scope.label());
+        let project = project.clone();
+        let owner = session.clone();
+        rows.push(if marked {
+            body.child(div().flex_none().text_size(px(12.)).text_color(color(theme::FAINT)).child("已标为不对")).into_any_element()
+        } else {
+            body.child(crate::task_card::card_button(("recall-flag", position), None, "标为不对".into(), false, move |window, cx| {
+                match memory::flag_recall(&extensions::root(), &project, &memory) {
+                    Ok(()) => {
+                        owner.update(cx, |state, cx| state.refresh_task_card(index, cx));
+                        window.push_notification("已标为不对，移回候选记忆", cx);
+                    }
+                    Err(error) => window.push_notification(error, cx),
+                }
+            })).into_any_element()
+        });
+    }
+    for (position, hit) in hits.into_iter().enumerate() {
+        let source = format!("{} · {}:{}–{}", hit.base, hit.path, hit.lines[0], hit.lines[1]);
+        let body = recall_row("片段", hit.text.clone(), source);
+        let owner = session.clone();
+        rows.push(body.child(crate::task_card::card_button(("recall-open-source", position), Some(Lucide::ExternalLink), "打开".into(), false, move |window, cx| {
+            let state = owner.read(cx);
+            match knowledge::citation_url(&extensions::root(), state.project(), &hit, &state.extension_overrides) {
+                Ok(url) => cx.open_url(&url),
+                Err(error) => window.push_notification(error, cx),
+            }
+        })).into_any_element());
+    }
+    block = block.child(step_body(rows));
+    Some(block.into_any_element())
+}
+
+fn recall_row(kind: &'static str, text: String, source: String) -> impl gpui_kit::ParentElement + IntoElement {
+    h_flex().items_start().min_w_0().gap(px(10.)).py(px(6.))
+        .child(div().flex_none().rounded(px(4.)).px(px(5.)).bg(color(theme::RAISED)).text_size(px(11.)).child(kind))
+        .child(v_flex().flex_1().min_w_0().gap(px(4.))
+            .child(div().text_size(px(13.)).line_height(relative(1.5)).child(text))
+            .child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child(source)))
 }
 
 fn file_name(path: &str) -> String {
@@ -155,7 +369,8 @@ pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, 
                 else { format!("复制自「{}」，之后两边互不影响", origin.title) });
         (hidden, fork_note, conversation.fork_origin().is_some_and(|origin| origin.inherited_turns == 0))
     };
-    if hidden && fork_note.is_none() {
+    let tail = session.read(cx).turn_tail(index).map(|tail| turn_tail(session, tail, cx));
+    if hidden && fork_note.is_none() && tail.is_none() {
         return div().into_any_element();
     }
     let (is_last, born, starts_turn, leaving) = {
@@ -191,7 +406,10 @@ pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, 
         if let Some(note) = note { row = row.child(note.mb(px(if hidden { 0. } else { 10. }))); }
         None
     } else { note };
+    let recall = render_recall(session, index, cx);
     row.when(!hidden, |row| row.child(render_item(session, index, window, cx)))
+        .when_some(recall, |row, recall| row.child(div().mt(px(10.)).child(recall)))
+        .when_some(tail, |row, tail| row.child(div().when(!hidden, |this| this.mt(px(10.))).child(tail)))
         .when_some(note, |row, note| row.child(note.mt(px(if hidden { 0. } else { 10. }))))
         .into_any_element()
 }
@@ -243,6 +461,28 @@ fn render_item(session: &Entity<Session>, index: usize, window: &mut Window, cx:
         },
         ItemKind::Reasoning { text, .. } => thinking(session, id, text, item.expanded, fold, is_last && running),
         ItemKind::Tool(tool) => {
+            if let Some(name) = tool.input["peregrine_subagent"]["name"].as_str()
+                .or_else(|| (matches!(tool.name.as_str(), "Agent" | "Task")).then(|| tool.input["subagent_type"].as_str()).flatten())
+            {
+                return subagent_step(session, item, tool, name, fold, window, cx);
+            }
+            if crate::extensions::images::has_records(&tool.output) {
+                let (clean, origin, paths) = crate::extensions::images::extract(&crate::extensions::root(), &tool.output);
+                let mut tool = tool.clone();
+                tool.output = clean;
+                if let Some(origin) = origin {
+                    let (open, changed) = item.images_panel.map_or((false, None), |(open, at)| (open, Some(at)));
+                    let images = image_step(session, id, origin, &paths, open, Fold::new(open, changed, cx.reduce_motion()));
+                    if origin == crate::extensions::images::Origin::Read && tool.status == ToolStatus::Done
+                        && mcp_identity(&tool).is_some_and(|(server, name, _)| image_server(server) && name == "view_image")
+                    {
+                        return images;
+                    }
+                    let step = tool_row(session, id, &tool, (item.expanded, item.fresh_lines), step_kind(&tool.name), &[&tool], fold, window, cx);
+                    return v_flex().w_full().gap(px(8.)).child(step).child(images).into_any_element();
+                }
+                return tool_row(session, id, &tool, (item.expanded, item.fresh_lines), step_kind(&tool.name), &[&tool], fold, window, cx);
+            }
             let kind = step_kind(&tool.name);
             let members = match kind {
                 StepKind::Browse | StepKind::Edit if groupable(item).is_some() => group_members(&session_ref.items, index, kind),
@@ -518,7 +758,7 @@ fn icon(name: Lucide) -> Icon {
     Icon::new(name)
 }
 
-fn mono(cx: &App) -> SharedString {
+pub(crate) fn mono(cx: &App) -> SharedString {
     cx.theme().mono_font_family.clone()
 }
 
@@ -542,7 +782,8 @@ pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attach
         .aria_label(label).focus_visible(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)));
     let fork_source = source.clone();
     let session = source.read(cx);
-    let text: SharedString = crate::group::display_text(&text).to_owned().into();
+    let (visible, citations) = crate::extensions::knowledge::split_context(&text);
+    let text: SharedString = crate::group::display_text(visible).to_owned().into();
     let text = if session.agent == crate::agents::AgentKind::Pi {
         agent_pi::display_skill_prompt(&text).map_or(text, SharedString::from)
     } else {
@@ -568,6 +809,9 @@ pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attach
     let timestamp = session.index_of(id).and_then(|index| session.items[index].sent_at).and_then(message_time);
     let edit_source = source.clone();
     let edit_focus = focus.clone();
+    let plugin_menu = !crate::plugins::declarative::menu_rows(session, crate::plugins::declarative::MenuLocation::Message, cx).is_empty()
+        || session.manual_task_card(id).is_some();
+    let session_id = source.entity_id();
     let controls = h_flex().id(("message-actions", id)).relative().gap(px(2.)).opacity(opacity)
         .when(group, |bar| bar.left(px((1. - opacity) * 4.)))
         .when(!group && !cx.reduce_motion(), |bar| bar.top(px((opacity - 1.) * 3.)))
@@ -592,11 +836,30 @@ pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attach
             .on_click(move |_, window, cx| {
                 let source = fork_source.clone();
                 Workspace::with_global(window, cx, move |workspace, window, cx| workspace.fork_at(source, id, window, cx));
+            })))
+        .when(plugin_menu, |bar| bar.child(keyboard(icon_button(("message-plugin-menu", id), Lucide::Ellipsis, 24.), "消息的插件动作")
+            .test_support().text_color(color(theme::FAINT))
+            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("消息的插件动作").build(window, cx))
+            .on_click(move |event, window, cx| {
+                let at = event.position();
+                Workspace::with_global(window, cx, move |workspace, window, cx| workspace.open_message_plugin_menu(session_id, id, at, window, cx));
             })));
     let body = v_flex().min_w_0().max_w(relative(0.78)).items_end().gap(px(6.))
         .when(!tiles.is_empty(), |body| body.child(h_flex().min_w_0().flex_wrap().justify_end().gap(px(6.)).children(tiles)))
         .when(!text.is_empty(), |body| body.child(div().px(px(16.)).py(px(10.)).rounded(px(18.))
-            .bg(color(theme::USER_BG)).text_color(color(theme::USER_TEXT)).text_size(px(14.)).line_height(relative(1.6)).child(message)));
+            .bg(color(theme::USER_BG)).text_color(color(theme::USER_TEXT)).text_size(px(14.)).line_height(relative(1.6)).child(message)))
+        .when(!citations.is_empty(), |body| {
+            let key_hits = citations.clone();
+            body.child(crate::extensions::settings::action(("knowledge-citations", id), Some(Lucide::FileText),
+                format!("参考了 {} 个片段", citations.len()), false)
+                .on_click(move |_, window, cx| crate::extensions::settings::show_citations(citations.clone(), window, cx))
+                .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        cx.stop_propagation();
+                        crate::extensions::settings::show_citations(key_hits.clone(), window, cx);
+                    }
+                }))
+        });
     let row = div().id(("user-row", id)).test_support()
         .on_hover(move |over, _, cx| state.update(cx, |state, cx| {
             if state.over != *over {
@@ -615,7 +878,7 @@ pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attach
     }
 }
 
-fn message_time(at: u64) -> Option<(String, String)> {
+pub(crate) fn message_time(at: u64) -> Option<(String, String)> {
     use chrono::Datelike as _;
     let sent = chrono::DateTime::from_timestamp_millis(i64::try_from(at).ok()?)?.with_timezone(&chrono::Local);
     let today = chrono::Local::now().date_naive();
@@ -728,6 +991,8 @@ fn tool_row(
         StepKind::Run => command.clone(),
         _ => tool_activity(tool),
     };
+    let mcp = session.read(cx).mcp_call(&tool.call_id).map(|call| mcp_line(id, call, cx));
+    if let Some(McpLine::Waiting(line)) = mcp { return line; }
     match (&tool.approval, tool.status) {
         (_, ToolStatus::AwaitingApproval) => return waiting_line(Lucide::ShieldCheck, "等你批准", Some(target), "在下方处理", cx),
         (Some(ApprovalOutcome::Denied { reason }), _) => {
@@ -753,6 +1018,10 @@ fn tool_row(
         )),
         _ => None,
     };
+    let approval_line = approval_line.or(match mcp {
+        Some(McpLine::Resolved(line)) => Some(line),
+        _ => None,
+    });
     let step = match kind {
         StepKind::Browse => browse_step(session, id, expanded, fold, members, cx),
         StepKind::Edit => edit_step(session, id, expanded, fold, members, cx),
@@ -763,6 +1032,74 @@ fn tool_row(
         Some(line) => v_flex().w_full().gap(px(10.)).child(line).child(step).into_any_element(),
         None => step,
     }
+}
+
+enum McpLine {
+    Waiting(AnyElement),
+    Resolved(AnyElement),
+}
+
+/// The line for an MCP write call Peregrine asked about or let through on a project approval.
+fn mcp_line(id: u64, call: &crate::session::McpCall, cx: &App) -> McpLine {
+    use crate::extensions::approval::Outcome;
+    if let Some(app) = &call.app {
+        let target = Some(app.clone());
+        let line = match call.state {
+            crate::session::McpState::Waiting(_) => {
+                return McpLine::Waiting(waiting_line(Lucide::Monitor, "等你允许操作", target, "在下方处理", cx));
+            }
+            crate::session::McpState::Decided(Outcome::Denied) =>
+                resolved_line(Lucide::ShieldX, color(theme::RED), "已拒绝操作".into(), target, None, cx),
+            crate::session::McpState::Decided(Outcome::Project | Outcome::Auto) =>
+                resolved_line(Lucide::ShieldCheck, color(theme::GREEN), "已始终允许操作".into(), target, None, cx),
+            crate::session::McpState::Decided(Outcome::Once) =>
+                resolved_line(Lucide::ShieldCheck, color(theme::GREEN), "本次对话允许操作".into(), target, None, cx),
+        };
+        return McpLine::Resolved(line);
+    }
+    let target = format!("{} · {}", call.server, call.tool);
+    let outcome = match call.state {
+        crate::session::McpState::Waiting(_) => {
+            return McpLine::Waiting(waiting_line(Lucide::ShieldCheck, "等你批准", Some(target), "在下方处理", cx));
+        }
+        crate::session::McpState::Decided(outcome) => outcome,
+    };
+    let project = call.project.as_deref().map(|path| crate::store::project_name(std::path::Path::new(path))).unwrap_or_default();
+    let line = match outcome {
+        Outcome::Once => resolved_line(Lucide::ShieldCheck, color(theme::GREEN), "已允许这一次".into(), Some(target), None, cx),
+        Outcome::Denied => resolved_line(Lucide::ShieldX, color(theme::RED), "已拒绝".into(), Some(target), None, cx),
+        Outcome::Project | Outcome::Auto => {
+            let (before, after) = if outcome == Outcome::Auto {
+                (format!("已按 {project} 的项目批准允许"), None)
+            } else {
+                ("已允许".to_owned(), Some(format!("，以后在 {project} 内不再询问")))
+            };
+            h_flex()
+                .w_full()
+                .gap(px(9.))
+                .text_size(px(14.))
+                .text_color(color(theme::MUTED))
+                .child(icon(Lucide::ShieldCheck).size(px(16.)).text_color(color(theme::GREEN)))
+                .child(h_flex().min_w_0().overflow_hidden().whitespace_nowrap()
+                    .child(div().flex_none().child(before))
+                    .child(div().ml(px(9.)).min_w_0().overflow_hidden().text_ellipsis().font_family(mono(cx))
+                        .text_size(px(13.)).text_color(color(theme::TEXT_2)).child(target))
+                    .when_some(after, |row, after| row.child(div().flex_none().child(after)))
+                    .child(div().id(("mcp-rule-manage", id)).test_support().role(Role::Link).aria_label("管理项目批准")
+                        .tab_index(0).flex_none().ml(px(6.)).rounded(px(3.)).underline().cursor_pointer()
+                        .text_color(color(theme::MUTED))
+                        .hover(|style| style.text_color(color(theme::TEXT_2)))
+                        .border_1().border_color(gpui_kit::transparent_black()).focus_visible(|style| style.border_color(color(theme::ACCENT)))
+                        .on_click(|_, window, cx| crate::extensions::settings::show_project_rules(window, cx))
+                        .on_key_down(|event, window, cx| if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            cx.stop_propagation();
+                            crate::extensions::settings::show_project_rules(window, cx);
+                        })
+                        .child("管理")))
+                .into_any_element()
+        }
+    };
+    McpLine::Resolved(line)
 }
 
 fn step_tint(lit: bool, base: theme::Tone) -> gpui_kit::Hsla {
@@ -995,7 +1332,10 @@ fn run_step(
 
 fn other_step(session: &Entity<Session>, id: u64, tool: &Tool, expanded: bool, fold: Fold, cx: &App) -> AnyElement {
     let running = tool.status == ToolStatus::Running;
-    let name = tool.name.clone();
+    let name = match mcp_title(tool) {
+        Some((source, action)) => format!("{source} · {action}"),
+        None => tool.name.clone(),
+    };
     let font = mono(cx);
     let label = if running { "正在调用" } else if tool.status == ToolStatus::Pending { "等待调用" } else { "调用了" };
     let contents = move |lit| step_contents(lit)
@@ -1011,19 +1351,155 @@ fn other_step(session: &Entity<Session>, id: u64, tool: &Tool, expanded: bool, f
             .into_any_element()
     };
     let body = (fold.height > 0. && !tool.output.trim().is_empty()).then(|| {
-        let contents: SharedString = tool.output.lines().take(OUTPUT_LINES).collect::<Vec<_>>().join("\n").into();
-        let body = step_body(vec![
-            div()
-                .font_family(mono(cx))
-                .text_size(px(12.5))
-                .line_height(relative(1.75))
-                .text_color(color(theme::MUTED))
-                .child(contents.clone())
-                .into_any_element(),
-        ]);
+        let mut text = tool.output.clone();
+        if let Some((server, "run_script", args)) = mcp_identity(tool)
+            && computer_server(server)
+            && let Some(code) = args["code"].as_str()
+        {
+            text = format!("JavaScript\n{code}\n\n执行结果\n{text}");
+        }
+        let contents: SharedString = text.lines().take(OUTPUT_LINES).collect::<Vec<_>>().join("\n").into();
+        let body = step_body(vec![div().font_family(mono(cx)).text_size(px(12.5)).line_height(relative(1.75))
+            .text_color(color(theme::MUTED)).child(contents.clone()).into_any_element()]);
         fold.text(body, contents, 12.5, 12.5 * 1.75, Some(mono(cx)))
     });
     v_flex().w_full().child(head).children(body).into_any_element()
+}
+
+fn subagent_step(session: &Entity<Session>, item: &Item, tool: &Tool, name: &str, fold: Fold, window: &mut Window, cx: &App) -> AnyElement {
+    use crate::extensions::settings::claude_ui::mark;
+    let meta = &tool.input["peregrine_subagent"];
+    let (namespace, name) = name.split_once(':').unwrap_or(("", name));
+    let name = name.to_owned();
+    let description = meta["description"].as_str().unwrap_or_else(|| tool.input["description"].as_str().unwrap_or("")).to_owned();
+    let tint = meta["color"].as_str().map(str::to_owned);
+    let plugin = meta["plugin"].as_str().unwrap_or(namespace);
+    let running = tool.status == ToolStatus::Running;
+    let id = item.id;
+    let open = item.expanded;
+    let timing = if running {
+        if !cx.reduce_motion() { window.request_animation_frame(); }
+        let elapsed = if session.read(cx).agent == AgentKind::OpenCode {
+            tool.input["peregrine_subagent_started_at"].as_u64().map(|started| agent_core::now_ms().saturating_sub(started))
+        } else {
+            item.born.map(|born| born.elapsed().as_millis() as u64)
+        };
+        elapsed.map_or_else(|| "运行中".into(), |ms| format!("运行中 · {}", format_ms(ms)))
+    } else {
+        match tool.status {
+            ToolStatus::Done => tool.duration_ms.map_or("✓ 已完成".into(), |ms| format!("✓ {}", format_ms(ms))),
+            ToolStatus::Failed => "出错".into(),
+            ToolStatus::Denied => "已拒绝".into(),
+            ToolStatus::Stopped => "已停止".into(),
+            ToolStatus::AwaitingApproval => "待审批".into(),
+            _ => "等待运行".into(),
+        }
+    };
+    let status = match tool.status { ToolStatus::Done => theme::GREEN, ToolStatus::Failed => theme::RED, ToolStatus::AwaitingApproval => theme::ACCENT_TEXT, _ => theme::MUTED };
+    let agent = mark(&name, &description, tint.as_deref(), true);
+    let accessible_label = format!("{name} · {timing}");
+    let label = move |lit| h_flex().gap(px(8.)).min_w_0()
+        .child(div().flex_none().max_w(relative(0.8)).truncate().text_color(step_tint(lit, theme::TEXT_2)).child(name.clone()))
+        .child(div().min_w_0().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(step_tint(lit, theme::FAINT)).child(description.clone()))
+        .into_any_element();
+    let keyboard = session.clone();
+    let head = step_head(("subagent-step", id)).aria_expanded(open).aria_label(accessible_label).on_click(toggle(session, id))
+        .on_key_down(move |event, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                keyboard.update(cx, |state, cx| state.toggle_expanded(id, cx));
+            }
+        })
+        .child(agent).child(div().min_w_0().child(if running { running_line(("subagent-sweep", id), label) } else { label(false) }))
+        .child(div().flex_none().text_size(px(12.5)).text_color(color(status)).child(timing))
+        .child(chevron(true, fold.angle));
+    let body = (fold.height > 0.).then(|| {
+        let task = tool.input["prompt"].as_str().unwrap_or_default().lines().take(OUTPUT_LINES).collect::<Vec<_>>().join("\n");
+        let result = tool.output.lines().take(OUTPUT_LINES).collect::<Vec<_>>().join("\n");
+        let engine = session.read(cx).descriptor().label;
+        let source = if plugin.is_empty() { engine.to_owned() } else { format!("{plugin} · {engine}") };
+        let line = |text: String, shade| div().w_full().text_size(px(13.)).line_height(px(21.)).text_color(color(shade)).child(text);
+        let lines = [(task, theme::MUTED), (result, if tool.status == ToolStatus::Failed { theme::RED } else { theme::TEXT_2 }), (source, theme::FAINT)];
+        let measured = lines.iter().map(|(text, _)| text.as_str()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
+        let body = step_body(lines.into_iter().filter(|(text, _)| !text.is_empty())
+            .map(|(text, shade)| line(text, shade).into_any_element()).collect());
+        fold.text(body, measured.into(), 13., 21., None)
+    });
+    v_flex().w_full().child(head).children(body).into_any_element()
+}
+
+const IMAGE_THUMB: (f32, f32) = (120., 72.);
+
+fn thumbnail_size(width: u32, height: u32) -> (f32, f32) {
+    let ratio = width.max(1) as f32 / height.max(1) as f32;
+    let width = IMAGE_THUMB.1 * ratio;
+    if width <= IMAGE_THUMB.0 {
+        (width, IMAGE_THUMB.1)
+    } else {
+        (IMAGE_THUMB.0, IMAGE_THUMB.0 / ratio)
+    }
+}
+
+fn image_step(session: &Entity<Session>, id: u64, origin: crate::extensions::images::Origin,
+    paths: &[std::path::PathBuf], open: bool, fold: Fold) -> AnyElement {
+    let pointer = session.clone();
+    let keyboard = session.clone();
+    let head = step_head(("image-step", id)).aria_expanded(open)
+        .on_click(move |_, _, cx| pointer.update(cx, |state, cx| state.toggle_images(id, cx)))
+        .on_key_down(move |event, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                keyboard.update(cx, |state, cx| state.toggle_images(id, cx));
+            }
+        })
+        .child(icon(Lucide::Image).size(px(16.)).text_color(color(theme::FAINT)))
+        .child(origin.label(paths.len()))
+        .child(chevron(true, fold.angle));
+    let body = (fold.height > 0.).then(|| {
+        fold.body(step_body(vec![image_strip(id, paths)]), Rc::new(|_, _, _| px(14. + IMAGE_THUMB.1)))
+    });
+    v_flex().w_full().child(head).children(body).into_any_element()
+}
+
+fn image_strip(id: u64, images: &[std::path::PathBuf]) -> AnyElement {
+    h_flex().id(("image-strip", id)).w_full().min_w_0().h(px(IMAGE_THUMB.1)).items_center().gap(px(8.)).overflow_x_scroll()
+        .children(images.iter().enumerate().map(|(index, path)| {
+                let (width, height) = crate::extensions::images::dimensions(path)
+                    .map_or((IMAGE_THUMB.1, IMAGE_THUMB.1), |(width, height)| thumbnail_size(width, height));
+                let bounds = gpui_kit::ScrollHandle::new();
+                let (pointer, keyboard) = (bounds.clone(), bounds.clone());
+                let (gallery, keyboard_gallery) = (images.to_vec(), images.to_vec());
+                div()
+                    .id(ElementId::NamedInteger(format!("tool-image-{id}").into(), index as u64))
+                    .test_support()
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(format!("预览图像 {}", index + 1))
+                    .track_scroll(&bounds)
+                    .cursor_pointer()
+                    .flex_none()
+                    .relative()
+                    .w(px(width))
+                    .h(px(height))
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .bg(gpui_kit::rgb(0x0d0d0e))
+                    .border_1()
+                    .border_color(color(theme::LINE))
+                    .hover(|tile| tile.border_color(color(theme::TEXT_2)))
+                    .focus_visible(|tile| tile.border_color(color(theme::ACCENT)))
+                    .child(crate::attachments::preview_media(Some(path.clone().into()), gpui_kit::ObjectFit::Contain))
+                    .on_click(move |_, window, cx| {
+                        crate::attachments::preview_paths(gallery.clone(), index, pointer.bounds(), window, cx)
+                    })
+                    .on_key_down(move |event, window, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            cx.stop_propagation();
+                            crate::attachments::preview_paths(keyboard_gallery.clone(), index, keyboard.bounds(), window, cx);
+                        }
+                    })
+            }))
+        .into_any_element()
 }
 
 /// "等你批准 cmd ……… 在下方处理": the controls live in the panel under the thread.
@@ -1148,6 +1624,104 @@ fn dialog_line(title: String, kind: QuestionKind, answer: Option<&QuestionAnswer
     }
 }
 
+fn seconds(duration: Duration) -> String {
+    let ms = duration.as_millis() as u64;
+    if ms < 10_000 { format!("{:.1} 秒", ms as f64 / 1000.) } else { format_ms(ms) }
+}
+
+fn turn_tail(session: &Entity<Session>, tail: crate::session::TurnTail, cx: &App) -> AnyElement {
+    let detail = match tail {
+        crate::session::TurnTail::Live { label, elapsed } => {
+            let text = match elapsed {
+                Some(elapsed) if elapsed >= Duration::from_secs(1) => format!("{label} · {}", format_ms(elapsed.as_millis() as u64)),
+                _ => label,
+            };
+            return h_flex().h(px(22.)).gap(px(9.)).text_size(px(14.)).text_color(color(theme::FAINT))
+                .child(icon(Lucide::Clock).size(px(14.)))
+                .child(running_label("turn-wait-sweep", text))
+                .into_any_element();
+        }
+        crate::session::TurnTail::Done(detail) => detail,
+    };
+    let summary = detail.summary;
+    let failed = detail.tools.iter().filter(|tool| matches!(tool.status, ToolStatus::Failed | ToolStatus::Denied)).count();
+    let mut parts = vec![format!("用时 {}", seconds(summary.total))];
+    if let Some(first) = summary.first_token { parts.push(format!("首字 {}", seconds(first))); }
+    parts.push(match (detail.tools.len(), failed) {
+        (0, _) => "未调用工具".into(),
+        (count, 0) => format!("调用 {count} 个工具"),
+        (count, failed) => format!("调用 {count} 个工具 · {failed} 个失败"),
+    });
+    if let Some(first) = detail.attachments.first() {
+        parts.push(match detail.attachments.len() {
+            1 => format!("附带「{first}」"),
+            count => format!("附带「{first}」等 {count} 个"),
+        });
+    }
+    let mut lines = Vec::new();
+    let sent = detail.sent_at.and_then(|at| chrono::DateTime::from_timestamp_millis(i64::try_from(at).ok()?))
+        .map(|at| at.with_timezone(&chrono::Local).format("%H:%M:%S ").to_string()).unwrap_or_default();
+    lines.push(if detail.attachments.is_empty() { format!("{sent}发出消息") }
+        else { format!("{sent}发出消息，附带 {}（随消息一起发给 Agent）", detail.attachments.iter().map(|name| format!("「{name}」")).collect::<String>()) });
+    if let Some(first) = summary.first_token { lines.push(format!("等了 {} 收到模型的第一个字", seconds(first))); }
+    if detail.tools.is_empty() {
+        lines.push("没有调用工具或 MCP：回答只依据你的消息、附件和之前的对话".into());
+    } else {
+        for tool in &detail.tools {
+            let status = match tool.status {
+                ToolStatus::Done => "完成",
+                ToolStatus::Failed => "失败",
+                ToolStatus::Denied => "已拒绝",
+                ToolStatus::Stopped => "已停止",
+                _ => "未完成",
+            };
+            let took = tool.duration_ms.map(|ms| format!(" · {}", seconds(Duration::from_millis(ms)))).unwrap_or_default();
+            lines.push(format!("{} · {status}{took}", tool.title));
+        }
+    }
+    if detail.thoughts + detail.replies > 0 {
+        lines.push(format!("思考 {} 段 · 回复 {} 段", detail.thoughts, detail.replies));
+    }
+    let mut usage = Vec::new();
+    if summary.input > 0 {
+        usage.push(match summary.cache_hit {
+            Some(hit) => format!("输入 {}（缓存命中 {hit:.0}%）", crate::pane::format_tokens(summary.input)),
+            None => format!("输入 {}", crate::pane::format_tokens(summary.input)),
+        });
+    }
+    if summary.output > 0 { usage.push(format!("输出 {}", crate::pane::format_tokens(summary.output))); }
+    if let Some(rate) = summary.tokens_per_second { usage.push(format!("{rate:.0} tok/s")); }
+    if !usage.is_empty() { lines.push(usage.join(" · ")); }
+    lines.push(format!("总用时 {}", seconds(summary.total)));
+    let fold = Fold::new(detail.open, detail.toggled, cx.reduce_motion());
+    let user = detail.user;
+    let toggle = { let session = session.clone(); move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+        session.update(cx, |session, cx| session.toggle_turn_detail(user, cx));
+    } };
+    let head = step_head(("turn-detail", user))
+        .text_size(px(13.))
+        .text_color(color(theme::FAINT))
+        .aria_expanded(detail.open)
+        .on_click(toggle)
+        .child(icon(Lucide::Clock).size(px(14.)))
+        .child(div().min_w_0().truncate().child(parts.join(" · ")))
+        .child(chevron(true, fold.angle));
+    let body = (fold.height > 0.).then(|| {
+        let text: SharedString = lines.join("\n").into();
+        let body = step_body(vec![div().text_size(px(12.5)).line_height(relative(1.7)).text_color(color(theme::MUTED))
+            .child(text.clone()).into_any_element()]);
+        fold.text(body, text, 12.5, 12.5 * 1.7, None)
+    });
+    v_flex().w_full().child(head).children(body).into_any_element()
+}
+
+/// Reasoning summaries arrive as Markdown; the fold shows them as plain text.
+pub(crate) fn plain_reasoning(text: &str) -> String {
+    text.trim().lines()
+        .map(|line| line.trim_start_matches('#').trim_start_matches(' ').replace("**", "").replace("__", ""))
+        .collect::<Vec<_>>().join("\n")
+}
+
 fn thinking(session: &Entity<Session>, id: u64, text: &str, expanded: bool, fold: Fold, streaming: bool) -> AnyElement {
     if streaming {
         return h_flex()
@@ -1165,21 +1739,23 @@ fn thinking(session: &Entity<Session>, id: u64, text: &str, expanded: bool, fold
         .aria_expanded(expanded).child(chevron(true, fold.angle))
         .on_click(toggle(session, id));
     let body = (fold.height > 0.).then(|| {
+        let text: SharedString = plain_reasoning(text).into();
         let body = step_body(vec![
             div()
                 .text_size(px(13.))
                 .line_height(relative(1.7))
                 .text_color(color(theme::MUTED))
-                .child(text.to_string())
+                .child(text.clone())
                 .into_any_element(),
         ]);
-        fold.text(body, text.to_owned().into(), 13., 13. * 1.7, None)
+        fold.text(body, text, 13., 13. * 1.7, None)
     });
     v_flex().w_full().child(head).children(body).into_any_element()
 }
 
 fn notice(text: SharedString, level: Level) -> AnyElement {
-    let failed = level == Level::Warning && text.starts_with("压缩没有完成：");
+    let hook_failed = level == Level::Warning && text.starts_with("发送前钩子出错，");
+    let failed = level == Level::Warning && text.starts_with("压缩没有完成：") || hook_failed;
     if failed || (level == Level::Info && agent_core::text::is_context_feedback(text.as_ref())) {
         let progress = text.starts_with("正在压缩上下文");
         let glyph = if failed { Lucide::TriangleAlert } else if text.contains("压缩上下文") { Lucide::ChevronsDownUp } else { Lucide::Sparkle };
@@ -1190,7 +1766,7 @@ fn notice(text: SharedString, level: Level) -> AnyElement {
         } else {
             div().min_w_0().child(text).into_any_element()
         };
-        return h_flex().gap(px(8.)).min_h(px(20.)).line_height(px(20.)).text_color(color(tint)).text_size(px(14.))
+        return h_flex().gap(px(8.)).min_h(px(20.)).line_height(px(20.)).text_color(color(tint)).text_size(px(if hook_failed { 12.5 } else { 14. }))
             .child(dash().mr(px(4.))).child(icon(glyph).size(px(14.)))
             .child(label).child(dash().ml(px(4.))).into_any_element();
     }
@@ -1219,4 +1795,45 @@ fn notice(text: SharedString, level: Level) -> AnyElement {
         .child(div().flex_none().font_weight(FontWeight::NORMAL).child(text))
         .child(dash())
         .into_any_element()
+}
+
+#[cfg(test)]
+mod reasoning_tests {
+    #[test]
+    fn thumbnail_frame_fits_without_changing_the_ratio() {
+        assert_eq!(super::thumbnail_size(1024, 1024), (72., 72.));
+        assert_eq!(super::thumbnail_size(360, 240), (108., 72.));
+        assert_eq!(super::thumbnail_size(100, 200), (36., 72.));
+        assert_eq!(super::thumbnail_size(400, 100), (120., 30.));
+    }
+
+    #[test]
+    fn reasoning_summary_drops_markdown_markers() {
+        assert_eq!(super::plain_reasoning("**Reading the attachment**\n\n## Plan\nCheck __both__ files"),
+            "Reading the attachment\n\nPlan\nCheck both files");
+    }
+
+    #[test]
+    fn computer_calls_read_as_actions() {
+        let tool = |name: &str, input: serde_json::Value| agent_core::Tool {
+            call_id: String::new(), name: format!("mcp__peregrine-computer__{name}"), input, output: String::new(),
+            status: agent_core::ToolStatus::Done, duration_ms: None, kind: None, locations: vec![], diffs: vec![],
+            approval_request: None, approval_prompt: None, approval: None,
+        };
+        assert_eq!(super::mcp_title(&tool("get_app_state", serde_json::json!({"app":"微信"}))),
+            Some(("电脑控制".into(), "读取 微信".into())));
+        assert_eq!(super::mcp_title(&tool("press_key", serde_json::json!({"key":"cmd+f"}))),
+            Some(("电脑控制".into(), "按键「cmd+f」".into())));
+        let mut script = tool("run_script", serde_json::json!({"title":"计算 12+7"}));
+        script.name = "mcp__peregrine_computer__run_script".into();
+        assert_eq!(super::mcp_title(&script), Some(("电脑控制".into(), "计算 12+7".into())));
+        let mut click = tool("click", serde_json::json!({"app":"Peregrine 验收实例","element_token":"s00000003:6"}));
+        assert_eq!(super::mcp_title(&click), Some(("电脑控制".into(), "点击 Peregrine 验收实例".into())));
+        click.output = "Sent, effect not verified: Performed AXPress on [6] AXButton \"设置\".".into();
+        assert_eq!(super::mcp_title(&click), Some(("电脑控制".into(), "点击「设置」".into())));
+        click.output = r#"[{"type":"text","text":"Performed AXPress on [11] AXButton \"MCP 服务\"."}]"#.into();
+        assert_eq!(super::mcp_title(&click), Some(("电脑控制".into(), "点击「MCP 服务」".into())));
+        click.output = "Performed AXPress on [17] AXButton [actions=[press]].".into();
+        assert_eq!(super::mcp_title(&click), Some(("电脑控制".into(), "点击 Peregrine 验收实例".into())));
+    }
 }

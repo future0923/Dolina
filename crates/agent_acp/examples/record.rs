@@ -133,7 +133,7 @@ fn main() {
         options.get("dirs").map(|dirs| dirs.split(',').map(PathBuf::from).collect()).unwrap_or_default();
     let dialect = if options.contains_key("load") { &LOADING } else { &OPENCODE_DIALECT };
     let driver = AcpDriver::new(dialect, DriverOptions { title: None, resume: resume.clone(), mode });
-    let launch = Launch { extra_dirs: extra_dirs.clone(), cwd: cwd.clone(), resume: resume.clone(), mode };
+    let launch = Launch { extra_dirs: extra_dirs.clone(), cwd: cwd.clone(), resume: resume.clone(), mode, extensions: Default::default() };
     let spawn = OPENCODE.command(&program, &launch);
     let (process, output) = Process::spawn(&spawn).expect("spawn OpenCode");
     let mut recorder = Recorder { driver, process, output, records: vec![], exited: false };
@@ -148,7 +148,7 @@ fn main() {
         let level = Effort::ALL.into_iter().find(|effort| effort.as_str() == level).expect("effort");
         recorder.record(Record::Setting { at: now(), option: ChatOption::Effort(level) });
     }
-    recorder.record(Record::Launch { at: now(), resume: resume.clone(), cwd: cwd.clone(), extra_dirs });
+    recorder.record(Record::Launch { at: now(), resume: resume.clone(), cwd: cwd.clone(), extra_dirs, subagent_display: Default::default() });
     recorder.record(Record::Start { at: now() });
     recorder.pump();
     let ready = recorder.until(Duration::from_secs(90), |r| r.driver.ready() || r.driver.startup_error().is_some() || r.exited);

@@ -30,6 +30,9 @@ use crate::{queue_journal, store};
 
 mod handoff_context;
 mod message_edit;
+mod turn_detail;
+
+pub(crate) use turn_detail::TurnTail;
 pub(crate) use message_edit::MessageEdit;
 
 /// Agent output is applied at most once per frame.
@@ -96,6 +99,25 @@ pub enum Pending<'a> {
 }
 
 /// One row of the timeline: a chat item and how it is shown.
+/// An MCP write call Peregrine asked about or let through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct McpCall {
+    pub server: String,
+    pub tool: String,
+    /// The project path a project approval covers.
+    pub project: Option<String>,
+    /// The app an app approval covers.
+    pub app: Option<String>,
+    pub state: McpState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum McpState {
+    /// Waiting for the user to answer this prompt.
+    Waiting(u64),
+    Decided(crate::extensions::approval::Outcome),
+}
+
 pub struct Item {
     pub id: u64,
     pub sent_at: Option<u64>,
@@ -114,6 +136,7 @@ pub struct Item {
     pub born: Option<Instant>,
     /// When the row was last expanded or collapsed.
     pub toggled: Option<Instant>,
+    pub images_panel: Option<(bool, Instant)>,
 }
 
 pub struct PlanBar {
@@ -187,6 +210,12 @@ pub struct Session {
     /// The composer text while another session is in view.
     pub draft: InputContent,
     pub draft_attachments: Vec<Attachment>,
+    pub(crate) composer_job: Option<crate::pane::composer_plugins::Job>,
+    pub(crate) task_card: Option<crate::task_sources::Card>,
+    pub(crate) message_blocks: crate::message_blocks::Cards,
+    pub(crate) task_card_busy: bool,
+    pub(crate) task_duplicate_editor: Option<Entity<gpui_kit::component::input::InputState>>,
+    pub(crate) task_card_editor: Option<Entity<gpui_kit::component::input::TextareaState>>,
     pub(crate) project_commands: Option<(PathBuf, Vec<AgentCommand>)>,
     record: Option<ConversationMeta>,
     /// Set on a group chat: the members, rounds and summaries live here.
@@ -208,9 +237,26 @@ pub struct Session {
     wrote_conversation: bool,
     awaiting_fork: bool,
     runner: StageRunner,
+    extension_stage: Option<crate::extensions::Stage>,
+    extension_approval: Option<crate::extensions::approval::Prompt>,
+    /// When the current Peregrine prompt appeared.
+    extension_since: Option<Instant>,
+    /// MCP write calls Peregrine asked about or let through, by the agent's tool call id.
+    mcp_calls: HashMap<String, McpCall>,
+    /// Decisions whose tool call has not shown up in the timeline yet, with the polls left to wait.
+    mcp_unmatched: Vec<(crate::extensions::approval::Event, u8)>,
+    extension_poll: Option<Task<()>>,
+    /// Names this conversation's 「正在控制」 badge.
+    badge_owner: u64,
+    extension_stamp: Option<(u64, u64, Vec<crate::extensions::project_sources::Review>, PathBuf, bool, crate::extensions::Overrides, bool)>,
+    pub(crate) extension_overrides: crate::extensions::Overrides,
+    computer_app: Option<String>,
+    turn_jobs: Vec<Task<()>>,
     open_code_stream: Option<agent_acp::OpenCodeStream>,
     open_code_recovery: Option<Task<()>>,
+    open_code_subagents: HashMap<String, Task<()>>,
     pending_launch: Option<(UserMessage, PathBuf)>,
+    pending_claude_warnings: Vec<String>,
     scheduled: Option<QueuedPrompt>,
     follow_ups: VecDeque<QueuedPrompt>,
     follow_ups_ready: bool,
@@ -234,6 +280,14 @@ pub struct Session {
     /// Ends the process when a stopped turn outlasts the agent's grace.
     stop_deadline: Option<Task<()>>,
     changed_rows: BTreeSet<usize>,
+    /// Turns whose details are unfolded, by the user message that started them.
+    turn_details: BTreeSet<u64>,
+    pub(crate) recall_open: BTreeSet<u64>,
+    turn_toggled: Option<(u64, Instant)>,
+    /// The live row, finished turns and whether a wait line shows, as last measured.
+    turn_marks: (Option<usize>, usize, bool),
+    /// The wait line under the running turn, keyed by its text and the row it follows, and when it appeared.
+    wait_since: Option<((String, Option<u64>), Instant)>,
     appended_rows: usize,
     shown: Option<Shown>,
     _subscriptions: Vec<Subscription>,
@@ -245,8 +299,9 @@ impl EventEmitter<SessionEvent> for Session {}
 fn extract_attachments(kind: &mut ItemKind) -> Vec<Attachment> {
     if let ItemKind::User { text } = kind {
         if let Some((visible, _)) = text.split_once(HANDOFF_MARKER) { *text = visible.to_owned(); }
-        let (body, attachments) = attachments::split(text);
-        if !attachments.is_empty() { *text = body.to_owned(); }
+        let (original, hits) = crate::extensions::knowledge::split_context(text);
+        let (body, attachments) = attachments::split(original);
+        if !attachments.is_empty() { *text = crate::extensions::knowledge::attach_context(body.to_owned(), &hits); }
         attachments
     } else {
         Vec::new()
@@ -255,6 +310,8 @@ fn extract_attachments(kind: &mut ItemKind) -> Vec<Attachment> {
 
 const HANDOFF_MARKER: &str = "\n\n[Peregrine: approved agent handoff]\n";
 const ARCHIVE_BASE: u64 = 1 << 48;
+/// How many extension polls (125 ms each) a decision waits for its tool call to reach the timeline.
+const MCP_MATCH_POLLS: u8 = 80;
 
 impl Session {
     /// A new conversation in `cwd`. No file exists until the first prompt.
@@ -290,6 +347,12 @@ impl Session {
             reading_state: false,
             draft: InputContent::new(""),
             draft_attachments: Vec::new(),
+            composer_job: None,
+            task_card: None,
+            message_blocks: Default::default(),
+            task_card_busy: false,
+            task_duplicate_editor: None,
+            task_card_editor: None,
             project_commands: None,
             record: None,
             group: None,
@@ -305,10 +368,26 @@ impl Session {
             search_hit: None,
             wrote_conversation: false,
             awaiting_fork: false,
-            runner: StageRunner::new(agent.adapter().create_driver(options), Some(stage_dir())),
+            runner: StageRunner::new(agent.adapter().create_driver(options), stage_dir()),
+            extension_stage: None,
+            extension_approval: None,
+            extension_since: None,
+            mcp_calls: HashMap::new(),
+            mcp_unmatched: Vec::new(),
+            extension_poll: None,
+            badge_owner: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
+            extension_stamp: None,
+            extension_overrides: Default::default(),
+            computer_app: None,
+            turn_jobs: Vec::new(),
             open_code_stream: None,
             open_code_recovery: None,
+            open_code_subagents: HashMap::new(),
             pending_launch: None,
+            pending_claude_warnings: vec![],
             scheduled: None,
             follow_ups: VecDeque::new(),
             follow_ups_ready: false,
@@ -331,6 +410,11 @@ impl Session {
             launch_timeout: None,
             stop_deadline: None,
             changed_rows: BTreeSet::new(),
+            turn_details: BTreeSet::new(),
+            recall_open: BTreeSet::new(),
+            turn_toggled: None,
+            turn_marks: (None, 0, false),
+            wait_since: None,
             appended_rows: 0,
             shown: None,
             _subscriptions: Vec::new(),
@@ -363,6 +447,7 @@ impl Session {
         let options = DriverOptions { title: Some(summary.title.clone()), resume: None, mode: crate::group::member_mode(agent) };
         let mut session = Session::with_options(summary.cwd.clone(), agent, options, cx);
         session.record.clone_from(&summary.record);
+        session.extension_overrides = summary.id().map(crate::extensions::overrides::load).unwrap_or_default();
         session.modified = Some(summary.modified);
         let saved = summary.id().map(|id| crate::group::load(&store::conversation_store().group_file(id)));
         session.group = Some(match saved {
@@ -401,6 +486,7 @@ impl Session {
         store::conversation_store().create(&record).map_err(|error| format!("无法登记群聊：{error}"))?;
         self.record = Some(record);
         self.modified = Some(SystemTime::now());
+        if let Err(error) = self.save_extension_overrides() { self.runner.note(Level::Warning, error); }
         Ok(self.record.as_ref().map(|record| record.id).expect("registered"))
     }
 
@@ -434,6 +520,8 @@ impl Session {
         if self.agent == agent { return Ok(None); }
         if !self.can_pick_agent() { return Err("已经发送的对话不能切换智能体".into()); }
         if !cx.global::<AgentHost>().usable(agent) { return Err("这个智能体当前不可用".into()); }
+        self.computer_app = None;
+        self.stop_extensions();
         let before = self.mode();
         let old_label = self.descriptor().mode(before).map_or("", |item| item.label);
         let old_description = self.descriptor().mode(before).map(|item| item.description);
@@ -443,7 +531,7 @@ impl Session {
         let next = descriptor.mode(mode).expect("agent default mode is declared");
         self.agent = agent;
         self.project_commands = None;
-        self.runner = StageRunner::new(agent.adapter().create_driver(DriverOptions { title:None, resume:None, mode }), Some(stage_dir()));
+        self.runner = StageRunner::new(agent.adapter().create_driver(DriverOptions { title:None, resume:None, mode }), stage_dir());
         self.items.clear();
         self.rows.clear();
         self.plan = None;
@@ -505,6 +593,9 @@ impl Session {
         let mut session = Session::with_options(summary.cwd.clone(), agent, options, cx);
         session.extra_dirs = extra_dirs;
         session.record.clone_from(&summary.record);
+        session.task_card = summary.id().and_then(crate::task_sources::read_card);
+        session.extension_overrides = summary.id().map(crate::extensions::overrides::load).unwrap_or_default();
+        session.message_blocks = summary.id().map(crate::message_blocks::Cards::load).unwrap_or_default();
         session.resume.clone_from(&summary.resume);
         session.native_observed = summary.resume.is_some();
         session.modified = Some(summary.modified);
@@ -629,6 +720,20 @@ impl Session {
         self.record.as_ref().map(|record| record.id)
     }
 
+    /// Keep this chat's extension choices across restarts; a chat without a record saves on registration.
+    pub(crate) fn save_extension_overrides(&self) -> Result<(), String> {
+        let Some(id) = self.conversation_id() else { return Ok(()); };
+        crate::extensions::overrides::save(id, &self.extension_overrides)
+            .map_err(|error| format!("无法保存本对话的扩展设置：{error}"))
+    }
+
+    pub(crate) fn extension_overrides_changed(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = self.save_extension_overrides() {
+            cx.emit(SessionEvent::Notify(error.into()));
+        }
+        cx.notify();
+    }
+
     pub(crate) fn archived(&self) -> bool { self.record.as_ref().and_then(ConversationMeta::archived_at).is_some() }
 
     pub(crate) fn can_archive(&self) -> bool {
@@ -698,7 +803,7 @@ impl Session {
         let Some(id) = self.context_usage_session().map(str::to_owned) else { return; };
         let agent = self.agent;
         let host = cx.global::<AgentHost>();
-        let models = AgentKind::ALL.iter().flat_map(|kind| host.get(*kind).models.iter().cloned()).collect::<Vec<_>>();
+        let models = AgentKind::all().iter().flat_map(|kind| host.get(*kind).models.iter().cloned()).collect::<Vec<_>>();
         let program = host.get(agent).binary.clone();
         let cwd = self.cwd.clone();
         let wire = self.state().stats.as_ref().map(|stats| stats.tokens.clone());
@@ -712,6 +817,9 @@ impl Session {
             }).await;
             this.update(cx, |this, cx| {
                 if this.agent == agent && this.context_usage_session() == Some(id.as_str()) {
+                    if snapshot.apply_child_results(&mut this.runner) {
+                        this.sync_rows(None, cx);
+                    }
                     this.usage_snapshot = Some((agent, id, snapshot));
                     cx.notify();
                 }
@@ -765,6 +873,8 @@ impl Session {
         if !cx.global::<AgentHost>().usable(target) { return Err("接手的智能体不可用".into()); }
         if note.trim().is_empty() || note.len() > 48_000 { return Err("请填写不超过 48 KB 的交接说明".into()); }
         let mode = self.handoff_mode(target).ok_or("找不到不扩大权限的模式，不能交接")?;
+        self.computer_app = None;
+        self.stop_extensions();
         if self.status() == Status::Idle { return self.switch_stage(target, mode, note, cx); }
         self.pending_handoff = Some((target, mode, note));
         self.handoff_timeout = Some(cx.spawn(async move |this, cx| {
@@ -844,7 +954,7 @@ impl Session {
         self.modified = Some(SystemTime::now());
         let options = DriverOptions { title: Some(self.title().to_string()), resume: None, mode };
         self.agent = target;
-        self.runner = StageRunner::new(target.adapter().create_driver(options), Some(stage_dir()));
+        self.runner = StageRunner::new(target.adapter().create_driver(options), stage_dir());
         self.finish_frame(cx);
         self.shown = None;
         cx.emit(SessionEvent::Updated);
@@ -897,7 +1007,7 @@ impl Session {
         self.handoff_rows.insert(id, phase);
         self.append_row(Item { id, sent_at: None, kind: ItemKind::Notice { level: Level::Info, text: String::new() },
             attachments: Vec::new(), markdown: None, expanded: born.is_some(), fresh_lines: None, deadline: None,
-            approval_since: None, born, toggled: None });
+            approval_since: None, born, toggled: None, images_panel: None });
     }
 
     pub(crate) fn archived_item_id(phase: usize, item: u64) -> u64 { (phase as u64 + 1) * ARCHIVE_BASE + item }
@@ -1012,6 +1122,7 @@ impl Session {
 
     pub fn status(&self) -> Status {
         if let Some(group) = &self.group { return group.status(); }
+        if self.extension_approval.is_some() { return Status::NeedsApproval; }
         if self.scheduled.is_some() || self.pending_launch.is_some() { return Status::Running; }
         match self.runner.driver().activity() {
             Activity::Waiting => Status::NeedsApproval,
@@ -1201,9 +1312,12 @@ impl Session {
         self.activity_label(true)
     }
 
+    /// The sidebar's second line: a running group or queued message, or what waits for the user.
+    /// A turn that is only running keeps a one-line row so it does not jump with every tool call.
     pub(crate) fn sidebar_activity(&self) -> Option<(String, Option<Duration>)> {
         let status = self.status();
         if status == Status::Idle { return None; }
+        if status == Status::Running && self.group.is_none() && self.scheduled.is_none() { return None; }
         if let Some(Pending::Approval { item_id, tool }) = self.pending()
             && is_shell_command(tool)
         {
@@ -1213,12 +1327,24 @@ impl Session {
                 (format!("$ {}", command.trim()), Some(waited))
             });
         }
-        self.activity_label(false).map(|what| (what, self.state().live.as_ref().map(|live| live.elapsed(agent_core::now_ms()))))
+        let waited = if status != Status::NeedsApproval || self.group.is_some() {
+            self.state().live.as_ref().map(|live| live.elapsed(agent_core::now_ms()))
+        } else if self.extension_approval.is_some() {
+            self.extension_since.map(|at| at.elapsed())
+        } else {
+            let item = match self.pending() {
+                Some(Pending::Approval { item_id, .. }) => Some(item_id),
+                _ => None,
+            };
+            Some(item.and_then(|id| self.row(id)).and_then(|row| row.approval_since).map_or(Duration::ZERO, |at| at.elapsed()))
+        };
+        self.activity_label(false).map(|what| (what, waited))
     }
 
     fn activity_label(&self, show_running_command: bool) -> Option<String> {
         if let Some(group) = &self.group { return group.activity(); }
         if self.scheduled.is_some() { return Some("等待并发名额".into()); }
+        if let Some(prompt) = &self.extension_approval { return Some(format!("{} · {}", prompt.server, prompt.tool)); }
         if let Some(pending) = self.pending() {
             return Some(match pending {
                 Pending::Approval { tool, .. } => crate::timeline::tool_activity(tool),
@@ -1250,6 +1376,19 @@ impl Session {
 
     pub(crate) fn submit(&mut self, text: String, action: Submission, project: PathBuf, queue: bool, cx: &mut Context<Self>) -> bool {
         if self.revising_message() { return false; }
+        self.submit_with_context(text, action, project, queue, vec![], cx)
+    }
+
+    pub(crate) fn submit_with_context(&mut self, text: String, action: Submission, project: PathBuf, queue: bool,
+        citations: Vec<crate::extensions::knowledge::Hit>, cx: &mut Context<Self>,
+    ) -> bool {
+        self.submit_prompt(text, action, project, queue, (citations, None), cx)
+    }
+
+    pub(crate) fn submit_prompt(
+        &mut self, text: String, action: Submission, project: PathBuf, queue: bool,
+        (citations, checked): (Vec<crate::extensions::knowledge::Hit>, Option<(crate::plugins::Outcome, Vec<agent_core::PromptImage>)>), cx: &mut Context<Self>,
+    ) -> bool {
         if self.group.is_some() { return self.group_submit(text, project, cx); }
         if self.automation_id().is_some() { return false; }
         if action == Submission::Steer && !self.can_steer() {
@@ -1258,6 +1397,10 @@ impl Session {
         }
         if self.scheduled.is_some() || self.pending_handoff.is_some() { return false; }
         let host = cx.global::<AgentHost>();
+        if !self.agent.provided() {
+            cx.emit(SessionEvent::Notify(crate::agents::PLUGIN_OFF.into()));
+            return false;
+        }
         if !host.usable(self.agent) {
             if host.enabled(self.agent) && AgentFix::for_runtime(self.agent, host.get(self.agent)).is_some() {
                 self.show_gate(cx);
@@ -1282,11 +1425,25 @@ impl Session {
         }
         let supports = attachments::supports_images(self.agent, self.model(cx).as_ref());
         if self.draft_attachments.iter().any(|file| file.blocked(supports)) { return false; }
+        let worker_text = text.clone();
         let references = agent_core::text::file_references(&text).into_iter().map(|path| self.cwd.join(path)).filter(|path| path.exists()).collect();
-        let (text, images) = match attachments::prepare(&text, &self.draft_attachments) {
-            Ok(prepared) => prepared,
-            Err(error) => { cx.emit(SessionEvent::Notify(format!("无法发送附件：{error}").into())); return false; }
+        let (outcome, images) = if let Some(checked) = checked { checked } else {
+            let (text, images) = match attachments::prepare(&text, &self.draft_attachments) {
+                Ok(prepared) => prepared,
+                Err(error) => { cx.emit(SessionEvent::Notify(format!("无法发送附件：{error}").into())); return false; }
+            };
+            let text = match crate::slash::expand_managed(&text, &project, self, cx) {
+                Ok(text) => text,
+                Err(error) => { cx.emit(SessionEvent::Notify(error.into())); return false; }
+            };
+            (crate::plugins::before_prompt(crate::plugins::Prompt { conversation: self.hook_conversation(project.clone()), text }), images)
         };
+        for notice in outcome.notices { cx.emit(SessionEvent::Notify(notice.into())); }
+        if let Some(reason) = outcome.denied { cx.emit(SessionEvent::Notify(reason.into())); return false; }
+        for notice in crate::plugins::worker::observe(&self.hook_conversation(project.clone()), &worker_text) {
+            cx.emit(SessionEvent::Notify(notice.into()));
+        }
+        let text = crate::plugins::attach_notes(outcome.text, &outcome.notes);
         let text = match self.carry.take() {
             Some(carry) => crate::group::with_context(&carry, &text),
             None => text,
@@ -1294,6 +1451,7 @@ impl Session {
         let app_follow_up = action != Submission::Steer && self.manages_follow_ups()
             && (action == Submission::FollowUp && self.occupies_slot() || !self.follow_ups_paused && !self.follow_ups.is_empty());
         let follow_up = action == Submission::FollowUp && !self.manages_follow_ups();
+        let text = crate::extensions::knowledge::attach_context(text, &citations);
         let message = UserMessage { text, follow_up, references, images };
         if app_follow_up {
             self.follow_ups.push_back((NEXT_PROMPT.fetch_add(1, Ordering::Relaxed), message, project));
@@ -1306,7 +1464,7 @@ impl Session {
         if queue {
             let mut registered = false;
             if self.record.is_none() && queue_journal::enabled() {
-                let (body, files) = attachments::split(&message.text);
+                let (body, files) = attachments::split(crate::extensions::knowledge::split_context(&message.text).0);
                 let title = if let Some(hint) = &self.title_hint { hint.clone() } else if body.trim().is_empty() {
                     files.first().map_or_else(|| "新对话".to_owned(), |file| file.name().to_owned())
                 } else { store::first_line(body) };
@@ -1319,6 +1477,9 @@ impl Session {
                 }
                 self.record = Some(record);
                 registered = true;
+                if let Err(error) = self.save_extension_overrides() {
+                    cx.emit(SessionEvent::Notify(error.into()));
+                }
             }
             self.scheduled = Some((NEXT_PROMPT.fetch_add(1, Ordering::Relaxed), message, project));
             if !self.persist_queue(cx) {
@@ -1341,7 +1502,7 @@ impl Session {
     }
 
     fn launch_message(&mut self, message: UserMessage, project: PathBuf, cx: &mut Context<Self>) -> Result<(), String> {
-        let result = self.ensure_process(cx).and_then(|()| {
+        let result = self.ensure_process_for(Some(&project), cx).and_then(|()| {
             if self.waiting_for_runtime() {
                 if let Some(error) = self.runner.driver().startup_error() { return Err(error.to_owned()); }
                 if self.pending_launch.is_some() { return Err("智能体正在连接，请稍候".into()); }
@@ -1446,11 +1607,12 @@ impl Session {
 
     fn commit_submission(&mut self, mut message: UserMessage, project: PathBuf) -> Result<(), String> {
         self.confirm_recovery()?;
+        self.turn_jobs.clear();
         let index = store::conversation_store();
         let first = self.record.is_none();
         if first {
             let title = if let Some(hint) = &self.title_hint { hint.clone() } else if self.has_history() { self.title().to_string() } else {
-                let (body, files) = attachments::split(&message.text);
+                let (body, files) = attachments::split(crate::extensions::knowledge::split_context(&message.text).0);
                 if body.trim().is_empty() { files.first().map_or_else(|| "新对话".into(), |file| file.name().to_owned()) }
                 else { store::first_line(body) }
             };
@@ -1460,6 +1622,7 @@ impl Session {
             record.from_group.clone_from(&self.origin_group);
             index.create(&record).map_err(|error| format!("无法登记会话：{error}"))?;
             self.record = Some(record);
+            if let Err(error) = self.save_extension_overrides() { self.runner.note(Level::Warning, error); }
         }
         let record = self.record.as_ref().expect("record registered before send");
         if let Some(handoff) = record.handoffs.last()
@@ -1468,14 +1631,25 @@ impl Session {
             let path = index.handoff_file(record.id, record.handoffs.len());
             handoff_context::append(&mut message, &handoff.note, &path, || handoff_context::transcript(self));
         }
+        let gate = self.extension_stage.as_ref().and_then(|stage| stage.gate.as_ref());
+        let begin = self.runner.driver().activity() == Activity::Idle;
+        if begin && let Some(gate) = gate {
+            let allow_writes = self.link.is_none() && self.group.is_none() && self.automation_id().is_none()
+                && !matches!(self.state().mode, PermissionMode::ReadOnly | PermissionMode::Plan);
+            let ordinary_chat = self.origin_group.is_none() && record.from_group.is_none() && record.handoffs.is_empty();
+            gate.begin_with_project_rules(allow_writes, ordinary_chat);
+        }
         let sent = self.runner.send_recorded(&message, index.active_stages(record));
+        if begin && sent.is_err() && let Some(gate) = gate { gate.stop(); }
         if sent.is_err() && first {
             match index.discard_unsubmitted(record) {
                 Ok(()) => self.record = None,
                 Err(error) => log::warn!("cannot roll back unsent conversation {}: {error}", record.id),
             }
         }
+        let warnings = std::mem::take(&mut self.pending_claude_warnings);
         sent.map_err(|error| error.to_string())?;
+        self.note_claude_warnings(warnings);
         self.modified = Some(SystemTime::now());
         self.wrote_conversation = true;
         Ok(())
@@ -1507,6 +1681,7 @@ impl Session {
     }
 
     fn cancel_launch(&mut self, cx: &mut Context<Self>) {
+        self.pending_claude_warnings.clear();
         if let Some((message, _)) = self.pending_launch.take() {
             cx.emit(SessionEvent::RestoreDraft(message.text));
         }
@@ -1518,9 +1693,12 @@ impl Session {
 
     /// Stop the run. Queued messages come back to the composer.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.computer_app = None;
+        self.stop_extensions();
         if self.group.is_some() { self.group_stop(cx); return; }
         self.restore_follow_ups(cx);
         if let Some((_, message, _)) = self.scheduled.take() {
+            self.pending_claude_warnings.clear();
             let _ = self.persist_queue(cx);
             cx.emit(SessionEvent::RestoreDraft(message.text));
             cx.emit(SessionEvent::Updated);
@@ -1668,6 +1846,14 @@ impl Session {
     }
 
     pub fn toggle_expanded(&mut self, item_id: u64, cx: &mut Context<Self>) {
+        self.toggle_row_panel(item_id, false, cx);
+    }
+
+    pub(crate) fn toggle_images(&mut self, item_id: u64, cx: &mut Context<Self>) {
+        self.toggle_row_panel(item_id, true, cx);
+    }
+
+    fn toggle_row_panel(&mut self, item_id: u64, images: bool, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(item_id) else {
             return;
         };
@@ -1676,9 +1862,13 @@ impl Session {
         if !handoff && !matches!(item.kind, ItemKind::Tool(_) | ItemKind::Reasoning { .. } | ItemKind::Todos(_)) {
             return;
         }
-        item.expanded = !item.expanded;
         let started = Instant::now();
-        item.toggled = Some(started);
+        if images {
+            item.images_panel = Some((!item.images_panel.is_some_and(|(open, _)| open), started));
+        } else {
+            item.expanded = !item.expanded;
+            item.toggled = Some(started);
+        }
         self.changed_rows.insert(index);
         self.finish_frame(cx);
         cx.notify();
@@ -1687,7 +1877,9 @@ impl Session {
                 cx.background_executor().timer(FRAME).await;
                 if !this.update(cx, |this, cx| {
                     let Some(index) = this.index_of(item_id) else { return false; };
-                    if this.items[index].toggled != Some(started) { return false; }
+                    let item = &this.items[index];
+                    let toggled = if images { item.images_panel.map(|(_, at)| at) } else { item.toggled };
+                    if toggled != Some(started) { return false; }
                     this.changed_rows.insert(index);
                     this.finish_frame(cx);
                     cx.notify();
@@ -1706,6 +1898,10 @@ impl Session {
     }
 
     pub fn set_approval(&mut self, mode: PermissionMode, cx: &mut Context<Self>) {
+        if self.state().mode != mode && matches!(mode, PermissionMode::ReadOnly | PermissionMode::Plan) {
+            self.computer_app = None;
+            self.stop_extensions();
+        }
         self.set_option(ChatOption::Mode(mode), cx);
     }
 
@@ -1732,18 +1928,26 @@ impl Session {
     /// Stop the agent process when nothing is happening in this session.
     pub fn release_if_idle(&mut self, cx: &mut Context<Self>) {
         if self.group.is_some() { self.group_release(cx); return; }
-        if self.status() != Status::Idle || !self.follow_ups.is_empty() {
+        if self.status() != Status::Idle || !self.follow_ups.is_empty() || !self.open_code_subagents.is_empty() {
             return;
         }
         let Some(process) = self.runner.release() else {
             return;
         };
         self._io_task = None;
-        cx.background_spawn(async move { process.shutdown(Duration::from_secs(2)) }).detach();
+        let stage = self.extension_stage.take();
+        cx.background_spawn(async move {
+            process.shutdown(Duration::from_secs(2));
+            drop(stage);
+        }).detach();
         self.sync(cx);
     }
 
     fn ensure_process(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.ensure_process_for(None, cx)
+    }
+
+    fn ensure_process_for(&mut self, project: Option<&std::path::Path>, cx: &mut Context<Self>) -> Result<(), String> {
         if self.loading { return Err("正在读取会话，请稍候".into()); }
         if self.awaiting_fork { return Err("正在读取会话副本，请稍候".into()); }
         if let Some(error) = &self.recovery_error {
@@ -1757,8 +1961,28 @@ impl Session {
                 && self.runner.has_process() && self.wrote_conversation => None,
             Err(error) => return Err(format!("无法恢复原会话：{error}")),
         };
+        let root = crate::extensions::root();
+        let project = crate::extensions::canonical(project.or_else(|| self.record.as_ref().map(|record| record.project.as_path())).unwrap_or(&self.cwd));
+        let group = self.link.is_some();
+        let read_only = group || matches!(self.state().mode, PermissionMode::ReadOnly | PermissionMode::Plan);
+        let library = crate::extensions::Library::load(&root).map_err(|error| format!("无法读取扩展库：{error}"))?;
+        let review_stamp = if group { vec![] } else { crate::extensions::project_sources::stamp(&library, &project) };
+        let computer = crate::extensions::computer::ready().is_some() && !read_only;
+        let stamp = (library.revision, crate::plugins::revision(&root), review_stamp,
+            project.clone(), read_only, self.extension_overrides.clone(), computer);
         if self.runner.has_process() {
-            return Ok(());
+            if self.extension_stamp.as_ref() == Some(&stamp) || self.status() != Status::Idle || self.pending_launch.is_some()
+                || self.wrote_conversation && resume.is_none() || !self.open_code_subagents.is_empty() {
+                return Ok(());
+            }
+            if let Some(process) = self.runner.release() {
+                self._io_task = None;
+                let stage = self.extension_stage.take();
+                cx.background_spawn(async move {
+                    process.shutdown(Duration::from_secs(2));
+                    drop(stage);
+                }).detach();
+            }
         }
         let first_handoff_turn = self.record.as_ref().is_some_and(|record| !record.handoffs.is_empty())
             && !self.wrote_conversation
@@ -1768,7 +1992,10 @@ impl Session {
         }
         let binary = cx.global::<AgentHost>().get(self.agent).binary.clone().ok_or(self.agent.missing_hint())?;
         let state = self.state();
-        let launch = Launch { cwd: self.cwd.clone(), resume, mode: state.mode, extra_dirs: self.extra_dirs.clone() };
+        let conversation = format!("{:?}", cx.entity_id());
+        let (extensions, stage) = crate::extensions::resolve(&root, &project, self.descriptor().id, read_only, group, &self.extension_overrides, &conversation)
+            .map_err(|error| format!("无法准备会话扩展：{error}"))?;
+        let launch = Launch { cwd: self.cwd.clone(), resume, mode: state.mode, extra_dirs: self.extra_dirs.clone(), extensions };
         let mut spawn = self.agent.adapter().command(&binary, &launch);
         let stream = if self.agent == AgentKind::OpenCode {
             let version = cx.global::<AgentHost>().get(self.agent).version.as_deref().unwrap_or_default();
@@ -1782,6 +2009,9 @@ impl Session {
         } else {
             self.runner.start(&spawn)
         }.map_err(|error| format!("启动 {} 失败：{error}", self.descriptor().label))?;
+        self.extension_stage = stage;
+        self.extension_stamp = Some(stamp);
+        self.watch_extensions(cx);
         self.open_code_stream = stream;
         if self.waiting_for_runtime() {
             let timeout = self.agent.adapter().startup_timeout();
@@ -1835,6 +2065,7 @@ impl Session {
             }
         }
         self.advance_launch(cx);
+        if !self.runner.has_process() { self.stop_extensions(); self.extension_poll = None; self.extension_stage.take(); }
         let reported = if let Some((code, row)) = exit {
             let detail = code.map_or_else(|| "进程在回复过程中中断。".to_owned(),
                 |code| format!("进程在回复过程中退出（退出码 {code}）。"));
@@ -1856,6 +2087,17 @@ impl Session {
             self.failures.push(RunFailure { row, title, detail, handled: false });
         }
         self.sync(cx);
+    }
+
+    #[cfg(all(test, feature = "ui-test"))]
+    pub(crate) fn attach_gate_for_test(&mut self, gate: crate::extensions::approval::Gate, cx: &mut Context<Self>) {
+        self.extension_stage = Some(crate::extensions::Stage::for_test(gate));
+        self.watch_extensions(cx);
+    }
+
+    #[cfg(all(test, feature = "ui-test"))]
+    pub(crate) fn extension_gate_for_test(&self) -> Option<&crate::extensions::approval::Gate> {
+        self.extension_stage.as_ref().and_then(|stage| stage.gate.as_ref())
     }
 
     #[cfg(all(test, feature = "ui-test"))]
@@ -1922,6 +2164,33 @@ impl Session {
         }));
     }
 
+    fn recover_open_code_subagent(&mut self, call: String, child: String, parent: String, sent_at: u64, cx: &mut Context<Self>) {
+        let program = cx.global::<AgentHost>().get(AgentKind::OpenCode).binary.clone();
+        let cwd = self.cwd.clone();
+        self.open_code_subagents.insert(call.clone(), cx.spawn(async move |this, cx| {
+            let deadline = Instant::now() + Duration::from_secs(300);
+            let result = loop {
+                let Some(program) = program.clone().filter(|_| Instant::now() < deadline) else {
+                    break serde_json::json!({"outcome":"unconfirmed","text":"未能确认 OpenCode 子 Agent 的运行结果。"});
+                };
+                let (cwd, child, parent) = (cwd.clone(), child.clone(), parent.clone());
+                let result = cx.background_spawn(async move {
+                    agent_acp::completed_subagent(&program, &cwd, &child, &parent, sent_at)
+                }).await;
+                if let Some(result) = result { break result; }
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            };
+            this.update(cx, |this, cx| {
+                this.open_code_subagents.remove(&call);
+                this.receive_agent_output(vec![agent_core::Output::Frame {
+                    at: agent_core::now_ms(),
+                    frame: serde_json::json!({"method":"peregrine/opencode-subagent-result",
+                        "params":{"call":call,"child":child,"outcome":result["outcome"],"text":result["text"],"duration_ms":result["duration_ms"]}}),
+                }], cx);
+            }).ok();
+        }));
+    }
+
     // -----------------------------------------------------------------------
     // Rows from chat items
     // -----------------------------------------------------------------------
@@ -1929,6 +2198,7 @@ impl Session {
     /// Bring the rows up to date with the driver, then pass on its signals.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let mut refresh_usage = false;
+        let mut finished = false;
         for signal in self.runner.driver_mut().take_signals() {
             if signal == Signal::Forked {
                 self.awaiting_fork = true;
@@ -1939,13 +2209,16 @@ impl Session {
                 Signal::RestoreDraft(text) => SessionEvent::RestoreDraft(text),
                 Signal::FilesChanged => SessionEvent::FilesMayHaveChanged,
                 Signal::Finished => {
+                    finished = true;
                     refresh_usage = true;
+                    self.stop_extensions();
                     if !self.dispatched.is_empty() {
                         self.dispatched.clear();
                         let _ = self.persist_queue(cx);
                     }
                     self.follow_ups_ready = !self.follow_ups_paused && self.has_sendable_follow_up();
                     self.modified = Some(SystemTime::now());
+                    self.run_turn_hooks(crate::plugins::Moment::TurnEnd, cx);
                     SessionEvent::Finished
                 }
                 Signal::ModelConfirmed => {
@@ -1978,6 +2251,10 @@ impl Session {
                     self.recover_open_code_reply(id, session, sent_at, cx);
                     continue;
                 }
+                Signal::RecoverOpenCodeSubagent { call, child, parent, sent_at } => {
+                    self.recover_open_code_subagent(call, child, parent, sent_at, cx);
+                    continue;
+                }
                 Signal::Forked => unreachable!(),
             };
             cx.emit(event);
@@ -1996,9 +2273,17 @@ impl Session {
         }
         if !self.runner.has_process() {
             self.open_code_stream = None;
+            self.open_code_subagents.clear();
         }
         self.sync_metadata(cx);
         self.sync_rows(Some(Instant::now()), cx);
+        if finished {
+            self.offer_task_card(cx);
+            if self.group.is_none() && self.link.is_none() && self.automation_id().is_none() && !self.archived()
+                && self.status() == Status::Idle && !store::is_chat_dir(self.project()) {
+                crate::message_blocks::offer(self, cx);
+            }
+        }
         if refresh_usage { self.refresh_context_usage(cx); }
         if !self.loading && let Some(id) = self.pending_jump.take() { self.jump_to_message(id, cx); }
         self.maybe_handoff(cx);
@@ -2011,6 +2296,270 @@ impl Session {
             cx.emit(SessionEvent::Updated);
         }
         cx.notify();
+    }
+
+    fn offer_task_card(&mut self, cx: &mut Context<Self>) {
+        use crate::task_sources::{self, Card, Decision};
+        let Some(proposal) = self.extension_stage.as_ref().and_then(|stage| stage.take_task_proposal()) else { return; };
+        if self.task_card_busy || self.task_card.as_ref().is_some_and(|card| card.decision == Decision::Unknown) || self.group.is_some() || self.link.is_some()
+            || self.automation_id().is_some() || self.fork_origin().is_some() || self.status() != Status::Idle {
+            return;
+        }
+        let Some(user) = self.items.iter().rposition(|item| matches!(item.kind, ItemKind::User { .. })) else { return; };
+        if self.items[user].sent_at.is_some_and(|sent| proposal.created < sent) { return; }
+        let link = proposal.link;
+        if self.items[user + 1..].iter().any(|item| matches!(item.kind, ItemKind::Notice { level: Level::Error, .. })) { return; }
+        let Some((anchor, answer)) = self.items.iter().enumerate().skip(user + 1).rev().find_map(|(index, item)| {
+            match &item.kind {
+                ItemKind::Assistant { text, streaming: false } if !text.trim().is_empty() => Some((index, text)),
+                _ => None,
+            }
+        }) else { return; };
+        if task_sources::target_for(self.project(), &link).is_none() { return; }
+        let card = Card { anchor, answer_digest: task_sources::answer_digest(answer), link,
+            note: proposal.note, decision: Decision::Ask, operation: proposal.operation, resolution: "fixed".into(), build: "trunk".into(), duplicate: String::new(), feedback: String::new() };
+        if self.set_task_card(card, cx) {
+            self.task_card_editor = None;
+            self.task_duplicate_editor = None;
+        }
+    }
+
+    pub(crate) fn set_task_card(&mut self, card: crate::task_sources::Card, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.conversation_id() else { return false; };
+        if crate::task_sources::save_card(id, &card).is_err() {
+            cx.emit(SessionEvent::Notify("无法保存任务写回记录".into()));
+            return false;
+        }
+        let anchor = card.anchor;
+        let previous = self.task_card.as_ref().map(|card| card.anchor);
+        self.task_card = Some(card);
+        if let Some(previous) = previous.filter(|old| *old != anchor) { self.refresh_task_card(previous, cx); }
+        self.refresh_task_card(anchor, cx);
+        true
+    }
+
+    pub(crate) fn manual_task_card(&self, message: u64) -> Option<crate::task_sources::Card> {
+        use crate::task_sources::{self, Card, Decision, Operation};
+        if self.archived() || self.status() != Status::Idle || self.group.is_some() || self.link.is_some()
+            || self.automation_id().is_some() || self.task_card_busy || self.task_card.as_ref().is_some_and(|card| card.decision == Decision::Unknown) { return None; }
+        let user = self.index_of(message)?;
+        let link = self.items[user].attachments.iter().filter_map(Attachment::task_link)
+            .find(|link| link.task.kind == peregrine_plugin_api::tasks::Kind::Bug)?;
+        let (anchor, answer) = self.items.iter().enumerate().skip(user + 1).take_while(|(_, item)| !matches!(item.kind, ItemKind::User { .. }))
+            .filter_map(|(index, item)| match &item.kind {
+                ItemKind::Assistant { text, streaming: false } if !text.trim().is_empty() => Some((index, text)), _ => None,
+            }).last()?;
+        Some(Card { anchor, answer_digest: task_sources::answer_digest(answer), link: link.clone(),
+            note: task_sources::bounded(answer.trim(), 4096).into(), decision: Decision::Ask, operation: Operation::Comment,
+            resolution: "fixed".into(), build: "trunk".into(), duplicate: String::new(), feedback: String::new() })
+    }
+
+    pub(crate) fn refresh_task_card(&self, anchor: usize, cx: &mut Context<Self>) {
+        if anchor < self.items.len() {
+            self.scroller.update(cx, |scroller, cx| scroller.remeasure_items(anchor..anchor + 1, cx));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_recall(&mut self, user: u64, anchor: usize, cx: &mut Context<Self>) {
+        if !self.recall_open.remove(&user) {
+            self.recall_open.insert(user);
+        }
+        self.refresh_task_card(anchor, cx);
+    }
+
+    pub(crate) fn has_agent_process(&self) -> bool { self.runner.has_process() }
+
+    pub(crate) fn claude_hook_warnings(&mut self, warnings: Vec<String>, cx: &mut Context<Self>) {
+        if self.pending_launch.is_some() || self.scheduled.is_some() {
+            self.pending_claude_warnings.extend(warnings);
+        } else {
+            self.note_claude_warnings(warnings);
+            self.sync(cx);
+        }
+    }
+
+    fn note_claude_warnings(&mut self, warnings: Vec<String>) {
+        for warning in warnings {
+            self.runner.note(Level::Warning, format!("发送前钩子出错，消息已照常发送 · {warning}"));
+        }
+    }
+
+    pub(crate) fn hook_conversation(&self, project: PathBuf) -> crate::plugins::Conversation {
+        crate::plugins::Conversation {
+            root: crate::extensions::root(),
+            project,
+            agent: self.agent.descriptor().id.to_owned(),
+            id: self.record.as_ref().map(|record| record.id.to_string()),
+            group: self.group.is_some(),
+            linked: self.link.is_some(),
+            automation: self.automation_id().is_some(),
+            overrides: self.extension_overrides.clone(),
+        }
+    }
+
+    /// Runs the plugins' `turn.end` or `session.archive` hooks. Jobs they leave
+    /// wait in the background; a new prompt cancels the ones of `turn.end`.
+    pub(crate) fn run_turn_hooks(&mut self, moment: crate::plugins::Moment, cx: &mut Context<Self>) {
+        self.turn_jobs.clear();
+        let Some(record) = &self.record else { return; };
+        if !crate::plugins::listens(&crate::extensions::root(), moment) { return; }
+        let user = self.items.iter().filter_map(|item| match &item.kind {
+            ItemKind::User { text } => Some(crate::group::display_text(crate::extensions::knowledge::split_context(text).0).to_owned()),
+            _ => None,
+        }).collect();
+        let turn = crate::plugins::Turn { conversation: self.hook_conversation(record.project.clone()), moment, user };
+        for job in crate::plugins::after_turn(turn) {
+            let task = cx.spawn(async move |_, cx| {
+                if !job.delay.is_zero() { cx.background_executor().timer(job.delay).await; }
+                cx.background_spawn(async move { job.run() }).await;
+            });
+            if moment == crate::plugins::Moment::Archive { task.detach(); } else { self.turn_jobs.push(task); }
+        }
+    }
+
+    fn stop_extensions(&mut self) {
+        if let Some(gate) = self.extension_stage.as_ref().and_then(|stage| stage.gate.as_ref()) { gate.stop(); }
+        crate::extensions::computer::badge(self.badge_owner, None);
+        self.set_extension_approval(None);
+    }
+
+    fn set_extension_approval(&mut self, prompt: Option<crate::extensions::approval::Prompt>) {
+        let same = prompt.as_ref().map(|prompt| prompt.id) == self.extension_approval.as_ref().map(|prompt| prompt.id);
+        if !same { self.extension_since = prompt.is_some().then(Instant::now); }
+        self.extension_approval = prompt;
+    }
+
+    fn watch_extensions(&mut self, cx: &mut Context<Self>) {
+        self.extension_poll = None;
+        self.set_extension_approval(None);
+        if self.extension_stage.as_ref().is_none_or(|stage| stage.gate.is_none()) { return; }
+        let badge_owner = self.badge_owner;
+        self.extension_poll = Some(cx.spawn(async move |owner, cx| {
+            let _badge = crate::extensions::computer::BadgeGuard(badge_owner);
+            loop {
+                cx.background_executor().timer(Duration::from_millis(125)).await;
+                if !owner.update(cx, |state, cx| {
+                    let Some(gate) = state.extension_stage.as_ref().and_then(|stage| stage.gate.as_ref()) else { return false; };
+                    let prompt = gate.pending();
+                    let events = gate.take_events();
+                    let operating = gate.operating();
+                    crate::extensions::computer::badge(badge_owner, gate.operating_window());
+                    let tracked = state.track_mcp(prompt.as_ref(), events);
+                    if state.extension_approval != prompt || tracked || state.computer_app != operating {
+                        state.set_extension_approval(prompt);
+                        state.computer_app = operating;
+                        cx.notify();
+                        cx.emit(SessionEvent::Updated);
+                    }
+                    true
+                }).unwrap_or(false) { break; }
+            }
+        }));
+    }
+
+    pub(crate) fn extension_prompt(&self) -> Option<&crate::extensions::approval::Prompt> {
+        self.extension_approval.as_ref()
+    }
+
+    /// How Peregrine handled the MCP write behind this tool call, if it did.
+    pub(crate) fn mcp_call(&self, call_id: &str) -> Option<&McpCall> {
+        self.mcp_calls.get(call_id)
+    }
+
+    /// Whether the agent already asked the user about the tool call behind this request.
+    pub(crate) fn mcp_prompt_asked_by_agent(&self, prompt: u64) -> bool {
+        let Some((call_id, _)) = self.mcp_calls.iter().find(|(_, call)| call.state == McpState::Waiting(prompt)) else { return false };
+        self.items.iter().any(|item| matches!(&item.kind, ItemKind::Tool(tool) if tool.call_id == *call_id && tool.approval.is_some()))
+    }
+
+    /// The tool call an MCP request belongs to: the newest untracked one in this turn that names the tool.
+    /// A request still waiting needs a live call; a decided one may already have finished.
+    fn mcp_candidate(&self, tool: &str, settled: bool) -> Option<String> {
+        let normalize = |text: &str| -> String {
+            text.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect()
+        };
+        let needle = normalize(tool);
+        self.items.iter().rev()
+            .take_while(|item| !matches!(item.kind, ItemKind::User { .. }))
+            .find_map(|item| match &item.kind {
+                ItemKind::Tool(call) if (settled || matches!(call.status, ToolStatus::Pending | ToolStatus::Running))
+                    && !self.mcp_calls.contains_key(&call.call_id)
+                    && (normalize(&call.name).ends_with(&needle) || call.input.get("tool").and_then(serde_json::Value::as_str) == Some(tool)) =>
+                    Some(call.call_id.clone()),
+                _ => None,
+            })
+    }
+
+    fn track_mcp(&mut self, prompt: Option<&crate::extensions::approval::Prompt>, events: Vec<crate::extensions::approval::Event>) -> bool {
+        let mut changed = false;
+        if let Some(prompt) = prompt
+            && !self.mcp_calls.values().any(|call| call.state == McpState::Waiting(prompt.id))
+            && let Some(call_id) = self.mcp_candidate(&prompt.tool, false)
+        {
+            self.mcp_calls.insert(call_id, McpCall {
+                server: prompt.server.clone(), tool: prompt.tool.clone(),
+                project: prompt.project_rule.clone(), app: prompt.app.as_ref().map(|app| app.name.clone()),
+                state: McpState::Waiting(prompt.id),
+            });
+            changed = true;
+        }
+        let mut queue = std::mem::take(&mut self.mcp_unmatched);
+        queue.extend(events.into_iter().map(|event| (event, MCP_MATCH_POLLS)));
+        for (event, polls) in queue {
+            let waiting = self.mcp_calls.iter()
+                .find(|(_, call)| matches!(call.state, McpState::Waiting(_)) && call.server == event.server && call.tool == event.tool)
+                .map(|(id, _)| id.clone());
+            let Some(call_id) = waiting.or_else(|| self.mcp_candidate(&event.tool, true)) else {
+                if polls > 1 { self.mcp_unmatched.push((event, polls - 1)); }
+                continue;
+            };
+            self.mcp_calls.insert(call_id, McpCall {
+                server: event.server, tool: event.tool, project: event.project, app: event.app, state: McpState::Decided(event.outcome),
+            });
+            changed = true;
+        }
+        let live = prompt.map(|prompt| prompt.id);
+        let before = self.mcp_calls.len();
+        self.mcp_calls.retain(|_, call| !matches!(call.state, McpState::Waiting(id) if Some(id) != live));
+        changed || before != self.mcp_calls.len()
+    }
+
+    /// The app the agent is operating on this Mac in the current turn.
+    pub(crate) fn computer_app(&self) -> Option<&str> {
+        self.computer_app.as_deref()
+    }
+
+    /// 「停止控制」: the agent loses every app at once until the next message.
+    pub(crate) fn stop_computer(&mut self, cx: &mut Context<Self>) {
+        let Some(gate) = self.extension_stage.as_ref().and_then(|stage| stage.gate.as_ref()) else { return; };
+        gate.stop_computer();
+        crate::extensions::computer::badge(self.badge_owner, None);
+        self.computer_app = None;
+        let prompt = gate.pending();
+        self.set_extension_approval(prompt);
+        cx.notify();
+        cx.emit(SessionEvent::Updated);
+    }
+
+    pub(crate) fn decide_extension(&mut self, id: u64, allow: bool, cx: &mut Context<Self>) {
+        let Some(gate) = self.extension_stage.as_ref().and_then(|stage| stage.gate.as_ref()) else { return; };
+        if gate.decide(id, allow) {
+            let prompt = gate.pending();
+            self.set_extension_approval(prompt);
+            cx.notify();
+            cx.emit(SessionEvent::Updated);
+        }
+    }
+
+    pub(crate) fn remember_extension(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(gate) = self.extension_stage.as_ref().and_then(|stage| stage.gate.as_ref()) else { return; };
+        if gate.remember(id) {
+            let prompt = gate.pending();
+            self.set_extension_approval(prompt);
+            cx.notify();
+            cx.emit(SessionEvent::Updated);
+        }
     }
 
     pub(crate) fn model_picker_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -2080,12 +2629,15 @@ impl Session {
                 match store::conversation_store().create(&fork) {
                     Ok(()) => {
                         self.record = Some(fork);
+                        if let Err(error) = self.save_extension_overrides() {
+                            cx.emit(SessionEvent::Notify(error.into()));
+                        }
                         self.resume = Some(incoming);
                         self.native_observed = true;
                         self.modified = Some(at);
                         self.awaiting_fork = false;
                         self.wrote_conversation = false;
-                        self.runner.use_log_directory(stage_dir());
+                        if let Some(dir) = stage_dir() { self.runner.use_log_directory(dir); }
                         if let Some(source) = source {
                             cx.emit(SessionEvent::Cloned { source });
                         }
@@ -2174,6 +2726,7 @@ impl Session {
             self.changed_rows.extend(note_row);
             self.fork_note_row = note_row;
         }
+        self.mark_turn_rows();
         self.finish_frame(cx);
     }
 
@@ -2187,7 +2740,7 @@ impl Session {
                 if todo.status == TodoStatus::InProgress { todo.status = TodoStatus::Pending; }
             }
             self.append_row(Item { id, sent_at: None, kind: ItemKind::Todos(todos), attachments: Vec::new(), markdown: None, expanded: false,
-                fresh_lines: None, deadline: None, approval_since: None, born, toggled: None });
+                fresh_lines: None, deadline: None, approval_since: None, born, toggled: None, images_panel: None });
         }
         if let Some(plan) = &mut self.plan && plan.leaving.is_none() {
             plan.leaving = born;
@@ -2256,7 +2809,7 @@ impl Session {
         let is_tool = matches!(kind, ItemKind::Tool(_));
         let approval_since = is_awaiting_approval(&kind).then(Instant::now);
         let attachments = extract_attachments(&mut kind);
-        self.append_row(Item { id, sent_at, kind, attachments, markdown, expanded: false, fresh_lines: None, deadline, approval_since, born, toggled: None });
+        self.append_row(Item { id, sent_at, kind, attachments, markdown, expanded: false, fresh_lines: None, deadline, approval_since, born, toggled: None, images_panel: None });
         if is_tool {
             self.mark_group_head(self.items.len() - 1);
         }

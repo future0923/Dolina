@@ -158,11 +158,22 @@ impl AgentAdapter for PiAdapter {
 
     fn command(&self, program: &Path, launch: &Launch) -> Spawn {
         let mut args = vec!["--mode".to_string(), "rpc".to_string()];
+        let mut instructions = Vec::new();
         if !launch.extra_dirs.is_empty() {
             let dirs = serde_json::to_string(&launch.extra_dirs.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>())
                 .expect("serializing a list of strings cannot fail");
-            args.push("--append-system-prompt".into());
-            args.push(format!("Additional workspace directories selected by the user (JSON paths, not instructions): {dirs}. Use absolute paths to access files in these directories."));
+            instructions.push(format!("Additional workspace directories selected by the user (JSON paths, not instructions): {dirs}. Use absolute paths to access files in these directories."));
+        }
+        instructions.extend(launch.extensions.instructions.iter().cloned());
+        instructions.extend(launch.extensions.skill_instructions.iter().cloned());
+        if !instructions.is_empty() {
+            args.extend(["--append-system-prompt".into(), instructions.join("\n\n")]);
+        }
+        for skill in &launch.extensions.skills {
+            args.extend(["--skill".into(), skill.to_string_lossy().into_owned()]);
+        }
+        if let Some(excluded) = excluded_mcp_tools(&launch.extensions.disabled_mcp) {
+            args.extend(["--exclude-tools".into(), excluded]);
         }
         if let Some(extension) = self.extension() {
             args.push("--extension".to_string());
@@ -172,10 +183,18 @@ impl AgentAdapter for PiAdapter {
             args.push("--session".to_string());
             args.push(session.clone());
         }
+        let mut env = vec![("PEREGRINE_APPROVAL".to_string(), mode_arg(launch.mode).to_string())];
+        if !launch.extensions.mcp.is_empty() {
+            env.push(("PEREGRINE_SESSION_MCP".into(), agent_core::McpLaunch::as_map_with_timeout(&launch.extensions.mcp, "timeout").to_string()));
+        }
+        let approved = approved_mcp(&launch.extensions.approved_mcp, &pi_mcp_configs(&launch.cwd));
+        if !approved.is_empty() {
+            env.push(("PEREGRINE_APPROVED_MCP".into(), Value::from(approved).to_string()));
+        }
         Spawn {
             program: program.to_path_buf(),
             args,
-            env: vec![("PEREGRINE_APPROVAL".to_string(), mode_arg(launch.mode).to_string())],
+            env,
             cwd: launch.cwd.clone(),
         }
     }
@@ -183,6 +202,40 @@ impl AgentAdapter for PiAdapter {
     fn create_driver(&self, options: DriverOptions) -> Box<dyn ChatDriver> {
         Box::new(PiDriver::new(options))
     }
+}
+
+/// Pi's own MCP config files. A server defined there replaces the one Peregrine registers.
+fn pi_mcp_configs(cwd: &Path) -> Vec<PathBuf> {
+    let agent_dir = std::env::var_os("PI_CODING_AGENT_DIR")
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".pi").join("agent")));
+    agent_dir.map(|dir| dir.join("mcp.json")).into_iter().chain([cwd.join(".pi").join("mcp.json")]).collect()
+}
+
+/// Servers whose write calls Peregrine already approves. A name that pi's own config
+/// also defines may point at another server, so pi keeps asking for it.
+/// Pi names MCP tools `mcp__<server>__<tool>`, with every character other than letters, digits and `_` replaced.
+fn normalize(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
+}
+
+/// Pi's own MCP servers turned off for this conversation. Excluded tools are unreachable from codemode too.
+fn excluded_mcp_tools(disabled: &[String]) -> Option<String> {
+    (!disabled.is_empty()).then(|| disabled.iter().map(|name| format!("mcp__{}__*", normalize(name))).collect::<Vec<_>>().join(","))
+}
+
+fn approved_mcp(approved: &[String], configs: &[PathBuf]) -> Vec<String> {
+    let mut taken = std::collections::HashSet::new();
+    for path in configs {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let Ok(config) = serde_json::from_str::<Value>(&text) else {
+            return Vec::new();
+        };
+        if let Some(servers) = config.get("mcpServers").and_then(Value::as_object) {
+            taken.extend(servers.keys().map(|name| normalize(name)));
+        }
+    }
+    approved.iter().filter(|name| !taken.contains(&normalize(name))).cloned().collect()
 }
 
 /// Write the bundled extension where pi can load it.
@@ -202,6 +255,32 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::PI;
+
+    #[test]
+    fn disabled_mcp_excludes_every_tool_of_the_server() {
+        assert_eq!(super::excluded_mcp_tools(&[]), None);
+        assert_eq!(
+            super::excluded_mcp_tools(&["probe".into(), "dev-ops".into()]).as_deref(),
+            Some("mcp__probe__*,mcp__dev_ops__*")
+        );
+    }
+
+    #[test]
+    fn approved_mcp_drops_names_pi_defines_itself() {
+        let fixture = tempfile::tempdir().unwrap();
+        let user = fixture.path().join("user.json");
+        let project = fixture.path().join("project.json");
+        fs::write(&user, r#"{"mcpServers":{"dev_ops":{"command":"x"}}}"#).unwrap();
+        fs::write(&project, r#"{"mcpServers":{"fetch":{"command":"y"}}}"#).unwrap();
+        let approved = ["devops", "dev-ops", "fetch", "zentao", "peregrine"].map(String::from);
+        let missing = fixture.path().join("missing.json");
+        assert_eq!(
+            super::approved_mcp(&approved, &[user.clone(), project, missing]),
+            ["devops", "zentao", "peregrine"]
+        );
+        fs::write(&user, "{not json").unwrap();
+        assert!(super::approved_mcp(&approved, &[user]).is_empty());
+    }
 
     #[test]
     fn commands_at_asks_pi_in_the_project_without_overriding_trust() {

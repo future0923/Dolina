@@ -34,10 +34,13 @@ use session_menu::{MenuConversation, MenuPlace};
 mod automation;
 mod overview;
 mod organize;
+pub(crate) mod plugin_surface;
 mod palette;
 mod session_filter;
 pub(crate) mod session_menu;
 mod updates;
+#[cfg(all(test, feature = "ui-test"))]
+mod extension_tests;
 
 const CONTEXT: &str = "Workspace";
 const RAIL_WIDTH: f32 = 56.;
@@ -118,6 +121,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(key("cmd-k", "ctrl-k"), OpenPalette, None),
         KeyBinding::new(key("cmd-,", "ctrl-,"), OpenSettings, workspace),
         KeyBinding::new("escape", CloseSettings, Some("PeregrineSettings")),
+        KeyBinding::new("escape", CloseSettings, Some("PeregrinePluginPage")),
         KeyBinding::new(key("cmd-shift-o", "ctrl-shift-o"), OpenOverview, workspace),
         KeyBinding::new("escape", CloseOverview, Some("PeregrineOverview")),
         KeyBinding::new("enter", gpui_kit::NoAction, Some(crate::model_settings::DIALOG_CONTEXT)),
@@ -198,10 +202,14 @@ pub struct Workspace {
     settings: Option<SettingsTab>,
     updates: updates::Updates,
     settings_focus: FocusHandle,
+    pub(crate) extension_jump: Option<crate::extensions::settings::Jump>,
+    pub(crate) plugin_pages_expanded: std::collections::BTreeSet<String>,
+    pub(crate) settings_scroll: gpui_kit::ScrollHandle,
     settings_entered: Option<Instant>,
     models_page: Option<Entity<crate::model_settings::ModelsPage>>,
     overview: overview::Overview,
     automation: automation::Automation,
+    plugin_surface: plugin_surface::Surface,
     palette: Option<palette::Palette>,
     /// Session files on disk, grouped by project, plus folders opened this run.
     projects: Vec<Project>,
@@ -215,7 +223,7 @@ pub struct Workspace {
     project_card_task: Option<Task<()>>,
     project_menu_open: Option<PathBuf>,
     project_menu_focus: FocusHandle,
-    project_menu_selection: Option<usize>,
+    project_menu_selection: Option<ProjectMenuKey>,
     project_added: HashMap<PathBuf, Instant>,
     /// Sessions with a timeline in memory: every open tab, plus closed tabs still running.
     open_sessions: Vec<Entity<Session>>,
@@ -246,6 +254,11 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    #[cfg(all(test, feature = "ui-test"))]
+    pub(crate) fn new_for_test(window: &mut Window, cx: &mut Context<Self>, project: PathBuf) -> Self {
+        Self::new_with(window, cx, Some(project), Some(Vec::new()))
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // A folder passed on the command line becomes the first project.
         let argument = peregrine_update::arguments().1.into_iter().next().map(PathBuf::from).and_then(|path| path.canonicalize().ok());
@@ -271,6 +284,10 @@ impl Workspace {
             settings: None,
             updates: updates::Updates::new(use_disk),
             settings_focus: cx.focus_handle(),
+            plugin_surface: plugin_surface::Surface::new(cx),
+            extension_jump: None,
+            plugin_pages_expanded: Default::default(),
+            settings_scroll: Default::default(),
             settings_entered: None,
             models_page: None,
             overview: overview::Overview::new(cx.focus_handle()),
@@ -393,17 +410,19 @@ impl Workspace {
 
     pub fn probe_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if cx.global::<AgentHost>().checking { return; }
+        agents::reload_plugins();
+        cx.global_mut::<AgentHost>().retain_provided();
         cx.global_mut::<AgentHost>().checking = true;
         for session in &self.open_sessions { session.update(cx, |session, cx| session.refresh_gate(cx)); }
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let (probed, candidates) = cx.background_spawn(async move {
                 std::thread::scope(|scope| {
-                    let probes = AgentKind::ALL.map(|agent| (agent, scope.spawn(move || AgentRuntime::probe(agent))));
+                    let probes: Vec<_> = AgentKind::all().into_iter().map(|agent| (agent, scope.spawn(move || AgentRuntime::probe(agent)))).collect();
                     let candidates = agents::CANDIDATES.iter().map(|setup| (*setup, agent_core::locate_command(setup.cli))).collect();
-                    let probed = probes.map(|(agent, result)| (agent, result.join().unwrap_or_else(|_| AgentRuntime {
+                    let probed: Vec<_> = probes.into_iter().map(|(agent, result)| (agent, result.join().unwrap_or_else(|_| AgentRuntime {
                         status:crate::host::AgentStatus::NeedsCheck, error:Some("智能体探测异常退出".into()), ..Default::default()
-                    })));
+                    }))).collect();
                     (probed, candidates)
                 })
             }).await;
@@ -438,7 +457,19 @@ impl Workspace {
         self.show_settings(SettingsTab::Agents, window, cx);
     }
 
+    pub(crate) fn add_model_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings(SettingsTab::Models, window, cx);
+        if let Some(page) = &self.models_page {
+            page.update(cx, |page, cx| page.open_add_provider(window, cx));
+        }
+    }
+
     pub fn show_settings(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.plugin_surface.close();
+        self.extension_jump = None;
+        if self.settings != Some(tab) {
+            self.settings_scroll = Default::default();
+        }
         self.automation.opened = None;
         self.overview.hide();
         if self.settings.is_none() { self.settings_entered = Some(Instant::now()); }
@@ -458,6 +489,7 @@ impl Workspace {
 
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.take().is_some() {
+            if self.resume_plugin_page(window, cx) { return; }
             self.read_visible_sessions(cx);
             self.focus_pane(self.focused, true, window, cx);
             cx.notify();
@@ -502,6 +534,11 @@ impl Workspace {
     pub fn project_title(&self, cwd: &Path) -> String {
         store::owning_project(&self.projects, cwd).filter(|p| !p.config.hidden).map(Project::name)
             .unwrap_or_else(|| store::project_name(cwd))
+    }
+
+    pub(crate) fn active_sidebar_project(cx: &App) -> Option<PathBuf> {
+        let workspace = cx.try_global::<CurrentWorkspace>()?.0.upgrade()?;
+        workspace.read(cx).plugin_project(cx)
     }
 
     pub fn mention_roots(&self, cwd: &Path) -> Vec<PathBuf> {
@@ -614,6 +651,7 @@ impl Workspace {
 
     /// Closes the overview, settings and automation pages so the panes show.
     fn leave_pages(&mut self) {
+        self.plugin_surface.close();
         self.automation.opened = None;
         let was_settings = self.settings.take().is_some();
         if self.overview.is_open() || was_settings {
@@ -659,6 +697,7 @@ impl Workspace {
         let Some(index) = self.pane_index(pane_id) else {
             return;
         };
+        if self.plugin_surface.is_open() { self.close_plugin_page(window, cx); }
         let pane = self.panes[index].clone();
         let current = pane.read(cx).active_session().cloned();
         let cwd = cwd
@@ -845,6 +884,7 @@ impl Workspace {
     }
 
     pub(crate) fn open_handoff(&mut self, source: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::plugins::worker::points::on(crate::plugins::worker::points::HANDOFF) { return; }
         if !source.read(cx).can_handoff() {
             window.push_notification("当前对话还不能交接", cx);
             return;
@@ -1128,6 +1168,7 @@ impl Workspace {
     }
 
     fn cycle_tab(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.plugin_surface.close();
         let Some(pane) = self.panes.get(self.focused).cloned() else {
             return;
         };
@@ -1141,6 +1182,7 @@ impl Workspace {
     }
 
     fn activate_tab_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.plugin_surface.close();
         let Some(pane) = self.panes.get(self.focused).cloned() else {
             return;
         };
@@ -1161,7 +1203,7 @@ impl Workspace {
     pub fn open_review(&mut self, terminal: bool, cx: &mut Context<Self>) {
         self.review_open = true;
         self.sidebar_peek = false;
-        self.review_tab = if terminal { ReviewTab::Terminal } else { ReviewTab::Changes };
+        self.review_tab = if terminal || !changes_on() { ReviewTab::Terminal } else { ReviewTab::Changes };
         cx.notify();
     }
 
@@ -1397,6 +1439,7 @@ impl Workspace {
                     .when(self.settings.is_none() && !self.overview.is_open() && self.automation.opened.is_none(), |b| b.bg(color(theme::RAISED_2)).text_color(color(theme::TEXT)))
                     .role(Role::Button).aria_label("返回对话")
                     .on_click(cx.listener(|this, _, window, cx| {
+                        if this.plugin_surface.is_open() { this.close_plugin_page(window, cx); return; }
                         if this.automation.opened.is_some() { this.close_automation(window, cx); return; }
                         if this.settings.is_some() { this.close_settings(window, cx); return; }
                         if this.overview.is_open() { this.close_overview(window, cx); return; }
@@ -1428,7 +1471,7 @@ impl Workspace {
                 .role(Role::Button).aria_label("搜索")
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(palette::SEARCH_HINT).build(window, cx))
                 .on_click(cx.listener(|this, _, window, cx| this.show_palette(window, cx))))
-            .child(rail_button("rail-automation", Lucide::Clock).test_support()
+            .when(automation::automation_on(), |rail| rail.child(rail_button("rail-automation", Lucide::Clock).test_support()
                 .role(Role::Button).aria_label(if auto_alert { "自动化，有运行失败" } else { "自动化" })
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("自动化").build(window, cx))
                 .when(self.automation.opened.is_some(), |b| b.bg(color(theme::RAISED_2)).text_color(color(theme::TEXT)))
@@ -1438,7 +1481,7 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| {
                     if this.automation.opened.is_some() { this.close_automation(window, cx); }
                     else { this.show_automation(window, cx); }
-                })))
+                }))))
             .child(rail_button("rail-terminal", Lucide::SquareTerminal).on_click(cx.listener(|this, _, window, cx| {
                 this.close_automation(window, cx);
                 this.close_overview(window, cx);
@@ -1743,6 +1786,7 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .children(self.plugin_sidebar(window, cx))
                     .children(rows),
             )
     }
@@ -1920,7 +1964,7 @@ impl Workspace {
         let row_id = ElementId::from(("open-session", session.entity_id().as_u64()));
         let outlined = session_menu::is_outlined(&row_id, cx);
         session_row(row_id.clone(), title,
-            SidebarRow { flat, on: focused, shown: visible && !focused, meta, activity, agent:Some(state.agent),
+            SidebarRow { flat, on: focused && !self.plugin_surface.is_open(), shown: visible && !focused && !self.plugin_surface.is_open(), meta, activity, agent:Some(state.agent),
                 forked: state.fork_origin().is_some(), automation: state.automation_id().is_some(),
                 room: state.group.is_some(), from_group: state.from_group().map(|origin| origin.title.clone()) }, window, cx)
             .when(shown < 1., |this| {
@@ -2046,12 +2090,13 @@ impl Workspace {
 
     fn render_review(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let change_count = self.review.read(cx).file_count();
+        let changes = changes_on();
         let body = match self.review_tab {
-            ReviewTab::Changes => div().flex_1().min_h_0().child(self.review.clone()).into_any_element(),
-            ReviewTab::Terminal => self.render_terminal(cx),
+            ReviewTab::Changes if changes => div().flex_1().min_h_0().child(self.review.clone()).into_any_element(),
+            _ => self.render_terminal(cx),
         };
         let tab = |id: &'static str, label: &'static str, which: ReviewTab, count: Option<usize>| {
-            let on = self.review_tab == which;
+            let on = self.review_tab == which || (!changes && which == ReviewTab::Terminal);
             h_flex()
                 .id(id)
                 .h_full()
@@ -2095,7 +2140,7 @@ impl Workspace {
                     .pr(px(10.))
                     .border_b_1()
                     .border_color(color(theme::LINE_SOFT))
-                    .child(tab("review-tab-changes", "改动", ReviewTab::Changes, Some(change_count)))
+                    .when(changes, |bar| bar.child(tab("review-tab-changes", "改动", ReviewTab::Changes, Some(change_count))))
                     .child(tab("review-tab-terminal", "终端", ReviewTab::Terminal, None))
                     .child(window_drag_area(div().id("review-drag").flex_1().h_full()))
                     .child(icon_button("close-review", Lucide::X, 28.).on_click(cx.listener(|this, _, _, cx| this.toggle_review(cx)))),
@@ -2211,23 +2256,39 @@ fn project_card_row(id: impl Into<ElementId>, icon: Lucide) -> gpui_kit::Statefu
         .child(Icon::new(icon).size(px(14.)).text_color(color(theme::MUTED)))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum ProjectMenuItem {
     Edit,
     Reveal,
     CopyPath,
     Hide,
+    Plugin(EntityId, crate::plugins::declarative::CommandRow),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum ProjectMenuKey {
+    Edit, Reveal, CopyPath, Hide,
+    Plugin(EntityId, crate::plugins::declarative::CommandTarget),
 }
 
 impl ProjectMenuItem {
-    const ALL: [Self; 4] = [Self::Edit, Self::Reveal, Self::CopyPath, Self::Hide];
-
-    fn presentation(self) -> (&'static str, Lucide, Option<&'static str>) {
+    fn key(&self) -> ProjectMenuKey {
         match self {
-            Self::Edit => ("编辑项目…", Lucide::Sun, None),
-            Self::Reveal => ("在访达中显示", Lucide::Folder, None),
-            Self::CopyPath => ("复制主目录路径", Lucide::Copy, None),
-            Self::Hide => ("从侧栏移除", Lucide::X, Some("不会删除文件和对话记录")),
+            Self::Edit => ProjectMenuKey::Edit,
+            Self::Reveal => ProjectMenuKey::Reveal,
+            Self::CopyPath => ProjectMenuKey::CopyPath,
+            Self::Hide => ProjectMenuKey::Hide,
+            Self::Plugin(id, row) => ProjectMenuKey::Plugin(*id, row.target.clone()),
+        }
+    }
+    fn presentation(&self) -> (SharedString, Lucide, Option<SharedString>) {
+        match self {
+            Self::Edit => ("编辑项目…".into(), Lucide::Sun, None),
+            Self::Reveal => ("在访达中显示".into(), Lucide::Folder, None),
+            Self::CopyPath => ("复制主目录路径".into(), Lucide::Copy, None),
+            Self::Hide => ("从侧栏移除".into(), Lucide::X, Some("不会删除文件和对话记录".into())),
+            Self::Plugin(_, row) => (row.title.clone().into(), Lucide::WandSparkles,
+                Some(crate::plugins::declarative::menu_subtitle(row).into())),
         }
     }
 
@@ -2240,42 +2301,58 @@ impl ProjectMenuItem {
                 window.push_notification("已复制主目录路径", cx);
             }
             Self::Hide => Workspace::with_global(window, cx, move |workspace, window, cx| workspace.hide_sidebar_project(&path, window, cx)),
+            Self::Plugin(id, row) => Workspace::with_global(window, cx, move |workspace, window, cx| {
+                if workspace.plugin_menu_rows(crate::plugins::declarative::MenuLocation::Project, Some(&path), cx)
+                    .into_iter().any(|(session, action)| session == id && action.target == row.target) {
+                    workspace.run_plugin_menu(crate::plugins::declarative::MenuLocation::Project, &row.target, id, window, cx);
+                }
+            }),
         }
     }
 }
 
 fn render_project_menu(owner: &WeakEntity<Workspace>, path: &Path, above: bool, cx: &mut Context<PopoverState>) -> AnyElement {
     let Some(workspace) = owner.upgrade() else { return div().into_any_element(); };
-    let selection = workspace.read(cx).project_menu_selection;
+    let selection = workspace.read(cx).project_menu_selection.as_ref();
     let focus = workspace.read(cx).project_menu_focus.clone();
+    use crate::plugins::declarative::MenuLocation;
+    let mut entries = vec![ProjectMenuItem::Edit, ProjectMenuItem::Reveal, ProjectMenuItem::CopyPath];
+    entries.extend(workspace.read(cx).plugin_menu_rows(MenuLocation::Project, Some(path), cx)
+        .into_iter().map(|(id, row)| ProjectMenuItem::Plugin(id, row)));
+    entries.push(ProjectMenuItem::Hide);
+    let keys = entries.iter().map(ProjectMenuItem::key).collect::<Vec<_>>();
+    let selection = selection.and_then(|selected| keys.iter().position(|key| key == selected));
     let popover = cx.entity();
     let action = |item: ProjectMenuItem| {
         let popover = popover.clone();
         let path = path.to_path_buf();
         move |window: &mut Window, cx: &mut App| {
             popover.update(cx, |state, cx| state.dismiss(window, cx));
-            item.run(path.clone(), window, cx);
+            item.clone().run(path.clone(), window, cx);
         }
     };
     let step = |direction: isize| {
         let workspace = workspace.clone();
+        let keys = keys.clone();
         move |cx: &mut App| workspace.update(cx, |this, cx| {
-            let count = ProjectMenuItem::ALL.len();
-            this.project_menu_selection = Some(this.project_menu_selection.map_or_else(
+            let count = keys.len();
+            let current = this.project_menu_selection.as_ref().and_then(|selected| keys.iter().position(|key| key == selected));
+            let next = current.map_or_else(
                 || if direction > 0 { 0 } else { count - 1 },
                 |index| (index as isize + direction).rem_euclid(count as isize) as usize,
-            ));
+            );
+            this.project_menu_selection = keys.get(next).cloned();
             cx.notify();
         })
     };
     let up = step(-1);
     let down = step(1);
-    let confirm = selection.and_then(|index| ProjectMenuItem::ALL.get(index).copied()).map(action);
+    let confirm = selection.and_then(|index| entries.get(index).cloned()).map(action);
     let mut menu = v_flex()
         .id("project-actions-menu")
         .role(Role::Menu).aria_label("项目操作")
         .key_context(PROJECT_MENU_CONTEXT).track_focus(&focus)
-        .w(px(220.)).p(px(6.)).rounded(px(12.))
+        .w(px(if entries.len() > 4 { 276. } else { 220. })).p(px(6.)).rounded(px(12.))
         .bg(color(theme::MENU)).border_1().border_color(color(theme::MENU_BORDER))
         .shadow(vec![BoxShadow { color: theme::shadow(0.45, 0.12), offset: point(px(0.), px(18.)),
             blur_radius: px(40.), spread_radius: px(0.), inset: false }])
@@ -2284,14 +2361,19 @@ fn render_project_menu(owner: &WeakEntity<Workspace>, path: &Path, above: bool, 
         .on_action(move |_: &ProjectMenuConfirm, window, cx| {
             if let Some(action) = &confirm { action(window, cx); }
         });
-    for (index, item) in ProjectMenuItem::ALL.into_iter().enumerate() {
+    for (index, item) in entries.into_iter().enumerate() {
         let (label, icon, description) = item.presentation();
+        if matches!(item, ProjectMenuItem::Plugin(..)) && index == 3 {
+            menu = menu.child(div().mx(px(4.)).my(px(6.)).h(px(1.)).bg(color(theme::MENU_RULE)))
+                .child(div().px(px(10.)).py(px(3.)).text_size(px(11.5)).text_color(color(theme::FAINT)).child("插件动作"));
+        }
+        let rule = matches!(item, ProjectMenuItem::Hide);
         let click = action(item);
-        if description.is_some() {
+        if rule {
             menu = menu.child(div().mx(px(4.)).my(px(6.)).h(px(1.)).bg(color(theme::MENU_RULE)));
         }
         menu = menu.child(h_flex().id(("project-actions-item", index))
-            .role(Role::MenuItem).aria_label(label)
+            .role(Role::MenuItem).aria_label(label.clone())
             .h(px(if description.is_some() { 50.5 } else { 33. })).flex_none()
             .px(px(10.)).gap(px(10.)).rounded(px(8.))
             .text_size(px(13.5)).text_color(color(theme::TEXT_2))
@@ -2299,9 +2381,9 @@ fn render_project_menu(owner: &WeakEntity<Workspace>, path: &Path, above: bool, 
             .hover(|row| row.bg(color(theme::MENU_HOVER)).text_color(color(theme::TEXT)))
             .cursor_pointer()
             .child(Icon::new(icon).size(px(14.)).text_color(color(theme::MUTED)))
-            .child(v_flex().child(div().line_height(px(19.5)).child(label))
+            .child(v_flex().min_w_0().child(div().line_height(px(19.5)).truncate().child(label))
                 .when_some(description, |copy, description| copy.child(
-                    div().mt(px(1.)).text_size(px(12.)).line_height(px(16.)).text_color(color(theme::FAINT)).child(description),
+                    div().mt(px(1.)).text_size(px(12.)).line_height(px(16.)).truncate().text_color(color(theme::FAINT)).child(description),
                 )))
             .on_click(move |_, window, cx| click(window, cx)));
     }
@@ -2442,10 +2524,15 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if agents::take_changed() {
+            cx.defer_in(window, |this, window, cx| this.probe_agents(window, cx));
+        }
         let palette = self.render_palette(window, cx);
         div().relative().size_full()
             .font_family(cx.theme().font_family.clone())
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.show_palette(window, cx)))
+            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| this.plugin_shortcut(event, window, cx)))
+            .child(crate::covered_window::watch_input())
             .child(self.render_page(window, cx))
             .children(self.update_entry_overlay(cx))
             .children(palette)
@@ -2454,6 +2541,7 @@ impl Render for Workspace {
 
 impl Workspace {
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.recheck_plugin_page(cx);
         if self.automation.opened.is_some() {
             return self.render_automation(window, cx);
         }
@@ -2469,7 +2557,7 @@ impl Workspace {
                 .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_agent_settings(window, cx)))
                 .on_action(cx.listener(|this, _: &OpenOverview, window, cx| this.show_overview(window, cx)))
                 .child(self.render_rail(window, cx))
-                .child(settings::render(tab, &self.settings_focus.clone(), width, width + RAIL_WIDTH, entered, self.models_page.clone(), about, cx))
+                .child(settings::render(tab, &self.settings_focus.clone(), width, width + RAIL_WIDTH, entered, self.models_page.clone(), about, self, window, cx))
                 .children(self.render_session_toasts(window, cx))
                 .into_any_element();
         }
@@ -2519,7 +2607,10 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &OpenOverview, window, cx| this.show_overview(window, cx)))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(None, window, cx)))
             .on_action(cx.listener(|this, _: &OpenProject, window, cx| this.open_project(None, window, cx)))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_active_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                if this.plugin_surface.is_open() { this.close_plugin_page(window, cx); }
+                else { this.close_active_tab(window, cx); }
+            }))
             .on_action(cx.listener(|this, _: &SplitRight, window, cx| this.split_focused(window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.cycle_tab(-1, window, cx)))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(1, window, cx)))
@@ -2545,14 +2636,18 @@ impl Workspace {
             .when(sidebar_width > 0., |this| {
                 this.child(div().id("sidebar-inline").flex_none().h_full().w(px(sidebar_width)).overflow_hidden().child(self.render_sidebar(window, cx)))
             })
-            .child(self.render_panes(&widths, RAIL_WIDTH + sidebar_width, pane_room, cx))
+            .map(|root| if self.plugin_surface.is_open() {
+                root.child(self.render_plugin_page(room - sidebar_width, window, cx))
+            } else {
+                root.child(self.render_panes(&widths, RAIL_WIDTH + sidebar_width, pane_room, cx))
+            })
             .when(overlay_sidebar_width > 0., |this| {
                 this.child(
                     div().id("sidebar-overlay").absolute().top_0().left(px(RAIL_WIDTH)).h_full().w(px(overlay_sidebar_width))
                         .occlude().shadow(overlay_shadow(12.)).overflow_hidden().child(self.render_sidebar(window, cx)),
                 )
             })
-            .when(shown_review_width > 0., |this| {
+            .when(!self.plugin_surface.is_open() && shown_review_width > 0., |this| {
                 this.child(
                     div().flex_none().h_full().w(px(shown_review_width)).overflow_hidden()
                         .when(review_overlay, |this| this.absolute().top_0().right_0().occlude().shadow(overlay_shadow(-12.)))
@@ -2592,3 +2687,7 @@ mod tests {
 #[cfg(all(test, feature = "ui-test"))]
 #[path = "workspace/agent_tests.rs"]
 mod ui_tests;
+
+fn changes_on() -> bool {
+    crate::plugins::worker::points::on(crate::plugins::worker::points::CHANGES)
+}

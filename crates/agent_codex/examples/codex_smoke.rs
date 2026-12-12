@@ -56,6 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         extra_dirs: Vec::new(),
         mode,
         resume: None,
+        extensions: Default::default(),
     };
     let mut runner = StageRunner::new(
         CODEX.create_driver(options.clone()),

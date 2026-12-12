@@ -39,21 +39,22 @@ pub(crate) struct Item {
     pub desc: Option<SharedString>,
     pub danger: bool,
     pub checked: bool,
+    pub trailing_link: Option<SharedString>,
     pub run: Option<Run>,
     selected: Option<bool>,
 }
 
 impl Item {
     pub fn new(label: impl Into<SharedString>, icon: Lucide, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { label: label.into(), lead: Some(Lead::Icon(icon)), desc: None, danger: false, checked: false, run: Some(Rc::new(run)), selected: None }
+        Self { label: label.into(), lead: Some(Lead::Icon(icon)), desc: None, danger: false, checked: false, trailing_link: None, run: Some(Rc::new(run)), selected: None }
     }
 
     pub fn disabled(label: impl Into<SharedString>, icon: Lucide, desc: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), lead: Some(Lead::Icon(icon)), desc: Some(desc.into()), danger: false, checked: false, run: None, selected: None }
+        Self { label: label.into(), lead: Some(Lead::Icon(icon)), desc: Some(desc.into()), danger: false, checked: false, trailing_link: None, run: None, selected: None }
     }
 
     pub(crate) fn choice(label: impl Into<SharedString>, selected: bool, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { label: label.into(), lead: None, desc: None, danger: false, checked: false, run: Some(Rc::new(run)), selected: Some(selected) }
+        Self { label: label.into(), lead: None, desc: None, danger: false, checked: false, trailing_link: None, run: Some(Rc::new(run)), selected: Some(selected) }
     }
 
     pub fn desc(mut self, desc: impl Into<SharedString>) -> Self {
@@ -82,6 +83,7 @@ impl Item {
 pub(crate) struct Highlight(Rc<Cell<Option<usize>>>, bool);
 
 impl Highlight {
+    pub(crate) fn reset(&self) { self.0.set(None); }
     pub(crate) fn tabbable() -> Self { Self(Rc::new(Cell::new(None)), true) }
 }
 
@@ -107,7 +109,7 @@ pub(crate) fn action_menu(
         .content(move |_, _, cx| render(&entries, &focus, &highlight, cx))
 }
 
-fn render(entries: &Rc<Vec<Entry>>, focus: &FocusHandle, highlight: &Highlight, cx: &mut Context<PopoverState>) -> AnyElement {
+pub(crate) fn render(entries: &Rc<Vec<Entry>>, focus: &FocusHandle, highlight: &Highlight, cx: &mut Context<PopoverState>) -> AnyElement {
     let popover = cx.entity();
     let choices = entries.iter().all(|entry| matches!(entry, Entry::Item(item) if item.selected.is_some()));
     let selectable: Vec<usize> = entries.iter().enumerate()
@@ -202,6 +204,7 @@ fn render(entries: &Rc<Vec<Entry>>, focus: &FocusHandle, highlight: &Highlight, 
                         .child(div().line_height(px(19.5)).child(item.label.clone()))
                         .when_some(item.desc.clone(), |text, desc| text.child(
                             div().mt(px(1.)).text_size(px(12.)).line_height(px(16.)).text_color(color(theme::FAINT)).child(desc))))
+                    .when_some(item.trailing_link.clone(), |row, label| row.child(h_flex().gap(px(2.)).text_size(px(12.)).text_color(color(theme::ACCENT_TEXT)).child(label).child(Icon::new(Lucide::ChevronRight).size(px(12.)))))
                     .when(item.checked, |row| row.child(Icon::new(Lucide::Check).size(px(14.)).text_color(color(theme::ACCENT)))))
             }
         };

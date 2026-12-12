@@ -30,27 +30,63 @@ fn toggled(on: bool) -> gpui_kit::Toggled {
 const SELECTED: Tone = Tone::new(0x1d1a14, 0xfbefd6);
 const CHECK_BORDER: Tone = Tone::new(0x55555c, 0xb1b1ba);
 
-struct Preset {
-    label: &'static str,
-    name: &'static str,
-    url: &'static str,
-    api: Api,
-    no_key: bool,
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Preset {
+    pub label: String,
+    pub name: String,
+    pub url: String,
+    pub api: Api,
+    pub no_key: bool,
+    /// The plugin that offers it; its models fill the list when chosen.
+    pub plugin: Option<String>,
+    pub models: Vec<ProviderModel>,
 }
 
-const PRESETS: [Preset; 5] = [
-    Preset { label: "OpenAI 兼容", name: "", url: "", api: Api::Completions, no_key: false },
-    Preset { label: "OpenRouter", name: "OpenRouter", url: "https://openrouter.ai/api/v1", api: Api::Completions, no_key: false },
-    Preset { label: "DeepSeek", name: "DeepSeek", url: "https://api.deepseek.com/v1", api: Api::Completions, no_key: false },
-    Preset { label: "Anthropic API", name: "Anthropic", url: "https://api.anthropic.com", api: Api::Anthropic, no_key: false },
-    Preset { label: "本机 Ollama", name: "Ollama", url: "http://127.0.0.1:11434/v1", api: Api::Completions, no_key: true },
-];
+fn builtin(label: &str, name: &str, url: &str, api: Api, no_key: bool) -> Preset {
+    Preset { label: label.into(), name: name.into(), url: url.into(), api, no_key, plugin: None, models: vec![] }
+}
+
+/// The five built-in presets, then those of enabled plugins.
+pub(crate) fn presets(plugins: &[crate::extensions::Plugin]) -> Vec<Preset> {
+    use crate::plugins::declarative::PresetApi;
+    let mut presets = vec![
+        builtin("OpenAI 兼容", "", "", Api::Completions, false),
+        builtin("OpenRouter", "OpenRouter", "https://openrouter.ai/api/v1", Api::Completions, false),
+        builtin("DeepSeek", "DeepSeek", "https://api.deepseek.com/v1", Api::Completions, false),
+        builtin("Anthropic API", "Anthropic", "https://api.anthropic.com", Api::Anthropic, false),
+        builtin("本机 Ollama", "Ollama", "http://127.0.0.1:11434/v1", Api::Completions, true),
+    ];
+    for plugin in plugins.iter().filter(|plugin| plugin.on) {
+        presets.extend(plugin.declarations.models.iter().map(|preset| Preset {
+            label: preset.name.clone(),
+            name: preset.name.clone(),
+            url: preset.base_url.clone(),
+            api: match preset.api {
+                PresetApi::Completions => Api::Completions,
+                PresetApi::Responses => Api::Responses,
+                PresetApi::Anthropic => Api::Anthropic,
+                PresetApi::Google => Api::Google,
+            },
+            no_key: !preset.key_required,
+            plugin: Some(plugin.name.clone()),
+            models: preset.models.iter().map(|model| ProviderModel {
+                id: model.id.clone(), name: model.name.clone(), context_window: model.context_window, max_tokens: model.max_tokens,
+                image: model.image, reasoning: model.reasoning, price: None,
+            }).collect(),
+        }));
+    }
+    presets
+}
+
+fn installed_presets() -> Vec<Preset> {
+    presets(&crate::extensions::Library::load(&crate::extensions::root()).map(|library| library.plugins).unwrap_or_default())
+}
 
 // ---------------------------------------------------------------------------
 // Shared pieces
 // ---------------------------------------------------------------------------
 
-fn pop(opened: Instant, window: &Window, cx: &App) -> (f32, f32) {
+pub(crate) fn pop(opened: Instant, window: &Window, cx: &App) -> (f32, f32) {
     let t = if cx.reduce_motion() { 1. } else { (opened.elapsed().as_secs_f32() / Duration::from_millis(220).as_secs_f32()).min(1.) };
     if t < 1. { window.request_animation_frame(); }
     let eased = crate::timeline::ease(t, [0.2, 0.8, 0.2, 1.]);
@@ -75,7 +111,7 @@ fn show<V: Render>(view: Entity<V>, width: f32, padding: f32, opened: Instant, w
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Look {
+pub(crate) enum Look {
     Plain,
     Primary,
     Destroy,
@@ -83,7 +119,7 @@ enum Look {
 }
 
 /// `.b`: 32px high, 14px sides, 9px corners, 13.5px medium text.
-fn button(id: impl Into<ElementId>, look: Look, enabled: bool) -> Stateful<Div> {
+pub(crate) fn button(id: impl Into<ElementId>, look: Look, enabled: bool) -> Stateful<Div> {
     let base = h_flex().id(id).flex_none().h(px(32.)).px(px(14.)).gap(px(8.)).rounded(px(9.)).border_1().text_size(px(13.5))
         .font_weight(FontWeight::MEDIUM).whitespace_nowrap().role(Role::Button).tab_index(0)
         .focus_visible(|style| style.shadow(vec![BoxShadow { color: color(theme::ACCENT), offset: point(px(0.), px(0.)),
@@ -101,7 +137,7 @@ fn button(id: impl Into<ElementId>, look: Look, enabled: bool) -> Stateful<Div> 
     if enabled { base.cursor_pointer() } else { base.opacity(0.4) }
 }
 
-fn shortcut(label: &'static str) -> Div {
+pub(crate) fn shortcut(label: &'static str) -> Div {
     h_flex().gap(px(8.)).child(label).child(div().text_size(px(11.)).opacity(0.65).child("⌘↵"))
 }
 
@@ -116,7 +152,7 @@ fn label(text: &'static str, aside: Option<String>) -> Div {
 }
 
 /// `.box`: a 36px field. Red when `bad`, lighter border while focused.
-fn field_box(focused: bool, bad: bool) -> Div {
+pub(crate) fn field_box(focused: bool, bad: bool) -> Div {
     h_flex().h(px(36.)).px(px(12.)).gap(px(8.)).rounded(px(10.)).border_1().bg(color(theme::DIALOG_FIELD)).text_size(px(13.5))
         .text_color(color(theme::TEXT))
         .border_color(if bad { alpha(theme::RED, 0.55) } else if focused { color(theme::BORDER_HOVER) } else { color(theme::LINE) })
@@ -131,10 +167,22 @@ fn hint(text: impl IntoElement, bad: bool) -> Div {
 }
 
 /// `.box2`: the 15px checkbox square used by agent picks, found models and capabilities.
-fn check_box(on: bool) -> Div {
+pub(crate) fn check_box(on: bool) -> Div {
     h_flex().size(px(15.)).flex_none().justify_center().rounded(px(4.)).border(px(1.5))
         .border_color(if on { color(theme::ACCENT) } else { color(CHECK_BORDER) })
         .when(on, |square| square.bg(color(theme::ACCENT)).child(Icon::new(Lucide::Check).size(px(11.)).text_color(color(theme::ACCENT_INK))))
+}
+
+pub(crate) fn agent_check(id: impl Into<ElementId>, agent: AgentKind, on: bool, enabled: bool, why: Option<&'static str>) -> Stateful<Div> {
+    h_flex().id(id).h(px(34.)).pl(px(8.)).pr(px(11.))
+            .gap(px(8.)).rounded(px(9.)).border_1().text_size(px(13.)).text_color(color(theme::TEXT_2))
+            .role(Role::CheckBox).aria_toggled(toggled(on)).aria_label(agent.setup().name)
+            .bg(color(if on { SELECTED } else { theme::DIALOG_FIELD }))
+            .border_color(if on { alpha(theme::ACCENT, 0.5) } else { color(theme::LINE) })
+            .when(enabled, |chip| chip.cursor_pointer().tab_index(0).focus_visible(|style| style.border_color(color(theme::ACCENT_TEXT))))
+            .when(!enabled, |chip| chip.opacity(0.45))
+            .child(check_box(on)).child(agents::mark(agent.setup(), 16.).size(px(16.)).rounded(px(4.)).text_size(px(9.5))).child(agent.setup().name)
+            .when_some(why, |chip, why| chip.child(div().text_size(px(11.5)).text_color(color(theme::FAINT)).child(why)))
 }
 
 fn two(left: Div, right: Div, narrow: bool) -> Div {
@@ -422,6 +470,7 @@ struct ProviderDialog {
     existing: Option<Provider>,
     taken: Vec<String>,
     preset: Option<usize>,
+    presets: Vec<Preset>,
     name: Entity<InputState>,
     url: Entity<InputState>,
     key: Entity<InputState>,
@@ -463,9 +512,12 @@ impl ProviderDialog {
     #[allow(clippy::too_many_arguments)]
     fn new(page: WeakEntity<ModelsPage>, paths: Paths, existing: Option<Provider>, taken: Vec<String>, fetched: Option<Vec<ProviderModel>>,
         opened: Instant, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let preset = &PRESETS[0];
-        let name = new_input(window, cx, existing.as_ref().map_or(preset.name, |provider| provider.name.as_str()), "比如 DeepSeek");
-        let url = new_input(window, cx, existing.as_ref().map_or(preset.url, |provider| provider.base_url.as_str()), "https://api.example.com/v1");
+        let presets = if existing.is_some() { vec![] } else { installed_presets() };
+        let first = builtin("OpenAI 兼容", "", "", Api::Completions, false);
+        let preset = presets.first().unwrap_or(&first);
+        let name = new_input(window, cx, existing.as_ref().map_or(preset.name.as_str(), |provider| provider.name.as_str()), "比如 DeepSeek");
+        let url = new_input(window, cx, existing.as_ref().map_or(preset.url.as_str(), |provider| provider.base_url.as_str()), "https://api.example.com/v1");
+        let first_api = preset.api;
         let key_hint = existing.as_ref().map(|provider| match &provider.key {
             KeyState::Keychain => provider.key_hint.clone().unwrap_or_else(|| "存在钥匙串".into()),
             KeyState::File(masked) => masked.clone(),
@@ -491,7 +543,8 @@ impl ProviderDialog {
         Self {
             page, paths, taken,
             preset: existing.is_none().then_some(0),
-            api: existing.as_ref().map_or(preset.api, |provider| provider.api),
+            presets,
+            api: existing.as_ref().map_or(first_api, |provider| provider.api),
             store: existing.as_ref().map_or(KeyStore::Keychain, |provider| provider.key.store()),
             pi: existing.as_ref().is_none_or(|provider| provider.pi),
             codex: existing.as_ref().is_some_and(|provider| provider.codex.is_some()),
@@ -515,6 +568,8 @@ impl ProviderDialog {
 
     fn editing(&self) -> bool { self.existing.is_some() }
 
+    fn chosen(&self) -> Option<&Preset> { self.preset.and_then(|index| self.presets.get(index)) }
+
     fn id(&self, cx: &App) -> String {
         if let Some(existing) = &self.existing { return existing.id.clone(); }
         let mut id = config::slug(&self.name.read(cx).value());
@@ -535,14 +590,14 @@ impl ProviderDialog {
     }
 
     fn choose_preset(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let preset = &PRESETS[index];
+        let Some(preset) = self.presets.get(index).cloned() else { return };
         self.preset = Some(index);
-        self.name.update(cx, |state, cx| state.set_value(preset.name, window, cx));
-        self.url.update(cx, |state, cx| state.set_value(preset.url, window, cx));
+        self.name.update(cx, |state, cx| state.set_value(preset.name.clone(), window, cx));
+        self.url.update(cx, |state, cx| state.set_value(preset.url.clone(), window, cx));
         self.api = preset.api;
         if self.api != Api::Responses { self.codex = false; }
         self.test = Test::Idle;
-        self.models.clear();
+        self.models = preset.models.into_iter().map(|model| (model, true)).collect();
         cx.notify();
     }
 
@@ -559,7 +614,7 @@ impl ProviderDialog {
         let url = self.url.read(cx).value().trim().to_owned();
         let typed = self.key.read(cx).value().trim().to_owned();
         let api = self.api;
-        let needs_key = !self.editing() && !self.preset.is_some_and(|preset| PRESETS[preset].no_key) && self.api != Api::Completions;
+        let needs_key = !self.editing() && !self.chosen().is_some_and(|preset| preset.no_key) && self.api != Api::Completions;
         let paths = self.paths.clone();
         let existing = self.existing.as_ref().map(|provider| provider.id.clone());
         cx.spawn_in(window, async move |this, cx| {
@@ -724,32 +779,27 @@ impl Render for ProviderDialog {
             .cursor_pointer().role(Role::RadioButton).aria_selected(on).aria_label(text).tab_index(0)
             .text_color(color(if on { theme::TEXT } else { theme::MUTED })).when(on, |button| button.bg(color(theme::RAISED_2)))
             .focus_visible(|style| style.border_1().border_color(color(theme::ACCENT_TEXT))).child(text);
-        let agent_check = |id: &'static str, agent: AgentKind, on: bool, enabled: bool, why: Option<&'static str>| h_flex().id(id).h(px(34.)).pl(px(8.)).pr(px(11.))
-            .gap(px(8.)).rounded(px(9.)).border_1().text_size(px(13.)).text_color(color(theme::TEXT_2))
-            .role(Role::CheckBox).aria_toggled(toggled(on)).aria_label(agent.setup().name)
-            .bg(color(if on { SELECTED } else { theme::DIALOG_FIELD }))
-            .border_color(if on { alpha(theme::ACCENT, 0.5) } else { color(theme::LINE) })
-            .when(enabled, |chip| chip.cursor_pointer().tab_index(0).focus_visible(|style| style.border_color(color(theme::ACCENT_TEXT))))
-            .when(!enabled, |chip| chip.opacity(0.45))
-            .child(check_box(on)).child(agents::mark(agent.setup(), 16.).size(px(16.)).rounded(px(4.)).text_size(px(9.5))).child(agent.setup().name)
-            .when_some(why, |chip, why| chip.child(div().text_size(px(11.5)).text_color(color(theme::FAINT)).child(why)));
         let presets = (!editing).then(|| v_flex().mt(px(16.)).child(label("从哪种开始", None))
-            .child(h_flex().id("ms-presets").flex_wrap().gap(px(6.)).role(Role::RadioGroup).aria_label("供应商类型").children(PRESETS.iter().enumerate().map(|(index, preset)| {
+            .child(h_flex().id("ms-presets").flex_wrap().gap(px(6.)).role(Role::RadioGroup).aria_label("供应商类型").children(self.presets.iter().enumerate().map(|(index, preset)| {
                 let on = self.preset == Some(index);
+                let aria = preset.plugin.as_ref().map_or_else(|| preset.label.clone(), |plugin| format!("{}，来自插件「{plugin}」", preset.label));
                 h_flex().id(("ms-preset", index)).h(px(30.)).px(px(11.)).rounded(px(8.)).border_1().text_size(px(12.5)).cursor_pointer()
-                    .role(Role::RadioButton).aria_selected(on).aria_label(preset.label).tab_index(0)
+                    .role(Role::RadioButton).aria_selected(on).aria_label(aria).tab_index(0)
                     .bg(color(if on { SELECTED } else { theme::DIALOG_FIELD }))
                     .border_color(if on { alpha(theme::ACCENT, 0.6) } else { color(theme::LINE) })
                     .text_color(color(if on { theme::ACCENT_TEXT } else { theme::TEXT_2 }))
                     .when(!on, |chip| chip.hover(|style| style.border_color(color(theme::BORDER_HOVER))))
                     .focus_visible(|style| style.border_color(color(theme::ACCENT_TEXT)))
-                    .child(preset.label)
+                    .child(preset.label.clone())
+                    .when(preset.plugin.is_some(), |chip| chip.child(div().ml(px(6.)).text_size(px(11.)).text_color(color(theme::FAINT)).child("插件")))
                     .on_click(cx.listener(move |this, _, window, cx| this.choose_preset(index, window, cx)))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| if is_key(event, &["space", "enter"]) {
                         cx.stop_propagation();
                         this.choose_preset(index, window, cx);
                     }))
-            }))));
+            })))
+            .when_some(self.chosen().and_then(|preset| preset.plugin.clone()), |field, plugin| field.child(
+                hint(format!("预设来自插件「{plugin}」。添加后供应商归你管理，停用或卸载插件不会删除它。"), false).id("ms-plugin-preset"))));
         let dialog = cx.entity().downgrade();
         let api_entries: Vec<Entry> = Api::ALL.into_iter().map(|api| {
             let dialog = dialog.clone();
@@ -762,7 +812,7 @@ impl Render for ProviderDialog {
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(api_label))
             .child(Icon::new(Lucide::ChevronDown).size(px(14.)).mr(px(6.)).text_color(color(theme::MUTED))).into_any_element(), api_entries);
         let id_hint = h_flex().child("配置里的 ID：").child(div().font_family(mono.clone()).child(self.id(cx))).when(editing, |hint| hint.child("（不能改）"));
-        let key_aside = if editing { "留空表示不改" } else if self.preset.is_some_and(|preset| PRESETS[preset].no_key) { "本机服务可以留空" } else { "" };
+        let key_aside = if editing { "留空表示不改" } else if self.chosen().is_some_and(|preset| preset.no_key && preset.plugin.is_none()) { "本机服务可以留空" } else if self.chosen().is_some_and(|preset| preset.no_key) { "这个服务可以留空" } else { "" };
         let show_key = self.show_key;
         let key_box = field_box(focused(&self.key), bad_at == Some(Field::Key)).pr(px(6.))
             .child(div().flex_1().min_w_0().font_family(mono.clone()).text_size(px(12.5)).child(Input::new(&self.key).appearance(false).h(px(34.)).px_0().aria_label("API Key")))
@@ -826,5 +876,27 @@ impl Render for ProviderDialog {
                 .child(button("ms-pv-cancel", Look::Plain, true).child("取消").on_click(|_, window, cx| window.close_dialog(cx)))
                 .child(button("ms-pv-ok", Look::Primary, valid).child(shortcut(if editing { "保存" } else { "添加" }))
                     .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))))
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    #[test]
+    fn plugin_presets_follow_the_builtins_and_bring_their_models() {
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/extra-models");
+        let mut plugin = crate::extensions::catalog::read_plugin(&source).unwrap().plugin;
+        plugin.on = false;
+        assert_eq!(presets(std::slice::from_ref(&plugin)).len(), 5, "an off plugin offers nothing");
+        plugin.on = true;
+        let all = presets(&[plugin]);
+        assert_eq!(all.len(), 6);
+        assert!(all[..5].iter().all(|preset| preset.plugin.is_none() && preset.models.is_empty()));
+        let moonshot = &all[5];
+        assert_eq!((moonshot.label.as_str(), moonshot.url.as_str(), moonshot.api, moonshot.no_key), ("Moonshot", "https://api.moonshot.cn/v1", Api::Completions, false));
+        assert_eq!(moonshot.plugin.as_deref(), Some("额外模型"));
+        assert_eq!(moonshot.models.len(), 2);
+        assert_eq!((moonshot.models[1].id.as_str(), moonshot.models[1].context_window, moonshot.models[1].reasoning), ("kimi-k2-thinking", 262144, true));
     }
 }

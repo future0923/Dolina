@@ -117,11 +117,28 @@ impl OpenCodeStream {
 
 /// The configuration for one process: the user's own `OPENCODE_CONFIG_CONTENT`, if any, with
 /// Peregrine's agents added. An agent starts from allowing everything; its rules, last, decide.
-pub fn opencode_config(base: Option<&str>) -> String {
+pub fn opencode_config(base: Option<&str>, disabled_mcp: &[String]) -> String {
     let mut config = base
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
+    if !disabled_mcp.is_empty() {
+        // An inline entry replaces the user's server of the same name; it has to be a complete
+        // local entry or OpenCode rejects the whole document.
+        let off = json!({"type":"local","command":["/usr/bin/true"],"enabled":false});
+        if !config["mcp"].is_object() {
+            config["mcp"] = json!({});
+        }
+        let mcp = &mut config["mcp"];
+        let legacy = mcp.as_object().is_some_and(|table| !table.is_empty() && !table.contains_key("servers"));
+        if !legacy && !mcp["servers"].is_object() {
+            mcp["servers"] = json!({});
+        }
+        let servers = if legacy { mcp } else { &mut mcp["servers"] };
+        for name in disabled_mcp {
+            servers[name.as_str()] = off.clone();
+        }
+    }
     let rule = |action: &str, effect: &str| json!({"action":action,"resource":"*","effect":effect});
     if !config["agents"].is_object() {
         config["agents"] = json!({});
@@ -145,16 +162,20 @@ pub fn opencode_config(base: Option<&str>) -> String {
     config.to_string()
 }
 
-fn environment() -> Vec<(String, String)> {
+fn environment(disabled_mcp: &[String]) -> Vec<(String, String)> {
     let base = std::env::var(CONFIG_ENV).ok();
     if base.as_deref().is_some_and(|text| serde_json::from_str::<Value>(text).ok().is_none_or(|value| !value.is_object())) {
         log::warn!("{CONFIG_ENV} is not a JSON object; OpenCode gets Peregrine's agents only");
     }
-    vec![(CONFIG_ENV.into(), opencode_config(base.as_deref())), ("OPENCODE_DISABLE_AUTOUPDATE".into(), "1".into())]
+    vec![(CONFIG_ENV.into(), opencode_config(base.as_deref(), disabled_mcp)), ("OPENCODE_DISABLE_AUTOUPDATE".into(), "1".into())]
 }
 
 fn spawn(program: &Path, cwd: PathBuf) -> Spawn {
-    Spawn { program: program.into(), args: vec!["acp".into()], env: environment(), cwd }
+    spawn_without(program, cwd, &[])
+}
+
+fn spawn_without(program: &Path, cwd: PathBuf, disabled_mcp: &[String]) -> Spawn {
+    Spawn { program: program.into(), args: vec!["acp".into()], env: environment(disabled_mcp), cwd }
 }
 
 /// The major version, from `2.4.4` or `v2.4.4`.
@@ -196,6 +217,17 @@ pub fn native_export(program: &Path, cwd: &Path, session: &str) -> Option<Value>
     ).ok()?;
     let transcript: Value = serde_json::from_str(&output).ok()?;
     (transcript["info"]["id"] == session).then_some(transcript)
+}
+
+pub fn completed_subagent(program: &Path, cwd: &Path, child: &str, parent: &str, sent_at: u64) -> Option<Value> {
+    let export = native_export(program, cwd, child)?;
+    if export["info"]["parentID"] != parent { return None; }
+    let messages = export["messages"].as_array()?;
+    let started = messages.iter().rev().find(|message| message["type"] == "user")?["time"]["created"].as_u64()?;
+    let mut result = parse_completed_command(&export, child, sent_at)?;
+    let ended = messages.last()?["time"]["created"].as_u64()?;
+    result["duration_ms"] = json!(ended.checked_sub(started)?);
+    Some(result)
 }
 
 fn parse_completed_command(export: &Value, session: &str, sent_at: u64) -> Option<Value> {
@@ -274,7 +306,18 @@ impl AgentAdapter for OpenCodeAdapter {
     }
 
     fn command(&self, program: &Path, launch: &Launch) -> Spawn {
-        spawn(program, launch.cwd.clone())
+        let mut spawn = spawn_without(program, launch.cwd.clone(), &launch.extensions.disabled_mcp);
+        if !launch.extensions.opencode_agents.is_empty()
+            && let Some((_, config)) = spawn.env.iter_mut().find(|(key, _)| key == CONFIG_ENV)
+            && let Ok(mut value) = serde_json::from_str::<Value>(config)
+            && let Some(agents) = value["agents"].as_object_mut()
+        {
+            for (name, config) in &launch.extensions.opencode_agents {
+                agents.entry(name.clone()).or_insert_with(|| config.clone());
+            }
+            *config = value.to_string();
+        }
+        spawn
     }
 
     fn create_driver(&self, options: DriverOptions) -> Box<dyn ChatDriver> {
@@ -369,14 +412,31 @@ mod tests {
     #[test]
     fn the_users_config_content_is_kept_and_peregrines_agents_added() {
         let config: Value =
-            serde_json::from_str(&opencode_config(Some(r#"{"model":"x/y","agents":{"mine":{"mode":"primary"}}}"#))).unwrap();
+            serde_json::from_str(&opencode_config(Some(r#"{"model":"x/y","agents":{"mine":{"mode":"primary"}}}"#), &[])).unwrap();
         assert_eq!(config["model"], "x/y");
         assert_eq!(config["agents"]["mine"]["mode"], "primary");
         let read_only = &config["agents"][READ_ONLY_AGENT]["permissions"];
         assert!(read_only.as_array().unwrap().iter().any(|rule| rule["action"] == "edit" && rule["effect"] == "deny"));
         assert_eq!(config["agents"][BYPASS_AGENT]["permissions"][0]["effect"], "allow");
-        let plain: Value = serde_json::from_str(&opencode_config(Some("not json"))).unwrap();
+        let plain: Value = serde_json::from_str(&opencode_config(Some("not json"), &[])).unwrap();
         assert!(plain["agents"][AUTO_AGENT].is_object());
+        assert!(plain.get("mcp").is_none());
+    }
+
+    #[test]
+    fn disabled_mcp_replaces_the_users_server_for_this_process() {
+        let names = ["probe".to_string()];
+        let fresh: Value = serde_json::from_str(&opencode_config(None, &names)).unwrap();
+        assert_eq!(fresh["mcp"]["servers"]["probe"]["enabled"], false);
+        assert_eq!(fresh["mcp"]["servers"]["probe"]["type"], "local");
+        let current: Value = serde_json::from_str(&opencode_config(
+            Some(r#"{"mcp":{"servers":{"mine":{"type":"remote","url":"https://x"}}}}"#), &names)).unwrap();
+        assert_eq!(current["mcp"]["servers"]["mine"]["url"], "https://x");
+        assert_eq!(current["mcp"]["servers"]["probe"]["enabled"], false);
+        let legacy: Value = serde_json::from_str(&opencode_config(
+            Some(r#"{"mcp":{"mine":{"type":"remote","url":"https://x"}}}"#), &names)).unwrap();
+        assert_eq!(legacy["mcp"]["probe"]["enabled"], false);
+        assert!(legacy["mcp"].get("servers").is_none());
     }
 
     #[test]

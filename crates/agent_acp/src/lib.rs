@@ -5,10 +5,12 @@
 mod dialect;
 mod driver;
 mod gemini;
+mod generic;
 mod opencode;
 mod probe;
 
 pub use dialect::AcpDialect;
 pub use driver::AcpDriver;
+pub use generic::{GenericAdapter, GenericSpec};
 pub use gemini::{GEMINI, GEMINI_DIALECT, GEMINI_MIN_VERSION, GeminiAdapter, gemini_version_too_old};
-pub use opencode::{OPENCODE, OPENCODE_DIALECT, OpenCodeAdapter, OpenCodeStream, completed_command, native_export, opencode_config, MIN_MAJOR, version_too_old};
+pub use opencode::{OPENCODE, OPENCODE_DIALECT, OpenCodeAdapter, OpenCodeStream, completed_command, completed_subagent, native_export, opencode_config, MIN_MAJOR, version_too_old};

@@ -18,8 +18,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    agents::{self, AgentKind}, host::AgentHost, session::{Session, Status}, theme::{self, color},
-    workspace::Workspace,
+    agents::{self, AgentKind}, host::AgentHost, plugins::worker::points::{self, Offer}, session::{Session, Status},
+    theme::{self, color}, workspace::Workspace,
 };
 
 /// Lets Enter reach the focused button, link or agent row instead of the dialog's own Confirm.
@@ -41,7 +41,8 @@ pub fn open(source: Entity<Session>, window: &mut Window, cx: &mut App) {
     let paths = "正在读取 Git 改动…";
     let draft = format!("目标：{goal}\n进展：{reply}\n改动：{paths}\n补充：");
     let opened = Instant::now();
-    let view = cx.new(|cx| HandoffDialog::new(source, draft.clone(), opened, window, cx));
+    let external = points::handoff_targets(&crate::extensions::root(), &state.cwd);
+    let view = cx.new(|cx| HandoffDialog::new(source, draft.clone(), external, opened, window, cx));
     let changes = cx.background_spawn(async move { crate::git::changes(&cwd) });
     view.update(cx, |_, cx| cx.spawn_in(window, async move |view, cx| {
         let paths = match changes.await {
@@ -107,19 +108,28 @@ fn pop(opened: Instant, window: &Window, cx: &App) -> (f32, f32) {
     (scale, 6. * scale * (1. - eased))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Agent(AgentKind),
+    /// A plugin's `handoffTargets` entry: only the note leaves, the conversation stays.
+    External(usize),
+}
+
 struct HandoffDialog {
     source: Entity<Session>,
     note: Entity<TextareaState>,
     scroll: ScrollHandle,
     opened: Instant,
-    target: Option<AgentKind>,
+    target: Option<Target>,
+    external: Vec<Offer>,
+    sending: bool,
     error: String,
     _input: Subscription,
     _source: Subscription,
 }
 
 impl HandoffDialog {
-    fn new(source: Entity<Session>, draft: String, opened: Instant, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(source: Entity<Session>, draft: String, external: Vec<Offer>, opened: Instant, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let note = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx);
             input.set_value(draft, window, cx);
@@ -131,19 +141,57 @@ impl HandoffDialog {
             _ => {}
         });
         let from = source.read(cx).agent;
-        let target = AgentKind::ALL.into_iter().find(|agent| *agent != from && *agent != AgentKind::Gemini && cx.global::<AgentHost>().usable(*agent));
+        let target = AgentKind::BUILTIN.into_iter().find(|agent| *agent != from && *agent != AgentKind::Gemini && cx.global::<AgentHost>().usable(*agent))
+            .map(Target::Agent);
         let observe = cx.observe(&source, |_, _, cx| cx.notify());
-        Self { source, note, scroll: ScrollHandle::new(), opened, target, error: String::new(), _input: subscription, _source: observe }
+        Self { source, note, scroll: ScrollHandle::new(), opened, target, external, sending: false, error: String::new(),
+            _input: subscription, _source: observe }
+    }
+
+    fn pick(&mut self, target: Target, cx: &mut Context<Self>) {
+        if self.sending { return; }
+        self.target = Some(target);
+        self.error.clear();
+        cx.notify();
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.target else { return; };
+        if self.sending { return; }
         let note = self.note.read(cx).value().trim().to_owned();
         if note.is_empty() { return; }
+        let target = match target {
+            Target::Agent(agent) => agent,
+            Target::External(index) => return self.send(index, note, window, cx),
+        };
         match self.source.update(cx, |source, cx| source.request_handoff(target, note, cx)) {
             Ok(()) => window.close_dialog(cx),
             Err(error) => { self.error = error; cx.notify(); }
         }
+    }
+
+    fn send(&mut self, index: usize, note: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(offer) = self.external.get(index).cloned() else { return; };
+        let source = self.source.read(cx);
+        let (project, title) = (source.cwd.clone(), source.title().to_string());
+        self.sending = true;
+        self.error.clear();
+        cx.notify();
+        let task = cx.background_spawn({
+            let point = offer.point.clone();
+            async move { points::send_handoff(&crate::extensions::root(), &project, &point, &title, &note) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(sent) => {
+                    window.close_dialog(cx);
+                    let link = sent.url.map(|url| format!(" · {url}")).unwrap_or_default();
+                    window.push_notification(format!("已发到「{}」：{}{link}", offer.plugin_name, sent.message), cx);
+                }
+                Err(error) => { this.sending = false; this.error = error; cx.notify(); }
+            }).ok()
+        }).detach();
     }
 }
 
@@ -155,18 +203,23 @@ impl Render for HandoffDialog {
         let from = source.agent;
         let busy = source.status();
         let host = cx.global::<AgentHost>();
-        let choices = AgentKind::ALL.into_iter().filter(|agent| *agent != from && *agent != AgentKind::Gemini && host.usable(*agent))
+        let choices = AgentKind::BUILTIN.into_iter().filter(|agent| *agent != from && *agent != AgentKind::Gemini && host.usable(*agent))
             .map(|agent| {
                 let runtime = host.get(agent);
                 let model = runtime.default_model.as_ref().map(|model|
                     if model.name.is_empty() { model.id.as_str() } else { model.name.as_str() }).unwrap_or("默认模型");
                 (agent, format!("{}{} · 用 {model}", runtime.version.as_ref().map(|version| format!("{version} · ")).unwrap_or_default(), runtime.status.label()))
             }).collect::<Vec<_>>();
-        let unavailable = AgentKind::ALL.into_iter().filter(|agent| *agent != from && *agent != AgentKind::Gemini && !host.usable(*agent))
+        let unavailable = AgentKind::BUILTIN.into_iter().filter(|agent| *agent != from && *agent != AgentKind::Gemini && !host.usable(*agent))
             .map(AgentKind::setup)
             .chain(host.candidates.iter().filter(|(setup, binary)| setup.install.is_some() && binary.is_none()).map(|(setup, _)| *setup))
             .collect::<Vec<_>>();
-        let hint = self.target.map(|target| {
+        let external = match self.target { Some(Target::External(index)) => self.external.get(index), _ => None };
+        let agent_target = match self.target { Some(Target::Agent(agent)) => Some(agent), _ => None };
+        let hint = if let Some(offer) = external {
+            Some(div().text_color(color(theme::FAINT))
+                .child(format!("只把上面的交接说明发给插件「{}」。这个对话不停止、不换 Agent，未处理的审批也保留。", offer.plugin_name)))
+        } else { agent_target.map(|target| {
             let Some(mode) = source.handoff_mode(target) else {
                 return div().text_color(color(theme::ACCENT_TEXT)).child("找不到不扩大权限的模式，不能交接。");
             };
@@ -184,8 +237,9 @@ impl Render for HandoffDialog {
                 div().text_color(color(theme::ACCENT_TEXT))
                     .child(format!("权限收紧：{current} → {next}。接手后按新权限运行，不沿用旧审批。"))
             }
-        });
-        let can_confirm = choices.iter().any(|(agent, _)| Some(*agent) == self.target && source.handoff_mode(*agent).is_some())
+        }) };
+        let can_confirm = (external.is_some() && !self.sending
+            || choices.iter().any(|(agent, _)| Some(*agent) == agent_target && source.handoff_mode(*agent).is_some()))
             && !self.note.read(cx).value().trim().is_empty();
         let pending = source.pending().map(|pending| match pending {
             crate::session::Pending::Approval { tool, .. } => ("审批", crate::timeline::command_of(tool).to_owned()),
@@ -195,8 +249,8 @@ impl Render for HandoffDialog {
         let selected_background = theme::Tone::new(0x1d1a14, 0xfdf6e6);
         let focus_border = color(theme::BORDER_HOVER);
         let choices = choices.into_iter().map(|(agent, details)| {
-            let selected = self.target == Some(agent);
-            h_flex().id(("handoff-agent", agent as usize)).role(Role::RadioButton).aria_selected(selected)
+            let selected = agent_target == Some(agent);
+            h_flex().id(("handoff-agent", agent.index())).role(Role::RadioButton).aria_selected(selected)
                 .aria_label(agent.descriptor().label).aria_description(details.clone()).tab_index(0)
                 .w_full().min_h(px(58.)).px(px(12.)).py(px(10.)).gap(px(12.)).rounded(px(11.)).border_1()
                 .bg(color(if selected { selected_background } else { theme::DIALOG_FIELD }))
@@ -211,20 +265,48 @@ impl Render for HandoffDialog {
                     .when(selected, |radio| radio.bg(color(theme::ACCENT))
                         .child(div().size(px(6.)).rounded_full().bg(color(selected_background))))
                     .when(!selected, |radio| radio.border_1().border_color(color(theme::Tone::new(0x55555c, 0xb1b1ba)))))
-                .on_click(cx.listener(move |this, _, _, cx| { this.target = Some(agent); this.error.clear(); cx.notify(); }))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(Target::Agent(agent), cx)))
                 .on_key_down(cx.listener(move |this, event: &gpui_kit::KeyDownEvent, _, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") && !event.keystroke.modifiers.platform && !event.keystroke.modifiers.control {
                         cx.stop_propagation();
-                        this.target = Some(agent);
-                        this.error.clear();
-                        cx.notify();
+                        this.pick(Target::Agent(agent), cx);
                     }
                 }))
         }).collect::<Vec<_>>();
+        let outside = self.external.iter().enumerate().map(|(index, offer)| {
+            let selected = external.is_some_and(|picked| std::ptr::eq(picked, offer));
+            let details = if offer.detail.is_empty() { format!("来自插件「{}」", offer.plugin_name) }
+                else { format!("来自插件「{}」 · {}", offer.plugin_name, offer.detail) };
+            h_flex().id(("handoff-external", index)).test_support().role(Role::RadioButton).aria_selected(selected)
+                .aria_label(offer.title.clone()).aria_description(details.clone()).tab_index(0)
+                .w_full().min_h(px(58.)).px(px(12.)).py(px(10.)).gap(px(12.)).rounded(px(11.)).border_1()
+                .bg(color(if selected { selected_background } else { theme::DIALOG_FIELD }))
+                .border_color(if selected { theme::alpha(theme::ACCENT, 0.6) } else { color(theme::LINE) })
+                .hover(move |style| if selected { style } else { style.border_color(focus_border) })
+                .focus_visible(|style| style.border_color(color(theme::TEXT_2)))
+                .child(h_flex().size(px(32.)).flex_none().justify_center().rounded(px(9.))
+                    .bg(theme::alpha(theme::ACCENT, 0.12)).text_color(color(theme::ACCENT_TEXT))
+                    .child(Icon::new(Lucide::Grid2x2).size(px(16.))))
+                .child(v_flex().flex_1().min_w_0().gap(px(2.)).items_start()
+                    .child(div().text_size(px(14.)).line_height(px(18.5)).child(offer.title.clone()))
+                    .child(div().text_size(px(12.)).line_height(px(16.)).text_color(color(theme::MUTED)).child(details)))
+                .child(h_flex().size(px(16.)).flex_none().rounded_full().justify_center()
+                    .when(selected, |radio| radio.bg(color(theme::ACCENT))
+                        .child(div().size(px(6.)).rounded_full().bg(color(selected_background))))
+                    .when(!selected, |radio| radio.border_1().border_color(color(theme::Tone::new(0x55555c, 0xb1b1ba)))))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(Target::External(index), cx)))
+                .on_key_down(cx.listener(move |this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") && !event.keystroke.modifiers.platform && !event.keystroke.modifiers.control {
+                        cx.stop_propagation();
+                        this.pick(Target::External(index), cx);
+                    }
+                }))
+        }).collect::<Vec<_>>();
+        let has_outside = !outside.is_empty();
         let body = v_flex().flex_none()
             .child(div().mt(px(8.)).text_size(px(13.)).text_color(color(theme::MUTED)).line_height(relative(1.5))
                 .child(format!("现在由 {} 运行。接手的 Agent 先读交接说明，再看目录、Git 状态和测试，接着做。上面的记录都保留。", from.descriptor().label)))
-            .when(busy != Status::Idle, |body| body.child(h_flex().id("handoff-warning").test_support().mt(px(14.)).gap(px(8.)).py(px(9.)).px(px(12.)).rounded(px(10.))
+            .when(busy != Status::Idle && external.is_none(), |body| body.child(h_flex().id("handoff-warning").test_support().mt(px(14.)).gap(px(8.)).py(px(9.)).px(px(12.)).rounded(px(10.))
                 .border_1().border_color(theme::alpha(theme::ACCENT, 0.22)).bg(theme::alpha(theme::ACCENT, 0.08))
                 .text_size(px(13.)).line_height(px(18.5)).text_color(color(theme::ACCENT_TEXT))
                 .child(Icon::new(Lucide::Shield).size(px(14.)).flex_none())
@@ -247,7 +329,9 @@ impl Render for HandoffDialog {
                         .on_key_down(|event, window, cx| if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                             cx.stop_propagation();
                             open_settings(window, cx);
-                        }).child("管理智能体")))))
+                        }).child("管理智能体"))))
+                .when(has_outside, |body| body.child(div().id("handoff-outside").px(px(2.)).pt(px(8.))
+                    .text_size(px(12.)).text_color(color(theme::FAINT)).child("交给外部")).children(outside)))
             .child(h_flex().mt(px(16.)).mb(px(6.)).gap(px(6.)).text_size(px(12.5)).text_color(color(theme::MUTED))
                 .child("交接说明").child(div().text_color(color(theme::FAINT)).child("按可见的对话自动生成，可以改")))
             .child(div().id("handoff-note-field")
@@ -275,7 +359,11 @@ impl Render for HandoffDialog {
             .child(h_flex().flex_none().justify_end().mt(px(18.)).gap(px(8.))
                 .child(Button::new("cancel-handoff").ghost().h(px(32.)).px(px(14.)).rounded(px(9.)).label("取消").on_click(|_, window, cx| window.close_dialog(cx)))
                 .child(Button::new("confirm-handoff").primary().h(px(32.)).px(px(14.)).rounded(px(9.)).disabled(!can_confirm)
-                    .child(h_flex().gap(px(8.)).child("交接").child(div().text_size(px(11.)).opacity(0.6).child("⌘⏎")))
+                    .child(h_flex().gap(px(8.)).child(match external {
+                        Some(_) if self.sending => "正在发送…".to_owned(),
+                        Some(offer) => format!("发送到「{}」", offer.plugin_name),
+                        None => "交接".to_owned(),
+                    }).when(!self.sending, |label| label.child(div().text_size(px(11.)).opacity(0.6).child("⌘⏎"))))
                     .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx)))))
     }
 }

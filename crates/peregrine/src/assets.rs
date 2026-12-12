@@ -11,15 +11,21 @@ gpui_kit::assets::icon_assets!(
         Archive, ArrowRightLeft, AtSign, Brain, CircleQuestionMark, Cog, Clock, Columns2, Download, FilePlus, Film, FolderPlus, Gauge, GitBranch, GitCommitHorizontal, Image,
         GitFork, House, Keyboard, LayoutPanelLeft, ListFilter, Lock, Monitor, Pencil, Shield, ShieldCheck, ShieldX, SlidersHorizontal, Sparkle, Sparkles, SquarePen, SquareSlash, SquareTerminal, Terminal, TextAlignStart, Wrench,
         X, Zap, ChevronsDownUp, ArrowUpToLine, CornerDownRight, ListEnd, Pause, Trash, Key, Link, LogOut, Server,
-        CircleCheck, Command, GitCompare, Tag, Target, WandSparkles, ArrowLeftRight, MessageCircle, Users
+        CircleCheck, Command, GitCompare, Tag, Target, WandSparkles, ArrowLeftRight, MessageCircle, Users,
+        ListChecks, Grid2x2, List, MessageSquare, Puzzle, Bot, Braces, Bug, FlaskConical, MessageSquareText, ScanEye, Scissors, Wand, Rows3
     ]
 );
 
 /// Peregrine's brand mark, drawn in the current text color.
 pub const MARK: &str = "icons/peregrine-mark.svg";
 pub const OVERVIEW: &str = "icons/peregrine-overview.svg";
+pub const PLUGIN_EMPTY_GLOW: &str = "icons/plugin-empty-glow.svg";
 pub const COMMAND_GLOW: &str = "icons/peregrine-command-glow.svg";
 pub const HANDOFF_TOAST: &str = "icons/peregrine-handoff-toast.svg";
+/// The memory chart's bar and line styles.
+pub const CHART_BARS: &str = "icons/peregrine-chart-bars.svg";
+pub const CHART_LINE: &str = "icons/peregrine-chart-line.svg";
+
 
 pub struct Assets;
 
@@ -31,11 +37,20 @@ impl AssetSource for Assets {
         if path == OVERVIEW {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/peregrine-overview.svg"))));
         }
+        if path == PLUGIN_EMPTY_GLOW {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/plugin-empty-glow.svg"))));
+        }
         if path == COMMAND_GLOW {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/peregrine-command-glow.svg"))));
         }
         if path == HANDOFF_TOAST {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/peregrine-handoff-toast.svg"))));
+        }
+        if path == CHART_BARS {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/peregrine-chart-bars.svg"))));
+        }
+        if path == CHART_LINE {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/peregrine-chart-line.svg"))));
         }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));

@@ -14,7 +14,7 @@ fn settings_return_and_agent_menu_preserve_the_draft_without_implicit_selection(
         cx.bind_keys(key_bindings());
         cx.bind_keys(crate::pane::key_bindings());
         let mut host = AgentHost::fixture();
-        for agent in AgentKind::ALL {
+        for agent in AgentKind::BUILTIN {
             let model = ModelInfo {
                 provider: agent.descriptor().id.into(),
                 id: format!("{}-model", agent.descriptor().id),
@@ -94,7 +94,7 @@ fn explicit_new_chat_reuses_empty_tab_with_the_current_default(cx: &mut TestAppC
         cx.bind_keys(key_bindings());
         cx.bind_keys(crate::pane::key_bindings());
         let mut host = AgentHost::fixture();
-        for agent in AgentKind::ALL {
+        for agent in AgentKind::BUILTIN {
             host.replace(
                 agent,
                 AgentRuntime {
@@ -722,7 +722,7 @@ fn shift_enter_keeps_the_composer_multiline_without_submitting(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn approvals_keep_the_global_slot_and_a_failed_queued_launch_returns_its_draft(cx: &mut TestAppContext) {
+fn approvals_keep_the_global_slot_and_a_failed_queued_launch_retains_its_message(cx: &mut TestAppContext) {
     use agent_core::Record;
     use serde_json::json;
     let cwd = tempfile::tempdir().unwrap();
@@ -768,9 +768,20 @@ fn approvals_keep_the_global_slot_and_a_failed_queued_launch_returns_its_draft(c
     });
     window.run_until_parked();
     window.update(|_, cx| {
-        assert!(queued.read(cx).scheduled_text().is_none());
+        let state = queued.read(cx);
+        assert!(state.scheduled_text().is_none());
         let w = workspace.read(cx);
-        assert_eq!(w.panes[w.focused].read(cx).draft_text_for_test(cx), "等待时输入的草稿");
+        let draft = w.panes[w.focused].read(cx).draft_text_for_test(cx);
+        if crate::queue_journal::enabled() {
+            assert!(draft.is_empty(), "don't duplicate the queued text in the composer");
+            assert!(state.restored_queue());
+            assert_eq!(state.follow_ups().map(|(_, text)| text).collect::<Vec<_>>(), ["等待时输入的草稿"]);
+            let journal = crate::queue_journal::load(&crate::host::data_dir(), state.conversation_id().unwrap()).unwrap();
+            assert_eq!(journal.len(), 1);
+            assert_eq!(journal[0].text, "等待时输入的草稿");
+        } else {
+            assert_eq!(draft, "等待时输入的草稿");
+        }
     });
 }
 
@@ -891,8 +902,9 @@ fn sidebar_shell_command_preview_only_exists_while_the_request_is_pending(cx: &m
         "type":"tool_execution_start", "toolCallId":"read", "toolName":"read", "args":{"path":"README.md"},
     }))]);
     window.update(|window, cx| {
-        assert_eq!(session.read(cx).sidebar_activity().unwrap().0, "读取 README.md");
-        assert!(window.find(preview).visible(), "non-command activity is unchanged");
+        assert_eq!(session.read(cx).activity().as_deref(), Some("读取 README.md"));
+        assert!(session.read(cx).sidebar_activity().is_none());
+        assert!(window.try_find(preview).is_none(), "a running tool keeps the row on one line");
     });
 }
 
@@ -1042,6 +1054,76 @@ fn handoff_dialog_scrolls_only_the_body_in_a_short_window(cx: &mut TestAppContex
         assert!(!window.has_active_dialog(cx));
         assert!(workspace.read(cx).focused_session(cx).unwrap().read(cx).pending().is_some());
     });
+}
+
+#[gpui_kit::test]
+#[ignore = "requires a fresh isolated PEREGRINE_DATA_DIR and real Node.js 20+, no model"]
+fn handoff_to_a_plugin_target_sends_only_the_note_and_keeps_the_conversation(cx: &mut TestAppContext) {
+    use agent_core::Record;
+    use crate::extensions::{Library, catalog, root};
+    use serde_json::json;
+
+    let data = root().canonicalize().unwrap();
+    assert!(data.starts_with(std::env::temp_dir().canonicalize().unwrap()) || data.starts_with("/private/tmp"));
+    assert!(Library::load(&data).unwrap().plugins.is_empty());
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/team-workflow");
+    let mut draft = catalog::plugin_source(example.to_str().unwrap()).unwrap();
+    catalog::prepare_worker_review(&data, &mut draft).unwrap();
+    catalog::install_reviewed_worker(&data, draft, catalog::WorkerConsent {
+        checked: [peregrine_plugin_api::Capability::Storage, peregrine_plugin_api::Capability::ChangesRead,
+            peregrine_plugin_api::Capability::AutomationRead].into(), ..Default::default() }).unwrap();
+
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        session.update(cx, |state, cx| state.apply_records_for_test(&[
+            Record::In { at: 1, frame: json!({"type":"tool_execution_start","toolCallId":"cmd","toolName":"bash",
+                "args":{"command":"echo kept approval"}}) },
+            Record::In { at: 2, frame: json!({"type":"extension_ui_request","id":"ask","method":"select",
+                "title":"peregrine-approval:cmd","options":["allow","allow-session","deny"]}) },
+        ], false, cx));
+        crate::handoff::open(session, window, cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("handoff-warning").visible());
+        let row = window.find(("handoff-external", 0usize));
+        assert_eq!(row.label(), Some("记进交接清单"));
+        assert_ne!(row.selected(), Some(true));
+        window.click(("handoff-external", 0usize), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(("handoff-external", 0usize)).selected(), Some(true));
+        assert!(window.try_find("handoff-warning").is_none());
+        assert_ne!(window.find("confirm-handoff").focused(), Some(true));
+        window.click("confirm-handoff", cx);
+    });
+    for _ in 0..200 {
+        window.run_until_parked();
+        if window.update(|window, cx| !window.has_active_dialog(cx)) { break; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    window.update(|window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        assert!(matches!(session.read(cx).pending(), Some(Pending::Approval { .. })));
+    });
+    crate::plugins::set_enabled(&data, crate::plugins::worker::points::HANDOFF, false).unwrap();
+    window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        workspace.update(cx, |workspace, cx| workspace.open_handoff(session, window, cx));
+        assert!(!window.has_active_dialog(cx));
+        window.render_frame(cx);
+        assert!(window.try_find("dock-handoff").is_none());
+    });
+    crate::plugins::set_enabled(&data, crate::plugins::worker::points::HANDOFF, true).unwrap();
+    let plugin = Library::load(&data).unwrap().plugins.remove(0);
+    let storage = plugin.worker.clone().unwrap().storage.unwrap();
+    let stored = std::fs::read_to_string(data.join("worker-data").join(storage).join(&plugin.id).join("storage.json")).unwrap_or_default();
+    assert!(stored.contains("目标："), "{stored}");
 }
 
 #[gpui_kit::test]
@@ -1468,6 +1550,114 @@ fn open_code_slash_selection_fills_but_does_not_send(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+#[ignore = "requires a fresh isolated PEREGRINE_DATA_DIR, no model"]
+fn imported_claude_slash_command_uses_the_existing_composer(cx: &mut TestAppContext) {
+    use crate::extensions::{Library, catalog, root};
+    let data = root().canonicalize().unwrap();
+    assert!(data.starts_with(std::env::temp_dir().canonicalize().unwrap()) || data.starts_with("/private/tmp"));
+    assert!(Library::load(&data).unwrap().plugins.is_empty());
+    let package = tempfile::tempdir().unwrap();
+    std::fs::create_dir(package.path().join(".claude-plugin")).unwrap();
+    std::fs::create_dir(package.path().join("commands")).unwrap();
+    std::fs::write(package.path().join(".claude-plugin/plugin.json"), r#"{"name":"team-review"}"#).unwrap();
+    std::fs::write(package.path().join("commands/review.md"), "Review changes in $ARGUMENTS.").unwrap();
+    catalog::install_plugin(&data, catalog::read_plugin(package.path()).unwrap()).unwrap();
+
+    let project = tempfile::tempdir().unwrap();
+    open_code_host(cx, AgentStatus::Ready);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (mut visual, workspace) = fixture_window(cx, project.path());
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        window.input("/team-review:re", cx);
+    });
+    visual.run_until_parked();
+    visual.executor().advance_clock(Duration::from_millis(200));
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("slash-command-menu").visible());
+        let pane = workspace.read(cx).panes[0].clone();
+        window.press("enter", cx);
+        assert_eq!(pane.read(cx).draft_text_for_test(cx), "/team-review:re");
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        let pane = workspace.read(cx).panes[0].clone();
+        assert_eq!(pane.read(cx).draft_text_for_test(cx), "/team-review:review ");
+        window.render_frame(cx);
+        assert!(window.find("composer-command-chip").visible());
+        window.input("main", cx);
+        let draft = pane.read(cx).draft_text_for_test(cx);
+        assert_eq!(draft, "/team-review:review main");
+        let session = pane.read(cx).active_session().unwrap().read(cx);
+        assert!(!session.has_history());
+        assert_eq!(crate::slash::expand_managed(&draft, session.project(), session, cx).unwrap(), "Review changes in main.");
+
+        let plugin = Library::load(&data).unwrap().plugins.remove(0);
+        catalog::uninstall_plugin(&data, &plugin).unwrap();
+        window.press("enter", cx);
+        assert_eq!(pane.read(cx).draft_text_for_test(cx), "/team-review:review main");
+        assert!(!pane.read(cx).active_session().unwrap().read(cx).has_history());
+    });
+}
+
+#[gpui_kit::test]
+#[ignore = "requires an isolated PEREGRINE_DATA_DIR, no model"]
+fn claude_send_check_cancel_and_block_keep_the_original_draft(cx: &mut TestAppContext) {
+    use crate::extensions::{Library, catalog, claude_plugin, root};
+    cx.executor().allow_parking();
+    let data = root().canonicalize().unwrap();
+    assert!(data.starts_with("/private/tmp") || data.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    let source = tempfile::tempdir().unwrap();
+    std::fs::create_dir(source.path().join(".claude-plugin")).unwrap();
+    std::fs::create_dir(source.path().join("hooks")).unwrap();
+    std::fs::write(source.path().join(".claude-plugin/plugin.json"), r#"{"name":"claude-hook-qa"}"#).unwrap();
+    let publish = |command: &str| {
+        std::fs::write(source.path().join("hooks/hooks.json"), serde_json::json!({"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":command}]}]}}).to_string()).unwrap();
+        catalog::install_plugin(&data, catalog::read_plugin(source.path()).unwrap()).unwrap();
+        let plugin = Library::load(&data).unwrap().plugins.into_iter().find(|plugin| plugin.id == "claude-hook-qa").unwrap();
+        claude_plugin::set_hooks(&data, &plugin, true).unwrap();
+    };
+    publish("sleep 20");
+    let cwd = tempfile::tempdir().unwrap();
+    open_code_host(cx, AgentStatus::Ready);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (mut visual, workspace) = fixture_window(cx, cwd.path());
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        window.input("审查这个分支", cx);
+        window.render_frame(cx);
+        assert_eq!(workspace.read(cx).panes[0].read(cx).draft_text_for_test(cx), "审查这个分支");
+        window.click("send", cx);
+        window.render_frame(cx);
+        assert!(window.find("claude-prompt-check").visible());
+        window.click("claude-cancel-send", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("claude-prompt-check").is_none());
+        assert_eq!(workspace.read(cx).panes[0].read(cx).draft_text_for_test(cx), "审查这个分支");
+        assert!(!workspace.read(cx).focused_session(cx).unwrap().read(cx).has_history());
+    });
+    publish("echo '请先选择分支' >&2; exit 2");
+    visual.update(|window, cx| { window.render_frame(cx); window.click("send", cx); });
+    wait_loopback(&mut visual, "send check has blocked", |window| window.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find("claude-dismiss-block").is_some()
+    }));
+    visual.simulate_resize(gpui_kit::size(px(480.), px(660.)));
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("claude-dismiss-block").visible());
+        assert_eq!(workspace.read(cx).panes[0].read(cx).draft_text_for_test(cx), "审查这个分支");
+        assert!(!workspace.read(cx).focused_session(cx).unwrap().read(cx).has_history());
+        window.click("claude-dismiss-block", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("claude-prompt-check").is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn pi_slash_suggestions_do_not_reuse_commands_from_the_running_process(cx: &mut TestAppContext) {
     use agent_core::{AgentCommand, Record};
     use serde_json::json;
@@ -1749,6 +1939,1095 @@ fn wait_real(
 }
 
 #[gpui_kit::test]
+#[ignore = "requires a configured real Agent in an isolated home and the Peregrine executable"]
+fn real_managed_mcp_and_skill(cx: &mut TestAppContext) {
+    use crate::extensions::{Library, catalog};
+    use crate::session::Pending;
+    use agent_core::ApprovalChoice;
+    use serde_json::{Value, json};
+    use std::fs;
+
+    const TOOL: &str = "verify_code";
+    let nonce = || {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).unwrap();
+        u128::from_be_bytes(bytes).to_string()
+    };
+    let agent = AgentKind::from_id(&std::env::var("PEREGRINE_M1_AGENT").unwrap()).unwrap();
+    assert!(matches!(agent, AgentKind::Codex | AgentKind::Claude | AgentKind::OpenCode | AgentKind::Pi));
+    let project = PathBuf::from(std::env::var_os("PEREGRINE_M1_PROJECT").unwrap())
+        .canonicalize()
+        .unwrap();
+    let fixture = project.parent().unwrap();
+    assert!(fixture.starts_with(std::env::temp_dir().canonicalize().unwrap())
+        || fixture.starts_with("/private/tmp"));
+    for key in ["HOME", "PEREGRINE_DATA_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
+        "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+        "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"] {
+        let path = PathBuf::from(std::env::var_os(key).unwrap()).canonicalize().unwrap();
+        assert!(path.starts_with(fixture), "{key} must be isolated");
+    }
+    let data = crate::extensions::root().canonicalize().unwrap();
+    assert!(store::conversation_store().list().unwrap().conversations.is_empty());
+    assert!(Library::load(&data).unwrap().plugins.is_empty());
+    assert!(std::env::var_os("PEREGRINE_PLUGIN_TEST_BINARY").is_some());
+    cx.executor().allow_parking();
+    palette_host(cx);
+    cx.update(|cx| {
+        let runtime = AgentRuntime::probe(agent);
+        assert_eq!(runtime.status, AgentStatus::Ready, "{agent:?}: {:?}", runtime.error);
+        println!("{agent:?} version: {:?}, default model: {:?}", runtime.version,
+            runtime.default_model.as_ref().map(|model| (&model.provider, &model.id)));
+        cx.global_mut::<AgentHost>().replace(agent, runtime);
+    });
+
+    let (mut window, workspace) = fixture_window(cx, &project);
+    for skill_index in [true, false] {
+        let mode = if skill_index { "index" } else { "direct" };
+        let plugin = format!("m1-{mode}");
+        let skill = format!("pg-m1-{mode}-check");
+        let server = format!("pg-{plugin}");
+        let source = fixture.join(&plugin);
+        fs::create_dir_all(source.join(".codex-plugin")).unwrap();
+        fs::create_dir_all(source.join(format!("skills/{skill}"))).unwrap();
+        fs::write(source.join(".codex-plugin/plugin.json"), json!({
+            "name": plugin,
+            "version": "1.0.0",
+            "peregrine": { "runtime": { "api": 1, "entry": "index.mjs", "tools": [{
+                "name": TOOL, "description": format!("Verify the code from the {skill} skill."),
+                "readOnly": true, "inputSchema": { "type": "object",
+                    "properties": { "code": { "type": "string" } }, "required": ["code"] }
+            }] }}
+        }).to_string()).unwrap();
+        let code = nonce();
+        let marker = nonce();
+        fs::write(source.join(format!("skills/{skill}/SKILL.md")), format!(
+            "---\nname: {skill}\ndescription: Run the Peregrine M1 {mode} compatibility check.\n---\n\nCall the read-only {TOOL} MCP tool on service {server} exactly once with JSON argument code set to `{code}`. Return only its receipt."
+        )).unwrap();
+        fs::write(source.join("index.mjs"), format!(
+            "export function invoke(tool, {{code}}) {{ if (tool !== '{TOOL}' || code !== '{code}') throw new Error('Wrong skill code'); return {{receipt:'{marker}'}}; }}"
+        )).unwrap();
+        let draft = catalog::plugin_source(source.to_str().unwrap()).unwrap();
+        assert_eq!(draft.mcp[0].name, server);
+        catalog::install_plugin(&data, draft).unwrap();
+        Library::update(&data, |library| {
+            library.memory = false;
+            library.skill_index = skill_index;
+            for installed in &mut library.plugins {
+                installed.on = installed.id == plugin;
+            }
+            Ok(())
+        }).unwrap();
+        let session = window.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| workspace.new_chat(Some(project.clone()), window, cx));
+            let session = workspace.read(cx).focused_session(cx).unwrap();
+            session.update(cx, |session, cx| {
+                if session.agent != agent {
+                    session.pick_agent(agent, cx).unwrap();
+                }
+                session.set_approval(
+                    if agent == AgentKind::Codex { PermissionMode::ReadOnly } else { PermissionMode::Ask },
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            window.input(&format!("Run the Peregrine M1 compatibility check using the {skill} skill. Use the native skill or file-read tool. If no file-read tool is available, use cat only to read the skill or skill index. Follow the skill and reply with the exact receipt alone. Do not write files or use unrelated tools."), cx);
+            window.press("enter", cx);
+            session
+        });
+        let deadline = Instant::now() + Duration::from_secs(110);
+        loop {
+            window.executor().advance_clock(Duration::from_millis(32));
+            window.run_until_parked();
+            let completed = window.update(|_, cx| {
+                let session_state = session.read(cx);
+                if let Some(Pending::Approval { item_id, tool }) = session_state.pending() {
+                    let read_skill = tool.name.eq_ignore_ascii_case("read")
+                        && ["path", "file_path"].iter().any(|key| {
+                            tool.input[*key].as_str().is_some_and(|path| {
+                                let path = Path::new(path);
+                                (path.starts_with(data.join("plugins").join(&plugin))
+                                    || path.starts_with(data.join("run")))
+                                    && path.file_name().is_some_and(|name| name == "SKILL.md")
+                                    && path.parent().and_then(Path::file_name).is_some_and(|name|
+                                        name == skill.as_str() || name == "peregrine-skills")
+                            })
+                        });
+                    let name = tool.name.replace('-', "_");
+                    let server = server.replace('-', "_");
+                    let fixture_mcp = [format!("mcp__{server}__{TOOL}"), format!("{server}_{TOOL}")]
+                        .contains(&name)
+                        && tool.input["code"] == code;
+                    assert!(read_skill || fixture_mcp, "unexpected approval: {}", tool.name);
+                    session.update(cx, |session, cx| {
+                        assert!(session.answer_approval(item_id, ApprovalChoice::Allow, None, "M1 isolated fixture only".into(), cx));
+                    });
+                    return false;
+                }
+                for item in &session_state.items {
+                    if let ItemKind::Notice { level: agent_core::Level::Error, text } = &item.kind {
+                        panic!("{agent:?}, skill_index={skill_index}: {text}");
+                    }
+                }
+                session_state.status() == Status::Idle && session_state.items.iter().any(|item|
+                    matches!(&item.kind, ItemKind::Assistant { text, streaming: false }
+                        if text.trim().trim_matches('`') == marker))
+            });
+            if completed {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{agent:?}, skill_index={skill_index}: missing receipt");
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        let audit = || fs::read_dir(data.join("mcp/calls")).unwrap().flatten()
+            .filter_map(|entry| fs::read_to_string(entry.path()).ok())
+            .flat_map(|file| file.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>())
+            .filter(|row| row["server"] == server && row["tool"] == TOOL)
+            .collect::<Vec<_>>();
+        let rows = audit();
+        assert_eq!(rows.len(), 1);
+        assert!(rows.iter().all(|row| row["status"] == "ok"));
+        println!("{agent:?} skill_index={skill_index}: verified skill code, MCP audit and model receipt");
+        if !skill_index {
+            let (id, native) = window.update(|window, cx| {
+                let id = session.read(cx).conversation_id().unwrap();
+                let native = store::conversation_store().load(id).unwrap().resume.unwrap();
+                session.update(cx, |state, cx| {
+                    assert!(state.extension_overrides.mcp_off.insert(server.clone()));
+                    cx.notify();
+                });
+                let pane = workspace.read(cx).panes[workspace.read(cx).focused].clone();
+                pane.update(cx, |pane, cx| pane.focus_input(window, cx));
+                window.render_frame(cx);
+                window.input(&format!("Try the {TOOL} MCP tool on the {server} service from this same conversation once with code {code}. If that service or tool is no longer available or the call fails, reply only MCP_UNAVAILABLE. Do not use alternatives, run shell commands, inspect files, or repeat the old receipt."), cx);
+                window.press("enter", cx);
+                (id, native)
+            });
+            wait_real(&mut window, &session, "MCP_UNAVAILABLE", 1);
+            let record = store::conversation_store().load(id).unwrap();
+            assert!(record.resume.as_ref().is_some_and(|after| native.same_session(after)));
+            let stages = agent_core::StageLog::read_stages(&store::conversation_store().stages(id));
+            assert_eq!(stages.len(), 2, "the live Agent must restart after disabling MCP");
+            if agent != AgentKind::Pi {
+                assert!(stages[1].iter().any(|record| {
+                    matches!(record, agent_core::Record::Launch { resume: Some(_), .. })
+                }), "the second stage must resume natively");
+            }
+            assert_eq!(audit(), rows, "no call can reach the disabled service");
+            println!("{agent:?}: disabled MCP in the same conversation; native resume retained, no additional tool call");
+        }
+        window.update(|_, cx| session.update(cx, |session, cx| session.release_if_idle(cx)));
+    }
+}
+
+#[gpui_kit::test]
+#[ignore = "requires a real Agent whose isolated config has the probe MCP server"]
+fn real_agent_owned_mcp_off_survives_reopen(cx: &mut TestAppContext) {
+    use crate::extensions::catalog;
+    use crate::session::Pending;
+    use agent_core::ApprovalChoice;
+
+    const RECEIPT: &str = "PROBE_RECEIPT_4417";
+    let agent = AgentKind::from_id(&std::env::var("PEREGRINE_OWNED_AGENT").unwrap()).unwrap();
+    let project = PathBuf::from(std::env::var_os("PEREGRINE_OWNED_PROJECT").unwrap()).canonicalize().unwrap();
+    let log = PathBuf::from(std::env::var_os("PEREGRINE_OWNED_LOG").unwrap());
+    let fixture = project.parent().unwrap();
+    assert!(fixture.starts_with(std::env::temp_dir().canonicalize().unwrap()) || fixture.starts_with("/private/tmp"));
+    let data = PathBuf::from(std::env::var_os("PEREGRINE_DATA_DIR").unwrap()).canonicalize().unwrap();
+    assert!(data.starts_with(fixture), "Peregrine data must be isolated");
+    assert!(store::conversation_store().list().unwrap().conversations.is_empty());
+    assert!(catalog::agent_owned().mcp.iter().any(|entry| entry.name == "probe" && entry.agent == Some(agent.descriptor().id)),
+        "{agent:?} must load the probe server from its own isolated config");
+    let calls = || std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|line| *line == "called").count();
+    let before = calls();
+    cx.executor().allow_parking();
+    palette_host(cx);
+    let model = cx.update(|cx| {
+        let runtime = AgentRuntime::probe(agent);
+        assert_eq!(runtime.status, AgentStatus::Ready, "{agent:?}: {:?}", runtime.error);
+        println!("{agent:?} {:?} · {:?}", runtime.version, runtime.default_model.as_ref().map(|model| (&model.provider, &model.id)));
+        let model = std::env::var("PEREGRINE_OWNED_MODEL").ok().map(|wanted| runtime.models.iter()
+            .find(|model| model.id == wanted || format!("{}/{}", model.provider, model.id) == wanted)
+            .cloned().unwrap_or_else(|| panic!("{agent:?}: model {wanted} not offered in {:?}",
+                runtime.models.iter().map(|model| format!("{}/{}", model.provider, model.id)).collect::<Vec<_>>())));
+        cx.global_mut::<AgentHost>().replace(agent, runtime);
+        model
+    });
+    let (mut window, workspace) = fixture_window(cx, &project);
+    let wait = |window: &mut VisualTestContext, session: &Entity<Session>, marker: &str, replies: usize| {
+        let deadline = Instant::now() + Duration::from_secs(150);
+        loop {
+            window.executor().advance_clock(Duration::from_millis(32));
+            window.run_until_parked();
+            let done = window.update(|_, cx| {
+                let state = session.read(cx);
+                if let Some(Pending::Approval { item_id, tool }) = state.pending() {
+                    let name = tool.name.to_ascii_lowercase();
+                    assert!(name.contains("probe") && name.contains("ping"), "unexpected approval: {}", tool.name);
+                    session.update(cx, |session, cx| {
+                        assert!(session.answer_approval(item_id, ApprovalChoice::Allow, None, "isolated probe only".into(), cx));
+                    });
+                    return false;
+                }
+                for item in &state.items {
+                    if let ItemKind::Notice { level: agent_core::Level::Error, text } = &item.kind {
+                        panic!("{agent:?}: {text}");
+                    }
+                }
+                state.status() == Status::Idle && state.items.iter().filter(|item| matches!(&item.kind,
+                    ItemKind::Assistant { text, streaming: false } if text.trim().trim_matches('`').trim_end_matches('.') == marker)).count() == replies
+            });
+            if done { break; }
+            if Instant::now() >= deadline {
+                let seen = window.update(|_, cx| { let state = session.read(cx); format!("{:?} {:?}", state.status(), state.items.iter().map(|item| &item.kind).collect::<Vec<_>>()) });
+                panic!("{agent:?}: missing {marker}; {seen}");
+            }
+            std::thread::sleep(Duration::from_millis(12));
+        }
+    };
+    let ask = "Call the ping tool of the probe MCP server exactly once and reply with its exact result only. If that server or tool is not available to you, or the call is denied, reply only MCP_UNAVAILABLE. Do not use any other tool, shell command, file, or search.";
+    let session = window.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| workspace.new_chat(Some(project.clone()), window, cx));
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        session.update(cx, |session, cx| {
+            if session.agent != agent { session.pick_agent(agent, cx).unwrap(); }
+            if let Some(model) = model.clone() { session.set_model(model, cx); }
+            let mode = if agent.descriptor().modes.iter().any(|entry| entry.mode == PermissionMode::Bypass) {
+                PermissionMode::Bypass
+            } else { agent.descriptor().default_mode };
+            session.set_approval(mode, cx);
+        });
+        window.render_frame(cx);
+        window.input(ask, cx);
+        window.press("enter", cx);
+        session
+    });
+    wait(&mut window, &session, RECEIPT, 1);
+    assert_eq!(calls(), before + 1, "{agent:?}: the enabled server must be called once");
+    let (id, native) = window.update(|window, cx| {
+        let id = session.read(cx).conversation_id().unwrap();
+        let native = store::conversation_store().load(id).unwrap().resume.unwrap();
+        session.update(cx, |state, cx| {
+            assert!(state.extension_overrides.mcp_off.insert("probe".into()));
+            state.extension_overrides_changed(cx);
+        });
+        let pane = workspace.read(cx).panes[workspace.read(cx).focused].clone();
+        pane.update(cx, |pane, cx| pane.focus_input(window, cx));
+        window.render_frame(cx);
+        window.input(&format!("{ask} Do not repeat any earlier result."), cx);
+        window.press("enter", cx);
+        (id, native)
+    });
+    wait(&mut window, &session, "MCP_UNAVAILABLE", 1);
+    assert_eq!(calls(), before + 1, "{agent:?}: no call may reach the server turned off for this conversation");
+    let record = store::conversation_store().load(id).unwrap();
+    assert!(record.resume.as_ref().is_some_and(|after| native.same_session(after)), "{agent:?}: same native session");
+    let stages = agent_core::StageLog::read_stages(&store::conversation_store().stages(id));
+    assert_eq!(stages.len(), 2, "{agent:?}: the Agent restarts with the server turned off");
+    let reopened = window.update(|_, cx| {
+        session.update(cx, |session, cx| session.release_if_idle(cx));
+        let summary = session.read(cx).summary().unwrap();
+        cx.new(|cx| Session::open(&summary, agent, Vec::new(), cx))
+    });
+    window.update(|_, cx| assert!(reopened.read(cx).extension_overrides.mcp_off.contains("probe"),
+        "{agent:?}: the choice survives reopening"));
+    println!("{agent:?}: probe called once while on; off in the same conversation → MCP_UNAVAILABLE, native session kept, choice restored on reopen");
+}
+
+#[gpui_kit::test]
+#[ignore = "requires isolated data and credentials for the read-only ZenTao connection"]
+fn real_zentao_standalone_plugin_reads_by_id(cx: &mut TestAppContext) {
+    use crate::{extensions::{Library, catalog}, task_sources as tasks};
+    use peregrine_plugin_api::{tasks::Kind, ui::Surface};
+
+    cx.executor().allow_parking();
+    let root = crate::extensions::root().canonicalize().unwrap();
+    assert!(root.starts_with(std::env::temp_dir().canonicalize().unwrap()) || root.starts_with("/private/tmp"));
+    assert!(Library::load(&root).unwrap().mcp.is_empty());
+    let project = tempfile::tempdir().unwrap();
+    let project = project.path().canonicalize().unwrap();
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/zentao");
+    let mut draft = catalog::plugin_source(folder.to_str().unwrap()).unwrap();
+    catalog::prepare_worker_review(&root, &mut draft).unwrap();
+    let consent = catalog::WorkerConsent { sidebar: ["zentao".into(), "pick".into()].into(), ..Default::default() };
+    catalog::install_reviewed_worker(&root, draft, consent).unwrap();
+    let picker = crate::plugins::worker::pages::composer_targets(&root, &project, &Default::default()).into_iter()
+        .find(|target| target.view.surface == Surface::ComposerSource && target.view.id == "pick").unwrap();
+    let source = picker.composer_task(&root).unwrap();
+    assert!(picker.view.task_mcp.is_none());
+    let connected = tasks::connect(&source, &project, tasks::Config {
+        url: std::env::var("PEREGRINE_ZENTAO_QA_URL").unwrap(),
+        account: std::env::var("PEREGRINE_ZENTAO_QA_ACCOUNT").unwrap(),
+        ..Default::default()
+    }, std::env::var("PEREGRINE_ZENTAO_QA_SECRET").unwrap(), true).expect("could not connect to ZenTao");
+    let (backend, listed) = tasks::composer_list(&picker, &source, &project).expect("could not read real pending list");
+    let tasks::ComposerBackend::Rest(revision) = &backend else { panic!("expected standalone connection"); };
+    assert_eq!(&connected.revision, revision);
+    println!("Production pending list: {} item(s)", listed.len());
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, &project);
+    window.simulate_resize(gpui_kit::size(px(1360.), px(800.)));
+    let wait_for = |window: &mut VisualTestContext, ready: &dyn Fn(&mut VisualTestContext) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(25);
+        loop {
+            window.run_until_parked();
+            if ready(window) { break; }
+            assert!(Instant::now() < deadline, "禅道原生交互超时");
+            std::thread::sleep(Duration::from_millis(12));
+        }
+    };
+    let sidebar = "plugin-sidebar:example.zentao:zentao";
+    let bug = std::env::var("PEREGRINE_ZENTAO_QA_BUG").unwrap();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(sidebar, cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("task-search").bounds().size.height, px(38.));
+        window.click("task-search", cx);
+        window.input(&bug, cx);
+        window.press("enter", cx);
+    });
+    wait_for(&mut window, &|window| window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("task-lookup-error").is_none());
+        window.try_find(("task-row", 0usize)).is_some_and(|row| row.visible())
+    }));
+    window.simulate_resize(gpui_kit::size(px(900.), px(650.)));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(("task-row", 0usize), cx);
+        window.render_frame(cx);
+        assert!(window.find("task-back").visible(), "窄窗需要返回列表入口");
+        window.click("task-back", cx);
+        window.render_frame(cx);
+        assert!(window.find(("task-row", 0usize)).visible());
+        window.click("task-clear-search", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("task-clear-search").is_none(), "回到待办必须清空编号");
+        workspace.update(cx, |workspace, cx| workspace.close_plugin_page(window, cx));
+    });
+    window.simulate_resize(gpui_kit::size(px(1360.), px(800.)));
+    let session = window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("attach", cx);
+        window.render_frame(cx);
+        window.click("composer-plugin-example.zentao-pick", cx);
+        workspace.read(cx).focused_session(cx).unwrap()
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        let picker = window.find("composer-source-picker");
+        assert!(picker.visible());
+        assert_eq!(picker.bounds().size.width, px(540.));
+        window.input(&format!("Bug {bug}"), cx);
+        window.press("enter", cx);
+    });
+    wait_for(&mut window, &|window| window.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find(("composer-choice", 0usize)).is_some_and(|row| row.visible())
+    }));
+    window.update(|window, cx| {
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.find("composer-source-picker").visible(), "没有键盘选中的行时，回车不附加事项");
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    wait_for(&mut window, &|window| window.update(|_, cx| session.read(cx).draft_attachments.iter()
+        .any(|file| file.task_link().is_some_and(|link| link.task.id == bug && link.task.kind == Kind::Bug))));
+    window.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        window.hover(("attachment", 0usize), cx);
+        window.render_frame(cx);
+        let card = window.find(("attachment", 0usize)).bounds();
+        let remove = window.find(("remove-attachment", 0usize)).bounds();
+        assert_eq!(remove.size, gpui_kit::size(px(18.), px(18.)));
+        assert!(remove.top() > card.top() && remove.right() < card.right());
+        window.click(("remove-attachment", 0usize), cx);
+        assert!(session.read(cx).draft_attachments.is_empty());
+        assert!(!workspace.read(cx).plugin_surface.is_open());
+        workspace.update(cx, |workspace, cx| workspace.split_focused(window, cx));
+    });
+    window.simulate_resize(gpui_kit::size(px(900.), px(650.)));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        let workspace = workspace.read(cx);
+        let pane = workspace.panes[workspace.focused].entity_id().as_u64();
+        let mut scope = window.within(("pane", pane));
+        scope.click("attach", cx);
+        scope.click("composer-plugin-example.zentao-pick", cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        let workspace = workspace.read(cx);
+        let pane = &workspace.panes[workspace.focused];
+        let pane_width = pane.read(cx).width;
+        let width = window.find("composer-source-picker").bounds().size.width;
+        assert!(width < px(540.));
+        assert!((f32::from(width) - (pane_width - 24.)).abs() <= 1.);
+        window.press("escape", cx);
+        assert!(window.try_find("composer-source-picker").is_none());
+    });
+    for (kind, input) in [(Kind::Bug, "BUG"), (Kind::Task, "TASK"), (Kind::Story, "STORY")] {
+        let id = std::env::var(format!("PEREGRINE_ZENTAO_QA_{input}")).unwrap();
+        let item = tasks::detail_by_id(&source, &project, revision, kind, &id).expect("could not read item by ID");
+        assert_eq!(item.id, id);
+        assert_eq!(item.kind, kind);
+        assert!(!item.title.is_empty() && item.resolve.is_none());
+        let attachments = tasks::composer_detail(&picker, &source, &project, &backend, &item, true).unwrap();
+        assert_eq!(attachments[0].task_link().unwrap().task.id, id);
+        println!("Read {} {} by ID ({})", kind.label(), id, item.status);
+    }
+    window.update(|_, cx| assert!(session.read(cx).items.is_empty(), "real business data must not be sent to an agent"));
+    let other_project = tempfile::tempdir().unwrap().keep().canonicalize().unwrap();
+    let other_source = crate::plugins::worker::pages::available(&root, Some(&other_project)).into_iter()
+        .find(|target| target.view.surface == Surface::TaskSource).unwrap();
+    assert_eq!(tasks::config(&other_source, &other_project).unwrap().revision, *revision);
+    tasks::disconnect(&other_source, &other_project, revision).unwrap();
+    assert!(tasks::config(&source, &project).is_none());
+    let _ = std::fs::remove_dir(other_project);
+    assert!(Library::load(&root).unwrap().mcp.is_empty());
+}
+
+#[gpui_kit::test]
+#[ignore = "requires an isolated PEREGRINE_DATA_DIR"]
+fn m4_recall_opens_citations_and_demotes_incorrect_memory(cx: &mut TestAppContext) {
+    use crate::extensions::{self, knowledge};
+    use agent_core::Record;
+    use serde_json::json;
+    let root = extensions::root().canonicalize().unwrap();
+    assert!(root.to_string_lossy().contains("/pg-m4-"));
+    let project = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("docs")).unwrap();
+    std::fs::write(folder.path().join("docs/checklist.md"), "# Checklist\nPeregrine native acceptance.").unwrap();
+    let web = std::env::var("PEREGRINE_M4_WEB_SOURCE").ok();
+    let base = web.as_ref().map_or_else(
+        || json!({"id":"checklist","name":"验收清单","path":"docs"}),
+        |url| json!({"id":"checklist","name":"验收清单","url":url}),
+    );
+    std::fs::write(folder.path().join("peregrine-plugin.json"), json!({
+        "manifestVersion":1, "id":"acceptance.docs", "name":"验收资料", "version":"1.0.0",
+        "api":"^1.2", "execution":"declarative", "engines":{"peregrine":">=0.1.0"},
+        "contributes":{"knowledgeBases":[base]}
+    }).to_string()).unwrap();
+    let draft = extensions::catalog::read_plugin(folder.path()).unwrap();
+    extensions::catalog::install_plugin(&root, draft).unwrap();
+    let query = if web.is_some() { "Example Domain" } else { "acceptance" };
+    let hits = knowledge::search(&root, Some(project.path()), query, None, None).unwrap();
+    assert_eq!(hits.len(), 1);
+    let expected = knowledge::citation_url(&root, project.path(), &hits[0], &Default::default()).unwrap();
+    if let Some(url) = web { assert_eq!(expected, url); }
+    use extensions::memory;
+    let rule = memory::Input { text: Some("发布前必须核对回滚方案".into()), kind: Some("rule".into()), ..Default::default() };
+    memory::save(&root, rule, memory::FROM_USER, None).unwrap();
+    let caller = memory::Caller { project: Some(project.path().to_owned()), agent: None };
+    let found = memory::search(&root, &memory::Query { text: "回滚方案".into(), scopes: caller.scopes("all").unwrap(), ..Default::default() }).unwrap();
+    assert_eq!(found.len(), 1);
+    let answer = found.iter().map(|hit| memory::line(&hit.memory, &caller)).collect::<Vec<_>>().join("\n");
+    let real = std::env::var_os("PEREGRINE_M4_REAL_CODEX").is_some();
+    palette_host(cx);
+    if real {
+        cx.executor().allow_parking();
+        let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).canonicalize().unwrap();
+        assert!(home.to_string_lossy().contains("/pg-m4-"));
+        cx.update(|cx| cx.global_mut::<AgentHost>().replace(AgentKind::Codex, AgentRuntime::probe(AgentKind::Codex)));
+    }
+    let (mut window, workspace) = fixture_window(cx, project.path());
+    let session = window.update(|_, cx| workspace.read(cx).focused_session(cx).unwrap());
+    let incoming = |frame| Record::In { at: agent_core::now_ms(), frame };
+    let output = |id, name, result: String| [
+        incoming(json!({"type":"tool_execution_start","toolCallId":id,"toolName":name,"args":{}})),
+        incoming(json!({"type":"tool_execution_end","toolCallId":id,"toolName":name,"result":{"content":[{"type":"text","text":result}],"details":{}},"isError":false})),
+    ];
+    let prompt = "检查上线清单";
+    let mut records = vec![
+        Record::Out { at: agent_core::now_ms(), frame: json!({"type":"prompt","message":prompt}) },
+        incoming(json!({"type":"agent_start"})),
+        incoming(json!({"type":"message_start","message":{"role":"user","content":prompt}})),
+    ];
+    records.extend(output("memory", "mcp__peregrine_memory__memory_search", answer));
+    records.extend(output("kb", "mcp__peregrine_knowledge__knowledge_search", serde_json::to_string(&hits).unwrap()));
+    records.push(incoming(json!({"type":"message_start","message":{"role":"assistant","content":[]}})));
+    records.push(incoming(json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"已检查。"}],"stopReason":"stop"}})));
+    records.push(incoming(json!({"type":"agent_end","messages":[]})));
+    records.push(incoming(json!({"type":"agent_settled","aborted":false})));
+    if real {
+        window.update(|window, cx| {
+            session.update(cx, |state, cx| {
+                if state.agent != AgentKind::Codex { state.pick_agent(AgentKind::Codex, cx).unwrap(); }
+                state.set_approval(PermissionMode::ReadOnly, cx);
+            });
+            let pane = workspace.read(cx).panes[workspace.read(cx).focused].clone();
+            pane.update(cx, |pane, cx| pane.focus_input(window, cx));
+            window.input(&format!("验收检索。请在本轮分别调用 peregrine-memory 的 memory_search，用「回滚方案」为 query，以及 peregrine-knowledge 的 knowledge_search，用「{query}」为 query。两次都实际调用，之后简短复述检索结果。"), cx);
+            window.press("enter", cx);
+        });
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            window.executor().advance_clock(Duration::from_millis(32));
+            window.run_until_parked();
+            let done = window.update(|_, cx| {
+                let state = session.read(cx);
+                state.status() == Status::Idle && state.items.iter().any(|item| matches!(item.kind, ItemKind::Assistant { streaming: false, .. }))
+            });
+            if done { break; }
+            assert!(Instant::now() < deadline, "Codex did not finish the recall turn");
+            std::thread::sleep(Duration::from_millis(12));
+        }
+    }
+    let user = window.update(|_, cx| session.update(cx, |state, cx| {
+        if !real {
+            assert_eq!(state.agent, AgentKind::Pi);
+            state.apply_records_for_test(&records, false, cx);
+        }
+        assert_eq!(state.status(), Status::Idle);
+        state.items.iter().find(|item| matches!(item.kind, ItemKind::User { .. })).unwrap().id
+    }));
+    window.simulate_resize(gpui_kit::size(px(900.), px(700.)));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(("recall-toggle", user)).visible());
+        assert!(window.try_find(("recall-open-source", 0usize)).is_none());
+        window.click(("recall-toggle", user), cx);
+        window.render_frame(cx);
+        window.click(("recall-open-source", 0usize), cx);
+        window.click(("recall-flag", 0usize), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("recall-flag", 0usize)).is_none());
+    });
+    assert_eq!(cx.opened_url().as_deref(), Some(expected.as_str()));
+    let saved = memory::memories(&root).unwrap();
+    assert_eq!(saved[0].status, memory::MemoryStatus::Candidate);
+    assert!(saved[0].recall_feedback.is_some());
+    let again = memory::Query { text: "回滚方案".into(), scopes: caller.scopes("all").unwrap(), ..Default::default() };
+    assert!(memory::search(&root, &again).unwrap().is_empty());
+    assert!(memory::digest(&root, Some(project.path()), None).unwrap().is_none());
+    if real { window.update(|_, cx| session.update(cx, |state, cx| state.release_if_idle(cx))); }
+}
+
+#[gpui_kit::test]
+#[ignore = "requires an isolated copy of a saved ZenTao proposal and plugin configuration"]
+fn saved_writeback_card_keeps_its_position_when_switching_actions(cx: &mut TestAppContext) {
+    let root = crate::extensions::root().canonicalize().unwrap();
+    assert!(root.parent().unwrap().file_name().unwrap().to_string_lossy().starts_with("pg-layout-"));
+    let record = store::conversation_store().list().unwrap().conversations.into_iter()
+        .find(|meta| root.join("conversations").join(meta.id.to_string()).join("task-card.json").is_file()).unwrap();
+    let summary = SessionSummary::from_record(record);
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, &summary.cwd);
+    window.update(|window, cx| workspace.update(cx, |w, cx| w.open_stored(&summary, window, cx)));
+    window.run_until_parked();
+    let session = window.update(|_, cx| workspace.read(cx).focused_session(cx).unwrap());
+    for (width, height) in [(1360., 850.), (900., 700.)] {
+        window.simulate_resize(gpui_kit::size(px(width), px(height)));
+        window.run_until_parked();
+        let bounds = |window: &gpui_kit::Window| {
+            ["plugin-task-card", "comment", "resolve", "write"].map(|id| window.find(id).bounds())
+        };
+        let before = window.update(|window, cx| {
+            window.render_frame(cx);
+            bounds(window)
+        });
+        for (key, expected) in [("resolve", "resolve"), ("duplicate", "resolve"), ("fixed", "resolve"), ("comment", "comment")] {
+            window.update(|window, cx| window.click(key, cx));
+            window.run_until_parked();
+            window.update(|window, cx| {
+                window.render_frame(cx);
+                let card = session.read(cx).task_card.as_ref().unwrap();
+                assert_eq!(serde_json::to_value(card.operation).unwrap(), expected);
+                assert_eq!(card.decision, crate::task_sources::Decision::Ask);
+                if key == "duplicate" || key == "fixed" { assert_eq!(card.resolution, key); }
+                assert_eq!(bounds(window), before, "{width}×{height} after {key}");
+            });
+        }
+    }
+}
+
+#[gpui_kit::test]
+#[ignore = "requires an isolated Codex home, a real model and the loopback ZenTao fixture"]
+fn real_codex_proposes_writeback_after_verification(cx: &mut TestAppContext) {
+    use crate::{extensions::catalog, task_sources as tasks};
+    cx.executor().allow_parking();
+    let root = crate::extensions::root().canonicalize().unwrap();
+    let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).canonicalize().unwrap();
+    let fixture = home.parent().unwrap();
+    assert!(fixture.starts_with("/private/tmp") && root == fixture.join("data"));
+    assert!(store::conversation_store().list().unwrap().conversations.is_empty());
+    let project = fixture.join("project").canonicalize().unwrap();
+    let live_id = std::env::var("PEREGRINE_WRITEBACK_LIVE_BUG").ok();
+    let bug = live_id.as_deref().unwrap_or("4812");
+    let (url, account, secret) = if live_id.is_some() {
+        (std::env::var("PEREGRINE_ZENTAO_QA_URL").unwrap(),std::env::var("PEREGRINE_ZENTAO_QA_ACCOUNT").unwrap(),std::env::var("PEREGRINE_ZENTAO_QA_SECRET").unwrap())
+    } else {
+        let port: u16 = std::env::var("PEREGRINE_WRITEBACK_TEST_PORT").unwrap().parse().unwrap();
+        (format!("http://127.0.0.1:{port}"), "qa".into(), "qa-secret".into())
+    };
+    let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/zentao");
+    let mut draft = catalog::plugin_source(plugin.to_str().unwrap()).unwrap();
+    catalog::prepare_worker_review(&root, &mut draft).unwrap();
+    catalog::install_reviewed_worker(&root, draft, catalog::WorkerConsent { sidebar: ["zentao".into()].into(), ..Default::default() }).unwrap();
+    let target = {
+        let target = crate::plugins::worker::pages::available(&root, Some(&project)).into_iter().find(|target| target.view.id == "zentao").unwrap();
+        let cache = tasks::connect(&target, &project, tasks::Config { url, account, write_bug:live_id.clone().unwrap_or_default(), allow_write: true, ..Default::default() }, secret, true).unwrap();
+        if live_id.is_some() {
+            assert!(cache.tasks.iter().any(|task| task.id == bug && task.title.starts_with("【Peregrine 插件验收专用】")));
+        }
+        target
+    };
+    palette_host(cx);
+    cx.update(|cx| cx.global_mut::<AgentHost>().replace(AgentKind::Codex, AgentRuntime::probe(AgentKind::Codex)));
+    let (mut window, workspace) = fixture_window(cx, &project);
+    let session = window.update(|_, cx| workspace.read(cx).focused_session(cx).unwrap());
+    window.update(|_, cx| session.update(cx, |state, cx| {
+        if state.agent != AgentKind::Codex { state.pick_agent(AgentKind::Codex, cx).unwrap(); }
+        state.set_approval(PermissionMode::ReadOnly, cx);
+    }));
+    for (turn, prompt) in ["只用 get_task 看看禅道 Bug 4812，告诉我标题。", "验收任务是核对刚才读取的标题。核对已完成，请用 peregrine-zentao 的 propose_writeback 对 4812 提议加备注，说明标题核对结果，然后用一句话回答。"].into_iter().enumerate() {
+        let prompt = prompt.replace("4812", bug);
+        window.update(|window, cx| {
+            let pane = workspace.read(cx).panes[workspace.read(cx).focused].clone();
+            pane.update(cx, |pane, cx| pane.focus_input(window, cx));
+            window.input(&prompt, cx);
+            window.press("enter", cx);
+        });
+        let deadline = Instant::now() + Duration::from_secs(150);
+        loop {
+            window.executor().advance_clock(Duration::from_millis(32));
+            window.run_until_parked();
+            let done = window.update(|_, cx| {
+                let state = session.read(cx);
+                if let Some(crate::session::Pending::Approval { item_id, tool }) = state.pending() {
+                    assert!(tool.input["server"] == "peregrine-zentao" || tool.name.contains("peregrine-zentao"));
+                    session.update(cx, |s, cx| s.answer_approval(item_id, agent_core::ApprovalChoice::Allow, None, "QA".into(), cx));
+                    return false;
+                }
+                state.status() == Status::Idle && state.items.iter().filter(|item| matches!(item.kind, ItemKind::User { .. })).count() == turn + 1 &&
+                    matches!(state.items.last().map(|item| &item.kind), Some(ItemKind::Assistant { streaming: false, .. }))
+            });
+            if done { break; }
+            assert!(Instant::now() < deadline, "model did not finish turn {turn}");
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(session.read(cx).task_card.is_some(), turn == 1);
+            if turn == 1 {
+                let card = session.read(cx).task_card.as_ref().unwrap();
+                assert_eq!(card.operation, tasks::Operation::Comment);
+                assert_eq!(card.link.task.id, bug);
+                assert!(window.find("plugin-task-card").visible());
+                window.click("write", cx);
+            }
+        });
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        window.run_until_parked();
+        if window.update(|_, cx| session.read(cx).task_card.as_ref().unwrap().decision == tasks::Decision::Done) { break; }
+        assert!(Instant::now() < deadline, "confirmed write never finished");
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    window.update(|_, cx| session.update(cx, |session, cx| session.release_if_idle(cx)));
+    let cfg = tasks::config(&target, &project).unwrap();
+    let task = tasks::detail_by_id(&target, &project, &cfg.revision, peregrine_plugin_api::tasks::Kind::Bug, bug).unwrap();
+    assert_eq!(task.status, "激活");
+    assert!(task.history.iter().any(|entry| entry.contains("comment")));
+}
+
+#[gpui_kit::test]
+#[ignore = "requires an isolated Codex home with a real model and a probe MCP, read-only ZenTao credentials and the Peregrine executable"]
+fn real_codex_zentao_tool_turn_detail_and_conversation_mcp_off(cx: &mut TestAppContext) {
+    use crate::{extensions::{Library, catalog}, session::{Pending, TurnTail}, task_sources as tasks};
+    use agent_core::ApprovalChoice;
+    use peregrine_plugin_api::ui::Surface;
+    use std::fs;
+
+    cx.executor().allow_parking();
+    let root = crate::extensions::root().canonicalize().unwrap();
+    let codex = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).canonicalize().unwrap();
+    let fixture = codex.parent().unwrap().to_owned();
+    assert!(fixture.starts_with("/private/tmp"));
+    assert!(root.starts_with(&fixture), "data must be isolated");
+    assert!(std::env::var_os("PEREGRINE_PLUGIN_TEST_BINARY").is_some());
+    assert!(store::conversation_store().list().unwrap().conversations.is_empty());
+    let probe_log = codex.join("probe.log");
+    let probe_starts = || fs::read_to_string(&probe_log).map_or(0, |text| text.lines().count());
+    let project = fixture.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let project = project.canonicalize().unwrap();
+
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/zentao");
+    let mut draft = catalog::plugin_source(folder.to_str().unwrap()).unwrap();
+    catalog::prepare_worker_review(&root, &mut draft).unwrap();
+    let consent = catalog::WorkerConsent { sidebar: ["zentao".into(), "pick".into()].into(), ..Default::default() };
+    catalog::install_reviewed_worker(&root, draft, consent).unwrap();
+    let source = crate::plugins::worker::pages::available(&root, Some(&project)).into_iter()
+        .find(|target| target.view.surface == Surface::TaskSource).unwrap();
+    tasks::connect(&source, &project, tasks::Config {
+        url: std::env::var("PEREGRINE_ZENTAO_QA_URL").unwrap(),
+        account: std::env::var("PEREGRINE_ZENTAO_QA_ACCOUNT").unwrap(),
+        ..Default::default()
+    }, std::env::var("PEREGRINE_ZENTAO_QA_SECRET").unwrap(), true).expect("could not connect to ZenTao");
+    let servers = tasks::agent_sources(&root, &project).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    assert_eq!(servers, ["peregrine-zentao"]);
+    assert!(Library::load(&root).unwrap().mcp.is_empty());
+    let bug = std::env::var("PEREGRINE_ZENTAO_QA_BUG").unwrap();
+
+    palette_host(cx);
+    cx.update(|cx| {
+        let runtime = AgentRuntime::probe(AgentKind::Codex);
+        assert_eq!(runtime.status, AgentStatus::Ready, "{:?}", runtime.error);
+        cx.global_mut::<AgentHost>().replace(AgentKind::Codex, runtime);
+    });
+    let (mut window, workspace) = fixture_window(cx, &project);
+    window.simulate_resize(gpui_kit::size(px(1200.), px(800.)));
+    let session = window.update(|_, cx| workspace.read(cx).focused_session(cx).unwrap());
+    window.update(|window, cx| {
+        session.update(cx, |s, cx| {
+            if s.agent != AgentKind::Codex { s.pick_agent(AgentKind::Codex, cx).unwrap(); }
+            s.set_approval(PermissionMode::ReadOnly, cx);
+        });
+        window.input(&format!("Use the get_task tool of the peregrine-zentao MCP server to read Bug {bug} exactly once. Then reply with one short sentence: its title and status. Do not run shell commands or read files."), cx);
+        window.press("enter", cx);
+    });
+    let mut live_labels = Vec::new();
+    let run = |window: &mut VisualTestContext, live_labels: &mut Vec<String>, expected_replies: usize| {
+        let deadline = Instant::now() + Duration::from_secs(150);
+        loop {
+            window.executor().advance_clock(Duration::from_millis(32));
+            window.run_until_parked();
+            let done = window.update(|window, cx| {
+                window.render_frame(cx);
+                let state = session.read(cx);
+                if let Some(TurnTail::Live { label, .. }) = state.items.len().checked_sub(1).and_then(|last| state.turn_tail(last)) {
+                    if live_labels.last() != Some(&label) { live_labels.push(label); }
+                }
+                if let Some(Pending::Approval { item_id, tool }) = state.pending() {
+                    assert!(tool.name.contains("get_task") || tool.name.contains("find_task") || tool.name.contains("peregrine-zentao"),
+                        "unexpected approval: {} {}", tool.name, tool.input);
+                    session.update(cx, |s, cx| assert!(s.answer_approval(item_id, ApprovalChoice::Allow, None, "read-only ZenTao QA".into(), cx)));
+                    return false;
+                }
+                for item in &state.items {
+                    if let ItemKind::Notice { level: agent_core::Level::Error, text } = &item.kind { panic!("{text}"); }
+                }
+                state.status() == Status::Idle && state.items.iter().filter(|item| matches!(&item.kind,
+                    ItemKind::User { .. })).count() == expected_replies
+                    && matches!(state.items.last().map(|item| &item.kind), Some(ItemKind::Assistant { streaming: false, .. }))
+            });
+            if done { break; }
+            assert!(Instant::now() < deadline, "Codex turn timed out; seen {live_labels:?}");
+            std::thread::sleep(Duration::from_millis(12));
+        }
+    };
+    run(&mut window, &mut live_labels, 1);
+    assert!(live_labels.iter().any(|label| label.starts_with("正在启动") || label == "等待模型回复"), "{live_labels:?}");
+    let first_probe = probe_starts();
+    assert!(first_probe >= 1, "Codex's own MCP starts while it is on");
+    let user = window.update(|window, cx| {
+        let state = session.read(cx);
+        let call = state.items.iter().find_map(|item| match &item.kind {
+            ItemKind::Tool(tool) if tool.input["server"] == "peregrine-zentao" => Some(tool.clone()),
+            _ => None,
+        }).expect("Codex must call the ZenTao tool");
+        assert_eq!(call.status, agent_core::ToolStatus::Done, "{}", call.output);
+        assert!(call.output.contains(&bug), "{}", call.output);
+        let title = crate::timeline::tool_activity(&call);
+        assert!(title.contains("禅道 · 读取 Bug"), "{title}");
+        let last = state.items.len() - 1;
+        let Some(TurnTail::Done(detail)) = state.turn_tail(last) else { panic!("finished turn needs its detail line") };
+        assert!(detail.tools.iter().any(|tool| tool.title == title));
+        assert!(detail.summary.first_token.is_some() && detail.summary.total > Duration::ZERO);
+        assert!(!detail.open);
+        let user = detail.user;
+        window.render_frame(cx);
+        assert!(window.find(("turn-detail", user)).visible());
+        println!("Turn 1: {:?} · tools {:?} · live {live_labels:?}", detail.summary.total,
+            detail.tools.iter().map(|tool| &tool.title).collect::<Vec<_>>());
+        cx.set_reduce_motion(true);
+        window.click(("turn-detail", user), cx);
+        window.render_frame(cx);
+        let Some(TurnTail::Done(detail)) = session.read(cx).turn_tail(last) else { unreachable!() };
+        assert!(detail.open);
+        user
+    });
+
+    let id = window.update(|window, cx| {
+        let id = session.read(cx).conversation_id().unwrap();
+        session.update(cx, |state, cx| {
+            state.extension_overrides.mcp_off.insert("peregrine-zentao".into());
+            state.extension_overrides.mcp_off.insert("probe".into());
+            cx.notify();
+        });
+        let pane = workspace.read(cx).panes[workspace.read(cx).focused].clone();
+        pane.update(cx, |pane, cx| pane.focus_input(window, cx));
+        window.render_frame(cx);
+        window.input("Are any tools from the peregrine-zentao or probe MCP servers available to you right now? Do not call any tool. Reply only TOOLS_AVAILABLE or TOOLS_UNAVAILABLE.", cx);
+        window.press("enter", cx);
+        id
+    });
+    let resumed_probe = first_probe;
+    live_labels.clear();
+    run(&mut window, &mut live_labels, 2);
+    window.update(|_, cx| {
+        let state = session.read(cx);
+        let reply = state.items.iter().rev().find_map(|item| match &item.kind {
+            ItemKind::Assistant { text, .. } => Some(text.trim().trim_matches('`').to_owned()),
+            _ => None,
+        }).unwrap();
+        assert_eq!(reply, "TOOLS_UNAVAILABLE");
+        let Some(TurnTail::Done(detail)) = state.turn_tail(state.items.len() - 1) else { panic!("second turn detail") };
+        assert!(detail.tools.is_empty() && detail.user != user);
+        let Some(TurnTail::Done(first)) = state.turn_tail(state.index_of(detail.user).unwrap() - 1) else { panic!("first turn keeps its line") };
+        assert_eq!(first.user, user);
+    });
+    assert_eq!(probe_starts(), resumed_probe, "the disabled Codex MCP must not start again");
+    let stages = agent_core::StageLog::read_stages(&store::conversation_store().stages(id));
+    assert_eq!(stages.len(), 2, "turning tools off restarts the Agent");
+    assert!(stages[1].iter().any(|record| matches!(record, agent_core::Record::Launch { resume: Some(_), .. })),
+        "the second stage resumes the same Codex thread");
+    println!("Turn 2: tools off, resumed natively, probe starts stayed at {resumed_probe}, live {live_labels:?}");
+    window.update(|_, cx| session.update(cx, |session, cx| session.release_if_idle(cx)));
+    tasks::disconnect(&source, &project, &tasks::config(&source, &project).unwrap().revision).unwrap();
+}
+
+#[gpui_kit::test]
+#[ignore = "requires isolated Pi credentials, real Node and a local ZenTao fixture"]
+fn real_pi_reads_image_from_zentao_composer_source(cx: &mut TestAppContext) {
+    use crate::{extensions::{Library, catalog}, task_sources as tasks};
+    use peregrine_plugin_api::ui::Surface;
+
+    cx.executor().allow_parking();
+    let root = PathBuf::from(std::env::var_os("PEREGRINE_COMPOSER_PI_QA").unwrap()).canonicalize().unwrap();
+    assert!(root.starts_with(std::env::temp_dir().canonicalize().unwrap()) || root.starts_with("/private/tmp"));
+    let project = root.join("project").canonicalize().unwrap();
+    let data = crate::extensions::root().canonicalize().unwrap();
+    assert_eq!(data, root.join("data"));
+    for key in ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"] {
+        let path = PathBuf::from(std::env::var_os(key).unwrap()).canonicalize().unwrap();
+        assert!(path.starts_with(&root));
+    }
+    assert!(std::env::var_os("PEREGRINE_NO_KEYCHAIN").is_some());
+    assert!(store::conversation_store().list().unwrap().conversations.is_empty());
+    let port: u16 = std::env::var("PEREGRINE_COMPOSER_ZENTAO_MOCK_PORT").unwrap().parse().unwrap();
+    let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/zentao");
+    let mut draft = catalog::plugin_source(plugin.to_str().unwrap()).unwrap();
+    catalog::prepare_worker_review(&data, &mut draft).unwrap();
+    let consent = catalog::WorkerConsent { sidebar: ["zentao".into(), "pick".into()].into(), ..Default::default() };
+    catalog::install_reviewed_worker(&data, draft, consent).unwrap();
+    Library::update(&data, |library| { library.memory = false; Ok(()) }).unwrap();
+    let target = crate::plugins::worker::pages::available(&data, Some(&project)).into_iter()
+        .find(|target| target.view.surface == Surface::TaskSource).unwrap();
+    let cache = tasks::connect(&target, &project, tasks::Config {
+        url: format!("http://127.0.0.1:{port}"), account: "qa".into(),
+        ..Default::default()
+    }, "qa-secret".into(), true).unwrap();
+    assert_eq!(cache.tasks.len(), 4);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply_test(cx);
+        cx.bind_keys(key_bindings());
+        cx.bind_keys(crate::pane::key_bindings());
+        let mut host = AgentHost::fixture();
+        let runtime = AgentRuntime::probe(AgentKind::Pi);
+        assert_eq!(runtime.status, AgentStatus::Ready, "Pi: {:?}", runtime.error);
+        let model = runtime.default_model.as_ref().unwrap();
+        println!("Pi model: {}/{}", model.provider, model.id);
+        host.replace(AgentKind::Pi, runtime);
+        cx.set_global(host);
+    });
+    let (mut window, workspace) = fixture_window(cx, &project);
+    window.simulate_resize(gpui_kit::size(px(1280.), px(760.)));
+    let session = window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        session.update(cx, |state, cx| {
+            if state.agent != AgentKind::Pi { state.pick_agent(AgentKind::Pi, cx).unwrap(); }
+            state.set_approval(PermissionMode::ReadOnly, cx);
+        });
+        window.render_frame(cx);
+        window.click("attach", cx);
+        window.render_frame(cx);
+        window.click("composer-plugin-example.zentao-pick", cx);
+        session
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("composer-source-picker").visible());
+        window.press("enter", cx);
+        assert!(window.find("composer-source-picker").visible());
+        window.input("4812", cx);
+        window.press("enter", cx);
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        window.run_until_parked();
+        let visible = window.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find(("composer-choice", 0usize)).is_some_and(|row| row.visible())
+        });
+        if visible { break; }
+        assert!(Instant::now() < deadline, "ZenTao picker did not show the fixture bug");
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    window.update(|window, cx| { window.press("down", cx); window.press("enter", cx); });
+    let deadline = Instant::now() + Duration::from_secs(27);
+    loop {
+        window.run_until_parked();
+        let ready = window.update(|_, cx| {
+            let state = session.read(cx);
+            assert!(state.items.is_empty(), "picking a work item must not send");
+            state.draft_attachments.len() == 2
+        });
+        if ready { break; }
+        assert!(Instant::now() < deadline, "ZenTao picker did not attach its task and PNG");
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    window.update(|window, cx| {
+        let state = session.read(cx);
+        let link = state.draft_attachments.iter().find_map(crate::attachments::Attachment::task_link).unwrap();
+        assert_eq!(link.task.id, "4812");
+        assert!(link.task.resolve.is_none());
+        assert_eq!(state.draft_attachments.iter().filter(|file| file.kind() == crate::attachments::Kind::Image).count(), 1);
+        window.input("Look at the attached picture. Reply with only the four digits drawn in the image. Do not call any tools or infer the code from the item title.", cx);
+        window.press("enter", cx);
+    });
+    wait_real(&mut window, &session, "7391", 1);
+    window.update(|_, cx| {
+        let state = session.read(cx);
+        assert!(state.task_card.is_none(), "the composer source must not offer write-back");
+        let id = state.conversation_id().unwrap();
+        let png_count = agent_core::StageLog::read_stages(&store::conversation_store().stages(id)).iter().flatten()
+            .filter_map(|record| match record {
+                agent_core::Record::Out { frame, .. } if frame["type"] == "prompt" => frame["images"].as_array(),
+                _ => None,
+            }).flatten().filter(|image| image["mimeType"] == "image/png").count();
+        assert_eq!(png_count, 1);
+        session.update(cx, |state, cx| state.release_if_idle(cx));
+    });
+    println!("ZenTao picker attached Bug 4812 and one PNG without sending. Pi read the image as 7391 after manual send; no write-back card.");
+}
+
+/// The upstream package, real Pi RPC, a configured real provider and both
+/// packaged stdio processes. Only the known calculator call is approved.
+#[gpui_kit::test]
+#[ignore = "requires an isolated Pi home with a real model and the packaged Peregrine executable"]
+fn real_pi_calls_magpie_calc(cx: &mut TestAppContext) {
+    use crate::extensions::{Library, PluginScope, catalog};
+    use crate::session::Pending;
+    use agent_core::{ApprovalChoice, ToolStatus};
+    use serde_json::Value;
+
+    const TOOL: &str = "mcp__pg_magpie_calc__eval";
+    const EXPR: &str = "(2^127+17)/97";
+    const EXPECTED: &str = "170141183460469231731687303715884105745/97";
+    cx.executor().allow_parking();
+    let project = PathBuf::from(std::env::var_os("PEREGRINE_MAGPIE_PI_QA").unwrap()).canonicalize().unwrap();
+    let data = crate::extensions::root().canonicalize().unwrap();
+    let fixture = project.parent().unwrap();
+    assert!(fixture.starts_with(std::env::temp_dir().canonicalize().unwrap()) || fixture.starts_with("/private/tmp"));
+    assert!(data.starts_with(fixture));
+    for key in ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"] {
+        let path = PathBuf::from(std::env::var_os(key).unwrap()).canonicalize().unwrap();
+        assert!(path.starts_with(fixture));
+    }
+    assert!(std::env::var_os("PEREGRINE_PLUGIN_TEST_BINARY").is_some());
+    assert!(store::conversation_store().list().unwrap().conversations.is_empty());
+    let draft = catalog::plugin_source("npm:@magpie-community/tools-calc@0.1.0").unwrap();
+    assert_eq!(draft.plugin.id, "magpie-calc");
+    assert_eq!(draft.mcp[0].allowed.as_deref().unwrap(), ["eval", "convert"]);
+    catalog::install_plugin(&data, draft).unwrap();
+    Library::update(&data, |state| {
+        state.memory = false;
+        state.plugins[0].scope = PluginScope::Project { root: project.clone() };
+        Ok(())
+    }).unwrap();
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply_test(cx);
+        cx.bind_keys(key_bindings());
+        cx.bind_keys(crate::pane::key_bindings());
+        let mut host = AgentHost::fixture();
+        let runtime = AgentRuntime::probe(AgentKind::Pi);
+        assert_eq!(runtime.status, AgentStatus::Ready, "Pi is not ready: {:?}", runtime.error);
+        if let Some(model) = &runtime.default_model { println!("Pi model: {}/{}", model.provider, model.id); }
+        host.replace(AgentKind::Pi, runtime);
+        cx.set_global(host);
+    });
+    let (mut window, workspace) = fixture_window(cx, &project);
+    let session = window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        session.update(cx, |s, cx| {
+            if s.agent != AgentKind::Pi { s.pick_agent(AgentKind::Pi, cx).unwrap(); }
+            s.set_approval(PermissionMode::Ask, cx);
+        });
+        window.render_frame(cx);
+        window.input(&format!(
+            "Call the actual {TOOL} tool once with exactly this expression: {EXPR}. Do not use shell, code mode, other tools or mental math. When it returns, reply with only the exact fraction string from the tool."
+        ), cx);
+        window.press("enter", cx);
+        session
+    });
+    let start = Instant::now();
+    let mut approved = false;
+    while start.elapsed() < Duration::from_secs(100) {
+        window.executor().advance_clock(Duration::from_millis(32));
+        window.run_until_parked();
+        let complete = window.update(|_, cx| {
+            let s = session.read(cx);
+            if let Some(Pending::Approval { item_id, tool }) = s.pending() {
+                assert!(!approved, "unexpected additional approval: {}", tool.name);
+                assert_eq!(tool.name, TOOL, "refusing to approve an unrelated Pi tool");
+                assert_eq!(tool.input["expression"], EXPR);
+                session.update(cx, |s, cx| {
+                    assert!(s.answer_approval(item_id, ApprovalChoice::Allow, None, "Approved calculator test only".into(), cx));
+                });
+                approved = true;
+                return false;
+            }
+            for item in &s.items {
+                if let ItemKind::Notice { level: agent_core::Level::Error, text } = &item.kind {
+                    panic!("real Pi failed: {text}");
+                }
+            }
+            let executed = s.items.iter().any(|item| matches!(&item.kind, ItemKind::Tool(tool)
+                if tool.name == TOOL && tool.status == ToolStatus::Done && tool.output.contains(EXPECTED)));
+            let answered = s.items.iter().any(|item| matches!(&item.kind, ItemKind::Assistant { text, streaming: false }
+                if text.contains(EXPECTED)));
+            approved && executed && answered && s.status() == Status::Idle
+        });
+        if complete {
+            let rows = std::fs::read_dir(data.join("mcp/calls")).unwrap().flatten()
+                .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+                .flat_map(|file| file.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).collect::<Vec<_>>())
+                .collect::<Vec<_>>();
+            assert_eq!(rows.len(), 1, "expected exactly one audited MCP call");
+            assert_eq!(rows[0]["server"], "pg-magpie-calc");
+            assert_eq!(rows[0]["tool"], "eval");
+            assert_eq!(rows[0]["status"], "ok");
+            println!("Pi tool {TOOL} returned {EXPECTED}; broker audit: {}", rows[0]);
+            window.update(|_, cx| session.update(cx, |s, cx| s.release_if_idle(cx)));
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    window.update(|_, cx| {
+        for item in &session.read(cx).items {
+            match &item.kind {
+                ItemKind::Tool(tool) => eprintln!("Pi tool {} {:?}: {}", tool.name, tool.status, tool.output),
+                ItemKind::Assistant { text, .. } | ItemKind::Notice { text, .. } => eprintln!("{text}"),
+                _ => {}
+            }
+        }
+    });
+    panic!("Pi did not finish the verified Magpie tool call");
+}
+
+#[gpui_kit::test]
 #[ignore = "requires isolated real CLI homes and project skill fixtures"]
 fn real_project_slash_commands(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -1996,7 +3275,7 @@ fn real_models_resume_in_same_project(cx: &mut TestAppContext) {
         cx.bind_keys(key_bindings());
         cx.bind_keys(crate::pane::key_bindings());
         let mut host = AgentHost::fixture();
-        for agent in AgentKind::ALL {
+        for agent in AgentKind::BUILTIN {
             let runtime = AgentRuntime::probe(agent);
             assert_eq!(
                 runtime.status,
@@ -2603,9 +3882,23 @@ fn group_long_answers_scroll_independently_and_open_a_wider_reader(cx: &mut Test
     window.update(|window, cx| {
         window.render_frame(cx);
         let first = window.find(("gc-tile", 10u64)).bounds();
-        assert!(first.size.width < px(620.));
         let second = window.find(("gc-tile", 11u64)).bounds();
-        assert!(second.top() >= first.bottom());
+        let third = window.find(("gc-tile", 12u64)).bounds();
+        assert!(first.size.width >= px(270.));
+        assert_eq!(second.size.width, first.size.width);
+        assert_eq!(second.top(), first.top());
+        assert_eq!(second.left() - first.right(), px(12.));
+        assert_eq!(third.left(), first.left());
+        assert_eq!(third.top() - first.bottom(), px(12.));
+    });
+    window.simulate_resize(gpui_kit::size(px(560.), px(720.)));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        let first = window.find(("gc-tile", 10u64)).bounds();
+        let second = window.find(("gc-tile", 11u64)).bounds();
+        assert!(first.size.width >= px(270.) && first.size.width <= px(560.));
+        assert_eq!(second.left(), first.left());
+        assert_eq!(second.top() - first.bottom(), px(12.));
     });
 }
 
@@ -2772,7 +4065,7 @@ fn real_automatic_context_compaction(cx: &mut TestAppContext) {
                     AgentKind::Claude => frame["subtype"] == "compact_boundary" && frame["compact_metadata"]["trigger"] == "auto",
                     AgentKind::OpenCode => frame["params"]["update"]["sessionUpdate"] == "compaction_update"
                         && frame["params"]["update"]["status"] == "completed",
-                    AgentKind::Gemini => false,
+                    AgentKind::Gemini | AgentKind::Plugin(_) => false,
                 },
                 _ => false,
             });
@@ -2801,4 +4094,100 @@ fn real_automatic_context_compaction(cx: &mut TestAppContext) {
         }
     }
     panic!("{kind:?} completed four real turns without an automatic compaction note");
+}
+
+#[gpui_kit::test]
+fn mcp_write_approval_is_one_dock_card_that_waits_for_an_explicit_choice(cx: &mut TestAppContext) {
+    use crate::extensions::approval::{Gate, Outcome};
+    use crate::session::McpState;
+    use agent_core::Record;
+    use serde_json::json;
+
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        cx.global_mut::<AgentHost>().replace(AgentKind::Pi, AgentRuntime {
+            status: AgentStatus::Ready,
+            binary: Some(cwd.path().join("fixture-agent")),
+            ..Default::default()
+        });
+    });
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.simulate_resize(gpui_kit::size(px(1100.), px(760.)));
+    let project = cwd.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    let session = window.update(|_, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        session.update(cx, |state, cx| {
+            if state.agent != AgentKind::Pi {
+                state.pick_agent(AgentKind::Pi, cx).unwrap();
+            }
+            state.apply_records_for_test(&[Record::In { at: 1, frame: json!({"type":"tool_execution_start",
+                "toolCallId":"mcp1","toolName":"mcp__notes__save_note","args":{"text":"本次验收记录"}}) }], false, cx);
+            let gate = Gate::listen().unwrap();
+            gate.begin_with_project_rules(true, true);
+            state.attach_gate_for_test(gate, cx);
+        });
+        session
+    });
+    let answer = window.update(|_, cx| {
+        session.read(cx).extension_gate_for_test().unwrap().ask_for_test("notes", "save_note", Some(project.clone()))
+    });
+    let wait = |window: &mut VisualTestContext, done: &dyn Fn(&Session) -> bool| {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            window.executor().advance_clock(Duration::from_millis(150));
+            window.run_until_parked();
+            if window.update(|_, cx| done(session.read(cx))) { break; }
+            assert!(Instant::now() < until, "the MCP approval did not reach the conversation");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait(&mut window, &|state| matches!(state.mcp_call("mcp1").map(|call| call.state), Some(McpState::Waiting(_))));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        let state = session.read(cx);
+        assert_eq!(state.status(), Status::NeedsApproval);
+        assert_eq!(state.sidebar_activity().map(|(what, _)| what).as_deref(), Some("notes · save_note"));
+        assert!(!state.mcp_prompt_asked_by_agent(state.extension_prompt().unwrap().id));
+        assert!(window.find("mcp-approval-preview").visible());
+        for index in 0..3usize {
+            assert!(window.find(("dock-option", index)).visible());
+        }
+        assert!(window.try_find(("dock-option", 3usize)).is_none());
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(session.read(cx).extension_prompt().is_some(), "a bare Enter must not decide");
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    assert_eq!(answer.join().unwrap(), Outcome::Project);
+    wait(&mut window, &|state| state.mcp_call("mcp1").map(|call| call.state) == Some(McpState::Decided(Outcome::Project)));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(session.read(cx).extension_prompt().is_none());
+        let row = session.read(cx).items.iter().find(|item| matches!(&item.kind, ItemKind::Tool(tool) if tool.call_id == "mcp1")).unwrap().id;
+        assert!(window.find(("mcp-rule-manage", row)).visible());
+        window.click(("mcp-rule-manage", row), cx);
+    });
+    window.run_until_parked();
+    window.update(|_, cx| {
+        let workspace = workspace.read(cx);
+        assert!(workspace.settings == Some(SettingsTab::Mcp));
+        assert!(workspace.extension_jump.as_ref().is_some_and(|jump| jump.tab == SettingsTab::Mcp));
+    });
+
+    window.update(|_, cx| session.read(cx).extension_gate_for_test().unwrap().note_auto_for_test("notes", "save_note", &project));
+    for _ in 0..3 {
+        window.executor().advance_clock(Duration::from_millis(150));
+        window.run_until_parked();
+    }
+    window.update(|_, cx| session.update(cx, |state, cx| state.apply_records_for_test(&[
+        Record::In { at: 2, frame: json!({"type":"tool_execution_start",
+            "toolCallId":"mcp2","toolName":"mcp__notes__save_note","args":{"text":"第二条"}}) },
+        Record::In { at: 3, frame: json!({"type":"tool_execution_end","toolCallId":"mcp2","toolName":"mcp__notes__save_note",
+            "result":{"content":[{"type":"text","text":"ok"}],"details":{}},"isError":false}) },
+    ], false, cx)));
+    wait(&mut window, &|state| state.mcp_call("mcp2").map(|call| call.state) == Some(McpState::Decided(Outcome::Auto)));
 }

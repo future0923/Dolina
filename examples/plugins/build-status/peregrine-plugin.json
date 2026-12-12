@@ -1,0 +1,16 @@
+{
+  "manifestVersion": 1,
+  "id": "example.build-status",
+  "name": "构建状态示例",
+  "description": "展示合成构建结果，不连接构建服务。",
+  "version": "0.2.0",
+  "api": "^1.5",
+  "execution": "worker",
+  "main": "main.mjs",
+  "files": ["sdk.mjs"],
+  "contributes": {
+    "views": [{ "id": "build", "title": "构建状态", "surface": "sidebarPage" }],
+    "statusBarItems": [{ "id": "build", "title": "构建", "view": "build" }],
+    "messageBlocks": [{ "id": "report", "title": "构建报告 · 示例", "view": "build" }]
+  }
+}

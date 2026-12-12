@@ -1,0 +1,19 @@
+{
+  "manifestVersion": 1,
+  "id": "example.team-workflow",
+  "name": "团队流程",
+  "description": "按团队约定生成提交说明、检查改动，把交接记进本地清单，并在清单有新交接时触发自动化。",
+  "version": "0.1.0",
+  "api": "^1.7",
+  "execution": "worker",
+  "main": "main.mjs",
+  "files": ["sdk.mjs"],
+  "capabilities": ["storage:own", "changes:read", "automation:read"],
+  "contributes": {
+    "commitMessage": { "title": "按团队约定生成" },
+    "reviewProviders": [{ "id": "leftovers", "title": "检查遗留的调试代码" }],
+    "handoffTargets": [{ "id": "queue", "title": "记进交接清单", "description": "存在本插件的数据里，自动化可以接着处理" }],
+    "automationActions": [{ "id": "log", "title": "记进团队日志" }],
+    "automationTriggers": [{ "id": "new-handoff", "title": "交接清单有新条目", "minutes": 5 }]
+  }
+}

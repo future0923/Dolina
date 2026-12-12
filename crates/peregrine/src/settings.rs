@@ -22,6 +22,8 @@ use crate::theme::{self, Preference, alpha, color};
 use crate::widgets::{icon_button, running_label, switch, window_drag_area};
 use crate::workspace::{CloseSettings, Workspace};
 
+pub(crate) const HEADING_DESCRIPTION_MAX_WIDTH: f32 = 640.;
+
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SettingsTab {
     General,
@@ -29,6 +31,12 @@ pub enum SettingsTab {
     Models,
     Shortcuts,
     About,
+    Plugins,
+    Mcp,
+    Skills,
+    Knowledge,
+    Memory,
+    Computer,
 }
 
 pub fn fade(since: Option<Instant>, window: &mut Window, cx: &gpui_kit::App) -> f32 {
@@ -48,29 +56,31 @@ pub fn render(
     entered: f32,
     models: Option<gpui_kit::Entity<crate::model_settings::ModelsPage>>,
     about: Option<AnyElement>,
+    workspace: &Workspace,
+    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let models_narrow = tab == SettingsTab::Models && viewport < 720.;
-    let nav_width = if models_narrow { 126. } else if available < 810. { 228. } else { 288. };
+    let nav_width = if models_narrow { 126. } else if available < 810. && tab != SettingsTab::Memory { 228. } else { 288. };
     let compact = available - nav_width < 670.;
     let nav = v_flex()
         .w(px(nav_width))
         .h_full()
         .flex_none()
-        .bg(color(theme::SIDE))
+        .bg(color(if tab == SettingsTab::Memory { theme::MEMORY_SIDEBAR } else { theme::SIDE }))
         .pl(px(4.))
         .pr(px(10.))
         .pb(px(14.))
         .gap(px(2.))
         .child(window_drag_area(
-            div().id("settings-drag").w_full().h(px(48.)).flex_none(),
+            div().id("settings-drag").w_full().h(px(46.)).flex_none(),
         ))
         .child(
-            div()
-                .h(px(32.))
+            h_flex()
+                .h(px(34.))
                 .mb(px(10.))
                 .px(px(10.))
-                .text_size(px(14.5))
+                .text_size(px(18.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("设置"),
         )
@@ -83,8 +93,12 @@ pub fn render(
                 ),
                 ("智能体", Lucide::Bot, Some(SettingsTab::Agents)),
                 ("模型", Lucide::Sparkles, Some(SettingsTab::Models)),
+                ("插件", Lucide::Grid2x2, Some(SettingsTab::Plugins)),
+                ("MCP 服务", Lucide::Server, Some(SettingsTab::Mcp)),
+                ("技能", Lucide::WandSparkles, Some(SettingsTab::Skills)),
+                ("知识库", Lucide::FileText, Some(SettingsTab::Knowledge)),
+                ("记忆", Lucide::Brain, Some(SettingsTab::Memory)),
                 ("快捷键", Lucide::Keyboard, Some(SettingsTab::Shortcuts)),
-                ("关于", Lucide::Info, Some(SettingsTab::About)),
             ]
             .into_iter()
             .map(|(label, glyph, target)| {
@@ -102,7 +116,7 @@ pub fn render(
         )
         .child(div().flex_1())
         .child(
-            nav_row("返回对话", Lucide::ArrowLeft, false)
+            nav_row("返回对话", Lucide::ChevronLeft, false)
                 .when(!models_narrow, |row| row.child(
                     div()
                         .text_size(px(11.))
@@ -120,6 +134,7 @@ pub fn render(
         SettingsTab::Shortcuts => shortcuts_page(cx),
         SettingsTab::About => about.unwrap_or_else(|| div().into_any_element()),
         SettingsTab::Models => models.map_or_else(|| div().into_any_element(), |page| page.into_any_element()),
+        _ => crate::plugins::settings_pages::render(tab, viewport, workspace, window, cx),
     };
     h_flex()
         .id("settings-page")
@@ -145,12 +160,14 @@ pub fn render(
                 .flex_1()
                 .min_w_0()
                 .overflow_y_scroll()
+                .track_scroll(&workspace.settings_scroll)
+                .when(tab == SettingsTab::Memory && workspace.settings_scroll.max_offset().y > px(0.), |scroll| scroll.pr(px(10.)))
                 .child(
                     v_flex()
                         .w_full()
-                        .max_w(px(780.))
+                        .max_w(px(1040.))
                         .mx_auto()
-                        .px(px(if models_narrow { 16. } else if compact && tab != SettingsTab::Shortcuts && tab != SettingsTab::Models { 24. } else { 40. }))
+                        .px(px(if models_narrow { 16. } else if compact && !matches!(tab, SettingsTab::Shortcuts | SettingsTab::Models | SettingsTab::Memory) { 24. } else { 40. }))
                         .pt(px(60.))
                         .pb(px(64.))
                         .child(body),
@@ -223,17 +240,17 @@ fn nav_row(
         .focus_visible(|s| s.bg(color(theme::MENU_HOVER)))
         .h(px(34.))
         .px(px(10.))
-        .rounded(px(8.))
-        .gap(px(9.))
+        .rounded(px(9.))
+        .gap(px(10.))
         .cursor_pointer()
         .when(selected, |r| r.bg(color(theme::RAISED_2)))
         .when(!selected, |r| r.hover(|s| s.bg(color(theme::HOVER))))
-        .text_size(px(13.5))
+        .text_size(px(14.))
         .text_color(color(if selected { theme::TEXT } else { theme::TEXT_2 }))
         .child(
             Icon::new(glyph)
-                .size(px(15.))
-                .text_color(color(theme::MUTED)),
+                .size(px(16.))
+                .text_color(color(if selected { theme::TEXT_2 } else { theme::MUTED })),
         )
         .child(div().flex_1().child(label))
 }
@@ -250,6 +267,7 @@ fn heading(title: &'static str, text: &'static str) -> gpui_kit::Div {
         )
         .child(
             div()
+                .max_w(px(HEADING_DESCRIPTION_MAX_WIDTH))
                 .text_size(px(13.5))
                 .line_height(relative(1.55))
                 .text_color(color(theme::MUTED))
@@ -318,11 +336,12 @@ fn badge(label: &'static str, tone: theme::Tone) -> gpui_kit::Div {
 
 fn agent_page(compact: bool, cx: &mut Context<Workspace>) -> AnyElement {
     let host = cx.global::<AgentHost>();
-    let installed: Vec<_> = AgentKind::ALL
+    let installed: Vec<_> = AgentKind::BUILTIN
         .into_iter()
         .filter(|a| host.get(*a).binary.is_some())
         .collect();
-    let missing: Vec<_> = AgentKind::ALL
+    let provided: Vec<_> = AgentKind::all().into_iter().filter(|a| a.is_plugin()).collect();
+    let missing: Vec<_> = AgentKind::BUILTIN
         .into_iter()
         .filter(|a| host.get(*a).status == AgentStatus::Missing)
         .map(AgentKind::setup)
@@ -356,7 +375,7 @@ fn agent_page(compact: bool, cx: &mut Context<Workspace>) -> AnyElement {
         })
         .unwrap_or_else(|| "尚未检测".into());
     let default = host.default_agent();
-    let ready: Vec<_> = AgentKind::ALL
+    let ready: Vec<_> = AgentKind::all()
         .into_iter()
         .filter(|a| host.usable(*a))
         .collect();
@@ -391,6 +410,7 @@ fn agent_page(compact: bool, cx: &mut Context<Workspace>) -> AnyElement {
             .map(|agent| installed_row(*agent, cx))
             .collect()
     };
+    let provided_rows: Vec<_> = provided.iter().map(|agent| installed_row(*agent, cx)).collect();
     let missing_rows = if missing.is_empty() {
         vec![empty(if checking {
             "正在检查安装情况…"
@@ -505,6 +525,9 @@ fn agent_page(compact: bool, cx: &mut Context<Workspace>) -> AnyElement {
         })
         .child(group("已安装", Some(installed.len()), ""))
         .child(list(installed_rows))
+        .when(!provided_rows.is_empty(), |page| page
+            .child(group("插件提供", Some(provided_rows.len()), "只用于单聊"))
+            .child(list(provided_rows)))
         .child(group("可安装", Some(missing.len()), "装好后点「重新检测」"))
         .child(list(missing_rows))
         .child(group("暂未支持", Some(unsupported.len()), ""))
@@ -539,7 +562,7 @@ fn installed_row(agent: AgentKind, cx: &mut Context<Workspace>) -> AnyElement {
         .binary
         .as_ref()
         .map(|path| path.display().to_string())
-        .unwrap_or_default();
+        .unwrap_or_else(|| if agent.is_plugin() && runtime.status == AgentStatus::Missing { agent.missing_hint().into() } else { String::new() });
     let on = host.enabled(agent);
     let fix = on.then(|| AgentFix::for_runtime(agent, runtime)).flatten();
     let current = host.default_agent() == Some(agent);
@@ -553,6 +576,7 @@ fn installed_row(agent: AgentKind, cx: &mut Context<Workspace>) -> AnyElement {
     };
     let path_label = path.clone();
     h_flex()
+        .id(("installed-agent", agent.index()))
         .w_full()
         .items_start()
         .gap(px(14.))
@@ -954,5 +978,12 @@ fn general_page(cx: &mut Context<Workspace>) -> AnyElement {
             setting_row("主题", "选「跟随系统」时，macOS 切换深浅色会跟着变", controls.into_any_element()),
             setting_row("动效", "控制执行状态的扫光，以及整个应用的界面动画。", motion.into_any_element()),
         ]))
+        .child(group("应用", None, ""))
+        .child(list([
+            ("电脑操控", Lucide::Monitor, SettingsTab::Computer),
+            ("关于", Lucide::Info, SettingsTab::About),
+        ].into_iter().map(|(label, icon, target)| nav_row(label, icon, false)
+            .on_click(cx.listener(move |workspace, _, window, cx| workspace.show_settings(target, window, cx)))
+            .into_any_element()).collect()))
         .into_any_element()
 }

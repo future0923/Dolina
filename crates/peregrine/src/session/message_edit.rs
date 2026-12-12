@@ -38,7 +38,7 @@ impl Session {
     pub(crate) fn start_message_edit(&mut self, row: u64, return_focus: FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_edit_message(row, cx) { return; }
         let Some(ItemKind::User { text }) = self.row(row).map(|item| &item.kind) else { return; };
-        let text = crate::group::display_text(text);
+        let text = crate::group::display_text(crate::extensions::knowledge::split_context(text).0);
         let text = if self.agent == AgentKind::Pi { agent_pi::display_skill_prompt(text).unwrap_or_else(|| text.to_owned()) } else { text.to_owned() };
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 11).submit_on_enter(true));
         input.update(cx, |input, cx| {
@@ -90,7 +90,9 @@ impl Session {
             cx.emit(SessionEvent::Notify("当前模型无法发送原消息中的附件".into()));
             return;
         }
-        if let Err(error) = attachments::prepare(&text, &files) {
+        if let Err(error) = attachments::prepare(&text, &files).and_then(|(body, _)| {
+            crate::slash::expand_managed(&body, &project, self, cx).map(|_| ())
+        }) {
             cx.emit(SessionEvent::Notify(format!("无法发送编辑后的消息：{error}").into()));
             return;
         }

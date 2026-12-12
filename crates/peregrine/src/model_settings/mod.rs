@@ -3,7 +3,7 @@
 //! `model_config`. Official sign-ins (ChatGPT, pi `/login`, OpenCode) stay with the agents.
 use gpui_kit::TestSupportExt as _;
 
-mod dialogs;
+pub(crate) mod dialogs;
 pub(crate) mod menu;
 
 use std::cell::Cell;
@@ -33,9 +33,9 @@ use crate::workspace::Workspace;
 
 use menu::{Entry, Highlight, Item, action_menu};
 
-const CARD: Tone = Tone::new(0x1a1a1c, 0xffffff);
+pub(super) const CARD: Tone = Tone::new(0x1a1a1c, 0xffffff);
 const CARD_LINE: Tone = Tone::new(0x242427, 0xdcdce2);
-const LIST: Tone = Tone::new(0x161618, 0xffffff);
+pub(super) const LIST: Tone = Tone::new(0x161618, 0xffffff);
 const GROUP_HEAD: Tone = Tone::new(0x1c1c1f, 0xf6f6f8);
 const MAGPIE_MARK: (u32, u32) = (0x3d3322, 0xf2c66d);
 const MARKS: [(u32, u32); 5] = [(0x28344a, 0x9fb8ef), (0x3b2d45, 0xd6b3ef), (0x2d3f3a, 0xa7dcc7), (0x45322b, 0xf0b99b), (0x3a3a2a, 0xe2dc9a)];
@@ -164,7 +164,7 @@ fn files(paths: &Paths, agents: impl IntoIterator<Item = AgentKind>) -> String {
         let file = match agent {
             AgentKind::Pi => paths.show(&paths.pi_models()),
             AgentKind::Codex => paths.show(&paths.codex_config()),
-            AgentKind::OpenCode | AgentKind::Claude | AgentKind::Gemini => continue,
+            AgentKind::OpenCode | AgentKind::Claude | AgentKind::Gemini | AgentKind::Plugin(_) => continue,
         };
         if !out.contains(&file) { out.push(file); }
     }
@@ -178,6 +178,7 @@ fn default_file(paths: &Paths, agent: AgentKind) -> String {
         AgentKind::OpenCode => paths.show(&paths.opencode_config()),
         AgentKind::Claude => paths.show(&paths.claude_settings()),
         AgentKind::Gemini => "Gemini CLI 设置".into(),
+        AgentKind::Plugin(entry) => format!("{} 自己的设置", entry.setup.name),
     }
 }
 
@@ -450,7 +451,7 @@ impl ModelsPage {
             AgentKind::Codex => runtime.models.iter().find(|model| Some(&model.id) == self.snapshot.codex_default.model.as_ref()),
             AgentKind::OpenCode => self.opencode_default.as_ref().and_then(|wanted| runtime.models.iter()
                 .find(|model| format!("{}/{}", model.provider, model.id) == *wanted || model.id == *wanted)),
-            AgentKind::Claude | AgentKind::Gemini => None,
+            AgentKind::Claude | AgentKind::Gemini | AgentKind::Plugin(_) => None,
         };
         found.cloned().or_else(|| runtime.default_model.clone())
     }
@@ -459,7 +460,7 @@ impl ModelsPage {
         let saved = match agent {
             AgentKind::Pi => self.snapshot.pi_default.effort,
             AgentKind::Codex => self.snapshot.codex_default.effort,
-            AgentKind::OpenCode | AgentKind::Claude | AgentKind::Gemini => None,
+            AgentKind::OpenCode | AgentKind::Claude | AgentKind::Gemini | AgentKind::Plugin(_) => None,
         };
         self.picker.effort.filter(|_| self.picker.agent == Some(agent)).or(saved)
             .or(cx.global::<AgentHost>().get(agent).default_effort).unwrap_or(Effort::Medium)
@@ -524,6 +525,7 @@ impl ModelsPage {
             AgentKind::OpenCode => config::set_opencode_default(&self.paths, &if model.id.contains('/') { model.id.clone() } else { format!("{}/{}", model.provider, model.id) }),
             AgentKind::Claude => config::set_claude_default(&self.paths, &model.id),
             AgentKind::Gemini => Err("请在 Gemini CLI 中设置默认模型".into()),
+            AgentKind::Plugin(entry) => Err(format!("请在 {} 中设置默认模型", entry.setup.name)),
         };
         self.picker.agent = None;
         match result {
@@ -551,7 +553,7 @@ impl ModelsPage {
                 match agent {
                     AgentKind::Pi => self.snapshot.pi_default.effort = Some(effort),
                     AgentKind::Codex => self.snapshot.codex_default.effort = Some(effort),
-                    AgentKind::OpenCode | AgentKind::Claude | AgentKind::Gemini => {}
+                    AgentKind::OpenCode | AgentKind::Claude | AgentKind::Gemini | AgentKind::Plugin(_) => {}
                 }
                 Workspace::with_global(window, cx, |workspace, window, cx| workspace.probe_agents(window, cx));
             }
@@ -858,7 +860,7 @@ fn dot() -> Div {
     div().flex_none().text_color(color(theme::FAINT)).child("·")
 }
 
-fn stop_mouse(element: impl IntoElement) -> Div {
+pub(super) fn stop_mouse(element: impl IntoElement) -> Div {
     div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(element)
 }
 
@@ -867,7 +869,7 @@ pub(super) fn glyph_button(id: impl Into<ElementId>, glyph: Lucide, size: f32, i
     bare_button(id, size).child(Icon::new(glyph).size(px(icon)))
 }
 
-fn bare_button(id: impl Into<ElementId>, size: f32) -> Stateful<Div> {
+pub(super) fn bare_button(id: impl Into<ElementId>, size: f32) -> Stateful<Div> {
     h_flex().id(id).flex_none().size(px(size)).justify_center().rounded(px(7.)).text_color(color(theme::MUTED)).cursor_pointer()
         .hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
 }
@@ -909,7 +911,7 @@ impl Render for ModelsPage {
         let mut page = v_flex().id("models-page").test_support().track_focus(&self.focus).w_full().child(self.head(cx));
         if self.how { page = page.child(self.explainer(cx)); }
         if !self.loaded { return page; }
-        let installed: Vec<AgentKind> = AgentKind::ALL.into_iter().filter(|agent| *agent != AgentKind::Gemini && cx.global::<AgentHost>().get(*agent).binary.is_some()).collect();
+        let installed: Vec<AgentKind> = AgentKind::BUILTIN.into_iter().filter(|agent| *agent != AgentKind::Gemini && cx.global::<AgentHost>().get(*agent).binary.is_some()).collect();
         let defaults: Vec<AnyElement> = installed.into_iter().map(|agent| self.default_row(agent, viewport, cx)).collect();
         let providers = self.snapshot.providers.clone();
         let cards: Vec<AnyElement> = providers.iter().enumerate().map(|(index, provider)| div().when(index > 0, |card| card.mt(px(10.)))
@@ -937,7 +939,8 @@ impl ModelsPage {
         h_flex().items_start().flex_wrap().gap(px(16.))
             .child(v_flex().flex_grow(1.).flex_basis(px(360.)).min_w_0().gap(px(6.))
                 .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child("模型"))
-                .child(div().text_size(px(13.5)).line_height(relative(1.55)).text_color(color(theme::MUTED))
+                .child(div().max_w(px(crate::settings::HEADING_DESCRIPTION_MAX_WIDTH))
+                    .text_size(px(13.5)).line_height(relative(1.55)).text_color(color(theme::MUTED))
                     .child("供应商提供模型，Agent 从自己的配置文件读取供应商。这里直接改那些文件，不另存一份。")))
             .child(h_flex().ml_auto().self_center().flex_none().gap(px(10.)).text_size(px(12.)).text_color(color(theme::FAINT)).whitespace_nowrap()
                 .child(read)
@@ -1016,8 +1019,8 @@ impl ModelsPage {
         let usable = host.usable(agent) && !runtime.models.is_empty();
         let mono = cx.theme().mono_font_family.clone();
         let control: AnyElement = if login {
-            let account = match agent { AgentKind::Codex => Account::ChatGpt, AgentKind::Pi => Account::Pi, AgentKind::OpenCode => Account::OpenCode, AgentKind::Claude => Account::Claude, AgentKind::Gemini => Account::Gemini };
-            small_button(("ms-def-login", agent as usize), Some(Lucide::SquareTerminal), if agent == AgentKind::Codex { "登录 ChatGPT" } else { "去登录" }, Kind::Plain)
+            let account = match agent { AgentKind::Codex => Account::ChatGpt, AgentKind::Pi => Account::Pi, AgentKind::OpenCode => Account::OpenCode, AgentKind::Claude => Account::Claude, AgentKind::Gemini | AgentKind::Plugin(_) => Account::Gemini };
+            small_button(("ms-def-login", agent.index()), Some(Lucide::SquareTerminal), if agent == AgentKind::Codex { "登录 ChatGPT" } else { "去登录" }, Kind::Plain)
                 .on_click(cx.listener(move |this, _, window, cx| this.login(account, window, cx))).into_any_element()
         } else if !usable || current.is_none() {
             h_flex().h(px(30.)).px(px(10.)).rounded(px(9.)).border_1().border_color(color(theme::LINE)).bg(color(theme::RAISED)).opacity(0.45)
@@ -1034,7 +1037,7 @@ impl ModelsPage {
             let width = (viewport - 16.).min(690.);
             let file = default_file(&self.paths, agent);
             let aria = format!("{} 新对话默认模型：{name}，思考 {}", agent.setup().name, effort_label(effort));
-            Popover::new(("ms-default", agent as usize))
+            Popover::new(("ms-default", agent.index()))
                 .anchor(Anchor::TopRight)
                 .appearance(false)
                 .open(self.picker.agent == Some(agent))
@@ -1042,7 +1045,7 @@ impl ModelsPage {
                 .on_open_change(move |open, window, cx| {
                     open_page.update(cx, |page, cx| page.set_picker(open.then_some(agent), window, cx)).ok();
                 })
-                .trigger(Trigger::new(move |open| h_flex().id(("ms-def-model", agent as usize)).max_w(px(260.)).h(px(30.)).px(px(10.)).gap(px(7.))
+                .trigger(Trigger::new(move |open| h_flex().id(("ms-def-model", agent.index())).max_w(px(260.)).h(px(30.)).px(px(10.)).gap(px(7.))
                     .rounded(px(9.)).border_1().border_color(color(if open { theme::BORDER_HOVER } else { theme::LINE })).bg(color(theme::RAISED))
                     .hover(|style| style.bg(color(theme::RAISED_2)).border_color(color(0x3a3a40))).cursor_pointer()
                     .role(Role::Button).aria_label(aria).aria_expanded(open).tab_index(0)
@@ -1107,14 +1110,14 @@ impl ModelsPage {
 // ---------------------------------------------------------------------------
 
 /// How far a card's fold has travelled: height, inner opacity and chevron turn.
-struct Motion {
-    height: f32,
-    alpha: f32,
-    turn: f32,
+pub(super) struct Motion {
+    pub(super) height: f32,
+    pub(super) alpha: f32,
+    pub(super) turn: f32,
 }
 
 impl Motion {
-    fn new(open: bool, changed: Option<Instant>, window: &mut Window) -> Self {
+    pub(super) fn new(open: bool, changed: Option<Instant>, window: &mut Window) -> Self {
         let elapsed = changed.map_or(f32::MAX, |at| at.elapsed().as_secs_f32());
         let fold = (elapsed / FOLD.as_secs_f32()).min(1.);
         let fade_from = if open { 0.04 } else { 0. };
@@ -1130,7 +1133,7 @@ impl Motion {
     }
 }
 
-fn kind_tag(glyph: Option<Lucide>, text: &'static str) -> Div {
+pub(super) fn kind_tag(glyph: Option<Lucide>, text: &'static str) -> Div {
     h_flex().flex_none().h(px(20.)).px(px(7.)).gap(px(4.)).rounded(px(6.)).bg(color(theme::RAISED)).text_size(px(11.5))
         .font_weight(FontWeight::NORMAL).text_color(color(theme::MUTED))
         .when_some(glyph, |tag, glyph| tag.child(Icon::new(glyph).size(px(11.))))
@@ -1553,7 +1556,7 @@ impl ModelsPage {
         let via_magpie = self.snapshot.providers.iter().any(|provider| provider.managed && provider.codex.is_some());
         let file = |path: String| div().font_family(mono.clone()).text_size(px(11.5)).child(path);
         let row = |mark: AnyElement, name: &'static str, pill: Div, meta: Vec<AnyElement>, extra: Option<AnyElement>, controls: AnyElement| {
-            h_flex().w_full().items_start().gap(px(14.)).px(px(16.)).py(px(14.))
+            h_flex().id(name).w_full().items_start().gap(px(14.)).px(px(16.)).py(px(14.))
                 .child(mark)
                 .child(v_flex().flex_1().min_w_0()
                     .child(h_flex().h(px(22.)).gap(px(8.)).text_size(px(14.5)).font_weight(FontWeight::MEDIUM).text_color(color(theme::TEXT)).child(name).child(pill))
@@ -1639,6 +1642,11 @@ fn managed_of(provider: &Provider) -> bool {
 
 impl ModelsPage {
     /// Opening the page again reads the files again, so edits made elsewhere show up.
+    pub(crate) fn open_add_provider(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let taken = crate::model_config::read(&self.paths).providers.into_iter().map(|p| p.id).collect();
+        dialogs::add_provider(cx.entity().downgrade(), self.paths.clone(), taken, window, cx);
+    }
+
     fn taken(&self) -> Vec<String> {
         self.snapshot.providers.iter().map(|provider| provider.id.clone()).collect()
     }

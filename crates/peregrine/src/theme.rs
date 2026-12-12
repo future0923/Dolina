@@ -27,6 +27,7 @@ impl From<u32> for Tone {
 
 pub const MAIN: Tone = Tone::new(0x161617, 0xffffff);
 pub const SIDE: Tone = Tone::new(0x1d1d1f, 0xf5f5f7);
+pub const MEMORY_SIDEBAR: Tone = Tone::new(0x1d1d1f, 0xffffff);
 pub const RAISED: Tone = Tone::new(0x232326, 0xffffff);
 pub const RAISED_2: Tone = Tone::new(0x2a2a2d, 0xe8e8ec);
 pub const HOVER: Tone = Tone::new(0x252528, 0xeeeef1);

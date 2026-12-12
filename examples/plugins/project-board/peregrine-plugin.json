@@ -1,0 +1,20 @@
+{
+  "manifestVersion": 1,
+  "id": "example.project-board",
+  "name": "项目看板示例",
+  "description": "M4 组件树测试：只用合成任务，不访问外部服务。",
+  "version": "0.1.0",
+  "api": "^1.4",
+  "execution": "worker",
+  "main": "main.mjs",
+  "files": ["sdk.mjs"],
+  "contributes": {
+    "views": [
+      { "id": "board", "title": "项目看板", "surface": "sidebarPage" },
+      { "id": "zentao", "title": "禅道 · 我的待办", "surface": "sidebarPage" },
+      { "id": "build", "title": "构建状态", "surface": "sidebarPage" },
+      { "id": "release", "title": "发版日历", "surface": "sidebarPage" },
+      { "id": "deps", "title": "依赖更新", "surface": "sidebarPage" }
+    ]
+  }
+}

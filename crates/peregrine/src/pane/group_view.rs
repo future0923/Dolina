@@ -532,7 +532,7 @@ impl Pane {
         let reduce = cx.reduce_motion();
         let usable: Vec<(AgentKind, Option<Who>, bool)> = if full { Vec::new() } else {
             let host = cx.global::<AgentHost>();
-            AgentKind::ALL.into_iter().filter(|agent| host.get(*agent).status != AgentStatus::Missing)
+            AgentKind::BUILTIN.into_iter().filter(|agent| host.get(*agent).status != AgentStatus::Missing)
                 .map(|agent| (agent, group.free_model(agent, None, cx), host.usable(agent))).collect()
         };
 
@@ -680,7 +680,7 @@ impl Pane {
         let scale = 0.95 + 0.05 * shown;
         let unit = move |value: f32| px(value * scale);
         let host_list = cx.global::<AgentHost>();
-        let agents: Vec<(AgentKind, String, bool)> = AgentKind::ALL.into_iter().filter(|agent| host_list.get(*agent).status != AgentStatus::Missing)
+        let agents: Vec<(AgentKind, String, bool)> = AgentKind::BUILTIN.into_iter().filter(|agent| host_list.get(*agent).status != AgentStatus::Missing)
             .map(|agent| {
                 let usable = host_list.usable(agent);
                 let model = if Some(agent) == who.kind() { Some(who.clone()) } else {
@@ -1613,7 +1613,7 @@ impl ExecuteDialog {
         let project = (!store::is_chat_dir(&room.cwd)).then(|| room.project().to_path_buf())
             .and_then(|project| projects.iter().find(|(_, cwd)| *cwd == project).map(|(_, cwd)| cwd.clone()));
         let host = cx.global::<AgentHost>();
-        let targets: Vec<AgentKind> = AgentKind::ALL.into_iter().filter(|agent| host.usable(*agent)).collect();
+        let targets: Vec<AgentKind> = AgentKind::BUILTIN.into_iter().filter(|agent| host.usable(*agent)).collect();
         let target = host_agent.filter(|agent| targets.contains(agent)).or_else(|| targets.first().copied());
         let note = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx);
@@ -1696,7 +1696,7 @@ impl Render for ExecuteDialog {
             let descriptor = agent.descriptor();
             let mode = descriptor.mode(descriptor.default_mode).map_or("默认", |entry| entry.label);
             let details = format!("{model} · {mode}{}", if is_host { " · 本群主持人" } else { "" });
-            h_flex().id(("gx-agent", agent as usize)).role(Role::RadioButton).aria_selected(selected).aria_label(agent.setup().name).tab_index(0)
+            h_flex().id(("gx-agent", agent.index())).role(Role::RadioButton).aria_selected(selected).aria_label(agent.setup().name).tab_index(0)
                 .w_full().px(px(12.)).py(px(10.)).gap(px(12.)).rounded(px(11.)).border_1().cursor_pointer()
                 .bg(color(if selected { SELECTED_ROW } else { theme::DIALOG_FIELD }))
                 .border_color(if selected { alpha(theme::ACCENT, 0.6) } else { color(theme::LINE) })

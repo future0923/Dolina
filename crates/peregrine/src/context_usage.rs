@@ -12,9 +12,44 @@ pub enum CostSource { Native, Magpie, Estimate }
 #[derive(Default)]
 pub struct Supplement {
     pub file: Option<PathBuf>,
+    gemini_children: BTreeMap<String, Value>,
     pub tokens: Option<TokenTotals>,
     pub native_cost: Option<f64>,
     pub estimate: Option<(f64, CostSource)>,
+}
+
+impl Supplement {
+    pub fn apply_child_results(&self, runner: &mut agent_core::StageRunner) -> bool {
+        let mut changed = false;
+        for (id, result) in &self.gemini_children {
+            let needs_result = runner.driver().items().iter().any(|row| matches!(&row.kind,
+                agent_core::ItemKind::Tool(t) if t.call_id == *id && t.input["subagent_type"] == result["role"]
+                    && t.input["peregrine_subagent"].is_object()
+                    && t.status == agent_core::ToolStatus::Done && t.output.is_empty()));
+            if needs_result {
+                runner.receive(agent_core::Output::Frame { at: agent_core::now_ms(), frame: serde_json::json!({
+                    "method":"peregrine/gemini-subagent-result","params":result
+                }) });
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+fn gemini_child_results(message: &Value) -> Vec<Value> {
+    message["toolCalls"].as_array().into_iter().flatten().filter_map(|call| {
+        if call["name"] != "invoke_agent" || call["status"] != "success" { return None; }
+        let id = call["id"].as_str()?;
+        let role = call["args"]["agent_name"].as_str()?;
+        let output = call["result"].as_array()?.iter().find_map(|part| {
+            let reply = &part["functionResponse"];
+            (reply["id"] == id && reply["name"] == "invoke_agent").then(|| reply["response"]["output"].as_str()).flatten()
+        })?;
+        let reason = output.lines().nth(1).and_then(|s| s.strip_prefix("Termination Reason: "));
+        Some(serde_json::json!({"call":id, "role":role, "failed":reason.is_some_and(|r| r != "GOAL"),
+            "text":agent_core::text::tail(output.to_owned())}))
+    }).collect()
 }
 
 pub fn read(
@@ -112,7 +147,7 @@ fn claude_file(cwd: &Path, session: &str) -> Option<PathBuf> {
     file.is_file().then_some(file)
 }
 
-fn gemini(session: &str, models: &[ModelInfo]) -> Option<Supplement> {
+pub(crate) fn gemini(session: &str, models: &[ModelInfo]) -> Option<Supplement> {
     if !safe_id(session) || session.len() < 8 { return None; }
     let roots = if let Some(home) = std::env::var_os("GEMINI_CLI_HOME").map(PathBuf::from) {
         [home.join(".gemini/tmp"), home.join("tmp")]
@@ -146,7 +181,10 @@ fn gemini_transcript(path: &Path, session: &str, models: &[ModelInfo]) -> Option
     if path.extension().is_some_and(|e| e == "json") {
         let snapshot: Value = serde_json::from_reader(file).ok()?;
         if snapshot["sessionId"] != session { return None; }
-        messages.extend(snapshot["messages"].as_array()?.iter().cloned());
+        for message in snapshot["messages"].as_array()? {
+            messages.push(serde_json::json!({"id":message["id"],"model":message["model"],"tokens":message["tokens"],
+                "children":gemini_child_results(message)}));
+        }
     } else {
         let mut lines = file.lines();
         let header: Value = serde_json::from_str(&lines.next()?.ok()?).ok()?;
@@ -164,18 +202,25 @@ fn gemini_transcript(path: &Path, session: &str, models: &[ModelInfo]) -> Option
                     for key in ["model", "tokens"] {
                         if let Some(value) = patch.get(key) { message[key] = value.clone(); }
                     }
+                    if patch.get("toolCalls").is_some() {
+                        message["children"] = serde_json::json!(gemini_child_results(patch));
+                    }
                 }
             } else if entry["id"].is_string() {
-                // Never retain the message text or tool payloads.
+                // Keep only the usage counters and the result of a native delegation.
                 let model = entry["model"].take();
                 let tokens = entry["tokens"].take();
-                messages.push(serde_json::json!({"id":entry["id"],"model":model,"tokens":tokens}));
+                messages.push(serde_json::json!({"id":entry["id"],"model":model,"tokens":tokens,"children":gemini_child_results(&entry)}));
             }
         }
     }
     let mut per_model: BTreeMap<String, TokenTotals> = BTreeMap::new();
     let mut totals = TokenTotals::default();
+    let mut gemini_children = BTreeMap::new();
     for message in messages {
+        for result in message["children"].as_array().into_iter().flatten() {
+            if let Some(id) = result["call"].as_str() { gemini_children.insert(id.to_owned(), result.clone()); }
+        }
         let value = &message["tokens"];
         if !value.is_object() { continue; }
         let cache = value["cached"].as_u64();
@@ -188,7 +233,7 @@ fn gemini_transcript(path: &Path, session: &str, models: &[ModelInfo]) -> Option
             TokenTotals::add(&mut tokens.cache_read, cache);
         }
     }
-    if per_model.is_empty() { return Some(Supplement::default()); }
+    if per_model.is_empty() { return Some(Supplement { gemini_children, ..Default::default() }); }
     // The Google Gemini record has no separate write-token accounting.
     totals.cache_write = per_model.keys().all(|model| model.starts_with("gemini-")).then_some(0);
     sum_total(&mut totals);
@@ -201,7 +246,7 @@ fn gemini_transcript(path: &Path, session: &str, models: &[ModelInfo]) -> Option
         })?;
         Some(sum + tokens.estimate(price)?)
     }).map(|cost| (cost, CostSource::Estimate));
-    Some(Supplement { tokens: Some(totals), estimate, ..Default::default() })
+    Some(Supplement { tokens: Some(totals), estimate, gemini_children, ..Default::default() })
 }
 
 fn price_for(models: &[ModelInfo], id: &str) -> Option<ModelCost> {
@@ -254,6 +299,26 @@ fn matching_cost(value: &Value, agent: &str, session: &str, tokens: &TokenTotals
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn gemini_subagent_result_uses_the_matching_native_response() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let mut call = json!({"id":"call1","name":"invoke_agent","status":"success","args":{"agent_name":"verify-check"},
+            "result":[{"functionResponse":{"id":"other","name":"invoke_agent","response":{"output":"wrong"}}},
+                {"functionResponse":{"id":"call1","name":"invoke_agent","response":{
+                    "output":"Subagent 'verify-check' finished.\nTermination Reason: ERROR_NO_COMPLETE_TASK_CALL\nResult:\npartial"}}}]});
+        let patched = json!({"$patch":{"id":"m1","toolCalls":[call.clone()]}});
+        call["id"] = json!("call2");
+        let lines = [json!({"sessionId":"12345678"}), json!({"id":"m1"}), patched, json!({"id":"m2","toolCalls":[call]})];
+        fs::write(&path, lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+        assert!(gemini_transcript(&path, "different", &[]).is_none());
+        let children = gemini_transcript(&path, "12345678", &[]).unwrap().gemini_children;
+        assert_eq!(children.len(), 1);
+        assert_eq!(children["call1"]["role"], "verify-check");
+        assert_eq!(children["call1"]["failed"], true);
+        assert!(children["call1"]["text"].as_str().unwrap().ends_with("partial"));
+    }
 
     #[test]
     fn shared_or_partial_magpie_ledger_is_not_the_sessions_cost() {

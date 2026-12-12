@@ -32,7 +32,16 @@ fn play(name: &str, resume: Option<&str>, mode: PermissionMode) -> (Stage, Vec<R
                     .join("\n");
                 expected.extend(driver.send(&UserMessage { text, follow_up: false, references: vec![], images: Vec::new() }).unwrap_or_default());
             }
-            assert!(expected.contains(frame), "{name}: the driver did not ask for {frame}\nit asked for {expected:#?}");
+            let mut comparable = frame.clone();
+            // These recordings predate the client's additive compaction capability.
+            // Compare the current handshake plus that one documented addition,
+            // without changing old inbound events or skipping RPC assertions.
+            if comparable["method"] == "initialize"
+                && comparable.pointer("/params/clientCapabilities/session").is_none()
+            {
+                comparable["params"]["clientCapabilities"]["session"] = serde_json::json!({"compaction": {}});
+            }
+            assert!(expected.contains(&comparable), "{name}: the driver did not ask for {comparable}\nit asked for {expected:#?}");
         }
         if let Record::Answer { request_id, answer: given, .. } = &record {
             answer = Some((request_id.clone(), given.clone()));

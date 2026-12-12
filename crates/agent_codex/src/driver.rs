@@ -81,6 +81,7 @@ enum Bootstrap {
     Notify,
     Open,
     Waiting,
+    Skills,
     Ready,
     Failed,
 }
@@ -146,6 +147,7 @@ pub(crate) struct CodexDriver {
     startup_error: Option<String>,
     cwd: PathBuf,
     extra_dirs: Vec<PathBuf>,
+    extensions: agent_core::ExtensionSet,
     resume: Option<String>,
     thread: Option<String>,
     turn: Option<String>,
@@ -159,6 +161,15 @@ pub(crate) struct CodexDriver {
     settings_revision: u64,
     started_settings_revision: u64,
     compaction: Option<Compaction>,
+    children: BTreeMap<String, Child>,
+}
+
+struct Child {
+    row: usize,
+    approval_rows: Vec<usize>,
+    started: u64,
+    turn: Option<String>,
+    read_role: bool,
 }
 
 struct Compaction {
@@ -188,6 +199,7 @@ impl CodexDriver {
             startup_error: None,
             cwd: PathBuf::new(),
             extra_dirs: vec![],
+            extensions: Default::default(),
             resume: options.resume,
             thread: None,
             turn: None,
@@ -200,6 +212,7 @@ impl CodexDriver {
             settings_revision: 0,
             started_settings_revision: 0,
             compaction: None,
+            children: BTreeMap::new(),
         }
     }
 
@@ -267,12 +280,118 @@ impl CodexDriver {
         }
     }
 
+    fn child_started(&mut self, id: &str, path: &Value, at: u64) {
+        if self.children.contains_key(id) { return; }
+        let key = format!("child:{id}");
+        let mut tool = Self::blank_tool(&key, "Agent");
+        tool.input = json!({"subagent_type":path.as_str().unwrap_or("Codex")});
+        let row = self.upsert(&key, ItemKind::Tool(tool));
+        self.children.insert(id.into(), Child { row, approval_rows: Vec::new(), started: at, turn: None, read_role: true });
+    }
+
+    fn child_update(&mut self, id: &str, status: Option<ToolStatus>, result: Option<&str>, at: u64) {
+        let Some(child) = self.children.get(id) else { return };
+        let row = child.row;
+        if let ItemKind::Tool(tool) = &mut self.items[row].kind {
+            if let Some(status) = status {
+                if tool.status == ToolStatus::Running || status != ToolStatus::Done {
+                    tool.status = status;
+                    tool.duration_ms = Some(at.saturating_sub(child.started));
+                }
+            }
+            if let Some(text) = result.filter(|s| !s.is_empty()) {
+                tool.output = agent_core::text::tail(text.into());
+            }
+            self.touch(row);
+        }
+    }
+
+    fn child_frame(&mut self, id: &str, method: &str, frame: &Value, at: u64) {
+        let p = &frame["params"];
+        if let Some(req) = frame.get("id") {
+            let mut p = p.clone();
+            if let Some(item) = p["itemId"].as_str() {
+                p["itemId"] = json!(format!("child:{id}:{item}"));
+            }
+            self.server_request(method, req, &p);
+            if let Some(pending) = self.pending.get(&req.to_string()) {
+                let row = pending.row;
+                self.children.get_mut(id).unwrap().approval_rows.push(row);
+                let role = self.tool(self.children[id].row).and_then(|tool| tool.input["subagent_type"].as_str()).unwrap_or(id).to_owned();
+                if let ItemKind::Tool(tool) = &mut self.items[row].kind
+                    && let Some(prompt) = &mut tool.approval_prompt
+                {
+                    prompt.title = format!("{role} · {}", prompt.title);
+                    self.touch(row);
+                }
+            }
+            return;
+        }
+        match method {
+            "turn/started" => self.children.get_mut(id).unwrap().turn = p["turn"]["id"].as_str().map(String::from),
+            "item/completed" if p["item"]["type"] == "agentMessage" => {
+                self.child_update(id, None, p["item"]["text"].as_str(), at);
+            }
+            "item/completed" if let Some(native) = p["item"]["id"].as_str() => {
+                let key = format!("child:{id}:{native}");
+                if self.rows.contains_key(&key) {
+                    let mut item = p["item"].clone();
+                    item["id"] = json!(key);
+                    self.item(&item, true, at);
+                }
+            }
+            "turn/completed" => {
+                self.children.get_mut(id).unwrap().turn = None;
+                let status = match p["turn"]["status"].as_str() {
+                    Some("completed") => ToolStatus::Done,
+                    Some("interrupted") => ToolStatus::Stopped,
+                    _ => ToolStatus::Failed,
+                };
+                self.child_update(id, Some(status), p["turn"]["error"]["message"].as_str(), at);
+                let rows = std::mem::take(&mut self.children.get_mut(id).unwrap().approval_rows);
+                for row in rows {
+                    if let Some(request) = self.tool(row).and_then(|tool| tool.approval_request.clone()) {
+                        self.resolve(&request, ApprovalOutcome::Cancelled);
+                    } else if let ItemKind::Tool(tool) = &mut self.items[row].kind
+                        && tool.status == ToolStatus::Running
+                    {
+                        tool.status = status;
+                        self.touch(row);
+                    }
+                }
+            }
+            "serverRequest/resolved" => self.resolve(&p["requestId"].to_string(), ApprovalOutcome::Cancelled),
+            _ => {}
+        }
+    }
+
     fn item(&mut self, item: &Value, done: bool, at: u64) {
         let Some(id) = item["id"].as_str() else {
             return;
         };
         let item_type = item["type"].as_str().unwrap_or("");
         match item_type {
+            "subAgentActivity" => {
+                let Some(child) = item["agentThreadId"].as_str() else { return };
+                match item["kind"].as_str() {
+                    Some("started") => self.child_started(child, &item["agentPath"], at),
+                    Some("completed") => self.child_update(child, Some(ToolStatus::Done), None, at),
+                    Some("interrupted") => self.child_update(child, Some(ToolStatus::Stopped), None, at),
+                    _ => {}
+                }
+            }
+            "collabAgentToolCall" => {
+                if let Some(states) = item["agentsStates"].as_object() {
+                    for (child, state) in states {
+                        let status = match state["status"].as_str() {
+                            Some("completed") => Some(ToolStatus::Done),
+                            Some("errored") => Some(ToolStatus::Failed),
+                            _ => None,
+                        };
+                        self.child_update(child, status, state["message"].as_str(), at);
+                    }
+                }
+            }
             "contextCompaction" if self.state.running => {
                 if self.compaction.is_none() {
                     self.begin_compaction(false);
@@ -394,9 +513,12 @@ impl CodexDriver {
                     }
                     "webSearch" => tool.input = json!({"query":item["query"]}),
                     _ => {
-                        tool.input = json!({"tool":item["tool"],"arguments":item["arguments"]});
+                        tool.input = json!({"server":item["server"],"tool":item["tool"],"arguments":item["arguments"]});
                         if let Some(output) = item.get("result").filter(|v| !v.is_null()) {
-                            tool.output = output.to_string();
+                            let texts = output["content"].as_array().map(|parts| parts.iter()
+                                .filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n"))
+                                .filter(|text| !text.is_empty());
+                            tool.output = texts.unwrap_or_else(|| output.to_string());
                         }
                         if let Some(error) = item["error"]["message"].as_str() {
                             tool.output = error.to_owned();
@@ -650,7 +772,14 @@ impl CodexDriver {
     }
 
     fn finish_turn(&mut self, at: u64, status: &str) {
-        self.clear_pending();
+        if status == "completed" {
+            let keys: Vec<_> = self.pending.iter().filter(|(_, pending)| {
+                !self.children.values().any(|child| child.approval_rows.contains(&pending.row))
+            }).map(|(key, _)| key.clone()).collect();
+            for key in keys { self.resolve(&key, ApprovalOutcome::Cancelled); }
+        } else {
+            self.clear_pending();
+        }
         for index in 0..self.items.len() {
             match &mut self.items[index].kind {
                 ItemKind::Assistant { streaming, .. } | ItemKind::Reasoning { streaming, .. }
@@ -659,7 +788,8 @@ impl CodexDriver {
                     *streaming = false;
                     self.touch(index);
                 }
-                ItemKind::Tool(tool) if tool.status == ToolStatus::Running => {
+                ItemKind::Tool(tool) if tool.status == ToolStatus::Running && !(status == "completed"
+                    && self.children.values().any(|child| child.row == index || child.approval_rows.contains(&index))) => {
                     tool.status = match status {
                         "completed" => ToolStatus::Done,
                         "failed" => ToolStatus::Failed,
@@ -671,7 +801,7 @@ impl CodexDriver {
             }
         }
         if let Some(live) = self.state.live.take() {
-            self.state.last_turn = Some(live.summary(at));
+            self.state.finish_turn(&self.items, live.summary(at));
         }
         self.turn = None;
         self.starting_text = None;
@@ -746,6 +876,22 @@ impl CodexDriver {
         let Some(method) = self.calls.remove(&id) else {
             return;
         };
+        if method == "thread/read" {
+            let thread = &frame["result"]["thread"];
+            if let Some(child) = thread["id"].as_str().and_then(|id| self.children.get(id)) {
+                let row = child.row;
+                if let Some(role) = thread["agentRole"].as_str()
+                    && let ItemKind::Tool(tool) = &mut self.items[row].kind
+                {
+                    tool.input["subagent_type"] = json!(role);
+                    if let Some(display) = self.extensions.subagent_display.get(role) {
+                        tool.input["peregrine_subagent"] = display.clone();
+                    }
+                    self.touch(row);
+                }
+            }
+            return;
+        }
         if let Some(error) = frame.get("error") {
             let message = error["message"].as_str().unwrap_or("未知错误");
             if matches!(
@@ -763,6 +909,7 @@ impl CodexDriver {
                     }
                     self.finish_turn(at, "failed");
                 }
+                "skills/extraRoots/set" => self.bootstrap = Bootstrap::Open,
                 "thread/compact/start" => self.finish_turn(at, "failed"),
                 "turn/steer" => {
                     if let Some(text) = self.steer_requests.remove(&id) {
@@ -780,6 +927,7 @@ impl CodexDriver {
         let result = &frame["result"];
         match method.as_str() {
             "initialize" => self.bootstrap = Bootstrap::Notify,
+            "skills/extraRoots/set" => self.bootstrap = Bootstrap::Open,
             "thread/start" | "thread/resume" => self.thread_ready(result),
             "turn/start" => {
                 if self.state.running
@@ -815,6 +963,7 @@ impl CodexDriver {
                 .as_deref()
                 .is_some_and(|current| current != thread)
         {
+            if self.children.contains_key(thread) { self.child_frame(thread, method, frame, at); }
             return;
         }
         if let Some(id) = frame.get("id") {
@@ -981,8 +1130,11 @@ impl CodexDriver {
         }
         let params = &frame["params"];
         match method {
-            "initialize" | "thread/start" | "thread/resume" => self.bootstrap = Bootstrap::Waiting,
-            "initialized" => self.bootstrap = Bootstrap::Open,
+            "thread/read" => {
+                if let Some(child) = params["threadId"].as_str().and_then(|id| self.children.get_mut(id)) { child.read_role = false; }
+            }
+            "initialize" | "skills/extraRoots/set" | "thread/start" | "thread/resume" => self.bootstrap = Bootstrap::Waiting,
+            "initialized" => self.bootstrap = if self.extensions.skill_root.is_some() { Bootstrap::Skills } else { Bootstrap::Open },
             "turn/start" => {
                 self.started_settings_revision = self.settings_revision;
                 self.thread = params["threadId"].as_str().map(str::to_owned);
@@ -1038,6 +1190,28 @@ impl CodexDriver {
             params["config"] =
                 json!({"sandbox_workspace_write":{"writable_roots":self.extra_dirs}});
         }
+        if !self.extensions.mcp.is_empty() || !self.extensions.disabled_mcp.is_empty() {
+            if params["config"].is_null() { params["config"] = json!({}); }
+            let mut servers = agent_core::McpLaunch::as_map_with_timeout(&self.extensions.mcp, "tool_timeout_sec");
+            for name in &self.extensions.disabled_mcp {
+                servers[name.as_str()] = json!({"command":"/usr/bin/true","enabled":false});
+            }
+            // Peregrine enforces these servers' permissions itself, so Codex need not ask
+            // a second time. Codex sends that question as an MCP elicitation Peregrine
+            // cannot answer, which would reject every write call.
+            for name in &self.extensions.approved_mcp {
+                if let Some(server) = servers.get_mut(name.as_str()) {
+                    server["default_tools_approval_mode"] = json!("approve");
+                }
+            }
+            params["config"]["mcp_servers"] = servers;
+        }
+        if !self.extensions.codex_agents.is_empty() {
+            params["config"]["agents"] = json!(self.extensions.codex_agents);
+        }
+        let instructions = [self.extensions.instructions.as_deref(), self.extensions.skill_instructions.as_deref()]
+            .into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+        if !instructions.is_empty() { params["developerInstructions"] = json!(instructions); }
         if let Some(resume) = &self.resume {
             params["threadId"] = json!(resume);
             params["excludeTurns"] = json!(true);
@@ -1096,14 +1270,19 @@ fn runtime_model(model: &str) -> agent_core::ModelInfo {
 }
 
 impl ChatDriver for CodexDriver {
+    fn configure_extensions(&mut self, extensions: &agent_core::ExtensionSet) {
+        self.extensions.clone_from(extensions);
+    }
+
     fn apply(&mut self, record: &Record) {
         match record {
             Record::Launch {
                 resume,
                 cwd,
-                extra_dirs,
+                extra_dirs, subagent_display,
                 ..
             } => {
+                self.extensions.subagent_display.clone_from(subagent_display);
                 self.resume.clone_from(resume);
                 self.cwd.clone_from(cwd);
                 self.extra_dirs.clone_from(extra_dirs);
@@ -1112,6 +1291,7 @@ impl ChatDriver for CodexDriver {
                 self.bootstrap = Bootstrap::Initialize;
                 self.calls.clear();
                 self.request_errors.clear();
+                self.children.clear();
                 self.thread = None;
                 self.startup_error = None;
                 self.state.native_confirmed = false;
@@ -1172,6 +1352,7 @@ impl ChatDriver for CodexDriver {
                         Bootstrap::Initialize
                             | Bootstrap::Notify
                             | Bootstrap::Open
+                            | Bootstrap::Skills
                             | Bootstrap::Waiting
                     )
                 {
@@ -1219,8 +1400,14 @@ impl ChatDriver for CodexDriver {
     fn due(&self) -> Vec<Value> {
         let control = match self.bootstrap {
             Bootstrap::Initialize => vec![initialize(self.next)],
-            Bootstrap::Notify => vec![json!({"method":"initialized"}), self.open_thread()],
+            Bootstrap::Notify => {
+                let notice = json!({"method":"initialized"});
+                if self.extensions.skill_root.is_some() { vec![notice] } else { vec![notice, self.open_thread()] }
+            }
+            Bootstrap::Skills => vec![request(self.next, "skills/extraRoots/set", json!({"extraRoots":[self.extensions.skill_root]}))],
             Bootstrap::Open => vec![self.open_thread()],
+            Bootstrap::Ready if !self.stop_requested => self.children.iter().filter(|(_, child)| child.read_role)
+                .enumerate().map(|(i, (id, _))| request(self.next + i as u64, "thread/read", json!({"threadId":id}))).collect(),
             _ => self.interrupt(),
         };
         control
@@ -1333,11 +1520,9 @@ impl ChatDriver for CodexDriver {
             return vec![];
         }
         match (&self.thread, &self.turn) {
-            (Some(thread), Some(turn)) => vec![request(
-                self.next,
-                "turn/interrupt",
-                json!({"threadId":thread,"turnId":turn}),
-            )],
+            (Some(thread), Some(turn)) => std::iter::once((thread, turn))
+                .chain(self.children.iter().filter_map(|(id, child)| Some((id, child.turn.as_ref()?))))
+                .enumerate().map(|(i,(id,turn))| request(self.next + i as u64, "turn/interrupt", json!({"threadId":id,"turnId":turn}))).collect(),
             _ => vec![],
         }
     }
@@ -1406,7 +1591,7 @@ impl ChatDriver for CodexDriver {
         if frame["result"]["thread"].is_object() {
             let thread = &frame["result"]["thread"];
             return Some(json!({"id":frame["id"],"result":{
-                "thread":{"id":thread["id"],"path":thread["path"]},
+                "thread":{"id":thread["id"],"path":thread["path"],"agentRole":thread["agentRole"]},
                 "model":frame["result"]["model"],"reasoningEffort":frame["result"]["reasoningEffort"]
             }}));
         }
@@ -1425,6 +1610,70 @@ mod tests {
     use super::*;
     const THREAD: &str = "3a5fd58a-1e5a-41de-9c32-e1a73072c961";
     const OTHER: &str = "55b57d27-522e-48c4-81b9-b4cc4323abdb";
+
+    #[test]
+    fn stage_extensions_are_scoped_to_the_thread_and_skill_roots_set_first() {
+        let mut driver = driver(Some(THREAD));
+        driver.configure_extensions(&agent_core::ExtensionSet {
+            mcp: vec![agent_core::McpLaunch { name: "pg".into(), command: "/app".into(), args: vec!["--mcp-bridge".into()] }],
+            skill_root: Some("/runtime/skills".into()),
+            ..Default::default()
+        });
+        driver.apply(&Record::Start { at: at() });
+        let hello = driver.due().remove(0);
+        out(&mut driver, hello.clone());
+        response(&mut driver, &hello["id"], json!({}));
+        let initialized = driver.due();
+        assert_eq!(initialized.len(), 1);
+        out(&mut driver, initialized[0].clone());
+        let skills = driver.due().remove(0);
+        assert_eq!(skills["method"], "skills/extraRoots/set");
+        assert_eq!(skills["params"]["extraRoots"], json!(["/runtime/skills"]));
+        out(&mut driver, skills.clone());
+        response(&mut driver, &skills["id"], json!({}));
+        let open = driver.due().remove(0);
+        assert_eq!(open["method"], "thread/resume");
+        assert_eq!(open["params"]["config"]["mcp_servers"]["pg"]["command"], "/app");
+        assert_eq!(open["params"]["config"]["mcp_servers"]["pg"]["tool_timeout_sec"], agent_core::McpLaunch::CALL_TIMEOUT_SECS);
+    }
+
+    #[test]
+    fn disabled_agent_mcp_is_turned_off_for_the_thread_only() {
+        let mut resumed = driver(Some(THREAD));
+        resumed.configure_extensions(&agent_core::ExtensionSet {
+            mcp: vec![agent_core::McpLaunch { name: "pg".into(), command: "/app".into(), args: vec![] }],
+            disabled_mcp: vec!["zentao".into()],
+            ..Default::default()
+        });
+        let open = resumed.open_thread();
+        let servers = &open["params"]["config"]["mcp_servers"];
+        assert_eq!(servers["pg"]["command"], "/app");
+        assert_eq!(servers["zentao"]["enabled"], false);
+        assert_eq!(servers.as_object().unwrap().len(), 2);
+
+        let mut plain = driver(None);
+        plain.configure_extensions(&agent_core::ExtensionSet {
+            disabled_mcp: vec!["zentao".into()],
+            ..Default::default()
+        });
+        assert_eq!(plain.open_thread()["params"]["config"]["mcp_servers"], json!({"zentao":{"command":"/usr/bin/true","enabled":false}}));
+    }
+
+    #[test]
+    fn peregrine_approved_mcp_skips_codex_tool_approval() {
+        let mut driver = driver(None);
+        driver.configure_extensions(&agent_core::ExtensionSet {
+            mcp: vec![
+                agent_core::McpLaunch { name: "peregrine-computer".into(), command: "/app".into(), args: vec![] },
+                agent_core::McpLaunch { name: "fetch".into(), command: "/fetch".into(), args: vec![] },
+            ],
+            approved_mcp: vec!["peregrine-computer".into()],
+            ..Default::default()
+        });
+        let servers = &driver.open_thread()["params"]["config"]["mcp_servers"];
+        assert_eq!(servers["peregrine-computer"]["default_tools_approval_mode"], "approve");
+        assert!(servers["fetch"].get("default_tools_approval_mode").is_none());
+    }
 
     fn at() -> u64 {
         1_000
@@ -1455,6 +1704,7 @@ mod tests {
             resume: d.resume.clone(),
             cwd: "/workspace".into(),
             extra_dirs: vec!["/extra".into()],
+            subagent_display: Default::default(),
         });
         d.apply(&Record::Start { at: at() });
         let hello = d.due().remove(0);
@@ -1614,6 +1864,23 @@ mod tests {
     }
 
     #[test]
+    fn child_approval_survives_parent_completion_and_closes_with_child() {
+        let mut d = driver(None);
+        start(&mut d, THREAD);
+        d.child_started("child1", &json!("review"), at());
+        input(&mut d, json!({"id":42,"method":"item/commandExecution/requestApproval",
+            "params":{"threadId":"child1","itemId":"cmd","command":"echo ok"}}));
+        let row = d.pending["42"].row;
+        assert!(d.tool(row).unwrap().approval_prompt.as_ref().unwrap().title.starts_with("review"));
+        d.finish_turn(at(), "completed");
+        assert!(d.pending.contains_key("42"));
+        notify(&mut d, "turn/completed", json!({"threadId":"child1","turn":{"status":"interrupted"}}));
+        assert!(!d.pending.contains_key("42"));
+        assert_eq!(d.tool(row).unwrap().status, ToolStatus::Stopped);
+        assert_eq!(d.tool(d.children["child1"].row).unwrap().status, ToolStatus::Stopped);
+    }
+
+    #[test]
     fn wire_decision_controls_the_approval_and_preserves_the_native_id() {
         let mut d = driver(None);
         start(&mut d, THREAD);
@@ -1734,6 +2001,9 @@ mod tests {
         assert_eq!(live.items(), rebuilt.items());
         assert_eq!(rebuilt.items().len(), 2);
         assert_eq!(rebuilt.state.last_turn, live.state.last_turn);
+        let user = live.items().iter().find(|item| matches!(item.kind, ItemKind::User { .. })).unwrap().id;
+        assert_eq!(live.state.turns, vec![(user, live.state.last_turn.unwrap())]);
+        assert_eq!(rebuilt.state.turns, live.state.turns);
         assert!(!rebuilt.ready());
         assert!(rebuilt.take_signals().is_empty());
     }

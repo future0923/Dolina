@@ -255,7 +255,7 @@ impl PiDriver {
 
     fn end_turn(&mut self, at: u64) {
         if let Some(live) = self.state.live.take() {
-            self.state.last_turn = Some(live.summary(at));
+            self.state.finish_turn(&self.items, live.summary(at));
         }
     }
 
@@ -776,7 +776,10 @@ impl PiDriver {
         }
         for (_, text) in feedback { self.notice(Level::Info, text); }
         self.streaming_blocks.clear();
-        self.state.last_turn = turn.summary();
+        match turn.summary() {
+            Some(summary) => self.state.finish_turn(&self.items, summary),
+            None => self.state.last_turn = None,
+        }
     }
 
     fn answered(&mut self, request_id: &str, answer: &Answer) {
@@ -991,7 +994,7 @@ impl ChatDriver for PiDriver {
                         self.push_recovered(item.kind);
                     }
                 }
-                self.state.last_turn = recorded.state.last_turn;
+                if let Some(summary) = recorded.state.last_turn { self.state.finish_turn(&self.items, summary); }
             }
         } else {
             // No native file: local output is still useful to read, but the
@@ -1000,7 +1003,7 @@ impl ChatDriver for PiDriver {
                 self.push_recovered(item.kind);
                 if let Some(row) = self.items.last_mut() { row.sent_at = item.sent_at; }
             }
-            self.state.last_turn = recorded.state.last_turn;
+            if let Some(summary) = recorded.state.last_turn { self.state.finish_turn(&self.items, summary); }
         }
         // A bare tool call can survive on disk without a result, but it cannot
         // still be running or waiting for approval in a restored transcript.

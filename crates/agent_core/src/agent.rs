@@ -74,6 +74,76 @@ pub struct Launch {
     /// The agent's own session to continue.
     pub resume: Option<String>,
     pub mode: PermissionMode,
+    pub extensions: ExtensionSet,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionSet {
+    pub mcp: Vec<McpLaunch>,
+    pub skills: Vec<PathBuf>,
+    pub skill_root: Option<PathBuf>,
+    pub claude_plugin: Option<PathBuf>,
+    #[serde(default)]
+    pub claude_plugins: Vec<PathBuf>,
+    #[serde(default)]
+    pub subagent_display: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub opencode_agents: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub codex_agents: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub gemini_home: Option<PathBuf>,
+    pub instructions: Option<String>,
+    pub skill_instructions: Option<String>,
+    /// MCP servers in `mcp` whose permissions Peregrine enforces, including
+    /// its bounded read-only tools. The agent need not ask a second time.
+    #[serde(default)]
+    pub approved_mcp: Vec<String>,
+    /// The agent's own MCP servers (from its config file) turned off for this conversation.
+    #[serde(default)]
+    pub disabled_mcp: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpLaunch {
+    pub name: String,
+    pub command: PathBuf,
+    pub args: Vec<String>,
+}
+
+impl McpLaunch {
+    /// How long an agent should wait on one call to a Peregrine MCP server:
+    /// up to ten minutes for the user to answer an approval question, then
+    /// the call itself, which the bridge caps at a minute.
+    pub const CALL_TIMEOUT_SECS: u64 = 660;
+
+    pub fn stdio(&self) -> serde_json::Value {
+        serde_json::json!({"command":self.command,"args":self.args})
+    }
+
+    pub fn as_map(servers: &[Self]) -> serde_json::Value {
+        serde_json::Value::Object(servers.iter().map(|server| (server.name.clone(), server.stdio())).collect())
+    }
+
+    /// `as_map` with the agent's own per-call timeout key, in seconds, set on every server.
+    pub fn as_map_with_timeout(servers: &[Self], key: &str) -> serde_json::Value {
+        Self::as_map_with(servers, key, Self::CALL_TIMEOUT_SECS)
+    }
+
+    /// `as_map` with the agent's own per-call timeout key, in milliseconds, set on every server.
+    pub fn as_map_with_timeout_ms(servers: &[Self], key: &str) -> serde_json::Value {
+        Self::as_map_with(servers, key, Self::CALL_TIMEOUT_SECS * 1000)
+    }
+
+    fn as_map_with(servers: &[Self], key: &str, value: u64) -> serde_json::Value {
+        let mut map = Self::as_map(servers);
+        if let Some(entries) = map.as_object_mut() {
+            for entry in entries.values_mut() {
+                entry[key] = serde_json::json!(value);
+            }
+        }
+        map
+    }
 }
 
 /// A process to start: an argv, never a shell line.

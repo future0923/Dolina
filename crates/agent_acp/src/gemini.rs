@@ -90,6 +90,29 @@ fn spawn(program: &Path, cwd: PathBuf) -> Spawn {
     Spawn { program: program.into(), cwd, args: vec!["--acp".into(), "--approval-mode".into(), "default".into()], env }
 }
 
+/// A policy file denying every tool of the user's own MCP servers turned off for one conversation.
+/// System settings files must be root-owned, so `mcp.excluded` can't be added per process; a deny
+/// rule from `--policy` keeps the server's tools from being called. Named by content, so it's reused.
+fn disabled_mcp_policy(dir: &Path, names: &[String]) -> io::Result<PathBuf> {
+    let mut names = names.to_vec();
+    names.sort();
+    names.dedup();
+    let rules = names.iter().map(|name| format!(
+        "[[rule]]\ntoolName = \"*\"\nmcpName = {}\ndecision = \"deny\"\npriority = 999\ndenyMessage = \"Turned off for this conversation in Peregrine.\"\n",
+        Value::from(name.as_str()),
+    )).collect::<Vec<_>>().join("\n");
+    let digest = rules.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+    let path = dir.join(format!("mcp-off-{digest:016x}.toml"));
+    if fs::read_to_string(&path).is_ok_and(|existing| existing == rules) {
+        return Ok(path);
+    }
+    fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    io::Write::write_all(&mut file, rules.as_bytes())?;
+    file.persist(&path).map_err(|error| error.error)?;
+    Ok(path)
+}
+
 fn metadata_home(original: Option<&Path>, home: &Path) -> io::Result<()> {
     let target = home.join(".gemini");
     fs::create_dir(&target)?;
@@ -117,7 +140,7 @@ fn metadata_home(original: Option<&Path>, home: &Path) -> io::Result<()> {
     fs::write(target.join("settings.json"), settings.to_string())
 }
 
-fn model_catalog(session: &Value) -> Catalog {
+pub(crate) fn model_catalog(dialect: &AcpDialect, session: &Value) -> Catalog {
     let models = &session["models"];
     let config = config_options(&session["configOptions"]).unwrap_or_default();
     let (current, mut entries) = if let Some(model) = config.into_iter().find(|option| option.category == "model") {
@@ -132,7 +155,7 @@ fn model_catalog(session: &Value) -> Catalog {
     if !current.is_empty() && !entries.iter().any(|(id, _)| *id == current) {
         entries.insert(0, (current.clone(), current.clone()));
     }
-    let models: Vec<_> = entries.into_iter().map(|(id, name)| model_info(&GEMINI_DIALECT, &id, &name, vec![], None)).collect();
+    let models: Vec<_> = entries.into_iter().map(|(id, name)| model_info(dialect, &id, &name, vec![], None)).collect();
     let default_model = models.iter().find(|model| model.id == current).cloned();
     Catalog { models, default_model, ..Default::default() }
 }
@@ -175,7 +198,7 @@ impl AgentAdapter for GeminiAdapter {
         let mut probe = Probe::open(DESCRIPTOR.label, &spawn, Duration::from_secs(25)).map_err(|error| error.message)?;
         match probe.call("session/new", json!({"cwd":cwd,"mcpServers":[]})) {
             Ok(session) => {
-                let catalog = model_catalog(&session);
+                let catalog = model_catalog(&GEMINI_DIALECT, &session);
                 if catalog.models.is_empty() { Err("Gemini CLI 没有返回模型目录".into()) } else { Ok(catalog) }
             }
             Err(error) if error.code == Some(-32000) => Ok(Catalog::default()),
@@ -185,9 +208,18 @@ impl AgentAdapter for GeminiAdapter {
 
     fn command(&self, program: &Path, launch: &Launch) -> Spawn {
         let mut spawn = spawn(program, launch.cwd.clone());
+        if let Some(home) = &launch.extensions.gemini_home {
+            spawn.env.push((HOME_ENV.into(), home.to_string_lossy().into_owned()));
+        }
         for dir in &launch.extra_dirs {
             if let Some(dir) = dir.to_str().filter(|dir| !dir.contains(',')) {
                 spawn.args.push(format!("--include-directories={dir}"));
+            }
+        }
+        if !launch.extensions.disabled_mcp.is_empty() {
+            match disabled_mcp_policy(&agent_core::data_dir().join("gemini-policies"), &launch.extensions.disabled_mcp) {
+                Ok(path) => spawn.args.push(format!("--policy={}", path.display())),
+                Err(error) => log::error!("could not turn off Gemini CLI MCP servers for this conversation: {error}"),
             }
         }
         spawn
@@ -195,5 +227,32 @@ impl AgentAdapter for GeminiAdapter {
 
     fn create_driver(&self, options: DriverOptions) -> Box<dyn ChatDriver> {
         Box::new(AcpDriver::new(&GEMINI_DIALECT, options))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_mcp_becomes_a_reused_deny_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = disabled_mcp_policy(dir.path(), &["probe".into(), "dev-ops".into(), "probe".into()]).unwrap();
+        let again = disabled_mcp_policy(dir.path(), &["dev-ops".into(), "probe".into()]).unwrap();
+        assert_eq!(first, again);
+        let text = fs::read_to_string(&first).unwrap();
+        assert_eq!(text.matches("[[rule]]").count(), 2);
+        assert!(text.contains("mcpName = \"dev-ops\"") && text.contains("mcpName = \"probe\""));
+        assert!(text.contains("toolName = \"*\"") && text.contains("decision = \"deny\""));
+        assert_ne!(disabled_mcp_policy(dir.path(), &["probe".into()]).unwrap(), first);
+    }
+
+    #[test]
+    fn only_a_conversation_with_disabled_mcp_gets_a_policy() {
+        let launch = |disabled: Vec<String>| Launch {
+            extra_dirs: Vec::new(), cwd: "/project".into(), resume: None, mode: PermissionMode::Ask,
+            extensions: agent_core::ExtensionSet { disabled_mcp: disabled, ..Default::default() },
+        };
+        assert!(!GEMINI.command(Path::new("/bin/gemini"), &launch(Vec::new())).args.iter().any(|arg| arg.starts_with("--policy")));
     }
 }

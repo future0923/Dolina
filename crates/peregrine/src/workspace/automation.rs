@@ -1,5 +1,6 @@
 use super::*;
 use crate::automation::{self as tasks, Journal, Plan, Repeat, Run, RunStatus};
+use crate::plugins::worker::points;
 use crate::model_settings::menu::{self, Entry, Highlight, Item};
 use crate::widgets::{plain_button, primary_button};
 use agent_core::{ConversationId, ConversationMeta, now_ms};
@@ -9,6 +10,7 @@ use gpui_kit::base::Disableable as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{Dialog, DialogEntrance},
+    scroll::ScrollableElement as _,
     input::{Input, InputState, Textarea, TextareaState},
 };
 
@@ -59,6 +61,10 @@ pub(super) struct Automation {
     previous_tick: Option<Instant>,
     folder: Option<PathBuf>,
     _lease: Option<std::fs::File>,
+    /// When each plugin-triggered plan was last checked, this session only:
+    /// checks missed while the app was closed are not made up.
+    checked: HashMap<u64, u64>,
+    checking: std::collections::HashSet<u64>,
 }
 
 impl Automation {
@@ -75,7 +81,8 @@ impl Automation {
                 }
             }
         } else { (Some(Journal::default()), None) };
-        Self { opened: None, focus, scroll: ScrollHandle::new(), filter: Filter::All, journal, previous_tick: None, folder, _lease: lease }
+        Self { opened: None, focus, scroll: ScrollHandle::new(), filter: Filter::All, journal, previous_tick: None, folder, _lease: lease,
+            checked: HashMap::new(), checking: Default::default() }
     }
 }
 
@@ -90,6 +97,8 @@ impl Workspace {
     }
 
     pub(super) fn show_automation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !automation_on() { return; }
+        self.plugin_surface.close();
         self.settings = None;
         self.overview.hide();
         self.close_project_card(cx);
@@ -137,7 +146,8 @@ impl Workspace {
             let monotonic = tick.duration_since(last).as_millis() as u64;
             monotonic <= 10_000 && now.saturating_sub(next.checked) <= monotonic.saturating_add(750)
         });
-        let due = next.due(now, live);
+        let on = automation_on();
+        let due = if on { next.due(now, live) } else { vec![] };
         let mut pending = Vec::new();
         for (plan, at, on_time) in due {
             if on_time && !next.running(plan.id) && !pending.iter().any(|(id, _)| *id == plan.id) {
@@ -155,8 +165,10 @@ impl Workspace {
         }
         for chat in restore { self.track_automation_chat(chat, false, window, cx); }
         for (job, at) in pending {
-            if !self.start_automation(job, at, false, window, cx) { return; }
+            if !self.start_automation(job, at, false, None, window, cx) { return; }
         }
+        if on { self.check_triggers(now, window, cx); }
+        else if self.automation.opened.is_some() { self.close_automation(window, cx); }
         if let Some(journal) = self.automation.journal.as_mut() {
             journal.checked = now;
         }
@@ -181,9 +193,10 @@ impl Workspace {
         Some(session)
     }
 
-    fn start_automation(&mut self, id: u64, at: u64, manual: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn start_automation(&mut self, id: u64, at: u64, manual: bool, note: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(mut journal) = self.automation.journal.clone() else { return false; };
-        let Some(plan) = journal.plans.iter().find(|plan| plan.id == id).cloned() else { return false; };
+        let Some(mut plan) = journal.plans.iter().find(|plan| plan.id == id).cloned() else { return false; };
+        if let Some(note) = note { plan.prompt = format!("{}\n\n{note}", plan.prompt); }
         if journal.running(id) || (!manual && !plan.enabled) { return false; }
         let Some(agent @ (AgentKind::Pi | AgentKind::Codex)) = AgentKind::from_id(&plan.agent) else { return false; };
         let mut chat = ConversationMeta::new(plan.name.clone(), self.project_key(&plan.project), plan.project.clone(), plan.agent.clone(), now_ms());
@@ -218,9 +231,14 @@ impl Workspace {
         let Some(mut next) = self.automation.journal.clone() else { return; };
         let Some(run) = next.runs.iter_mut().find(|run| run.chat == Some(chat)) else { return; };
         let succeeded = result.is_ok();
+        let reply = result.unwrap_or_else(|reason| reason);
         run.status = if succeeded { RunStatus::Complete } else { RunStatus::Failed };
-        run.detail = result.unwrap_or_else(|reason| reason);
-        let title = next.plans.iter().find(|plan| plan.id == run.task).map_or("自动化", |plan| plan.name.as_str()).to_owned();
+        run.detail = if succeeded { tasks::preview(&reply) } else { reply.clone() };
+        let plan = next.plans.iter().find(|plan| plan.id == run.task).cloned();
+        let title = plan.as_ref().map_or("自动化", |plan| plan.name.as_str()).to_owned();
+        if let Some(plan) = plan.filter(|_| automation_on()) && let Some(after) = plan.after.clone() {
+            self.after_automation(plan, after, succeeded, reply, window, cx);
+        }
         let exists = store::conversation_store().load(chat).is_ok();
         if !exists { run.chat = None; }
         if !self.auto_save(next.clone(), window, cx) {
@@ -231,6 +249,67 @@ impl Workspace {
         let (state, glyph) = if succeeded { ("运行完成", Lucide::CircleCheck) } else { ("运行失败", Lucide::CircleAlert) };
         if let Some(session) = session { self.notify_session(&session, format!("「{title}」{state} · 打开对话"), glyph, window, cx); }
         else { window.push_notification(format!("「{title}」{state}；详见运行记录"), cx); }
+    }
+
+    /// Asks each plugin trigger whose interval is up, one check per plan at a
+    /// time. A hit starts the plan like a timed run, with the plugin's note
+    /// at the end of the prompt; a plan still running is skipped, not queued.
+    fn check_triggers(&mut self, now: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(journal) = &self.automation.journal else { return; };
+        let root = crate::extensions::root();
+        let due = journal.plans.iter().filter(|plan| plan.enabled && plan.repeat == Repeat::Plugin).filter_map(|plan| {
+            let trigger = plan.trigger.clone()?;
+            let minutes = points::trigger_minutes(&root, &plan.project, &trigger)?;
+            let last = self.automation.checked.get(&plan.id).copied();
+            (!self.automation.checking.contains(&plan.id) && last.is_none_or(|last| now.saturating_sub(last) >= u64::from(minutes) * 60_000))
+                .then(|| (plan.clone(), trigger))
+        }).collect::<Vec<_>>();
+        for (plan, trigger) in due {
+            self.automation.checked.insert(plan.id, now);
+            self.automation.checking.insert(plan.id);
+            let root = root.clone();
+            cx.spawn_in(window, async move |owner, cx| {
+                let check = cx.background_spawn({
+                    let plan = plan.clone();
+                    async move { points::check_trigger(&root, &plan.project, &trigger, &plan.name) }
+                }).await;
+                owner.update_in(cx, |this, window, cx| {
+                    this.automation.checking.remove(&plan.id);
+                    let still = this.automation.journal.as_ref().is_some_and(|journal|
+                        journal.plans.iter().any(|now| now.id == plan.id && now.enabled && now.trigger == plan.trigger));
+                    match check {
+                        Ok(check) if check.fire && still && automation_on() => {
+                            let at = now_ms();
+                            if this.automation.journal.as_ref().is_some_and(|journal| journal.running(plan.id)) {
+                                let Some(mut next) = this.automation.journal.clone() else { return; };
+                                next.runs.push(Run { task: plan.id, at, manual: false, status: RunStatus::Skipped, chat: None, handled: false,
+                                    detail: "插件触发时上一次运行尚未结束；不补跑。".into() });
+                                this.auto_save(next, window, cx);
+                            } else {
+                                this.start_automation(plan.id, at, false, check.note, window, cx);
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(error) => log::warn!("automation trigger of plan {} failed: {error}", plan.id),
+                    }
+                }).ok();
+            }).detach();
+        }
+    }
+
+    fn after_automation(&mut self, plan: Plan, after: tasks::Point, succeeded: bool, reply: String, window: &mut Window, cx: &mut Context<Self>) {
+        let root = crate::extensions::root();
+        let name = plan.name.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let result = cx.background_spawn(async move {
+                points::after_automation(&root, &plan.project, &after, &plan.name, succeeded, &reply)
+            }).await;
+            cx.update(|window, cx| match result {
+                Ok(Some(message)) => window.push_notification(format!("「{name}」完成后：{message}"), cx),
+                Ok(None) => {}
+                Err(error) => window.push_notification(format!("「{name}」完成后的插件动作没有完成：{error}"), cx),
+            }).ok();
+        }).detach();
     }
 
     pub(super) fn ack_automation(&mut self, chat: ConversationId, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
@@ -349,10 +428,10 @@ impl Workspace {
                 .child(Icon::new(Lucide::Folder).size(px(12.)).text_color(color(theme::FAINT))).child(self.project_title(&plan.project))
                 .child("·").children(agent.map(|agent| agents::mark(agent.setup(), 16.)))
                 .child(agent.map_or("不可用", |agent| agent.descriptor().label)).child("·").child("只读")));
-        let times = v_flex().gap(px(4.)).text_size(px(13.)).text_color(color(theme::TEXT_2)).child(plan.schedule())
+        let times = v_flex().gap(px(4.)).text_size(px(13.)).text_color(color(theme::TEXT_2)).child(schedule(&plan))
             .child(div().text_size(px(12.)).text_color(color(if plan.enabled && !running { theme::MUTED } else { theme::FAINT }))
                 .child(if running { crate::widgets::running_label(("automation-sweep", id), "正在运行…") }
-                    else { div().child(if plan.enabled { plan.next_label(now_ms()) } else { "已暂停 · 不会运行".into() }).into_any_element() }));
+                    else { div().child(if plan.enabled { next_run(plan) } else { "已暂停 · 不会运行".into() }).into_any_element() }));
         let label = if running { "正在运行…" } else { "立即运行" };
         let buttons = h_flex().flex_none().w(px(62.)).gap(px(4.)).justify_end()
             .child(h_flex().id(("auto-run", id)).test_support().tab_index(0).role(Role::Button)
@@ -362,7 +441,7 @@ impl Workspace {
                 .when(running, |button| button.child(running_mark(14.)))
                 .when(!running, |button| button.cursor_pointer().hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
                     .child(Icon::new(Lucide::Play).size(px(14.))).on_click(cx.listener(move |this, _, window, cx| {
-                        this.start_automation(id, now_ms(), true, window, cx);
+                        this.start_automation(id, now_ms(), true, None, window, cx);
                     }))))
             .child(self.auto_row_menu(plan, running, window, cx));
         let row = v_flex().id(("automation-row", id)).test_support().px(px(if narrow { 12. } else { 16. })).py(px(12.))
@@ -415,9 +494,13 @@ impl Workspace {
         let selection = Rc::new(FormSelection {
             project: Cell::new(existing.as_ref().and_then(|plan| projects.iter().position(|(_, path)| path == &plan.project))),
             agent: Cell::new(if existing.as_ref().is_some_and(|plan| plan.agent == "codex") { 1 } else { 0 }),
-            repeat: Cell::new(existing.as_ref().and_then(|plan| Repeat::ALL.iter().position(|repeat| *repeat == plan.repeat)).unwrap_or(1)),
+            repeat: Cell::new(existing.as_ref().and_then(|plan| REPEATS.iter().position(|repeat| *repeat == plan.repeat)).unwrap_or(1)),
             weekday: Cell::new(existing.as_ref().map_or(0, |plan| plan.weekday.min(6) as usize)),
+            trigger: std::cell::RefCell::new(existing.as_ref().and_then(|plan| plan.trigger.clone())),
+            after: std::cell::RefCell::new(existing.as_ref().and_then(|plan| plan.after.clone())),
         });
+        let root = crate::extensions::root();
+        let offers = Rc::new(projects.iter().map(|(_, path)| (points::automation_triggers(&root, path), points::automation_actions(&root, path))).collect::<Vec<_>>());
         if existing.is_none() { selection.project.set(Some(0)); }
         let name = cx.new(|cx| InputState::new(window, cx)
             .default_value(existing.as_ref().map_or("", |plan| plan.name.as_str()).to_owned())
@@ -429,34 +512,49 @@ impl Workspace {
         let project_names = projects.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
         let owner = cx.entity().downgrade();
         let form = Rc::new(AutoForm { name: name.clone(), prompt, time, selection });
+        let save_offers = offers.clone();
         let save = Rc::new(move |form: &AutoForm, window: &mut Window, cx: &mut App| {
             let name = form.name.read(cx).value();
             let prompt = form.prompt.read(cx).value();
             let time = form.time.read(cx).value();
-            let Some((_, project)) = form.selection.project.get().and_then(|index| projects.get(index)) else { return; };
+            let Some(project_index) = form.selection.project.get() else { return; };
+            let Some((_, project)) = projects.get(project_index) else { return; };
+            let repeat = REPEATS[form.selection.repeat.get()];
+            let (triggers, actions) = &save_offers[project_index];
+            let trigger = form.selection.trigger.borrow().clone().filter(|point| triggers.iter().any(|offer| offer.point == *point));
+            let after = form.selection.after.borrow().clone().filter(|point| actions.iter().any(|offer| offer.point == *point));
+            if repeat == Repeat::Plugin && trigger.is_none() {
+                window.push_notification("请选择触发条件；提供它的插件可能已停用", cx);
+                return;
+            }
             if name.trim().is_empty() || prompt.trim().is_empty() || name.chars().count() > 80 || prompt.chars().count() > 8000 {
                 window.push_notification("请输入任务名称（最多 80 字）和任务说明（最多 8000 字）", cx);
                 return;
             }
-            let Ok(time) = chrono::NaiveTime::parse_from_str(&time, "%H:%M") else {
-                window.push_notification("时间请使用 24 小时格式，例如 09:30", cx);
-                return;
+            let time = match chrono::NaiveTime::parse_from_str(&time, "%H:%M") {
+                Ok(time) => time,
+                Err(_) if repeat == Repeat::Plugin => NaiveTime::from_hms_opt(9, 30, 0).unwrap(),
+                Err(_) => {
+                    window.push_notification("时间请使用 24 小时格式，例如 09:30", cx);
+                    return;
+                }
             };
             let _ = owner.update(cx, |this, cx| {
                 let Some(mut next) = this.automation.journal.clone() else { return; };
                 let previous = id.and_then(|id| next.plans.iter().position(|plan| plan.id == id));
                 if id.is_some() && previous.is_none() { return; }
                 if previous.is_none() { next.sequence += 1; }
-                let repeat = Repeat::ALL[form.selection.repeat.get()];
                 let weekday = form.selection.weekday.get() as u8;
                 let since = previous.and_then(|index| {
                     let old = &next.plans[index];
-                    (old.time == time && old.repeat == repeat && old.weekday == weekday).then_some(old.since)
+                    (old.time == time && old.repeat == repeat && old.weekday == weekday && old.trigger == trigger).then_some(old.since)
                 }).unwrap_or_else(now_ms);
                 let plan = Plan { id: id.unwrap_or(next.sequence), name: name.trim().to_owned(),
                     project: project.clone(), agent: ["pi", "codex"][form.selection.agent.get()].to_owned(),
                     repeat, weekday, time, prompt: prompt.trim().to_owned(),
-                    enabled: previous.is_some_and(|index| next.plans[index].enabled), since };
+                    enabled: previous.is_some_and(|index| next.plans[index].enabled), since,
+                    trigger: if repeat == Repeat::Plugin { trigger } else { None }, after };
+                if let Some(index) = previous && next.plans[index].trigger != plan.trigger { this.automation.checked.remove(&plan.id); }
                 if let Some(index) = previous { next.plans[index] = plan; }
                 else { next.plans.insert(0, plan); }
                 if this.auto_save(next, window, cx) {
@@ -468,14 +566,19 @@ impl Workspace {
         });
         let save_focus = cx.focus_handle().tab_index(0);
         let cancel_focus = cx.focus_handle().tab_index(0);
-        let menu_focus: [FocusHandle; 4] = std::array::from_fn(|_| cx.focus_handle());
-        let select_focus: [FocusHandle; 4] = std::array::from_fn(|_| cx.focus_handle().tab_index(0));
-        let highlight: [Highlight; 4] = std::array::from_fn(|_| Highlight::tabbable());
+        let menu_focus: [FocusHandle; 6] = std::array::from_fn(|_| cx.focus_handle());
+        let select_focus: [FocusHandle; 6] = std::array::from_fn(|_| cx.focus_handle().tab_index(0));
+        let highlight: [Highlight; 6] = std::array::from_fn(|_| Highlight::tabbable());
         let scroll = ScrollHandle::new();
         let clock = TimePicker::new(cx);
         window.open_dialog(cx, move |dialog, window, cx| {
+            let project_index = form.selection.project.get();
+            let (triggers, actions) = project_index.and_then(|index| offers.get(index)).cloned().unwrap_or_default();
+            let by_plugin = REPEATS[form.selection.repeat.get()] == Repeat::Plugin;
+            let trigger = form.selection.trigger.borrow().clone().and_then(|point| triggers.iter().find(|offer| offer.point == point).cloned());
             let can_save = !form.name.read(cx).value().trim().is_empty() && !form.prompt.read(cx).value().trim().is_empty()
-                && !form.time.read(cx).value().trim().is_empty() && form.selection.project.get().is_some();
+                && (by_plugin || !form.time.read(cx).value().trim().is_empty()) && project_index.is_some()
+                && (!by_plugin || trigger.is_some());
             let ok_button = save.clone();
             let ok_form = form.clone();
             let shortcut = save.clone();
@@ -490,10 +593,30 @@ impl Workspace {
             let selections = form.selection.clone();
             let agent = controls(1, "Agent", vec!["pi".into(), "Codex".into()], Some(selections.agent.get()), Rc::new(move |index| selections.agent.set(index)));
             let selections = form.selection.clone();
-            let repeat = controls(2, "重复", Repeat::ALL.map(|repeat| repeat.label().to_owned()).to_vec(),
-                Some(selections.repeat.get()), Rc::new(move |index| selections.repeat.set(index)));
+            let repeats = REPEATS.iter().take(if triggers.is_empty() && !by_plugin { 3 } else { 4 });
+            let first_trigger = triggers.first().map(|offer| offer.point.clone());
+            let repeat = controls(2, "重复", repeats.map(|repeat| repeat.label().to_owned()).collect(),
+                Some(selections.repeat.get()), Rc::new(move |index| {
+                    selections.repeat.set(index);
+                    if REPEATS[index] == Repeat::Plugin && selections.trigger.borrow().is_none() { *selections.trigger.borrow_mut() = first_trigger.clone(); }
+                }));
             let selections = form.selection.clone();
-            let weekly = Repeat::ALL[selections.repeat.get()] == Repeat::Weekly;
+            let trigger_points = triggers.iter().map(|offer| offer.point.clone()).collect::<Vec<_>>();
+            let trigger_field = controls(4, "触发条件", triggers.iter().map(|offer| format!("{} · {}", offer.title, offer.plugin_name)).collect(),
+                trigger.as_ref().and_then(|chosen| triggers.iter().position(|offer| offer.point == chosen.point)),
+                Rc::new(move |index| *selections.trigger.borrow_mut() = trigger_points.get(index).cloned()));
+            let selections = form.selection.clone();
+            let after_points = actions.iter().map(|offer| offer.point.clone()).collect::<Vec<_>>();
+            let chosen_after = form.selection.after.borrow().clone().and_then(|point| after_points.iter().position(|item| *item == point));
+            let after_field = (!actions.is_empty()).then(|| controls(5, "完成后",
+                std::iter::once("不做别的".to_owned()).chain(actions.iter().map(|offer| format!("{} · 来自插件「{}」", offer.title, offer.plugin_name))).collect(),
+                Some(chosen_after.map_or(0, |index| index + 1)),
+                Rc::new(move |index| *selections.after.borrow_mut() = index.checked_sub(1).and_then(|index| after_points.get(index).cloned()))));
+            let hint = trigger.as_ref().filter(|_| by_plugin).map(|offer| format!(
+                "插件「{}」每 {} 分钟检查一次，只在 Peregrine 运行且计划启用时检查；错过的不补。命中时可附一句说明，追加到任务说明末尾。",
+                offer.plugin_name, offer.minutes));
+            let selections = form.selection.clone();
+            let weekly = REPEATS[selections.repeat.get()] == Repeat::Weekly;
             let day = controls(3, "星期", tasks::DAY_NAMES.map(str::to_owned).to_vec(), Some(selections.weekday.get()),
                 Rc::new(move |index| selections.weekday.set(index)));
             let stacked = window.viewport_size().width <= px(430.);
@@ -505,11 +628,14 @@ impl Workspace {
             let click_save = save.clone();
             let tab_scroll = scroll.clone();
             let mut tab_order = vec![(form.name.read(cx).focus_handle(cx), 2),
-                (select_focus[0].clone(), 3), (select_focus[1].clone(), 3),
-                (select_focus[2].clone(), 4), (form.time.read(cx).focus_handle(cx), 4), (clock.trigger.clone(), 4)];
+                (select_focus[0].clone(), 3), (select_focus[1].clone(), 3), (select_focus[2].clone(), 4)];
+            if by_plugin { tab_order.push((select_focus[4].clone(), 4)); }
+            else { tab_order.extend([(form.time.read(cx).focus_handle(cx), 4), (clock.trigger.clone(), 4)]); }
             if weekly { tab_order.push((select_focus[3].clone(), 5)); }
-            let after_schedule = if weekly { 6 } else { 5 };
+            let after_schedule = if weekly || hint.is_some() { 6 } else { 5 };
             tab_order.push((form.prompt.read(cx).focus_handle(cx), after_schedule));
+            if after_field.is_some() { tab_order.push((select_focus[5].clone(), after_schedule + 1)); }
+            let after_schedule = if after_field.is_some() { after_schedule + 1 } else { after_schedule };
             tab_order.push((cancel_focus.clone(), after_schedule + 2));
             if can_save { tab_order.push((save_focus.clone(), after_schedule + 2)); }
             let navigate = Rc::new(move |backwards, window: &mut Window, cx: &mut App| {
@@ -535,20 +661,25 @@ impl Workspace {
                 })
                 .child(dialog_title(if id.is_some() { Lucide::Pencil } else { Lucide::Clock }, if id.is_some() { "编辑自动化" } else { "新建自动化" }))
                 .child(muted("设定什么时候运行、用哪个 Agent，以及要它做什么。").mt(px(8.)).text_size(px(13.)).line_height(px(18.)))
-                .child(field("任务名称").child(auto_input(&form.name, "任务名称", window, cx)))
-                .child(pair(project, agent)).child(pair(repeat, time))
+                .child(field("任务名称").flex_none().child(auto_input(&form.name, "任务名称", window, cx)))
+                .child(pair(project, agent).flex_none())
+                .child(pair(repeat, if by_plugin { trigger_field } else { time }).flex_none())
                 .when(weekly, |body| body.child(if stacked { day } else { day.w(relative(0.5)).flex_none().pr(px(5.)) }))
-                .child(field("任务说明").child(div().id("automation-prompt").test_support()
+                .when_some(hint, |body, hint| body.child(div().id("automation-trigger-hint").test_support().flex_none().mt(px(6.))
+                    .text_size(px(12.)).line_height(relative(1.5)).text_color(color(theme::FAINT)).child(hint)))
+                .child(field("任务说明").flex_none().child(div().id("automation-prompt").test_support()
                     .child(Textarea::new(&form.prompt).aria_label("任务说明").appearance(false).h(px(96.))
                         .text_size(px(13.5)).rounded(px(10.)).border_1()
                         .border_color(color(if prompt_focused { theme::BORDER_HOVER } else { theme::LINE }))
                         .bg(color(theme::DIALOG_FIELD)))))
-                .child(policy("", "仅以只读权限运行。需要额外权限时，本次运行停止并留下原因，不会自动授权。").mt(px(15.)))
-                .child(dialog_footer().child(close_button("取消", &cancel_focus))
+                .when_some(after_field, |body, field| body.child(field.flex_none()))
+                .child(policy("", "仅以只读权限运行。需要额外权限时，本次运行停止并留下原因，不会自动授权。").flex_none().mt(px(15.)))
+                .child(dialog_footer().flex_none().child(close_button("取消", &cancel_focus))
                     .child(div().id("automation-save-target").test_support()
                         .child(dialog_button("save-automation").primary().track_focus(&save_focus).disabled(!can_save)
                         .label(if id.is_some() { "保存修改 ⌘↵" } else { "保存为暂停 ⌘↵" })
-                        .on_click(move |_, window, cx| click_save(&click_form, window, cx))))))
+                        .on_click(move |_, window, cx| click_save(&click_form, window, cx)))))
+                .vertical_scrollbar(&scroll))
         });
         name.update(cx, |name, cx| name.focus(window, cx));
     }
@@ -625,7 +756,7 @@ impl Workspace {
                 .on_action(move |_: &AutomationPreviousField, window, cx| backwards(true, window, cx))
                 .child(dialog_title(Lucide::Clock, plan.name.clone()))
                 .child(h_flex().flex_wrap().mt(px(8.)).gap(px(8.)).child(plan_badge(plan.enabled))
-                    .child(muted(format!("{project} · {} · {}", AgentKind::from_id(&plan.agent).map_or("—", |agent| agent.descriptor().label), plan.schedule()))))
+                    .child(muted(format!("{project} · {} · {}", AgentKind::from_id(&plan.agent).map_or("—", |agent| agent.descriptor().label), schedule(&plan)))))
                 .child(muted("运行记录").mt(px(28.)).mb(px(8.)))
                 .children(rows).when(empty, |body| body.child(
                     muted("还没运行过。可以回到列表点「立即运行」。").p(px(12.)).rounded(px(10.)).border_1().border_color(color(theme::LINE))))
@@ -682,7 +813,11 @@ struct FormSelection {
     agent: Cell<usize>,
     repeat: Cell<usize>,
     weekday: Cell<usize>,
+    trigger: std::cell::RefCell<Option<tasks::Point>>,
+    after: std::cell::RefCell<Option<tasks::Point>>,
 }
+
+const REPEATS: [Repeat; 4] = [Repeat::Daily, Repeat::Weekdays, Repeat::Weekly, Repeat::Plugin];
 
 fn field(label: &'static str) -> gpui_kit::Div {
     v_flex().flex_1().min_w_0().mt(px(16.)).gap(px(6.)).child(muted(label).line_height(px(18.)))
@@ -844,7 +979,9 @@ fn dialog_base(dialog: Dialog, window: &Window) -> Dialog {
         .close_button(false).rounded(px(16.)).p(px(18.)).bg(color(theme::DIALOG))
 }
 fn dialog_body(window: &Window) -> gpui_kit::Stateful<gpui_kit::Div> {
-    v_flex().id("automation-dialog-content").min_w_0().max_h((window.viewport_size().height - px(68.)).max(px(140.))).overflow_y_scroll()
+    let outer_spacing = px(2. * (16. + 18. + 1.));
+    v_flex().id("automation-dialog-content").min_w_0().min_h_0()
+        .max_h((window.viewport_size().height - outer_spacing).max(px(140.))).overflow_y_scroll()
 }
 fn dialog_title(glyph: Lucide, title: impl Into<SharedString>) -> gpui_kit::Div {
     h_flex().gap(px(8.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD)
@@ -891,4 +1028,23 @@ fn policy(title: &'static str, detail: &'static str) -> gpui_kit::Div {
         .child(v_flex().min_w_0().when(!title.is_empty(), |body| body.child(div().text_size(px(12.5))
             .line_height(px(20.)).text_color(color(theme::TEXT_2)).font_weight(FontWeight::MEDIUM).child(title)))
             .child(muted(detail)))
+}
+
+fn trigger_offer(plan: &Plan) -> Option<points::Offer> {
+    let trigger = plan.trigger.as_ref()?;
+    points::automation_triggers(&crate::extensions::root(), &plan.project).into_iter().find(|offer| offer.point == *trigger)
+}
+
+fn schedule(plan: &Plan) -> String {
+    if plan.repeat != Repeat::Plugin { return plan.schedule(); }
+    trigger_offer(plan).map_or_else(|| "插件已停用 · 每 — 分钟检查".into(), |offer| format!("{} · 每 {} 分钟检查", offer.title, offer.minutes))
+}
+
+fn next_run(plan: &Plan) -> String {
+    if plan.repeat != Repeat::Plugin { return plan.next_label(now_ms()); }
+    format!("下次：插件「{}」命中时", trigger_offer(plan).map_or_else(|| "—".to_owned(), |offer| offer.plugin_name))
+}
+
+pub(super) fn automation_on() -> bool {
+    crate::plugins::is_active(&crate::extensions::root(), points::AUTOMATION)
 }

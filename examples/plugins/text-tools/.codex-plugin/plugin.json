@@ -1,0 +1,25 @@
+{
+  "name": "text-tools",
+  "version": "1.0.0",
+  "description": "Generate a URL-friendly slug from a title, entirely on this computer.",
+  "interface": { "displayName": "Text Tools" },
+  "peregrine": {
+    "runtime": {
+      "api": 1,
+      "entry": "index.mjs",
+      "tools": [
+        {
+          "name": "make_slug",
+          "description": "Normalize a title into a lowercase, hyphen-separated slug. Preserves Unicode letters and digits.",
+          "readOnly": true,
+          "inputSchema": {
+            "type": "object",
+            "properties": { "title": { "type": "string", "minLength": 1, "maxLength": 512 } },
+            "required": ["title"],
+            "additionalProperties": false
+          }
+        }
+      ]
+    }
+  }
+}

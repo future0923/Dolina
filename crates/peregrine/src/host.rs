@@ -63,6 +63,7 @@ impl AgentRuntime {
         };
         match agent_core::version(&binary) {
             Ok(version) => runtime.version = Some(version),
+            Err(_) if agent.is_plugin() => {}
             Err(error) => {
                 runtime.error = Some(error);
                 return runtime;
@@ -193,7 +194,7 @@ fn save(path: &Path, preferences: &Preferences) -> std::io::Result<()> {
 }
 
 pub struct AgentHost {
-    agents: [(AgentKind, AgentRuntime); AgentKind::ALL.len()],
+    agents: Vec<(AgentKind, AgentRuntime)>,
     preferences: Preferences,
     preference_error: Option<String>,
     /// Where preferences are saved. Test fixtures keep them in memory only.
@@ -234,7 +235,7 @@ impl AgentHost {
 
     fn with_preferences(preferences: Preferences, preference_error: Option<String>) -> Self {
         Self {
-            agents: AgentKind::ALL.map(|agent| (agent, AgentRuntime::default())),
+            agents: AgentKind::all().into_iter().map(|agent| (agent, AgentRuntime::default())).collect(),
             preferences,
             preference_error,
             file: None,
@@ -244,20 +245,20 @@ impl AgentHost {
         }
     }
 
+    /// A plugin agent not checked yet reads as still checking.
     pub fn get(&self, agent: AgentKind) -> &AgentRuntime {
-        &self
-            .agents
-            .iter()
-            .find(|(kind, _)| *kind == agent)
-            .expect("registered agent")
-            .1
+        static UNCHECKED: std::sync::LazyLock<AgentRuntime> = std::sync::LazyLock::new(AgentRuntime::default);
+        self.agents.iter().find(|(kind, _)| *kind == agent).map_or(&*UNCHECKED, |(_, runtime)| runtime)
     }
     pub fn replace(&mut self, agent: AgentKind, value: AgentRuntime) {
-        self.agents
-            .iter_mut()
-            .find(|(kind, _)| *kind == agent)
-            .expect("registered agent")
-            .1 = value;
+        match self.agents.iter_mut().find(|(kind, _)| *kind == agent) {
+            Some(entry) => *entry = (agent, value),
+            None => self.agents.push((agent, value)),
+        }
+    }
+    /// Drops what was learned about agents whose plugin went away.
+    pub fn retain_provided(&mut self) {
+        self.agents.retain(|(agent, _)| agent.provided());
     }
     pub fn mark_login_needed(&mut self, agent: AgentKind) {
         if let Some((_, runtime)) = self.agents.iter_mut().find(|(kind, _)| *kind == agent) {
@@ -271,7 +272,7 @@ impl AgentHost {
             .contains(agent.descriptor().id)
     }
     pub fn usable(&self, agent: AgentKind) -> bool {
-        self.enabled(agent) && self.get(agent).status == AgentStatus::Ready
+        agent.provided() && self.enabled(agent) && self.get(agent).status == AgentStatus::Ready
     }
     pub fn preferred(&self) -> AgentKind {
         self.preferences
@@ -285,7 +286,7 @@ impl AgentHost {
         if self.usable(preferred) {
             Some(preferred)
         } else {
-            AgentKind::ALL.into_iter().find(|agent| self.usable(*agent))
+            AgentKind::all().into_iter().find(|agent| self.usable(*agent))
         }
     }
     pub fn draft_agent(&self) -> AgentKind {
@@ -344,7 +345,7 @@ impl AgentHost {
         } else {
             prefs.disabled_agents.insert(id.into());
             if self.preferred() == agent {
-                prefs.preferred_agent = AgentKind::ALL
+                prefs.preferred_agent = AgentKind::all()
                     .into_iter()
                     .find(|a| *a != agent && self.usable(*a))
                     .map(|a| a.descriptor().id.to_owned());
@@ -354,12 +355,15 @@ impl AgentHost {
     }
 }
 
-pub fn stage_dir() -> PathBuf {
-    data_dir().join("stages")
+pub fn stage_dir() -> Option<PathBuf> {
+    let isolated = !cfg!(test) || std::env::var_os("PEREGRINE_DATA_DIR").is_some();
+    isolated.then(|| data_dir().join("stages"))
 }
 
 pub fn prune_stage_logs() {
-    StageLog::prune(&stage_dir(), Duration::from_secs(7 * 24 * 3600), 200);
+    if let Some(dir) = stage_dir() {
+        StageLog::prune(&dir, Duration::from_secs(7 * 24 * 3600), 200);
+    }
 }
 
 #[cfg(test)]
@@ -369,7 +373,7 @@ mod tests {
     #[test]
     fn defaults_only_to_a_ready_and_enabled_agent() {
         let mut host = AgentHost {
-            agents: AgentKind::ALL.map(|agent| (agent, AgentRuntime::default())),
+            agents: AgentKind::all().into_iter().map(|agent| (agent, AgentRuntime::default())).collect(),
             preferences: Preferences {
                 preferred_agent: Some("codex".into()),
                 ..Default::default()

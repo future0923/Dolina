@@ -5,6 +5,7 @@ use chrono::{DateTime, Datelike, Days, Local, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::agents::AgentKind;
+pub(crate) use crate::plugins::worker::points::Point;
 
 pub const POLL: Duration = Duration::from_secs(2);
 const LATE_MS: u64 = 10_000;
@@ -23,12 +24,13 @@ pub enum Repeat {
     #[default]
     Weekdays,
     Weekly,
+    /// A plugin's `automationTriggers` entry decides; see [`Plan::trigger`].
+    Plugin,
 }
 
 impl Repeat {
-    pub const ALL: [Self; 3] = [Self::Daily, Self::Weekdays, Self::Weekly];
     pub fn label(self) -> &'static str {
-        match self { Self::Daily => "每天", Self::Weekdays => "工作日", Self::Weekly => "每周" }
+        match self { Self::Daily => "每天", Self::Weekdays => "工作日", Self::Weekly => "每周", Self::Plugin => "由插件触发" }
     }
 }
 
@@ -44,6 +46,12 @@ pub struct Plan {
     pub prompt: String,
     pub enabled: bool,
     pub since: u64,
+    /// The plugin trigger of a [`Repeat::Plugin`] plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<Point>,
+    /// A plugin action handed the result after each run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Point>,
 }
 
 impl Plan {
@@ -64,7 +72,8 @@ impl Plan {
     }
 
     fn occurrences<'a>(&'a self, from: &'a DateTime<Local>, days: u64) -> impl Iterator<Item = DateTime<Local>> + 'a {
-        (0..=days).filter_map(move |offset| {
+        let timed = self.repeat != Repeat::Plugin;
+        (0..=days).filter(move |_| timed).filter_map(move |offset| {
             let date = from.date_naive().checked_add_days(Days::new(offset))?;
             let day = date.weekday().num_days_from_monday() as u8;
             if self.repeat == Repeat::Weekdays && day >= 5 || self.repeat == Repeat::Weekly && day != self.weekday {
@@ -79,6 +88,14 @@ fn local_at(at: u64) -> Option<DateTime<Local>> {
     DateTime::<Utc>::from_timestamp_millis(at.try_into().ok()?).map(|time| time.with_timezone(&Local))
 }
 fn stamp(time: &DateTime<Local>) -> u64 { time.timestamp_millis().max(0) as u64 }
+/// The one-line excerpt a run record keeps of the agent's reply.
+pub fn preview(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = text.chars();
+    let preview: String = chars.by_ref().take(140).collect();
+    if chars.next().is_some() { format!("{preview}…") } else { preview }
+}
+
 pub fn format_time(at: u64) -> String {
     local_at(at).map_or_else(|| "—".into(), |time| time.format("%m-%d %H:%M").to_string())
 }
@@ -190,7 +207,7 @@ pub struct Execution {
 pub async fn execute(run: Execution, executor: gpui_kit::BackgroundExecutor) -> Result<String, String> {
     let mode = PermissionMode::ReadOnly;
     let adapter = run.agent.adapter();
-    let launch = Launch { cwd: run.plan.project, mode, extra_dirs: vec![], resume: None };
+    let launch = Launch { cwd: run.plan.project, mode, extra_dirs: vec![], resume: None, extensions: Default::default() };
     let mut spawn = adapter.command(&run.program, &launch);
     let mut isolated = None;
     match run.agent {
@@ -251,15 +268,11 @@ pub async fn execute(run: Execution, executor: gpui_kit::BackgroundExecutor) -> 
             if let Err(error) = runner.send(&UserMessage { text: prompt, ..Default::default() }) { break Err(error.to_string()); }
             sent = true;
         } else if sent && finished && driver.activity() == Activity::Idle {
-            let excerpt = driver.items().iter().rev().find_map(|item| match &item.kind {
-                ItemKind::Assistant { text, .. } if !text.trim().is_empty() => Some(text.split_whitespace().collect::<Vec<_>>().join(" ")),
+            let reply = driver.items().iter().rev().find_map(|item| match &item.kind {
+                ItemKind::Assistant { text, .. } if !text.trim().is_empty() => Some(text.trim().to_owned()),
                 _ => None,
             });
-            break excerpt.map(|text| {
-                let mut chars = text.chars();
-                let preview: String = chars.by_ref().take(140).collect();
-                if chars.next().is_some() { format!("{preview}…") } else { preview }
-            }).ok_or_else(|| "智能体没有返回结果。".into());
+            break reply.ok_or_else(|| "智能体没有返回结果。".into());
         }
         executor.timer(Duration::from_millis(35)).await;
     };
@@ -281,7 +294,7 @@ mod tests {
     fn plan(repeat: Repeat) -> Plan {
         Plan { id: 1, name: "测试".into(), project: "/tmp".into(), agent: "pi".into(), repeat,
             weekday: 4, time: NaiveTime::from_hms_opt(9, 30, 0).unwrap(), prompt: "只读".into(),
-            enabled: true, since: at(3, 8, 0) }
+            enabled: true, since: at(3, 8, 0), trigger: None, after: None }
     }
 
     #[test]

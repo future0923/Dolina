@@ -1,0 +1,16 @@
+{
+  "manifestVersion": 1,
+  "id": "example.trusted-worker",
+  "name": "本地计数器",
+  "description": "在独立进程运行，把计数保存在自己的插件数据里。",
+  "version": "0.1.0",
+  "api": "^1.3",
+  "execution": "worker",
+  "main": "main.mjs",
+  "files": ["sdk.mjs"],
+  "capabilities": ["storage:own", "notifications"],
+  "contributes": {
+    "commands": [{ "id": "increment", "title": "增加本地计数" }],
+    "hooks": ["prompt.before"]
+  }
+}

@@ -189,6 +189,11 @@ struct RawTool {
     name: Option<String>,
     title: String,
     input: Value,
+    first_seen: u64,
+    background_child: Option<String>,
+    background_started_at: Option<u64>,
+    /// The calls an OpenCode code-mode `execute` script made, as OpenCode reports them.
+    calls: Vec<Value>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -213,6 +218,7 @@ pub struct AcpDriver {
     signals: Vec<Signal>,
     rows: BTreeMap<String, usize>,
     raw: BTreeMap<String, RawTool>,
+    background_subagents: BTreeMap<String, String>,
     calls: BTreeMap<u64, Call>,
     next: u64,
     bootstrap: Bootstrap,
@@ -226,6 +232,8 @@ pub struct AcpDriver {
     stopped_plans: BTreeSet<u64>,
     cwd: PathBuf,
     extra_dirs: Vec<PathBuf>,
+    extensions: agent_core::ExtensionSet,
+    extensions_announced: bool,
     resume: Option<String>,
     session: Option<String>,
     can_load: bool,
@@ -298,6 +306,97 @@ mod detached_tests {
     }
 
     #[test]
+    fn native_open_carries_stdio_mcp_without_environment_secrets() {
+        let mut driver = AcpDriver::new(&crate::OPENCODE_DIALECT, DriverOptions {
+            title: None, resume: None, mode: PermissionMode::AcceptEdits,
+        });
+        driver.configure_extensions(&agent_core::ExtensionSet {
+            mcp: vec![agent_core::McpLaunch { name: "pg".into(), command: "/app".into(), args: vec!["--mcp-bridge".into()] }],
+            ..Default::default()
+        });
+        driver.bootstrap = Bootstrap::Open;
+        let open = driver.due().remove(0);
+        assert_eq!(open["method"], "session/new");
+        assert_eq!(open["params"]["mcpServers"], json!([{"name":"pg","command":"/app","args":["--mcp-bridge"],"env":[]}]));
+    }
+
+    #[test]
+    fn opencode_code_mode_shows_the_mcp_call_inside_execute() {
+        let options = || DriverOptions { title: None, resume: None, mode: PermissionMode::AcceptEdits };
+        let mut driver = AcpDriver::new(&crate::OPENCODE_DIALECT, options());
+        driver.bootstrap = Bootstrap::Ready;
+        let update = |at, update| Record::In { at, frame: json!({"method":"session/update",
+            "params":{"sessionId":"ses","update":update}}) };
+        let code = "const result = await tools[\"peregrine-computer\"].run_script({app:\"验收实例\", title:\"打开设置\", code:`yield pc.read()`});\nreturn result;";
+        let started = update(10, json!({"sessionUpdate":"tool_call","toolCallId":"call","name":"execute","title":"execute",
+            "kind":"other","status":"pending","rawInput":{}}));
+        let running = update(11, json!({"sessionUpdate":"tool_call_update","toolCallId":"call","status":"in_progress",
+            "kind":"other","title":"execute","rawInput":{"code":code}}));
+        let finished = update(12, json!({"sessionUpdate":"tool_call_update","toolCallId":"call","status":"completed",
+            "content":[{"type":"content","content":{"type":"text","text":"Error: 第 2 步 type_text 失败"}}],
+            "rawOutput":{"metadata":{"toolCalls":[{"tool":"peregrine-computer.run_script","status":"error",
+                "input":{"app":"验收实例","title":"打开设置","code":"yield pc.read()"}}]}}}));
+        let tool = |driver: &AcpDriver| driver.tool_at("tool:call").unwrap();
+        driver.apply(&started);
+        assert_eq!(tool(&driver).name, "execute");
+        driver.apply(&running);
+        assert_eq!((tool(&driver).name.as_str(), &tool(&driver).input), ("mcp__peregrine-computer__run_script", &json!({})));
+        driver.apply(&finished);
+        assert_eq!(tool(&driver).input["title"], "打开设置");
+        assert_eq!(tool(&driver).status, ToolStatus::Failed);
+        let search = update(20, json!({"sessionUpdate":"tool_call","toolCallId":"other","name":"execute","status":"completed",
+            "rawInput":{"code":"return await search({namespace:\"peregrine-computer\"});"}}));
+        driver.apply(&search);
+        assert_eq!(driver.tool_at("tool:other").unwrap().name, "execute");
+    }
+
+    #[test]
+    fn plugin_subagent_waits_for_its_native_result_after_the_launcher_finishes() {
+        let options = || DriverOptions { title: None, resume: None, mode: PermissionMode::AcceptEdits };
+        let mut driver = AcpDriver::new(&crate::OPENCODE_DIALECT, options());
+        driver.bootstrap = Bootstrap::Ready;
+        let launch = Record::Launch {
+            at: 1, resume: None, cwd: "/workspace".into(), extra_dirs: vec![],
+            subagent_display: BTreeMap::from([("plugin-review".into(), json!({
+                "name":"review","description":"Review code","color":"green","plugin":"Review",
+            }))]),
+        };
+        let update = |at, update| Record::In { at, frame: json!({"method":"session/update",
+            "params":{"sessionId":"ses_parent","update":update}}) };
+        let started = update(10, json!({"sessionUpdate":"tool_call","toolCallId":"call","name":"subagent",
+            "status":"in_progress","rawInput":{"agent":"plugin-review","prompt":"Review"}}));
+        let launched = update(20, json!({"sessionUpdate":"tool_call_update","toolCallId":"call","status":"completed",
+            "rawOutput":{"metadata":{"sessionID":"ses_child","status":"running"}},
+            "content":[{"type":"content","content":{"type":"text","text":"Background started"}}]}));
+        let child_text = update(30, json!({"sessionUpdate":"agent_message_chunk",
+            "content":{"type":"text","text":"Verified"},"_meta":{"opencode/child-session":{"id":"ses_child"}}}));
+        let result = Record::In { at: 45, frame: json!({"method":"peregrine/opencode-subagent-result",
+            "params":{"call":"call","child":"ses_child","outcome":"succeeded","text":"Verified result","duration_ms":24}}) };
+        let tool = |driver: &AcpDriver| driver.tool_at("tool:call").unwrap();
+        for record in [&launch, &started, &launched, &launched] { driver.apply(record); }
+        assert_eq!(tool(&driver).status, ToolStatus::Running);
+        assert_eq!(tool(&driver).input["peregrine_subagent_started_at"], 20);
+        assert!(tool(&driver).output.is_empty());
+        assert_eq!(driver.take_signals(), [Signal::RecoverOpenCodeSubagent {
+            call: "call".into(), child: "ses_child".into(), parent: "ses_parent".into(), sent_at: 10,
+        }]);
+        driver.finish_turn(25, Ending::Completed, None);
+        assert_eq!(tool(&driver).status, ToolStatus::Running);
+        driver.apply(&child_text);
+        assert_eq!(tool(&driver).output, "Verified");
+        assert_eq!(driver.items().len(), 1);
+        driver.apply(&result);
+        driver.apply(&launched);
+        assert_eq!(tool(&driver).status, ToolStatus::Done);
+        assert_eq!(tool(&driver).duration_ms, Some(24));
+        assert_eq!(tool(&driver).output, "Verified result");
+        assert_eq!(tool(&driver).input["peregrine_subagent"]["color"], "green");
+        let mut rebuilt = AcpDriver::new(&crate::OPENCODE_DIALECT, options());
+        rebuilt.restore(None, &[vec![launch, started, launched, child_text, result]]);
+        assert_eq!(tool(&rebuilt), tool(&driver));
+    }
+
+    #[test]
     fn early_command_ack_keeps_the_queue_waiting_and_the_reply_replays_once() {
         let opts = || DriverOptions { title: None, resume: None, mode: PermissionMode::AcceptEdits };
         let mut driver = AcpDriver::new(&crate::OPENCODE_DIALECT, opts());
@@ -356,6 +455,7 @@ impl AcpDriver {
             signals: vec![],
             rows: BTreeMap::new(),
             raw: BTreeMap::new(),
+            background_subagents: BTreeMap::new(),
             calls: BTreeMap::new(),
             next: 1,
             bootstrap: Bootstrap::Offline,
@@ -366,6 +466,8 @@ impl AcpDriver {
             stopped_plans: BTreeSet::new(),
             cwd: PathBuf::new(),
             extra_dirs: vec![],
+            extensions: Default::default(),
+            extensions_announced: false,
             resume: options.resume,
             session: None,
             can_load: false,
@@ -479,6 +581,24 @@ impl AcpDriver {
         {
             return;
         }
+        if self.dialect.id == "opencode"
+            && matches!(kind, "agent_message_chunk" | "agent_thought_chunk")
+            && let Some(child) = update["_meta"]["opencode/child-session"]["id"].as_str()
+        {
+            if let Some(call) = self.background_subagents.get(child) {
+                if kind == "agent_message_chunk"
+                    && let Some(delta) = update["content"]["text"].as_str()
+                    && let Some(&row) = self.rows.get(&format!("tool:{call}"))
+                    && let ItemKind::Tool(tool) = &mut self.items[row].kind
+                {
+                    tool.output.push_str(delta);
+                    tool.output = agent_core::text::tail(std::mem::take(&mut tool.output));
+                    self.touch(row);
+                }
+                return;
+            }
+            if self.raw.values().any(|tool| tool.background_child.as_deref() == Some(child)) { return; }
+        }
         match kind {
             "user_message_chunk" => {}
             "agent_message_chunk" if self.detached.is_none() => self.chunk("assistant", update, at),
@@ -486,7 +606,7 @@ impl AcpDriver {
             "agent_message_chunk" | "agent_thought_chunk" => {}
             "tool_call" | "tool_call_update" => {
                 self.last_chunk = None;
-                self.tool(update);
+                self.tool(update, at, params["sessionId"].as_str());
             }
             "plan" => self.plan(update),
             "available_commands_update" => {
@@ -629,11 +749,16 @@ impl AcpDriver {
         self.upsert(&format!("todos:{}", self.turn), ItemKind::Todos(todos));
     }
 
-    fn tool(&mut self, update: &Value) -> Option<String> {
+    fn tool(&mut self, update: &Value, at: u64, session: Option<&str>) -> Option<String> {
         let id = update["toolCallId"].as_str()?;
         let key = format!("tool:{id}");
         let mut tool = self.tool_at(&key).unwrap_or_else(|| Self::blank_tool(id));
-        let raw = self.raw.entry(key.clone()).or_default();
+        let raw = self.raw.entry(key.clone()).or_insert_with(|| RawTool { first_seen: at, ..Default::default() });
+        let background = &update["rawOutput"]["metadata"];
+        if raw.background_child.as_deref().is_some_and(|child| background["sessionID"] == child)
+            && background["status"] == "running" {
+            return Some(key);
+        }
         if let Some(name) = update["name"].as_str() {
             raw.name = Some(name.to_owned());
         }
@@ -642,6 +767,9 @@ impl AcpDriver {
         }
         if update["rawInput"].as_object().is_some_and(|input| !input.is_empty()) {
             raw.input = update["rawInput"].clone();
+        }
+        if let Some(calls) = background["toolCalls"].as_array() {
+            raw.calls = calls.clone();
         }
         let raw = raw.clone();
         if let Some(kind) = update["kind"].as_str() {
@@ -693,19 +821,64 @@ impl AcpDriver {
         let (name, input) = display(&tool, &raw);
         tool.name = name;
         tool.input = input;
+        // Gemini 0.72 ACP sends the delegation title, but omits rawInput.
+        // A native policy refusal can arrive as the first and only update.
+        let refused_agent = (self.dialect.id == "gemini" && update["status"] == "failed")
+            .then(|| tool.output.strip_prefix("Tool execution for \"")?.strip_suffix("\" denied by policy.")).flatten();
+        let role = if self.dialect.id == "gemini" {
+            raw.input["agent_name"].as_str()
+                .or_else(|| raw.title.strip_prefix("Delegating to agent '")?.strip_suffix('\''))
+                .or(refused_agent)
+        } else {
+            raw.input["subagent_type"].as_str().or_else(|| raw.input["agent"].as_str())
+        };
+        let policy_denied = refused_agent.is_some() && role.is_some_and(|name| self.extensions.subagent_display.contains_key(name));
+        if let Some(display) = role.and_then(|agent| self.extensions.subagent_display.get(agent)) {
+            if !tool.input.is_object() { tool.input = json!({}); }
+            tool.input["subagent_type"] = json!(role);
+            tool.input["peregrine_subagent"] = display.clone();
+            tool.input["prompt"] = raw.input["prompt"].clone();
+            if let Some(started) = raw.background_started_at {
+                tool.input["peregrine_subagent_started_at"] = json!(started);
+            }
+        }
         if let Some(status) = update["status"].as_str() {
             let denied = matches!(tool.approval, Some(ApprovalOutcome::Denied { .. }));
             tool.status = match status {
                 _ if tool.approval_request.is_some() => ToolStatus::AwaitingApproval,
                 "in_progress" => ToolStatus::Running,
                 "completed" => ToolStatus::Done,
-                "failed" if denied => ToolStatus::Denied,
+                "failed" if denied || policy_denied => ToolStatus::Denied,
                 "failed" => ToolStatus::Failed,
                 _ => ToolStatus::Pending,
             };
+            // A code-mode script whose only call failed still completes; show the call's outcome.
+            if tool.status == ToolStatus::Done && code_mode_call(&raw).is_some()
+                && let [call] = raw.calls.as_slice()
+                && call["status"] == "error"
+            {
+                tool.status = ToolStatus::Failed;
+            }
             if status == "completed" && tool.kind.is_some_and(|kind| kind.writes() || kind == ToolKind::Execute) {
                 self.signals.push(Signal::FilesChanged);
             }
+        }
+        // The ACP tool completes as soon as OpenCode starts the child session.
+        if self.dialect.id == "opencode" && tool.status == ToolStatus::Done
+            && tool.input["peregrine_subagent"].is_object() && background["status"] == "running"
+            && let (Some(child), Some(parent)) = (background["sessionID"].as_str(), session)
+            && child != parent
+        {
+            tool.status = ToolStatus::Running;
+            let stored = self.raw.get_mut(&key).expect("stored tool call");
+            stored.background_child = Some(child.into());
+            stored.background_started_at = Some(at);
+            tool.input["peregrine_subagent_started_at"] = json!(at);
+            self.background_subagents.insert(child.into(), id.into());
+            tool.output.clear();
+            self.signals.push(Signal::RecoverOpenCodeSubagent {
+                call: id.into(), child: child.into(), parent: parent.into(), sent_at: raw.first_seen,
+            });
         }
         self.upsert(&key, ItemKind::Tool(tool));
         Some(key)
@@ -766,7 +939,7 @@ impl AcpDriver {
     // Requests from the agent
     // ---------------------------------------------------------------------
 
-    fn agent_request(&mut self, method: &str, id: &Value, params: &Value) {
+    fn agent_request(&mut self, method: &str, id: &Value, params: &Value, at: u64) {
         let key = id.to_string();
         if self.pending.contains_key(&key) || self.owed.contains_key(&key) {
             return;
@@ -778,7 +951,7 @@ impl AcpDriver {
             return;
         }
         let call = &params["toolCall"];
-        let row_key = self.tool(call).unwrap_or_else(|| {
+        let row_key = self.tool(call, at, params["sessionId"].as_str()).unwrap_or_else(|| {
             let key = format!("approval:{key}");
             self.upsert(&key, ItemKind::Tool(Self::blank_tool(&key)));
             key
@@ -873,9 +1046,12 @@ impl AcpDriver {
             return;
         }
         if let Some(error) = frame.get("error") {
-            let message = error["message"].as_str().unwrap_or("未知错误").to_owned();
+            let mut message = error["message"].as_str().unwrap_or("未知错误").to_owned();
             let session_lost = (self.dialect.session_lost)(&message)
                 || error["data"]["details"].as_str().is_some_and(self.dialect.session_lost);
+            if let Some(details) = error["data"]["details"].as_str().map(str::trim).filter(|details| !details.is_empty() && *details != message) {
+                message = if message == "Internal error" { details.to_owned() } else { format!("{message}（{details}）") };
+            }
             match call.method.as_str() {
                 "initialize" => self.fail_start(format!("{name} 初始化失败：{message}")),
                 "authenticate" => {
@@ -1134,7 +1310,8 @@ impl AcpDriver {
                     *streaming = false;
                     self.touch(index);
                 }
-                ItemKind::Tool(tool) if matches!(tool.status, ToolStatus::Running | ToolStatus::Pending) => {
+                ItemKind::Tool(tool) if matches!(tool.status, ToolStatus::Running | ToolStatus::Pending)
+                    && !self.background_subagents.values().any(|call| call == &tool.call_id) => {
                     tool.status = match ending {
                         Ending::Completed => ToolStatus::Done,
                         Ending::Failed => ToolStatus::Failed,
@@ -1147,7 +1324,7 @@ impl AcpDriver {
         }
         if let Some(mut live) = self.state.live.take() {
             live.message_finished(at, usage);
-            self.state.last_turn = Some(live.summary(at));
+            self.state.finish_turn(&self.items, live.summary(at));
         }
         self.state.running = false;
         self.turn_user = None;
@@ -1160,14 +1337,50 @@ impl AcpDriver {
         self.cancel_sent = false;
     }
 
+    fn subagent_result(&mut self, params: &Value) {
+        let (Some(child), Some(call)) = (params["child"].as_str(), params["call"].as_str()) else { return; };
+        if self.background_subagents.get(child).is_none_or(|current| current != call) { return; }
+        self.background_subagents.remove(child);
+        let key = format!("tool:{call}");
+        let Some(mut tool) = self.tool_at(&key) else { return; };
+        tool.status = match params["outcome"].as_str() {
+            Some("succeeded") => ToolStatus::Done,
+            Some("cancelled" | "canceled" | "interrupted" | "aborted") => ToolStatus::Stopped,
+            _ => ToolStatus::Failed,
+        };
+        tool.duration_ms = params["duration_ms"].as_u64();
+        if let Some(text) = params["text"].as_str().filter(|text| !text.is_empty()) {
+            tool.output = agent_core::text::tail(text.to_owned());
+        }
+        self.upsert(&key, ItemKind::Tool(tool));
+    }
+
     fn received(&mut self, at: u64, frame: &Value) {
         match (frame["method"].as_str(), frame.get("id")) {
             (Some("peregrine/opencode-compaction-unconfirmed"), None) if self.manual_compact.is_some() && self.state.compacting => {
                 self.fail_compaction("等待 OpenCode 的原生完成事件超时");
                 self.manual_compact = None;
             }
-            (Some(method), Some(id)) => self.agent_request(method, id, &frame["params"]),
+            (Some(method), Some(id)) => self.agent_request(method, id, &frame["params"], at),
             (Some("session/update"), None) => self.update(&frame["params"], at),
+            (Some("peregrine/gemini-subagent-result"), None) if self.dialect.id == "gemini" => {
+                let params = &frame["params"];
+                if let Some(id) = params["call"].as_str() {
+                    let key = format!("tool:{id}");
+                    if let Some(mut tool) = self.tool_at(&key)
+                        && tool.input["peregrine_subagent"].is_object() && tool.input["subagent_type"] == params["role"]
+                        && tool.status == ToolStatus::Done && tool.output.is_empty()
+                        && let Some(text) = params["text"].as_str()
+                    {
+                        tool.output = agent_core::text::tail(text.into());
+                        if params["failed"] == true { tool.status = ToolStatus::Failed; }
+                        self.upsert(&key, ItemKind::Tool(tool));
+                    }
+                }
+            }
+            (Some("peregrine/opencode-subagent-result"), None) if self.dialect.id == "opencode" => {
+                self.subagent_result(&frame["params"]);
+            }
             (Some("peregrine/opencode-command-text"), None) => {
                 let params = &frame["params"];
                 if let Some(call) = self.detached.filter(|call| params["call"].as_u64() == Some(*call))
@@ -1289,6 +1502,7 @@ impl AcpDriver {
         self.items[row].sent_at = Some(at);
         self.turn_user = Some((row, text));
         self.dirs_announced = true;
+        self.extensions_announced = true;
         self.state.running = true;
         self.state.live = Some(LiveTurn::new(at));
         self.last_chunk = None;
@@ -1323,6 +1537,11 @@ impl AcpDriver {
 
     fn prompt(&self, id: u64, text: &str, references: &[PathBuf], images: &[agent_core::PromptImage]) -> Value {
         let mut blocks = Vec::new();
+        if !self.extensions_announced {
+            for text in [self.extensions.instructions.as_deref(), self.extensions.skill_instructions.as_deref()].into_iter().flatten() {
+                blocks.push(json!({"type":"text","text":text,"_meta":{NOTE_META:true}}));
+            }
+        }
         if !self.directories && !self.dirs_announced && !self.extra_dirs.is_empty() {
             let dirs = self.extra_dirs.iter().map(|dir| format!("- {}", dir.display())).collect::<Vec<_>>().join("\n");
             blocks.push(json!({
@@ -1371,6 +1590,9 @@ impl AcpDriver {
 
 /// The tool name and input the existing tool cards know, from the ACP kind.
 fn display(tool: &Tool, raw: &RawTool) -> (String, Value) {
+    if let Some(call) = code_mode_call(raw) {
+        return call;
+    }
     let input = &raw.input;
     let path = tool
         .locations
@@ -1410,6 +1632,25 @@ fn display(tool: &Tool, raw: &RawTool) -> (String, Value) {
     }
 }
 
+/// OpenCode's code mode wraps tool calls in one `execute` script. When the
+/// script calls a single MCP tool, show that call the way other agents' MCP
+/// calls show. Until OpenCode reports the call, its arguments are unknown.
+fn code_mode_call(raw: &RawTool) -> Option<(String, Value)> {
+    let code = raw.input["code"].as_str().filter(|_| raw.name.as_deref() == Some("execute"))?;
+    if !raw.calls.is_empty() {
+        let [call] = raw.calls.as_slice() else { return None };
+        let (server, name) = call["tool"].as_str()?.split_once('.')?;
+        return Some((format!("mcp__{server}__{name}"), call["input"].clone()));
+    }
+    let mut named = code.match_indices("tools[\"").filter_map(|(start, marker)| {
+        let (server, rest) = code[start + marker.len()..].split_once("\"]")?;
+        let name: String = rest.strip_prefix('.')?.chars().take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_').collect();
+        (!name.is_empty()).then(|| format!("mcp__{server}__{name}"))
+    });
+    let first = named.next()?;
+    named.all(|other| other == first).then(|| (first, json!({})))
+}
+
 fn paths(tool: &Tool) -> String {
     let mut paths: Vec<String> = tool.diffs.iter().map(|diff| diff.path.to_string_lossy().into_owned()).collect();
     if paths.is_empty() {
@@ -1434,9 +1675,15 @@ pub(crate) fn available_commands(update: &Value) -> Vec<AgentCommand> {
 }
 
 impl ChatDriver for AcpDriver {
+    fn configure_extensions(&mut self, extensions: &agent_core::ExtensionSet) {
+        self.extensions.clone_from(extensions);
+        self.extensions_announced = false;
+    }
+
     fn apply(&mut self, record: &Record) {
         match record {
-            Record::Launch { resume, cwd, extra_dirs, .. } => {
+            Record::Launch { resume, cwd, extra_dirs, subagent_display, .. } => {
+                self.extensions.subagent_display.clone_from(subagent_display);
                 self.resume.clone_from(resume);
                 self.cwd.clone_from(cwd);
                 self.extra_dirs.clone_from(extra_dirs);
@@ -1486,6 +1733,13 @@ impl ChatDriver for AcpDriver {
                 }
             }
             Record::Exit { at, code, .. } => {
+                for (_, call) in std::mem::take(&mut self.background_subagents) {
+                    let key = format!("tool:{call}");
+                    if let Some(mut tool) = self.tool_at(&key) {
+                        tool.status = ToolStatus::Stopped;
+                        self.upsert(&key, ItemKind::Tool(tool));
+                    }
+                }
                 if self.state.compacting { self.fail_compaction("OpenCode 已退出"); }
                 self.manual_compact = None;
                 if self.state.running {
@@ -1557,7 +1811,10 @@ impl ChatDriver for AcpDriver {
                 vec![request(self.next, "authenticate", json!({"methodId":self.dialect.auth_method}))]
             }
             Bootstrap::Open => {
-                let mut params = json!({"cwd":self.cwd,"mcpServers":[]});
+                let servers = self.extensions.mcp.iter().map(|server|
+                    json!({"name":server.name,"command":server.command,"args":server.args,"env":[]})
+                ).collect::<Vec<_>>();
+                let mut params = json!({"cwd":self.cwd,"mcpServers":servers});
                 if self.directories && !self.extra_dirs.is_empty() {
                     params["additionalDirectories"] = json!(self.extra_dirs);
                 }
