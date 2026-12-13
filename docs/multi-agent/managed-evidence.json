@@ -1,0 +1,95 @@
+{
+  "date": "2026-12-12",
+  "workload": "synthetic refund; scripted approval; fresh local CLI sessions",
+  "live_route": "configured loopback chat gateway; same model via Pi and Codex, text only",
+  "codex_transport": "host adapts final Chat Completions text to Responses events",
+  "runs": [
+    {
+      "acknowledged_once": true,
+      "engines": [
+        "pi",
+        "codex"
+      ],
+      "interrupted_then_retried": true,
+      "live": true,
+      "model": "workbuddy/deepseek-v4.1-flash",
+      "reports": 1,
+      "requests": 5,
+      "review_completion_ms": [
+        3567,
+        5482
+      ],
+      "review_tags": [
+        "P-2ccf3bd2",
+        "T-7fa92ded"
+      ],
+      "scenario": "interrupt",
+      "scripted_answers": 3,
+      "tags_in_final_plan": true
+    },
+    {
+      "cancelled": true,
+      "live": true,
+      "reports": 0,
+      "requests": 1,
+      "scenario": "revoke",
+      "slots_released": true,
+      "trigger": "first_text"
+    },
+    {
+      "acknowledged_once": true,
+      "engines": [
+        "pi",
+        "codex"
+      ],
+      "interrupted_then_retried": false,
+      "live": false,
+      "model": "workbuddy/deepseek-v4.1-flash",
+      "reports": 1,
+      "requests": 4,
+      "review_completion_ms": [
+        738,
+        358
+      ],
+      "review_tags": [
+        "P-a5aa2258",
+        "T-10ae887d"
+      ],
+      "scenario": "normal",
+      "scripted_answers": 2,
+      "tags_in_final_plan": true
+    },
+    {
+      "acknowledged_once": true,
+      "engines": [
+        "pi",
+        "codex"
+      ],
+      "interrupted_then_retried": true,
+      "live": false,
+      "model": "workbuddy/deepseek-v4.1-flash",
+      "reports": 1,
+      "requests": 5,
+      "review_completion_ms": [
+        790,
+        316
+      ],
+      "review_tags": [
+        "P-6cc0aab5",
+        "T-800270ea"
+      ],
+      "scenario": "interrupt",
+      "scripted_answers": 3,
+      "tags_in_final_plan": true
+    },
+    {
+      "cancelled": true,
+      "live": false,
+      "reports": 0,
+      "requests": 1,
+      "scenario": "revoke",
+      "slots_released": true,
+      "trigger": "first_text"
+    }
+  ]
+}

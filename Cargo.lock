@@ -251,6 +251,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent_orchestration"
+version = "0.1.0"
+dependencies = [
+ "agent_core",
+ "agent_pi",
+ "async-channel",
+ "nix",
+ "ring",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "agent_pi"
 version = "0.1.0"
 dependencies = [
@@ -5294,6 +5314,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+ "memoffset",
+]
+
+[[package]]
 name = "no_std_io2"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6165,6 +6198,7 @@ dependencies = [
  "agent_claude",
  "agent_codex",
  "agent_core",
+ "agent_orchestration",
  "agent_pi",
  "async-channel",
  "base64 0.22.1",
@@ -6210,6 +6244,7 @@ dependencies = [
  "tokio",
  "toml_edit 0.22.27",
  "unicode-linebreak",
+ "uuid",
  "zip",
 ]
 

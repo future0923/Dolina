@@ -1,0 +1,173 @@
+{
+  "bundle": {
+    "schemaVersion": "0.1",
+    "agents": [
+      {
+        "id": "req-reviewer",
+        "revision": 1,
+        "name": "需求审查员",
+        "description": "独立审查退款重试实现与需求的一致性。",
+        "instructions": "仅依据输入的 requirements 和 patch 进行只读审查。检查退款重试逻辑是否满足需求，识别遗漏、偏差和潜在风险。列出问题、对应需求、实现证据及改进建议。明确标注无法确认的事项。不得使用工具、修改内容或委派任务。",
+        "engine": "pi",
+        "model": "engine-default",
+        "access": "input_only",
+        "tools": [],
+        "memory": "off",
+        "delegation": "none"
+      },
+      {
+        "id": "test-reviewer",
+        "revision": 1,
+        "name": "测试审查员",
+        "description": "独立审查退款重试测试的覆盖范围与有效性。",
+        "instructions": "仅依据输入的 requirements 和 tests 进行只读审查。检查测试是否覆盖退款重试需求、异常路径和边界条件，评估断言有效性。列出覆盖缺口、对应需求、测试证据及补充用例建议。明确标注无法确认的事项。不得使用工具、修改内容或委派任务。",
+        "engine": "codex",
+        "model": "engine-default",
+        "access": "input_only",
+        "tools": [],
+        "memory": "off",
+        "delegation": "none"
+      }
+    ],
+    "team": {
+      "id": "refund-team",
+      "revision": 2,
+      "leader": "current",
+      "members": [
+        {
+          "agent": "req-reviewer",
+          "revision": 1
+        },
+        {
+          "agent": "test-reviewer",
+          "revision": 1
+        }
+      ],
+      "maxParallel": 2,
+      "maxTasks": 5,
+      "timeoutSeconds": 600
+    },
+    "workflow": {
+      "id": "refund-review-flow",
+      "revision": 1,
+      "team": "refund-team",
+      "teamRevision": 2,
+      "inputs": [
+        "requirements",
+        "patch",
+        "tests"
+      ],
+      "tasks": [
+        {
+          "id": "check-req",
+          "agent": "req-reviewer",
+          "after": [],
+          "instructions": "核对退款实现和需求。只返回 JSON 对象。用布尔字段 needs-fix 表示是否有明确偏差，字符串字段 finding 写明偏差及依据。无法判断时不要猜测，在 finding 写明缺口，并将 needs-fix 设为 null。",
+          "input": [
+            "requirements",
+            "patch"
+          ],
+          "timeoutSeconds": 300
+        },
+        {
+          "id": "check-tests",
+          "agent": "test-reviewer",
+          "after": [],
+          "instructions": "核对退款测试覆盖。只返回 JSON 对象，在字符串字段 coverage 中简述已覆盖的场景和缺少的测试，区分证据和推测。",
+          "input": [
+            "requirements",
+            "tests"
+          ],
+          "timeoutSeconds": 300
+        },
+        {
+          "id": "fix-plan",
+          "agent": "req-reviewer",
+          "after": [
+            "check-req",
+            "check-tests"
+          ],
+          "instructions": "依据 requirements 和收到的审查摘要 issue、gaps 及本轮人工意见 note，拟定修复与验收建议。若有上一轮 feedback，逐条补足。只返回 JSON 对象，包含字符串 plan、布尔值 done 和字符串 feedback。方案完整时 done 为 true，否则写明下一轮要补足的内容。仅提供建议，不修改代码。",
+          "input": [
+            "requirements"
+          ],
+          "timeoutSeconds": 90
+        },
+        {
+          "id": "summary",
+          "agent": "test-reviewer",
+          "after": [
+            "check-req",
+            "check-tests"
+          ],
+          "instructions": "依据 requirements 独立归纳测试验收清单，注明本步骤没有读取测试报告或执行用例，不推断测试结果。",
+          "input": [
+            "requirements"
+          ],
+          "timeoutSeconds": 90
+        }
+      ],
+      "finish": {
+        "after": [
+          "fix-plan",
+          "summary"
+        ],
+        "join": "all_settled",
+        "target": "parent_inbox"
+      }
+    }
+  },
+  "rules": {
+    "fix-plan": {
+      "when": {
+        "source": "check-req",
+        "field": "needs-fix",
+        "equals": true
+      },
+      "mappings": [
+        {
+          "source": "check-req",
+          "field": "finding",
+          "input": "issue"
+        },
+        {
+          "source": "check-tests",
+          "field": "coverage",
+          "input": "gaps"
+        }
+      ],
+      "gate": {
+        "prompt": "是否允许需求审查员根据两份摘要拟定本轮修复建议？如允许，请填写本轮验收要求。",
+        "input": "note",
+        "timeoutSeconds": 120
+      },
+      "repeat": {
+        "field": "done",
+        "until": true,
+        "maxRounds": 3,
+        "feedback": "feedback"
+      }
+    },
+    "summary": {
+      "when": {
+        "source": "check-req",
+        "field": "needs-fix",
+        "equals": false
+      }
+    }
+  },
+  "optional": [
+    {
+      "id": "follow-up",
+      "agent": "test-reviewer",
+      "after": [
+        "check-req"
+      ],
+      "instructions": "仅依据 requirements 列出退款重复通知和并发处理的待确认项，供独立复核。",
+      "input": [
+        "requirements"
+      ],
+      "timeoutSeconds": 90
+    }
+  ]
+}

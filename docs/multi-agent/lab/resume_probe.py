@@ -21,11 +21,16 @@ def digest(v):
 
 
 @contextmanager
-def client(root, args):
+def client(root, args, *, loopback=False):
+    env = isolated(root / "home")
+    if loopback:
+        # Omitted proxy variables can select the macOS system proxy even
+        # for 127.0.0.1. Apply this only to local fixtures, never live runs.
+        env.update(HTTP_PROXY="", HTTPS_PROXY="", ALL_PROXY="", NO_PROXY="127.0.0.1,localhost")
     p = subprocess.Popen(
         args,
         cwd=root / "empty",
-        env=isolated(root / "home"),
+        env=env,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,

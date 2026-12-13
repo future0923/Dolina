@@ -881,6 +881,10 @@ impl Pane {
         if text.is_empty() && session.read(cx).draft_attachments.is_empty() {
             return;
         }
+        if let Some(workspace) = self.workspace.upgrade() && crate::workspace::crew_chip(&self.workspace, &session, cx).is_some() {
+            workspace.update(cx, |workspace, cx| workspace.crew_review(session.clone(), text.clone(), window, cx));
+            return;
+        }
         let key = session.read(cx).project().to_path_buf();
         let (project, queue) = self.workspace.upgrade().map_or_else(|| (key.clone(), false), |workspace| {
             let workspace = workspace.read(cx);
@@ -926,6 +930,13 @@ impl Pane {
         }
         if session.read(cx).revising_message() { return; }
         self.dispatch_prompt(session, text, action, project, queue, vec![], window, cx);
+    }
+
+    /// A delegation took the draft: clear what was typed.
+    pub(crate) fn crew_sent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| composer.set_value("", window, cx));
+        self.focus_input(window, cx);
+        cx.notify();
     }
 
     fn dispatch_prompt(&mut self, session: Entity<Session>, text: String, action: Submission, project: PathBuf, queue: bool,
@@ -1932,8 +1943,10 @@ impl Pane {
                             let row = timeline::render_row(&render_session, index, window, cx);
                             let task = crate::task_card::render(&render_session, &probe_owner, index, window, cx);
                             let blocks = crate::message_blocks::render(&render_session, &probe_owner, index, cx);
-                            if task.is_none() && blocks.is_none() { row }
-                            else { v_flex().w_full().child(row).children(task).children(blocks).into_any_element() }
+                            let before = crate::workspace::crew_cards(&probe_owner, &render_session, index, true, cx);
+                            let after = crate::workspace::crew_cards(&probe_owner, &render_session, index, false, cx);
+                            if task.is_none() && blocks.is_none() && before.is_empty() && after.is_empty() { row }
+                            else { v_flex().w_full().children(before).child(row).children(task).children(blocks).children(after).into_any_element() }
                         })
                         .into_any_element()
                 })
@@ -2312,6 +2325,11 @@ impl Pane {
         };
 
         let group = state.group.is_some();
+        let crew_chip = crate::workspace::crew_chip(&self.workspace, session, cx);
+        let (agent_picker, mode_picker, model_picker) = match crew_chip.as_ref().and_then(|chip| chip.role.as_ref()) {
+            Some(role) => crate::workspace::crew_locks(role, self.width <= 560., cx),
+            None => (agent_picker, mode_picker.into_any_element(), model_picker),
+        };
         let (plugin_bar, plugin_menu) = composer_plugins::entries(self, state, cx);
         let offers_slash = !group && slash::available(state, cx);
         let attach = Button::new("attach")
@@ -2323,10 +2341,18 @@ impl Pane {
                 let pane = cx.entity_id();
                 let target_session = session.entity_id();
                 let owner = cx.entity().downgrade();
+                let delegate = (!group).then(|| session.clone());
                 move |menu, _, _| {
                     let file_owner = owner.clone();
                     let mention_owner = owner.clone();
                     let slash_owner = owner.clone();
+                    let menu = match delegate.clone() {
+                        Some(session) => menu.item(PopupMenuItem::new("委派给智能体…").icon(Icon::new(Lucide::Users)).on_click(move |_, window, cx| {
+                            let session = session.clone();
+                            Workspace::with_global(window, cx, move |workspace, window, cx| workspace.crew_picker(session, window, cx));
+                        })),
+                        None => menu,
+                    };
                     let menu = menu.item(PopupMenuItem::new("添加图片或文件").icon(Icon::new(Lucide::Image)).on_click(move |_, window, cx| {
                         let owner = file_owner.clone();
                         window.defer(cx, move |window, cx| { owner.update(cx, |pane, cx| pane.pick_attachments(window, cx)).ok(); });
@@ -2539,6 +2565,7 @@ impl Pane {
                 this.request_focus(window, cx);
                 this.focus_input(window, cx);
             }))
+            .children(crew_chip.as_ref().map(|chip| crate::workspace::crew_chip_element(chip, session)))
             .children(self.render_attachments(session, supports, attachment_model, window, cx))
             .children(self.composer_job_row(session, cx))
             .child(div().relative().child(Textarea::new(&self.composer).disabled(self.claude_check.as_ref().is_some_and(|check| &check.session == session)).appearance(false).xsmall()
@@ -2624,7 +2651,7 @@ impl Pane {
                     .child(attach)
                     .when(!very_narrow && !group, |bar| bar.child(crate::extensions::settings::session_menu(session, cx)))
                     .child(if group { self.render_members_button(session, cx) } else { agent_picker })
-                    .child(if group { self.render_read_only_button(cx) } else { mode_picker.into_any_element() })
+                    .child(if group { self.render_read_only_button(cx) } else { mode_picker })
                     .when(group, |bar| bar.child(crate::extensions::settings::group_session_menu(session, self.width >= 640., window, cx)))
                     .child(div().flex_1().min_w_0())
                     .children(context)
@@ -3709,9 +3736,11 @@ impl Render for Pane {
             let group = session.read(cx).group.as_ref();
             (group.is_some(), group.is_some_and(|group| group.started()), group.is_some_and(|group| group.debate))
         };
+        let crew_only = !group && session.read(cx).items.is_empty() && !session.read(cx).loading
+            && crate::workspace::crew_has_cards(&self.workspace, &session, cx);
         let empty = {
             let session = session.read(cx);
-            if group { !started && !session.loading } else { session.items.is_empty() && !session.loading && !session.gate }
+            if group { !started && !session.loading } else { session.items.is_empty() && !session.loading && !session.gate && !crew_only }
         };
         let chat = store::is_chat_dir(&session.read(cx).cwd);
         let compact = self.width <= COMPACT_WIDTH;
@@ -3809,7 +3838,12 @@ impl Render for Pane {
             v_flex()
                 .flex_1()
                 .min_h_0()
-                .child(self.render_thread(&session, gutter, side_inset, cx))
+                .child(if crew_only {
+                    div().id("crew-thread").flex_1().min_h_0().overflow_y_scroll().mr(px(side_inset)).px(gutter)
+                        .child(v_flex().w_full().max_w(px(CHAT_WIDTH)).mx_auto().pt(px(6.)).pb(px(24.))
+                            .children(crate::workspace::crew_cards(&self.workspace, &session, usize::MAX, false, cx)))
+                        .into_any_element()
+                } else { self.render_thread(&session, gutter, side_inset, cx) })
                 .child(composer_area)
                 .into_any_element()
         };

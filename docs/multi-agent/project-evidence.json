@@ -1,0 +1,103 @@
+{
+  "date": "2026-12-12",
+  "workload": "synthetic two-queue limits in temporary Git repositories",
+  "provider_requests_total": 4,
+  "timing_basis": "Local relay HTTP request sent to first nonempty upstream text, relative wall clock milliseconds, engine order Pi then Codex.",
+  "runs": [
+    {
+      "scenario": "original prompt, no JSON example",
+      "live": true,
+      "engines": [
+        "pi",
+        "codex"
+      ],
+      "provider_requests": 2,
+      "result": "unexpected queue proposal",
+      "patch_released": false,
+      "note": "Both engine turns completed. At least one proposal failed the exact fixture check. Per-role differences and raw responses were not retained."
+    },
+    {
+      "admission_overlap_ms": 878,
+      "approvals": "simulated",
+      "attempt_duration_ms": [
+        1938,
+        1923
+      ],
+      "combined": 10,
+      "destination": "fixture:queue-live",
+      "engines": [
+        "pi",
+        "codex"
+      ],
+      "gateway_to_first_text_ms": [
+        [
+          0,
+          534
+        ],
+        [
+          67,
+          651
+        ]
+      ],
+      "gateway_wait_overlap_ms": 467,
+      "limit": 10,
+      "live": true,
+      "model": "workbuddy/deepseek-v4.1-flash",
+      "parent_driver": "simulated",
+      "parent_generations": 2,
+      "patch_check": true,
+      "proposal_checks": [
+        "valid",
+        "valid"
+      ],
+      "provider_requests": 2,
+      "reply_sha256": [
+        "376fd872c8857b9d3916f10c21c6ba7ac10ef23a836c2ee196fc971d4ff1fe6a",
+        "2eda0396d57153c140f1fe98e8240547b2614f8ff2938f890eb773fa50974ec4"
+      ],
+      "reports": 1,
+      "requests": 2,
+      "retired_after_restart": true,
+      "scenario": "project-review",
+      "signed_approvals": 3,
+      "source_unchanged": true
+    },
+    {
+      "admission_overlap_ms": 226,
+      "approvals": "simulated",
+      "attempt_duration_ms": [
+        839,
+        376
+      ],
+      "combined": 10,
+      "destination": "local:project-loopback",
+      "engines": [
+        "pi",
+        "codex"
+      ],
+      "gateway_to_first_text_ms": [],
+      "gateway_wait_overlap_ms": null,
+      "limit": 10,
+      "live": false,
+      "model": "workbuddy/deepseek-v4.1-flash",
+      "parent_driver": "simulated",
+      "parent_generations": 2,
+      "patch_check": true,
+      "proposal_checks": [
+        "valid",
+        "valid"
+      ],
+      "provider_requests": 0,
+      "reply_sha256": [
+        "376fd872c8857b9d3916f10c21c6ba7ac10ef23a836c2ee196fc971d4ff1fe6a",
+        "2eda0396d57153c140f1fe98e8240547b2614f8ff2938f890eb773fa50974ec4"
+      ],
+      "reports": 1,
+      "requests": 2,
+      "retired_after_restart": true,
+      "scenario": "project-review",
+      "signed_approvals": 3,
+      "source_unchanged": true
+    }
+  ]
+}

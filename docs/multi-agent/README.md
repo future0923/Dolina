@@ -1,8 +1,32 @@
 # Peregrine 多智能体协作调研与设计
 
-2026-12-12 · 讨论稿 0.1 · **仅调研、设计和独立实验**。没有变更应用、统一原型、工作区依赖或用户配置。本文中的产品行为是建议，不能当成已经上线的功能。
+2026-12-13 · 设计与实现。Rust 编排核心是独立的 crate，应用内入口在 `codex/crew-ui` 分支按已审核的统一原型实现，没有改用户配置。下文早期调研与产品建议按各自的验证范围阅读。
 
-## 本轮补充验证
+## 编排开发入口
+
+[应用内委派与运行](app-runs.md)说明 `codex/crew-ui` 分支里按原型实现的智能体页、团队、流程画布、委派和运行中心，以及执行规则和验证记录。
+
+[主工作区同步与兼容性检查](workspace-check.md)覆盖另一会话尚未提交的插件改造。合并副本中的 12 个包通过编译检查。新增两项跨项目测试，确认多个项目共用名额时，撤权、收件箱和预算仍按项目隔离。应用还没有改用这个库调度。
+
+[三引擎联合验收](three-engine-runtime.md)在同一组内运行 Claude Code、Pi 和 Codex。三条真实 CLI 的本机请求同时到达，Claude 中断后只重试该分支，整组停止时三路都要核实退出。费用预留和回执使用合成金额。[三个角色的可加载流程](three-engine-review.json) · [验收数据](three-engine-evidence.json)
+
+[本机一键复核](lab/check_orchestration.py)覆盖 263 项全功能 Rust 测试、2 项示例桥接测试、13 项 Python 测试、20 组调研检查和各类本机示例。使用已装好 `jsonschema` 4.x 的独立 Python 环境，在 worktree 根目录运行 `python3 -I -B docs/multi-agent/lab/check_orchestration.py`。无真实模型调用。
+
+[多会话公平调度](fair-scheduling.md)已在独立库里实现。两个窗口争抢一个名额，重开后仍按 A、B、A、B 的顺序领取。暂停的父会话也能排队恢复。详见[本机模拟验收数据](fair-evidence.json)。
+
+[真实模型联合验收](parent-delivery.md)用四次真实模型请求完成 Pi 父回合选人、Pi 和 Codex 并行执行、原生续聊与汇总。签收前故意退出发送进程，恢复时通过原生历史核对，未再次请求模型。[验收数据](parent-evidence.json)另列出两种本机模拟对照。
+
+[四种编排方式与用户入口](orchestration.md) · [0.2 运行规则](flow-runtime.md) · [可导入的退款审查流程](flow-review.json) · [独立 Rust 核心](../../crates/agent_orchestration/README.md)
+
+[Orca 与 T3 Code 对照](orca-t3.md) · [受管执行与协作验收](managed-runtime.md) · [真实模型和模拟对照数据](managed-evidence.json)
+
+[Git 项目派发与工作副本验收](project-runtime.md)把选定的提交版文件按成员授权交给 Pi、Codex。两路建议在独立副本内组合，复核后交付补丁，原项目保持原状。首轮用模拟回复，随后通过[签名审批与真实模型复测](signed-execution.md)。普通会话租约和子任务已在独立库内共用名额。
+
+[普通会话交接、账户签名与项目检查](host-runtime.md)使用真实 Pi 驱动验证单名额委派、原生续聊和历史变化拒绝。另用 Pi 与 Codex 验证签名派发、只读 Python 沙箱检查和补丁交付。[分项验收数据](host-evidence.json)来自本机模拟模型。桌面入口、真实用户审批和生产密钥保管仍未接入。
+
+独立实现还覆盖同题择优、共享资源排队、成员进度与定向问答、待办、交付确认和有预算的字段交接。真实模型验收使用 Pi 和 Codex 两种 CLI 接入同一本机模型路由，验证了多轮执行、中断后重试与撤权。Git 方案比较另用临时仓库和模拟成员核对。
+
+## 前期补充验证
 
 - [权限隔离实测](isolation-results.md)发现 Codex 关闭命令后仍能通过图片工具读取另一任务的合成图片。给 Codex 和 Pi 加上进程级限制后，指定材料的读取成功，受测的跨目录读取被拒。Pi 另用一次性凭据完成了一次真实模型请求。现有应用没有因此获得这些限制。
 - [中断恢复实测](interruption-results.md)覆盖三种真实引擎主动停止后重开原生会话，以及 Codex 强制退出后的回合核对。Pi 用两次独立尝试完成了十条合成记录，第二次只收到未完成的八条。

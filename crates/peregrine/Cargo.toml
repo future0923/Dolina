@@ -9,6 +9,8 @@ ui-test = ["gpui-kit/test-support", "peregrine_update/fixtures"]
 [dependencies]
 libloading = "0.8.9"
 peregrine_gpui = { path = "../peregrine_gpui" }
+uuid = { version = "1", features = ["v4"] }
+agent_orchestration = { path = "../agent_orchestration" }
 peregrine_plugin_sdk = { path = "../peregrine_plugin_sdk" }
 base64 = "0.22"
 form_urlencoded = "1"

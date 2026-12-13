@@ -1,0 +1,40 @@
+[package]
+name = "agent_orchestration"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Keep the application drivers out of the default standalone build.
+[features]
+driver-session = ["dep:agent_core", "dep:agent_pi"]
+
+[[example]]
+name = "driver_session"
+required-features = ["driver-session"]
+
+[dependencies]
+agent_core = { path = "../agent_core", optional = true }
+agent_pi = { path = "../agent_pi", optional = true }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[target.'cfg(unix)'.dependencies]
+ring = "0.17"
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nix = { version = "0.32", features = ["user", "socket"] }
+zeroize = "1"
+tempfile = "3"
+
+[dev-dependencies]
+async-channel = "2.5.0"
+tempfile = "3"
+
+[[example]]
+name = "parent_review"
+required-features = ["driver-session"]

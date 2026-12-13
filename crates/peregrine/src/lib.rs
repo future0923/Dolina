@@ -7,6 +7,8 @@ mod builtin;
 mod commit_dialog;
 mod context_usage;
 mod covered_window;
+mod crew;
+mod crew_run;
 mod extensions;
 #[cfg(feature = "ui-test")]
 pub use extensions::native_commands::fixture::CommandFixture;

@@ -494,6 +494,22 @@ impl Session {
         Ok(self.record.as_ref().map(|record| record.id).expect("registered"))
     }
 
+    /// Register a chat whose first message went to delegated agents, so it is listed and reopens
+    /// with its run cards. The main agent starts fresh on the chat's first own message.
+    pub(crate) fn register_delegation(&mut self, text: &str, project: PathBuf) -> Result<agent_core::ConversationId, String> {
+        if let Some(record) = &self.record { return Ok(record.id); }
+        let title = self.title_hint.clone().unwrap_or_else(|| store::first_line(text));
+        let mut record = ConversationMeta::new(title, project, self.cwd.clone(), self.descriptor().id.to_string(), agent_core::now_ms());
+        record.awaiting_first_prompt = true;
+        record.from_group.clone_from(&self.origin_group);
+        store::conversation_store().create(&record).map_err(|error| format!("无法保存这次委派的对话：{error}"))?;
+        let id = record.id;
+        self.record = Some(record);
+        self.modified = Some(SystemTime::now());
+        if let Err(error) = self.save_extension_overrides() { self.runner.note(Level::Warning, error); }
+        Ok(id)
+    }
+
     /// Keep a group chat's record current after a round.
     pub(crate) fn touch_room(&mut self, cx: &mut Context<Self>) {
         self.modified = Some(SystemTime::now());
@@ -519,6 +535,15 @@ impl Session {
             _ => None,
         }))
     }
+
+    /// Results that go ahead of the user's next message, after anything already waiting.
+    pub(crate) fn add_carry(&mut self, text: String) {
+        self.carry = Some(match self.carry.take() {
+            Some(earlier) => format!("{earlier}\n\n{text}"),
+            None => text,
+        });
+    }
+
 
     pub fn pick_agent(&mut self, agent: AgentKind, cx: &mut Context<Self>) -> Result<Option<String>, String> {
         if self.agent == agent { return Ok(None); }

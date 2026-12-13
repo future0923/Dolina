@@ -1238,6 +1238,8 @@ fn slash_menu_appends_without_replacing_the_draft(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.input("look at @src/settings.rs", cx);
         window.click("attach", cx);
+        // The first entry is "委派给智能体…" in a direct conversation.
+        window.press("down", cx);
         window.press("down", cx);
         window.press("down", cx);
         window.press("down", cx);
@@ -4221,4 +4223,27 @@ fn mcp_write_approval_is_one_dock_card_that_waits_for_an_explicit_choice(cx: &mu
             "result":{"content":[{"type":"text","text":"ok"}],"details":{}},"isError":false}) },
     ], false, cx)));
     wait(&mut window, &|state| state.mcp_call("mcp2").map(|call| call.state) == Some(McpState::Decided(Outcome::Auto)));
+}
+
+#[gpui_kit::test]
+#[ignore = "requires an empty, isolated PEREGRINE_DATA_DIR; offline"]
+fn delegation_only_conversation_is_saved_once_and_waits_for_its_first_prompt(cx: &mut TestAppContext) {
+    let data = PathBuf::from(std::env::var_os("PEREGRINE_DATA_DIR").unwrap()).canonicalize().unwrap();
+    assert!(data.starts_with(std::env::temp_dir().canonicalize().unwrap()) || data.starts_with("/private/tmp"));
+    let index = store::conversation_store();
+    assert!(index.list().unwrap().conversations.is_empty());
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    let session = window.update(|_, cx| workspace.read(cx).focused_session(cx).unwrap());
+    let text = "\n  请审查登录流程的需求和测试覆盖\n补充说明第二行";
+    let first = window.update(|_, cx| session.update(cx, |s, _| s.register_delegation(text, cwd.path().into()))).unwrap();
+    let again = window.update(|_, cx| session.update(cx, |s, _| s.register_delegation("另一条委派", cwd.path().into()))).unwrap();
+    assert_eq!(first, again, "a second delegation reuses the conversation");
+    let saved = index.list().unwrap().conversations;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].id, first);
+    assert_eq!(saved[0].title, "请审查登录流程的需求和测试覆盖");
+    assert!(saved[0].awaiting_first_prompt, "no native session exists before the first prompt");
+    assert!(saved[0].resume.is_none());
 }

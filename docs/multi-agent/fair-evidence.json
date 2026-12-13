@@ -1,0 +1,82 @@
+{
+  "date": "2026-12-12",
+  "platform": "macOS",
+  "store_version": 5,
+  "scope": "Temporary SQLite stores, synthetic inputs and host decisions. Pi and Codex CLI runs use local scripted model responses. No external model calls.",
+  "lease_ms": 15000,
+  "rust_all_features_including_ignored": 226,
+  "fair_suites": {
+    "fair_contention": 9,
+    "fair_lifecycle": 10,
+    "fair_resume": 4
+  },
+  "example_outputs": {
+    "fair_queue": {
+      "mode": "offline",
+      "order": [
+        "A",
+        "B",
+        "A",
+        "B"
+      ],
+      "reopened_after": 1,
+      "slots": 1
+    },
+    "driver_session": {
+      "clean_exits": 3,
+      "driver": "StageRunner/PiDriver",
+      "interrupted_slot_held": true,
+      "interrupted_stream": "uncertain",
+      "live": false,
+      "local_requests": 4,
+      "modified_history_rejected": true,
+      "other_turn_can_read": false,
+      "peer_next_after_exit": true,
+      "provider_requests": 0,
+      "queued_resume_before_competitor": true,
+      "reports": 1,
+      "resume_generation": 2,
+      "same_native_session": true,
+      "scenario": "driver-session",
+      "selected_task": "check-req",
+      "slots": 1,
+      "stale_exit_rejected": true,
+      "transport": "pi-rpc",
+      "unchecked_resume_rejected": true
+    },
+    "parent_review": {
+      "admission_overlap_ms": 292,
+      "approvals": "simulated",
+      "confirmed_once": true,
+      "engines": [
+        "pi",
+        "codex"
+      ],
+      "live": false,
+      "local_requests": 4,
+      "model": "workbuddy/deepseek-v4.1-flash",
+      "native_receipt": true,
+      "observed_pending": true,
+      "parent": "StageRunner/PiDriver",
+      "parent_generations": 2,
+      "patch_check": true,
+      "recovery_model_requests": 0,
+      "reports": 1,
+      "sandbox_check": true,
+      "scenario": "parent-review",
+      "selected_tasks": [
+        "right",
+        "left"
+      ],
+      "sender_exit": 73,
+      "signed_approvals": 4,
+      "source_unchanged": true,
+      "summary": {
+        "left": 5,
+        "right": 5,
+        "total": 10
+      },
+      "summary_correct": true
+    }
+  }
+}

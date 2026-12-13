@@ -745,7 +745,7 @@ impl Workspace {
     }
 
     pub(super) fn update_entry_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.settings.is_none() && self.automation.opened.is_none() && !self.overview.is_open() {
+        if self.settings.is_none() && self.automation.opened.is_none() && self.crew.opened.is_none() && !self.overview.is_open() {
             return None;
         }
         Some(

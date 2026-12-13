@@ -1,0 +1,150 @@
+{
+  "date": "2026-12-12",
+  "platform": "macOS",
+  "store_version": 4,
+  "scope": "Synthetic disposable project and isolated CLI sessions. Human approval decisions scripted.",
+  "application_launched": false,
+  "real_model": {
+    "host": {
+      "admission_overlap_ms": 281,
+      "approvals": "simulated",
+      "confirmed_once": true,
+      "engines": [
+        "pi",
+        "codex"
+      ],
+      "live": true,
+      "local_requests": 4,
+      "model": "workbuddy/deepseek-v4.1-flash",
+      "native_receipt": true,
+      "observed_pending": true,
+      "parent": "StageRunner/PiDriver",
+      "parent_generations": 2,
+      "patch_check": true,
+      "recovery_model_requests": 0,
+      "reports": 1,
+      "sandbox_check": false,
+      "scenario": "parent-review",
+      "selected_tasks": [
+        "left",
+        "right"
+      ],
+      "sender_exit": 73,
+      "signed_approvals": 3,
+      "source_unchanged": true,
+      "summary": {
+        "left": 5,
+        "right": 5,
+        "total": 10
+      },
+      "summary_correct": true
+    },
+    "gateway": {
+      "completed": [
+        "select",
+        "pi",
+        "codex",
+        "sum"
+      ],
+      "forwarded": 4,
+      "gateway": "live",
+      "redacted": true,
+      "requests": 4,
+      "worker_overlap_ms": 278
+    }
+  },
+  "mock_gateway": {
+    "host": {
+      "admission_overlap_ms": 349,
+      "approvals": "simulated",
+      "confirmed_once": true,
+      "engines": [
+        "pi",
+        "codex"
+      ],
+      "live": false,
+      "local_requests": 4,
+      "model": "workbuddy/deepseek-v4.1-flash",
+      "native_receipt": true,
+      "observed_pending": true,
+      "parent": "StageRunner/PiDriver",
+      "parent_generations": 2,
+      "patch_check": true,
+      "recovery_model_requests": 0,
+      "reports": 1,
+      "sandbox_check": false,
+      "scenario": "parent-review",
+      "selected_tasks": [
+        "right",
+        "left"
+      ],
+      "sender_exit": 73,
+      "signed_approvals": 3,
+      "source_unchanged": true,
+      "summary": {
+        "left": 5,
+        "right": 5,
+        "total": 10
+      },
+      "summary_correct": true
+    },
+    "gateway": {
+      "completed": [
+        "select",
+        "pi",
+        "codex",
+        "sum"
+      ],
+      "forwarded": 0,
+      "gateway": "fixture",
+      "redacted": true,
+      "requests": 4,
+      "worker_overlap_ms": 0
+    }
+  },
+  "simulated_local_python_check": {
+    "admission_overlap_ms": 236,
+    "approvals": "simulated",
+    "confirmed_once": true,
+    "engines": [
+      "pi",
+      "codex"
+    ],
+    "live": false,
+    "local_requests": 4,
+    "model": "workbuddy/deepseek-v4.1-flash",
+    "native_receipt": true,
+    "observed_pending": true,
+    "parent": "StageRunner/PiDriver",
+    "parent_generations": 2,
+    "patch_check": true,
+    "recovery_model_requests": 0,
+    "reports": 1,
+    "sandbox_check": true,
+    "scenario": "parent-review",
+    "selected_tasks": [
+      "right",
+      "left"
+    ],
+    "sender_exit": 73,
+    "signed_approvals": 4,
+    "source_unchanged": true,
+    "summary": {
+      "left": 5,
+      "right": 5,
+      "total": 10
+    },
+    "summary_correct": true
+  },
+  "tests": {
+    "default_rust": 193,
+    "all_features_including_cli": 203,
+    "real_cli_mock_cases": 2,
+    "example_preflight": 1,
+    "python_gateway": 6,
+    "python_relay": 4,
+    "parent_protocol_repeats": 3,
+    "tests_per_repeat": 13
+  },
+  "followup": "After the live run, captured the checkpoint hash and byte count from the same read. Retested using loopback only."
+}

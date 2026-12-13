@@ -1,0 +1,89 @@
+{
+  "date": "2026-12-12",
+  "platform": "macOS",
+  "store_version": 6,
+  "scope": "Real CLI processes with scripted local endpoints and synthetic billing receipts. No external model calls. Parent-selected live model evidence is separate.",
+  "repeat_pairs": 5,
+  "local_acceptance": {
+    "default": {
+      "passed": 251,
+      "ignored": 2
+    },
+    "full": {
+      "passed": 261,
+      "ignored": 0
+    },
+    "bridge": {
+      "passed": 2,
+      "ignored": 0
+    },
+    "python": 13,
+    "research_suites": 20,
+    "review": {
+      "budget_fixture": {
+        "billed_microusd": 0,
+        "final_held_microusd": 0,
+        "held_at_start_microusd": 300,
+        "receipts": 4,
+        "retry_blocked_until_receipt": true
+      },
+      "engines": [
+        "claude",
+        "codex",
+        "pi"
+      ],
+      "interrupt_after_text": true,
+      "live": false,
+      "local_requests": {
+        "claude": 2,
+        "codex": 1,
+        "pi": 1
+      },
+      "partial_discarded": true,
+      "peer_reused": true,
+      "provider_requests": 0,
+      "reopened": true,
+      "reports": [
+        "partial",
+        "succeeded"
+      ],
+      "retry_new_session": true,
+      "scenario": "claude-review",
+      "simultaneous_local_requests": 3,
+      "slots_released": true
+    },
+    "stop": {
+      "cancelled": 3,
+      "drained": true,
+      "engines": [
+        "pi",
+        "codex",
+        "claude"
+      ],
+      "final_held_microusd": 0,
+      "held_before_receipts_microusd": 300,
+      "late_retry_denied": true,
+      "live": false,
+      "local_requests": 3,
+      "provider_requests": 0,
+      "reopened": true,
+      "reports": 0,
+      "scenario": "three-engine-stop",
+      "stopping": 3,
+      "trigger": "claude_first_text"
+    },
+    "upstream_model_calls": 0
+  },
+  "repeat_tests": {
+    "loops": 10,
+    "tests_per_loop": {
+      "budget_dispatch": 7,
+      "budget_ledger": 8,
+      "claude_capacity": 4,
+      "claude_protocol": 10,
+      "fair_contention": 9,
+      "group_stop": 6
+    },
+    "passed": 440
+  }
+}

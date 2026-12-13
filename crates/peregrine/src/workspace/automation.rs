@@ -110,6 +110,7 @@ impl Workspace {
         if !automation_on() { return; }
         self.plugin_surface.close();
         self.settings = None;
+        self.crew.opened = None;
         self.overview.hide();
         self.close_project_card(cx);
         self.project_menu_open = None;

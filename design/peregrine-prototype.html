@@ -236,8 +236,8 @@
 
   .thread { flex: 1; overflow-y: auto; overflow-x: hidden; }
   .col {
-    width: min(var(--chat-width), calc(100cqw - var(--side, 0px) - 2 * var(--chat-gutter)));
-    margin-inline-start: max(var(--chat-gutter), calc((100cqw - var(--side, 0px) - var(--chat-width)) / 2));
+    width: min(var(--chat-width), calc(100cqw - var(--gc-side-w, 0px) - 2 * var(--chat-gutter)));
+    margin-inline-start: max(var(--chat-gutter), calc((100cqw - var(--gc-side-w, 0px) - var(--chat-width)) / 2));
     padding-block: 14px 28px;
     display: flex; flex-direction: column; gap: 10px;
   }
@@ -2680,15 +2680,15 @@
   .gc-pend > span { flex: 1; min-width: 0; }
 
   /* One member at a time: the full answers and a private line, beside the group thread. */
-  @property --side { syntax: "<length>"; inherits: true; initial-value: 0px; }
-  .pane > .thread, .pane > .composer-wrap { --side: 0px; transition: --side .3s var(--ease); }
-  .pane.side-open > .thread, .pane.side-open > .composer-wrap { --side: min(680px, 48cqw); }
-  .pane > .thread { margin-right: var(--side); }
-  .pane > .composer-wrap { padding-right: calc(var(--chat-gutter) + var(--side)); }
+  @property --gc-side-w { syntax: "<length>"; inherits: true; initial-value: 0px; }
+  .pane > .thread, .pane > .composer-wrap { --gc-side-w: 0px; transition: --gc-side-w .3s var(--ease); }
+  .pane.side-open > .thread, .pane.side-open > .composer-wrap { --gc-side-w: min(680px, 48cqw); }
+  .pane > .thread { margin-right: var(--gc-side-w); }
+  .pane > .composer-wrap { padding-right: calc(var(--chat-gutter) + var(--gc-side-w)); }
   .gc-side { position: absolute; top: 52px; right: 0; bottom: 0; width: min(680px, 48%); max-width: 100%; z-index: 12; display: flex; flex-direction: column; background: #19191a; border-left: 1px solid var(--line); transform: translateX(100%); opacity: 0; visibility: hidden; transition: transform .3s var(--ease), opacity .2s, visibility 0s .3s; }
   .pane.side-open .gc-side { transform: none; opacity: 1; visibility: visible; transition: transform .3s var(--ease), opacity .2s, visibility 0s; }
   @container pane (max-width: 979px) {
-    .pane.side-open > .thread, .pane.side-open > .composer-wrap { --side: 0px; }
+    .pane.side-open > .thread, .pane.side-open > .composer-wrap { --gc-side-w: 0px; }
     .gc-side { width: min(680px, 100%); box-shadow: -12px 0 30px #0006; }
   }
   .gs-shead { height: 46px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 10px; border-bottom: 1px solid var(--line-soft); }

@@ -1,6 +1,6 @@
 # 五种引擎的委派、权限与恢复边界
 
-2026-12-12 调研。本文核对官方文档、发布版源码和本机工作树，另引用[本次隔离实验](experiments.md)。文中的「历史实测」取自仓库 [Claude 插件兼容记录](../CLAUDE_PLUGIN_COMPAT.md#6-子-agent)，不能替代本次新功能验收。上游滚动文档只能说明调研时的产品行为，版本有差异时优先核对目标发布版和协议实测。
+2026-12-12 调研。本文核对官方文档、发布版源码和本机工作树，另引用[本次隔离实验](experiments.md)。文中的「历史实测」取自主工作区 `docs/CLAUDE_PLUGIN_COMPAT.md` 第 6 节，不能替代本次新功能验收。上游滚动文档只能说明调研时的产品行为，版本有差异时优先核对目标发布版和协议实测。
 
 [首轮真实模型验收](live-validation.md)已观察到 Codex 主模型选人、Pi 两路请求同时在途和正确回传。[后续实验](routes-results.md)完成 Codex、Pi、Claude Code 两两双向委派，并分别验证[已完成会话续聊](resume-results.md)。Claude Code 使用已配置的 GLM 路由，尚未验证 Anthropic 原生模型。其他候选引擎没有纳入本次实测。
 
@@ -35,7 +35,7 @@
 
 - **原生定义与并行。** 自定义角色可用项目或用户目录下的 TOML 定义，指定名称、描述、开发者指令、模型和推理偏好。并发限制针对同一会话中打开的子线程，不能控制另一个引擎或另一个父会话。当前文档推荐 `agents.max_concurrent_threads_per_session`，旧键 `agents.max_threads` 仍作为别名。见 [Codex 子智能体说明](https://learn.chatgpt.com/docs/agent-configuration/subagents)。
 - **权限实质。** [0.174.0 的角色覆盖逻辑](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/core/src/agent/role.rs#L30-L114) 和 [0.177.3 同一实现](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/agent/role.rs#L30-L114) 都只复制有限字段。可关闭部分功能，包括 shell 工具，但不会把角色文件的 `sandbox_mode`、`approval_policy`、`mcp_servers` 应用为独立授权。当前机器的 standalone 目录指向 0.177.3，历史验收使用 0.174 系列。另见 [0.177.3 的 config_file 加载逻辑](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/agent-roles/src/loader.rs#L140-L160)。
-- **历史证据的边界。** 仓库 `stage_role` 会在只读角色文件里写入 `sandbox_mode`。[既往测试](../CLAUDE_PLUGIN_COMPAT.md#63-codex)能证明父会话只读时成功加载并调用角色。若父会话允许写，不能据此承诺子角色只读。需要把必须只读的角色单独开到只读阶段，同时收窄全部有副作用的工具。
+- **历史证据的边界。** 仓库 `stage_role` 会在只读角色文件里写入 `sandbox_mode`。既往测试（第 6.3 节）能证明父会话只读时成功加载并调用角色。若父会话允许写，不能据此承诺子角色只读。需要把必须只读的角色单独开到只读阶段，同时收窄全部有副作用的工具。
 - **事件与续聊。** [App Server](https://learn.chatgpt.com/docs/app-server) 区分读取、恢复、派生线程及中断回合。仓库 [CodexDriver](../../crates/agent_codex/src/driver.rs) 通过 `subAgentActivity.agentThreadId` 绑定子线程，查 `agentRole` 解析身份，接收子线程请求与 `turn/completed`。保存线程、回合及审批请求各自的 ID。标题和路径可变，不能用于授权。崩溃后先读原线程核对结果，再决定是否续聊，避免重复发送上一任务。
 
 **本次隔离实验已复现此差异。** [Codex 0.177.3 实验记录](experiments.md)使用模拟 Responses 服务驱动本机真实引擎。在角色 TOML 指定只读时，父会话为 `workspace-write` 的子角色仍能写入临时标记，父会话只读时写入失败。该对照验证了这条命令的执行边界，未验证真实服务商。新方案遇到权限不匹配应在启动前改走可落实限制的独立阶段，或明确拒绝运行。
@@ -50,7 +50,7 @@
 | [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/subagents) | 在 `query` 选项中传递角色字典，通过 `parent_tool_use_id` 关联中间消息。可并行，支持同一会话内按子智能体身份继续 | 续聊依赖原会话和可用的子身份。部分内置角色可能缺少该 ID。达到 `maxTurns` 可能留下部分结果。字段定义见 [Python SDK 的 AgentDefinition](https://github.com/anthropics/claude-agent-sdk-python/blob/main/src/claude_agent_sdk/types.py#L98-L115) |
 | [Agent Teams](https://code.claude.com/docs/en/agent-teams) | 负责人、独立成员、共享依赖清单、认领锁和点对点消息 | 实验功能，默认关闭。启动时无法为每名成员分别指定权限模式。单会话单团队，不能嵌套团队，恢复主会话不会恢复进程内成员 |
 
-[本地驱动](../../crates/agent_claude/src/driver.rs) 基于 CLI 流式事件，`subagent_event` 用 `tool_use_id` 对齐 `task_started` 与 `task_notification`，按状态、耗时和摘要更新。仓库 [2.1.339 历史验证](../CLAUDE_PLUGIN_COMPAT.md#61-claude-code)覆盖插件角色的调用。尚无证据说明任意 Teams 成员或后台嵌套任务都能经该路径单独恢复、精确取消。
+[本地驱动](../../crates/agent_claude/src/driver.rs) 基于 CLI 流式事件，`subagent_event` 用 `tool_use_id` 对齐 `task_started` 与 `task_notification`，按状态、耗时和摘要更新。仓库 2.1.339 历史验证（第 6.1 节）覆盖插件角色的调用。尚无证据说明任意 Teams 成员或后台嵌套任务都能经该路径单独恢复、精确取消。
 
 **迁移建议**　保持 CLI 作为当前接入点。新角色独立运行时显式约束派生工具、文件操作和 MCP。不要仅凭在角色头部添加 `readOnly` 对外保证权限。当前 `stage` 仅在父环境传入只读时主动覆盖工具列表。若未来需要 SDK 的子会话续聊，先证明 CLI 事件能稳定取得同类身份，再评估引入第二套运行环境的价值。
 
@@ -61,13 +61,13 @@
 **最容易出现错误的两处映射**如下。
 
 1. [权限规则](https://opencode.ai/docs/permissions/) 按顺序合并，最后匹配项生效，另有项目保存的授权和更高层策略。子角色不会自动继承父角色的所有限制。当前 [转换函数 `opencode`](../../crates/peregrine/src/extensions/claude_plugin.rs) 按 `tools` 生成 `edit` 和 `shell`，未逐项应用源角色 `readOnly` 与 `disallowedTools`。例如只声明 `disallowedTools: Write` 时，该函数仍可能输出 `edit: allow`。这是静态映射差异，最终动作还受运行策略影响。导入器应先计算有效权限，不能无损映射时阻止该运行方式。
-2. 工具的完成事件可仅表示派发成功。[既往 2.4.5 测试](../CLAUDE_PLUGIN_COMPAT.md#62-opencode)与 [本地 completed_subagent](../../crates/agent_acp/src/opencode.rs) 显示，需要核对子会话、父 ID、发送时刻之后唯一对应的用户回合及末尾 `idle.outcome`。当前 [Session 补查](../../crates/peregrine/src/session.rs) 最长尝试 300 秒。多个新回合、缺少终态和超时都不应直接放行下游，也不应自动再执行一遍。新增任务应保存可校验的回合关联，减少按时间匹配的歧义。
+2. 工具的完成事件可仅表示派发成功。既往 2.4.5 测试（第 6.2 节）与 [本地 completed_subagent](../../crates/agent_acp/src/opencode.rs) 显示，需要核对子会话、父 ID、发送时刻之后唯一对应的用户回合及末尾 `idle.outcome`。当前 [Session 补查](../../crates/peregrine/src/session.rs) 最长尝试 300 秒。多个新回合、缺少终态和超时都不应直接放行下游，也不应自动再执行一遍。新增任务应保存可校验的回合关联，减少按时间匹配的歧义。
 
 ## Gemini CLI
 
 [官方子智能体说明](https://geminicli.com/docs/core/subagents/) 支持按描述自动选择与输入开头指定角色。用户或项目 Markdown 可声明工具、模型、回合和时限。省略工具字段会继承父工具，空白的配置编辑器不能未经确认就解释为「允许全部」。策略可按 `subagent` 选择生效范围。[0.72.0 本地执行器](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/core/src/agents/local-executor.ts#L550-L735) 区分超时、外部中断和回合上限，部分终止路径还会尝试输出收尾信息。有文字返回仍可能超时。
 
-[当前接入](../../crates/peregrine/src/extensions/claude_plugin.rs) 用 `GEMINI_CLI_HOME` 指向阶段覆盖目录，将源角色工具名映射成 Gemini 工具。Unix 下仍链接原目录中的设置、凭据及历史等内容，因而该覆盖层只解决注入位置问题。独立验收须另用隔离目录和新会话，不能把这一层视为数据隔离。[0.72 历史记录](../CLAUDE_PLUGIN_COMPAT.md#64-gemini) 中 ACP 默认策略曾拒绝调用，独立配置精确允许测试角色后才验证通过，内部工具交互审批仍待验证。
+[当前接入](../../crates/peregrine/src/extensions/claude_plugin.rs) 用 `GEMINI_CLI_HOME` 指向阶段覆盖目录，将源角色工具名映射成 Gemini 工具。Unix 下仍链接原目录中的设置、凭据及历史等内容，因而该覆盖层只解决注入位置问题。独立验收须另用隔离目录和新会话，不能把这一层视为数据隔离。0.72 历史记录（第 6.4 节） 中 ACP 默认策略曾拒绝调用，独立配置精确允许测试角色后才验证通过，内部工具交互审批仍待验证。
 
 **首轮约束**　保留宿主的结构化角色引用，避免把原始 `@名字` 直接转交 CLI 触发第二次委派。模型配置、角色发现、角色调用许可、内部工具权限必须逐项检查。当前没有足够证据承诺任意本地角色经 ACP 并发执行后可独立重连。
 

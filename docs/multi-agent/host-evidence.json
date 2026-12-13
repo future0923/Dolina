@@ -1,0 +1,77 @@
+{
+  "date": "2026-12-12",
+  "platform": "macOS",
+  "store_version": 3,
+  "model": "loopback",
+  "upstream_requests": 0,
+  "application_launched": false,
+  "tests": {
+    "default_passed": 179,
+    "all_features_including_cli": 185,
+    "example_preflight": 1,
+    "relay_python": 4,
+    "focused_runs": 3,
+    "focused_per_run": 40
+  },
+  "examples": [
+    {
+      "clean_exits": 3,
+      "driver": "StageRunner/PiDriver",
+      "interrupted_slot_held": true,
+      "interrupted_stream": "uncertain",
+      "live": false,
+      "local_requests": 4,
+      "modified_history_rejected": true,
+      "other_turn_can_read": false,
+      "provider_requests": 0,
+      "reports": 1,
+      "resume_generation": 2,
+      "same_native_session": true,
+      "scenario": "driver-session",
+      "selected_task": "check-req",
+      "slots": 1,
+      "stale_exit_rejected": true,
+      "transport": "pi-rpc",
+      "unchecked_resume_rejected": true
+    },
+    {
+      "admission_overlap_ms": 232,
+      "approvals": "simulated",
+      "attempt_duration_ms": [
+        849,
+        338
+      ],
+      "combined": 10,
+      "destination": "local:project-loopback",
+      "engines": [
+        "pi",
+        "codex"
+      ],
+      "gateway_to_first_text_ms": [],
+      "gateway_wait_overlap_ms": null,
+      "identity": "local-uid-ephemeral-key",
+      "limit": 10,
+      "live": false,
+      "model": "workbuddy/deepseek-v4.1-flash",
+      "parent_driver": "simulated",
+      "parent_generations": 2,
+      "patch_check": true,
+      "proposal_checks": [
+        "valid",
+        "valid"
+      ],
+      "provider_requests": 0,
+      "reply_sha256": [
+        "376fd872c8857b9d3916f10c21c6ba7ac10ef23a836c2ee196fc971d4ff1fe6a",
+        "2eda0396d57153c140f1fe98e8240547b2614f8ff2938f890eb773fa50974ec4"
+      ],
+      "reports": 1,
+      "requests": 2,
+      "retired_after_restart": true,
+      "sandbox_check": true,
+      "scenario": "project-review",
+      "signed_approvals": 4,
+      "source_unchanged": true
+    }
+  ]
+}

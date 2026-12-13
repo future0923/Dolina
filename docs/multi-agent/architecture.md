@@ -1,6 +1,6 @@
 # 宿主调度架构与恢复设计
 
-适用范围是 Peregrine 桌面端的明确委派、模型自主委派和固定流程。设计草案，尚未修改代码。现状和源码定位见 [repository.md](repository.md)，引擎差异见 [engines.md](engines.md)。
+适用范围是 Peregrine 桌面端的明确委派、模型自主委派和固定流程。下文为目标设计。已实现的范围见[独立核心](../../crates/agent_orchestration/README.md)与[0.2 运行规则](flow-runtime.md)。现状和源码定位见 [repository.md](repository.md)，引擎差异见 [engines.md](engines.md)。
 
 ## 1. 调度放在哪里
 
@@ -32,7 +32,7 @@
 - **调度服务**接收 `Submit / Claim / Observe / Cancel / Reconcile / ReadResult` 等命令。只有它能推进任务版本、决定谁可以运行、发布结果。每次模型请求、人工决定、执行回调都有独立来源。
 - **执行器**包装 [StageRunner](../../crates/agent_core/src/stage.rs) 和 [ChatDriver](../../crates/agent_core/src/driver.rs)，以独立目录、日志、模型配置和进程运行单次尝试。先从[只读自动化](../../crates/peregrine/src/automation.rs#L373)提取可复用逻辑，不要求每个子任务创建一个前台 `Session`。驱动不依赖图调度，收件箱不反向驱动进程。
 - **会话适配**把父会话和运行关联起来。已有 Session 处理用户输入、审批和中断，另给任务提供独立作用域。禁止从时间线渲染文本还原结构化结果。
-- **插件任务**只在后续作为特定节点执行。参考 [插件任务接口](../PLUGIN_JOBS.md) 的原请求追查和游标规则。插件业务结论、报告身份和 Agent 的执行状态保持独立。不会为此要求正在迁移的测试实验室提供额外接口。
+- **插件任务**只在后续作为特定节点执行。恢复时应按原请求标识查询任务，用游标继续读取事件。插件侧接口说明由并行开发的主工作区维护，见该工作区的 `docs/PLUGIN_JOBS.md`。插件业务结论、报告身份和 Agent 的执行状态保持独立。不会为此要求正在迁移的测试实验室提供额外接口。
 
 ## 2. 谁能启动谁
 

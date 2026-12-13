@@ -32,6 +32,8 @@ use crate::widgets::{Reveal, Trigger, entrance, icon_button, running_mark, windo
 use session_menu::{MenuConversation, MenuPlace};
 
 mod automation;
+mod crew;
+pub(crate) use crew::{crew_cards, crew_chip, crew_chip_element, crew_has_cards, crew_locks};
 mod overview;
 mod organize;
 pub(crate) mod plugin_surface;
@@ -209,6 +211,7 @@ pub struct Workspace {
     models_page: Option<Entity<crate::model_settings::ModelsPage>>,
     overview: overview::Overview,
     automation: automation::Automation,
+    crew: crew::Crew,
     plugin_surface: plugin_surface::Surface,
     palette: Option<palette::Palette>,
     /// Session files on disk, grouped by project, plus folders opened this run.
@@ -292,6 +295,7 @@ impl Workspace {
             models_page: None,
             overview: overview::Overview::new(cx.focus_handle()),
             automation: automation::Automation::new(cx.focus_handle(), use_disk, window, cx),
+            crew: crew::Crew::new(use_disk, window, cx),
             palette: None,
             projects: fixture.unwrap_or_else(|| store::load_projects_at(&Self::project_file()).unwrap_or_else(|error| {
                 window.push_notification(format!("无法读取项目配置：{error}"), cx);
@@ -349,7 +353,7 @@ impl Workspace {
             workspace.start_automation_timer(window, cx);
             workspace.start_update_timer(window, cx);
         }
-        if workspace.settings.is_none() && workspace.automation.opened.is_none() && !workspace.overview.is_open() {
+        if workspace.settings.is_none() && workspace.automation.opened.is_none() && workspace.crew.opened.is_none() && !workspace.overview.is_open() {
             let first = workspace.panes[workspace.focused].clone();
             window.defer(cx, move |window, cx| first.update(cx, |pane, cx| pane.focus_input(window, cx)));
         }
@@ -471,6 +475,7 @@ impl Workspace {
             self.settings_scroll = Default::default();
         }
         self.automation.opened = None;
+        self.crew.opened = None;
         self.overview.hide();
         if self.settings.is_none() { self.settings_entered = Some(Instant::now()); }
         self.settings = Some(tab);
@@ -653,6 +658,7 @@ impl Workspace {
     fn leave_pages(&mut self) {
         self.plugin_surface.close();
         self.automation.opened = None;
+        self.crew.opened = None;
         let was_settings = self.settings.take().is_some();
         if self.overview.is_open() || was_settings {
             self.overview.hide();
@@ -858,11 +864,9 @@ impl Workspace {
         !cx.global::<AgentHost>().concurrency().can_start(total, same)
     }
 
+    /// Delegated members hold slots too, so conversations and delegations share one limit.
     fn slot_available(&self, agent: AgentKind, cx: &App) -> bool {
-        let running = self.open_sessions.iter().map(|session| session.read(cx)).filter(|session| session.occupies_slot());
-        let (total, same) = running.fold((0, 0), |(total, same), session|
-            (total + 1, same + usize::from(session.agent == agent)));
-        cx.global::<AgentHost>().concurrency().can_start(total, same)
+        self.crew_slot(agent, cx)
     }
 
     fn drain_schedule(&mut self, cx: &mut Context<Self>) {
@@ -1377,7 +1381,8 @@ impl Workspace {
                 let busy = this
                     .update(cx, |this, cx| {
                         this.drain_schedule(cx);
-                        let mut busy = false;
+                        let mut busy = this.crew.runs.live();
+                        if busy { this.crew_changed(cx); }
                         for session in this.open_sessions.clone() {
                             session.update(cx, |session, cx| session.expire_dialogs(cx));
                             busy |= session.read(cx).status() != Status::Idle;
@@ -1436,17 +1441,18 @@ impl Workspace {
             .child(window_drag_area(div().id("rail-drag").w_full().h(px(48.)).flex_none()))
             .child(
                 rail_button("rail-home", Lucide::House)
-                    .when(self.settings.is_none() && !self.overview.is_open() && self.automation.opened.is_none(), |b| b.bg(color(theme::RAISED_2)).text_color(color(theme::TEXT)))
+                    .when(self.settings.is_none() && !self.overview.is_open() && self.automation.opened.is_none() && self.crew.opened.is_none(), |b| b.bg(color(theme::RAISED_2)).text_color(color(theme::TEXT)))
                     .role(Role::Button).aria_label("返回对话")
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| this.crew_guard(|this, window, cx| {
                         if this.plugin_surface.is_open() { this.close_plugin_page(window, cx); return; }
                         if this.automation.opened.is_some() { this.close_automation(window, cx); return; }
+                        if this.crew.opened.is_some() { this.close_crew(window, cx); return; }
                         if this.settings.is_some() { this.close_settings(window, cx); return; }
                         if this.overview.is_open() { this.close_overview(window, cx); return; }
                         this.sidebar_open = true;
                         this.sidebar_peek = true;
                         cx.notify();
-                    })),
+                    }, window, cx))),
             )
             .child(
                 rail_button("rail-overview", Lucide::LayoutGrid)
@@ -1461,16 +1467,24 @@ impl Workspace {
                             .shadow(vec![BoxShadow { color: color(theme::SIDE), offset: point(px(0.), px(0.)),
                                 blur_radius: px(0.), spread_radius: px(2. * badge), inset: false }]))
                     })
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| this.crew_guard(|this, window, cx| {
                         if this.overview.is_open() { this.close_overview(window, cx); }
                         else { this.show_overview(window, cx); }
-                    })),
+                    }, window, cx))),
             )
             .child(rail_button("rail-search", Lucide::Search)
                 .test_support()
                 .role(Role::Button).aria_label("搜索")
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(palette::SEARCH_HINT).build(window, cx))
-                .on_click(cx.listener(|this, _, window, cx| this.show_palette(window, cx))))
+                .on_click(cx.listener(|this, _, window, cx| this.crew_guard(|this, window, cx| this.show_palette(window, cx), window, cx))))
+            .child(rail_button("rail-crew", Lucide::Bot).test_support()
+                .role(Role::Button).aria_label("智能体")
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("智能体").build(window, cx))
+                .when(self.crew.opened.is_some(), |b| b.bg(color(theme::RAISED_2)).text_color(color(theme::TEXT)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.crew.opened.is_some() { this.close_crew(window, cx); }
+                    else { let tab = this.crew.tab; this.show_crew(tab, window, cx); }
+                })))
             .when(automation::automation_on(), |rail| rail.child(rail_button("rail-automation", Lucide::Clock).test_support()
                 .role(Role::Button).aria_label(if auto_alert { "自动化，有运行失败" } else { "自动化" })
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("自动化").build(window, cx))
@@ -1478,16 +1492,17 @@ impl Workspace {
                 .when(auto_alert, |button| button.child(div().absolute().top(px(6.)).right(px(6.)).size(px(7.))
                     .rounded_full().bg(color(theme::RED)).shadow(vec![BoxShadow { color: color(theme::SIDE),
                         offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false }])))
-                .on_click(cx.listener(|this, _, window, cx| {
+                .on_click(cx.listener(|this, _, window, cx| this.crew_guard(|this, window, cx| {
                     if this.automation.opened.is_some() { this.close_automation(window, cx); }
                     else { this.show_automation(window, cx); }
-                }))))
-            .child(rail_button("rail-terminal", Lucide::SquareTerminal).on_click(cx.listener(|this, _, window, cx| {
+                }, window, cx)))))
+            .child(rail_button("rail-terminal", Lucide::SquareTerminal).on_click(cx.listener(|this, _, window, cx| this.crew_guard(|this, window, cx| {
                 this.close_automation(window, cx);
+                this.close_crew(window, cx);
                 this.close_overview(window, cx);
                 this.close_settings(window, cx);
                 this.open_review(true, cx);
-            })))
+            }, window, cx))))
             .child(div().flex_1())
             .child({
                 let (glyph, label) = if theme::is_dark() { (Lucide::Sun, "换成浅色") } else { (Lucide::Moon, "换成深色") };
@@ -1504,7 +1519,7 @@ impl Workspace {
             })
             .child(rail_button("rail-settings", Lucide::Cog).role(Role::Button).aria_label("设置")
                 .when(self.settings.is_some(), |b| b.bg(color(theme::RAISED_2)).text_color(color(theme::TEXT)))
-                .on_click(cx.listener(|this, _, window, cx| this.open_agent_settings(window, cx))))
+                .on_click(cx.listener(|this, _, window, cx| this.crew_guard(|this, window, cx| this.open_agent_settings(window, cx), window, cx))))
             .child(
                 div()
                     .size(px(28.))
@@ -2542,6 +2557,9 @@ impl Render for Workspace {
 impl Workspace {
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.recheck_plugin_page(cx);
+        if self.crew.opened.is_some() {
+            return self.render_crew(window, cx);
+        }
         if self.automation.opened.is_some() {
             return self.render_automation(window, cx);
         }

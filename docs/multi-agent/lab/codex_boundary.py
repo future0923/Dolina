@@ -137,11 +137,13 @@ def run(root, mode):
             "plugins",
             "memories",
             "remote_plugin",
+            "system_proxy_fallback",
+            "unbounded_connection_retries",
         ):
             args += ["--disable", f]
         if not shell:
             args += ["--disable", "shell_tool"]
-        with client(root, args + ["app-server"]) as (p, receive):
+        with client(root, args + ["app-server"], loopback=True) as (p, receive):
 
             def call(i, m, **fields):
                 send(p.stdin, dict(id=i, method=m, params=fields))

@@ -59,7 +59,9 @@ if __name__ == "__main__":
     seq["workflow"]["tasks"][1]["after"] = ["spec"]
     seq["workflow"]["finish"]["after"] = ["tests"]
     validate(seq)
+    validate(json.loads((root / "three-engine-review.json").read_text()))
     edits = [
+        ("agents/0/engine", "unknown"),
         ("agents/0/access", "write"),
         ("agents/0/tools", ["read"]),
         ("agents/1/command", "sh"),
@@ -86,4 +88,4 @@ if __name__ == "__main__":
         except (ValidationError, ValueError):
             continue
         raise AssertionError(path)
-    print("PASS: schema, 2 valid graphs,", len(edits), "invalid mutations")
+    print("PASS: schema, 3 valid graphs,", len(edits), "invalid mutations")

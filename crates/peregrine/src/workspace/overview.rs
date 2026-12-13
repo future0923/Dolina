@@ -77,6 +77,7 @@ impl Workspace {
         self.plugin_surface.close();
         if self.overview.is_open() { return; }
         self.automation.opened = None;
+        self.crew.opened = None;
         self.settings = None;
         self.overview.opened = Some(Instant::now());
         self.overview_cards(cx);

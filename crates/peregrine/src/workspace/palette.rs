@@ -128,7 +128,7 @@ impl Matches {
 
 impl Workspace {
     fn plugin_command_session<'a>(&'a self, cx: &'a App) -> Option<&'a Session> {
-        if self.settings.is_some() || self.overview.is_open() || self.automation.opened.is_some() {
+        if self.settings.is_some() || self.overview.is_open() || self.automation.opened.is_some() || self.crew.opened.is_some() {
             return None;
         }
         let session = self.panes.get(self.focused)?.read(cx).active_session()?.read(cx);

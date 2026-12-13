@@ -52,7 +52,8 @@
         "engine": {
           "enum": [
             "codex",
-            "pi"
+            "pi",
+            "claude"
           ]
         },
         "model": {

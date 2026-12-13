@@ -1,5 +1,7 @@
 # 工作流语义和并行开发
 
+本文记录产品目标和设计依据。可运行的子集见[独立核心](../../crates/agent_orchestration/README.md)和[0.2 规则](flow-runtime.md)。按用户意图可分为下列三类计划，按执行方式还可分为[并行、串行、混合依赖和自主委派](orchestration.md)。
+
 ## 1. 三种计划共用一种执行记录
 
 | 模式 | 谁决定步骤 | 谁保证约束 |
@@ -52,7 +54,7 @@ requirements + test-diff → tests ─┘
 
 ## 3. 从审查流程扩展到修复流程
 
-以下是后续目标，超出 `bundle.schema.json` 0.1 的可导入范围。每个新增节点类型都需要独立的授权、失败和恢复规则。
+下图描述多节点修复的后续目标。[0.2 规则](flow-runtime.md)已支持按字段转交、等值分支、限定模板追加、单节点重复和人工答复。跨节点重复、修改工作副本与写回仍需独立的授权、失败和恢复规则。原 `bundle.schema.json` 只校验 0.1 内层定义。
 
 ```mermaid
 flowchart TD
@@ -92,7 +94,7 @@ flowchart TD
 
 ## 4. 工作空间如何分配
 
-**当前优先解决两个会话共用一个目录的问题。** 工作目录不同并不表示依赖和运行资源隔离。Git 的部分引用和默认配置在 worktree 之间共享，参见 [Git worktree 官方说明](https://git-scm.com/docs/git-worktree)。[临时仓库实验](worktree-results.md)中，两个分支分别修改不同文件且各自测试通过，合并后却突破了共享并发上限。组合测试应绑定最终候选版本。下表均为未来策略，本次没有为 Peregrine 新建 worktree。
+**当前优先解决两个会话共用一个目录的问题。** 工作目录不同并不表示依赖和运行资源隔离。Git 的部分引用和默认配置在 worktree 之间共享，参见 [Git worktree 官方说明](https://git-scm.com/docs/git-worktree)。[临时仓库实验](worktree-results.md)中，两个分支分别修改不同文件且各自测试通过，合并后却突破了共享并发上限。组合测试应绑定最终候选版本。下表描述未来的自动分配策略。独立调度核心在单独的 `codex/multi-agent` worktree 开发，主目录留给并行会话。
 
 | 任务 | 工作材料 | 冲突规则 |
 |---|---|---|

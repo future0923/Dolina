@@ -12,7 +12,7 @@ gpui_kit::assets::icon_assets!(
         GitFork, House, Keyboard, LayoutPanelLeft, ListFilter, Lock, Monitor, Pencil, Shield, ShieldCheck, ShieldX, SlidersHorizontal, Sparkle, Sparkles, SquarePen, SquareSlash, SquareTerminal, Terminal, TextAlignStart, Wrench,
         X, Zap, ChevronsDownUp, ArrowUpToLine, CornerDownRight, ListEnd, Pause, Trash, Key, Link, LogOut, Server,
         CircleCheck, Command, GitCompare, Tag, Target, WandSparkles, ArrowLeftRight, MessageCircle, Users,
-        ListChecks, Grid2x2, List, MessageSquare, Puzzle, Bot, Braces, Bug, FlaskConical, MessageSquareText, ScanEye, Scissors, Wand, Rows3
+        ListChecks, Grid2x2, List, MessageSquare, Puzzle, Bot, Braces, Bug, FlaskConical, MessageSquareText, ScanEye, Scissors, Wand, Rows3, Columns3, SlidersVertical
     ]
 );
 
