@@ -10,6 +10,12 @@ open target/Peregrine.app
 脚本默认构建 release 版本并进行本地签名。已有产物可用 `script/package-macos.sh target/debug/peregrine target/Peregrine.app` 打包。
 直接运行 Cargo 产物可以使用其他功能，但不会申请录音权限。
 
+## 用主窗口里的 Agent 验收当前代码
+
+在仓库根目录运行 `script/run-acceptance-macos.sh`。它会构建当前代码，退出上一份专用验收实例，再打开「Peregrine 验收实例」。测试用的项目、会话和设置保存在 `target/acceptance/profile`，重新构建时保留。此配置关闭 Peregrine 的登录钥匙串读写。
+
+在使用新版电脑控制插件的**主窗口**新建单聊，发送「用电脑控制打开验收实例，点击新对话输入框，填入『输入测试』并保留草稿」。主窗口会按现有的应用授权设置询问是否允许操作「Peregrine 验收实例」。选择「仅本次允许」即可观察输入。主窗口中的「停止控制」仍可随时中断操作。
+
 ## 验收
 
 1. 在草稿里输入一段文字，把光标移到中间，点击麦克风。首次点击「继续」后，按 macOS 提示允许麦克风和语音识别。若之前拒绝，可在「系统设置 → 隐私与安全性」中分别开启两项权限。
