@@ -166,7 +166,6 @@ Antumi 有、但 Peregrine 第一版不做：向 Agent 注入 Peregrine 自己�
 | A4 · 设置并发和全局排队 | **已实现**总上限、每类 Agent 上限与 FIFO 等待队列。原生在总上限为 1 时验证了两条独立 Pi 对话的排队与自动开跑；无头回归验证待处理占名额、不同 Agent 受总量与各自限制、启动失败归还草稿。 | 全局队列管多条对话的启动；W5 只管同一对话的后续消息。 |
 | A5 · [三列总览](../design/peregrine-prototype.html#overview) | **已实现**。三列由真实会话状态驱动；`⌘⇧O` 打开，Esc 返回。直接审批复用原请求，提问跳回对话；并发提示已接 A4。[异常退出待处理卡](../design/peregrine-prototype.html#next-failure)已审核并在原生窗口用隔离进程退出验证。 | 异常卡定位原消息，标为已处理不重试、不删除历史；审批卡不重复决策，亮暗两色及窄窗检查布局和动效。 |
 | A6 · [交接](../design/peregrine-prototype.html#handoff)、[运行中交接](../design/peregrine-prototype.html#handoff-busy)、[交接后分段](../design/peregrine-prototype.html#handoff-done) | **已实现**。Pi → OpenCode → Pi 走过模拟原生界面；Pi → Codex → Pi 用真实 CLI 和已配置模型做了无头集成验收，使用同一会话 ID，接手可续聊；交接文件写入失败时不覆盖已有文件，也不换掉原 Agent 或草稿。 | 待审批与权限收紧已在原生窗口双向对照（2026-12-06，见文末记录）。900×560 点下交接弹窗的按钮截断已修复，并完成深浅色原生复验。 |
-| A7 · [交互导览](../design/peregrine-prototype.html#tour) | **暂缓**。按用户决定先不做，应用里不提供入口；原型保留设计记录。 | 恢复时重新审核导览设计后再实现。 |
 
 **W5 / [模型反馈](../design/peregrine-prototype.html#context-feedback) 验收**：在隔离目录用真实 Pi / Codex CLI 连接本地模拟模型，验证点发送与回车入队、删除指定条目、队列里引导与 `⌘↵`、保留草稿及原生请求类型；未使用真实服务商。Mac 原生 1440×900 输入前后队列区域像素相同，900×560 验证操作按钮与模型/思考强度合并反馈。
 
@@ -200,7 +199,7 @@ Antumi 有、但 Peregrine 第一版不做：向 Agent 注入 Peregrine 自己�
 
 ### 下一批：从原型到验收
 
-[已审核的统一原型](../design/peregrine-prototype.html#next-review)。审查面板复用已审设计。导览和语音不计入这批。
+[已审核的统一原型](../design/peregrine-prototype.html#next-review)。审查面板复用已审设计。语音不计入这批。
 
 | 事项 | 落地与验收边界 |
 | --- | --- |

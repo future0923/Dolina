@@ -1432,7 +1432,7 @@ impl Workspace {
             .h_full()
             .items_center()
             .gap(px(4.))
-            .bg(color(theme::SIDE))
+            .bg(color(if self.settings == Some(SettingsTab::Memory) { theme::MEMORY_SIDEBAR } else { theme::SIDE }))
             .child(window_drag_area(div().id("rail-drag").w_full().h(px(48.)).flex_none()))
             .child(
                 rail_button("rail-home", Lucide::House)

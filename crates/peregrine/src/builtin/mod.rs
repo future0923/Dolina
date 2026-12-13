@@ -11,9 +11,10 @@ mod voice;
 use crate::plugins::Manifest;
 use crate::plugins::input_context::Provider;
 
-pub(crate) static ALL: &[&Manifest] =
-    &[&knowledge::MANIFEST, &memory::MANIFEST, &computer::MANIFEST, &voice::MANIFEST,
-      &features::AUTOMATION_MANIFEST, &features::CHANGES_MANIFEST, &features::HANDOFF_MANIFEST];
+pub(crate) static ALL: &[&Manifest] = &[
+    &knowledge::MANIFEST, &memory::MANIFEST, &computer::MANIFEST, &voice::MANIFEST,
+    &features::AUTOMATION_MANIFEST, &features::CHANGES_MANIFEST, &features::HANDOFF_MANIFEST,
+];
 
 pub(crate) static INPUT_CONTEXTS: &[Provider] = &[knowledge::INPUT];
 
