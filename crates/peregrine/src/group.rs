@@ -39,6 +39,13 @@ pub fn display_text(text: &str) -> &str {
     text.strip_prefix(CONTEXT_OPEN).and_then(|rest| rest.split_once(CONTEXT_CLOSE)).map_or(text, |(_, typed)| typed)
 }
 
+/// A title taken from the record a group chat or delegation sends ahead,
+/// rather than from what the user typed. Titles keep only the first line, so
+/// the closing marker is usually gone by the time one is read.
+pub fn is_context_title(title: &str) -> bool {
+    title.trim_start().starts_with(CONTEXT_OPEN.trim_end())
+}
+
 /// Members never change anything. Agents without a read-only mode plan instead,
 /// and any approval they still ask for is declined on the user's behalf.
 pub fn member_mode(agent: AgentKind) -> PermissionMode {
@@ -1544,6 +1551,17 @@ mod tests {
         let prompt = summary_prompt("只要一段话", &[model], &[(1, false, vec![(0, "观点 A".into())])], &[], &[]);
         assert!(prompt.contains("只要一段话") && prompt.contains("观点 A") && prompt.contains("自然的 Markdown"));
         assert!(!prompt.contains(r#""conclusion":"#));
+    }
+
+    #[test]
+    fn context_titles_are_recognised_with_or_without_the_closing_marker() {
+        let carry = "成员结果";
+        let full = with_context(carry, "请继续");
+        assert_eq!(display_text(&full), "请继续");
+        assert!(is_context_title(&full));
+        assert!(is_context_title("<peregrine-group-context>"));
+        assert!(!is_context_title("请继续"));
+        assert!(!is_context_title("peregrine-group-context 是什么"));
     }
 
     #[test]

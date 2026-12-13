@@ -21,6 +21,7 @@ mod fairness;
 mod flow;
 mod group_stop;
 mod handoff;
+mod host_queue;
 mod host_runs;
 #[cfg(target_os = "macos")]
 mod local_signer;
@@ -55,7 +56,7 @@ pub use fairness::{QUEUE_LEASE_MS, QueueEntry, QueueState};
 pub use flow::*;
 pub use group_stop::*;
 pub use handoff::*;
-pub use host_runs::{HOST_RUN_MAX, HostRun};
+pub use host_runs::{HOST_RUN_MAX, HostReport, HostReportMove, HostReportState, HostRun};
 #[cfg(target_os = "macos")]
 pub use local_signer::LocalSigner;
 pub use managed::{ManagedWorker, WorkerEvent};

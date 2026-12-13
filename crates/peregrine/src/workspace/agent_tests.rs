@@ -785,6 +785,53 @@ fn approvals_keep_the_global_slot_and_a_failed_queued_launch_retains_its_message
     });
 }
 
+#[gpui_kit::test]
+fn conversation_leases_follow_the_shared_slots(cx: &mut TestAppContext) {
+    use agent_core::Record;
+    use serde_json::json;
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    cx.update(|cx| {
+        let host = cx.global_mut::<AgentHost>();
+        host.set_fixture_concurrency(1, 1);
+        host.replace(AgentKind::Pi, AgentRuntime {
+            status: AgentStatus::Ready, binary: Some(cwd.path().join("nonexistent-agent")),
+            ..Default::default()
+        });
+    });
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    let first = window.update(|window, cx| {
+        let first = workspace.read(cx).focused_session(cx).unwrap();
+        first.update(cx, |state, cx| state.apply_records_for_test(&[
+            Record::In { at: 1, frame: json!({"type":"extension_ui_request","id":"wait-slot",
+                "method":"select","title":"等待人工处理","options":["继续"]}) },
+        ], false, cx));
+        assert_eq!(first.read(cx).status(), Status::NeedsApproval);
+        workspace.update(cx, |w, cx| {
+            w.chat_sync(cx);
+            let key = first.entity_id().to_string();
+            assert!(w.crew.runs.holds_chat(&key), "a waiting conversation holds its slot");
+        });
+        workspace.update(cx, |w, cx| w.new_chat(Some(cwd.path().into()), window, cx));
+        first
+    });
+    window.run_until_parked();
+    window.update(|_, cx| {
+        let second = workspace.read(cx).focused_session(cx).unwrap();
+        assert_ne!(second, first);
+        assert!(!workspace.read(cx).chat_slot(&second, cx), "the only slot is taken");
+        first.update(cx, |state, cx| state.apply_records_for_test(&[
+            Record::Exit { at: 2, code: Some(0), stderr: String::new() },
+        ], false, cx));
+        workspace.update(cx, |w, cx| {
+            w.chat_sync(cx);
+            let key = first.entity_id().to_string();
+            assert!(!w.crew.runs.holds_chat(&key), "an idle conversation lets go");
+        });
+        assert!(workspace.read(cx).chat_slot(&second, cx), "the next conversation may start");
+    });
+}
+
 pub(super) fn palette_host(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);

@@ -15,7 +15,7 @@
 | 查询与撤回 | `queue_status`、`withdraw` | 只能看到本次运行的任务名、等待原因和到期时间。读取不会续期。撤回只放弃全局排队优先权 |
 | 模型临时委派 | 保持 `delegate` | 只能使用排队任务分配后的余量。无法同时满足全批时返回 `Capacity`，不落部分预订，也不自动转成后台必做任务 |
 | 已暂停的父会话需要汇总 | `enqueue_resume`，再用 `resume_session` 或 `resume_pi_session` | 每个等待项绑定会话及代次。成功后才增加代次。旧事件无法释放新名额。可用 `withdraw_resume` 撤回 |
-| 普通新会话或单次尝试 | `reserve_session`、未登记的 `claim`、未登记的恢复 | 使用余量，容量不足时由宿主处理。普通新会话没有持久排队入口 |
+| 普通新会话或单次尝试 | `prepare_session`、`enqueue_resume`、`reserve_session`、未登记的 `claim`、未登记的恢复 | 空队列时使用余量。宿主可以先用 `prepare_session` 登记一个第 0 代暂停租约，再用 `enqueue_resume` 排队，轮到它时用 `resume_session` 占位 |
 
 宿主需要主动轮询。建议仍在等待时每 5 秒刷新一次，忙时可在任务结束或配额变化后立即重查。可重复调用 `enqueue`、`claim_queued` 或 `enqueue_resume`，续期保留原排名。热路径没有后台模型调用。收到 `Dispatch` 后仍按[受管执行协议](managed-runtime.md)校验实时权限和外发许可。
 

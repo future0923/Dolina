@@ -1,6 +1,6 @@
 # Peregrine 多智能体调度核心
 
-独立 Rust 库。通过 [0.1 角色和流程定义](../../docs/multi-agent/agent-spec.md)描述基础任务，通过 [0.2 运行规则](../../docs/multi-agent/flow-runtime.md)描述受控分支、转交、审批、重复和追加。两个版本号指交换格式与规则，当前 crate 版本仍为 0.1.0。桌面应用的智能体委派已接入运行记录和成员租约，普通会话还没有接入。
+独立 Rust 库。通过 [0.1 角色和流程定义](../../docs/multi-agent/agent-spec.md)描述基础任务，通过 [0.2 运行规则](../../docs/multi-agent/flow-runtime.md)描述受控分支、转交、审批、重复和追加。两个版本号指交换格式与规则，当前 crate 版本仍为 0.1.0。桌面应用的智能体委派和普通会话都已接入运行记录、会话租约、按项目公平轮转和结果收件箱。
 
 [编排方式与产品入口](../../docs/multi-agent/orchestration.md) · [完整 JSON 示例](../../docs/multi-agent/flow-review.json) · [可运行的离线示例](examples/flow_review.rs) · [调研记录](../../docs/multi-agent/README.md)
 
@@ -19,7 +19,8 @@
 - [父会话回传](src/parent_report.rs)按授权挑选已成功的成员结果，限制整份报告字节数。一个窗口获得发送权后，其他窗口只能核对。恢复支持比对 Pi 原生历史，签收与推进收件游标在同一事务内完成。
 
 - [项目审批](src/authority.rs)按项目登记 Ed25519 公钥，本机签名使用 `pin_local_approver` 从同一对象取得项目、账户和密钥，分别验证派发、沙箱检查和补丁交付。撤销时同时撤回相应任务和后继，保留审批审计记录。
-- [宿主运行记录](src/host_runs.rs)让桌面应用把自己的运行正文和租约变化放在同一个事务里保存。每条记录绑定一个所有者，按项目列出，清理时跳过仍持有租约的运行。
+- [宿主运行记录](src/host_runs.rs)让桌面应用把自己的运行正文和租约变化放在同一个事务里保存。每条记录绑定一个所有者，按项目列出，清理时跳过仍持有租约的运行。同一文件里的结果收件箱按版本记录每份结果，重复提交相同文本不新增版本，新结果会把还没送出的旧版本标为已替换。宿主交付前标为可能已发送，消息被接受后确认送达，确定没发出时退回。
+- [普通会话排队](src/host_queue.rs)让宿主把自己的会话也放进同一套轮转。`prepare_session` 登记一个不占名额的第 0 代暂停租约，`enqueue_resume` 排队并续期，`session_can_start` 只读判断是否轮到，`resume_session` 领取名额，空闲或重开后用 `forget_session` 连同排队项一起删除。`stage_leases` 按阶段列出重启后要核对的租约。
 - [普通会话租约](src/session_capacity.rs)与子任务共享同库的总名额和引擎名额。重开后核对租约，确认暂停才能释放占用，重新准入会拒绝旧代次回调。详见[真实模型复测与宿主接入](../../docs/multi-agent/signed-execution.md)。
 - [项目执行](src/project.rs)按任务限定提交版文件，核对源文件、授权和去向。[候选工作副本](src/candidate_space.rs)只组合经授权的结构化建议。审查后交付补丁，源仓库不写回。详见[调用顺序、恢复与边界](../../docs/multi-agent/project-runtime.md)。
 

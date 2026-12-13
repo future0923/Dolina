@@ -174,6 +174,8 @@ pub enum SessionEvent {
     AutomationAcknowledged(agent_core::ConversationId),
     Cloned { source: store::SessionSummary },
     HandedOff { target: AgentKind, stage: usize },
+    /// A message carrying these delegation results was sent or queued.
+    CarrySent(Vec<crate::crew_run::ReportRef>),
 }
 
 /// What the sidebar shows of a session, to tell when it needs redrawing.
@@ -228,6 +230,8 @@ pub struct Session {
     pub(crate) origin_group: Option<agent_core::GroupOrigin>,
     /// A group chat's record, sent ahead of the first message of a single chat continued from it.
     carry: Option<String>,
+    /// Delegation results inside `carry`, confirmed once the message carrying them goes out.
+    carry_reports: Vec<crate::crew_run::ReportRef>,
     /// The title a continued or executing chat registers with, instead of its first line.
     title_hint: Option<String>,
     resume: Option<NativeResume>,
@@ -363,6 +367,7 @@ impl Session {
             link: None,
             origin_group: None,
             carry: None,
+            carry_reports: vec![],
             title_hint: None,
             resume: None,
             native_observed: false,
@@ -542,6 +547,22 @@ impl Session {
             Some(earlier) => format!("{earlier}\n\n{text}"),
             None => text,
         });
+    }
+
+    /// A delegation result for the next message, tracked until that message goes out.
+    pub(crate) fn add_carry_report(&mut self, report: crate::crew_run::ReportRef) {
+        self.add_carry(report.text.clone());
+        self.carry_reports.push(report);
+    }
+
+    pub(crate) fn carries(&self, report: &crate::crew_run::ReportRef) -> bool { self.carry_reports.contains(report) }
+
+    /// Whether `text` went out with a message, or waits in this conversation's queue.
+    /// Only meaningful once the history has loaded.
+    pub(crate) fn sent_or_queued(&self, text: &str) -> bool {
+        self.items.iter().any(|item| matches!(&item.kind, ItemKind::User { text: sent } if sent.contains(text)))
+            || self.scheduled.iter().chain(self.follow_ups.iter()).any(|(_, message, _)| message.text.contains(text))
+            || self.pending_launch.as_ref().is_some_and(|(message, _)| message.text.contains(text))
     }
 
 
@@ -740,7 +761,7 @@ impl Session {
         if let Some(title) = &self.title_hint {
             return title.clone().into();
         }
-        self.state().title.as_ref().filter(|title| !attachments::is_bundle_title(title))
+        self.state().title.as_ref().filter(|title| !crate::group::is_context_title(title) && !attachments::is_bundle_title(title))
             .or_else(|| self.record.as_ref().map(|record| &record.title))
             .map_or_else(|| "新对话".into(), |title| SharedString::from(title.clone()))
     }
@@ -1414,7 +1435,26 @@ impl Session {
         self.submit_prompt(text, action, project, queue, (citations, None), cx)
     }
 
+    /// Sends or queues a prompt. Delegation results waiting in `carry` go with
+    /// it; when the prompt does not go out they stay for the next one.
     pub(crate) fn submit_prompt(
+        &mut self, text: String, action: Submission, project: PathBuf, queue: bool,
+        prepared: (Vec<crate::extensions::knowledge::Hit>, Option<(crate::plugins::Outcome, Vec<agent_core::PromptImage>)>), cx: &mut Context<Self>,
+    ) -> bool {
+        let carry = self.carry.clone();
+        let sent = self.send_prompt(text, action, project, queue, prepared, cx);
+        if carry.is_some() && self.carry.is_none() {
+            if sent {
+                let reports = std::mem::take(&mut self.carry_reports);
+                if !reports.is_empty() { cx.emit(SessionEvent::CarrySent(reports)); }
+            } else {
+                self.carry = carry;
+            }
+        }
+        sent
+    }
+
+    fn send_prompt(
         &mut self, text: String, action: Submission, project: PathBuf, queue: bool,
         (citations, checked): (Vec<crate::extensions::knowledge::Hit>, Option<(crate::plugins::Outcome, Vec<agent_core::PromptImage>)>), cx: &mut Context<Self>,
     ) -> bool {
@@ -1493,7 +1533,7 @@ impl Session {
         if queue {
             let mut registered = false;
             if self.record.is_none() && queue_journal::enabled() {
-                let (body, files) = attachments::split(crate::extensions::knowledge::split_context(&message.text).0);
+                let (body, files) = attachments::split(crate::group::display_text(crate::extensions::knowledge::split_context(&message.text).0));
                 let title = if let Some(hint) = &self.title_hint { hint.clone() } else if body.trim().is_empty() {
                     files.first().map_or_else(|| "新对话".to_owned(), |file| file.name().to_owned())
                 } else { store::first_line(body) };
@@ -1641,7 +1681,7 @@ impl Session {
         let first = self.record.is_none();
         if first {
             let title = if let Some(hint) = &self.title_hint { hint.clone() } else if self.has_history() { self.title().to_string() } else {
-                let (body, files) = attachments::split(crate::extensions::knowledge::split_context(&message.text).0);
+                let (body, files) = attachments::split(crate::group::display_text(crate::extensions::knowledge::split_context(&message.text).0));
                 if body.trim().is_empty() { files.first().map_or_else(|| "新对话".into(), |file| file.name().to_owned()) }
                 else { store::first_line(body) }
             };

@@ -769,6 +769,7 @@ impl Workspace {
             }
             self.add_project(project);
             self.remember_summary(&session, cx);
+            self.chat_sync(cx);
             if self.initial_session.as_ref() == Some(&session) {
                 self.initial_session = None;
             }
@@ -845,7 +846,7 @@ impl Workspace {
         let target = session.read(cx);
         if target.occupies_slot() || target.scheduled_order().is_some() { return false; }
         self.open_sessions.iter().any(|session| session.read(cx).scheduled_order().is_some())
-            || !self.slot_available(target.agent, cx)
+            || !self.chat_slot(session, cx)
     }
 
     pub(crate) fn should_queue_edit(session: &Entity<Session>, agent: AgentKind, cx: &App) -> bool {
@@ -861,23 +862,30 @@ impl Workspace {
                 same += usize::from(state.agent == agent);
             }
         }
-        !cx.global::<AgentHost>().concurrency().can_start(total, same)
+        if !cx.global::<AgentHost>().concurrency().can_start(total, same) { return true; }
+        // Delegations and other conversations queued in the shared database count too.
+        !workspace.read(cx).chat_turn(session, cx)
     }
 
     /// Delegated members hold slots too, so conversations and delegations share one limit.
+    #[cfg(test)]
     fn slot_available(&self, agent: AgentKind, cx: &App) -> bool {
         self.crew_slot(agent, cx)
     }
 
     fn drain_schedule(&mut self, cx: &mut Context<Self>) {
+        // A conversation that just went idle gives its slot back before the next one starts.
+        self.chat_sync(cx);
         loop {
             let next = self.open_sessions.iter()
                 .filter_map(|session| Some((session.read(cx).scheduled_order()?, session.clone())))
                 .min_by_key(|(order, _)| *order);
             let Some((_, session)) = next else { break; };
-            if !self.slot_available(session.read(cx).agent, cx) { break; }
+            if !self.chat_slot(&session, cx) { break; }
             session.update(cx, |session, cx| session.start_scheduled(cx));
+            self.chat_sync(cx);
         }
+        self.chat_sync(cx);
     }
 
     pub(crate) fn adjust_concurrency(&mut self, total: bool, amount: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1320,6 +1328,7 @@ impl Workspace {
                 }
             }
             SessionEvent::Notify(message) => window.push_notification(message.clone(), cx),
+            SessionEvent::CarrySent(reports) => self.crew_carry_sent(reports),
             SessionEvent::GroupReply { member, message } => {
                 self.notify_group_reply(session, member.clone(), message.clone(), window, cx);
             }
@@ -1339,6 +1348,7 @@ impl Workspace {
                 cx.notify();
             }
             SessionEvent::Finished => {
+                self.chat_sync(cx);
                 if self.overview.is_open() || self.settings.is_some() || !self.is_visible(session, cx) {
                     session.update(cx, |session, _| session.unread = true);
                     let title = session.read(cx).title();

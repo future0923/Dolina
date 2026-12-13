@@ -5,7 +5,8 @@
 
 use super::*;
 use super::editor::details;
-use crate::crew_run::{self as plan, Job, Journal, Mode, Plan, Run, State as JobState, Status as RunStatus};
+use crate::crew_run::{self as plan, Job, Journal, Mode, Plan, ReportRef, Run, State as JobState, Status as RunStatus};
+use agent_orchestration::HostReportState;
 use crate::group::Group;
 use crate::session::Submission;
 use agent_core::{ApprovalChoice, QuestionAnswer};
@@ -28,6 +29,8 @@ pub(in crate::workspace) struct Runs {
     pub(super) problem: Option<String>,
     /// Hidden one-off questions (用 AI 起草, 试跑样例); they hold slots too.
     pub(super) asks: Vec<(AgentKind, WeakEntity<Session>)>,
+    /// Result versions handed to a conversation in this window and not yet sent.
+    handed: HashMap<(String, u32), WeakEntity<Session>>,
 }
 
 #[derive(Clone)]
@@ -65,10 +68,15 @@ impl Runs {
             },
             None => (Journal::memory(), None),
         };
-        Self { journal, members: vec![], origins: HashMap::new(), open: HashSet::new(), expanded: None, drafts: HashMap::new(), problem, asks: vec![] }
+        Self { journal, members: vec![], origins: HashMap::new(), open: HashSet::new(), expanded: None, drafts: HashMap::new(), problem, asks: vec![],
+            handed: HashMap::new() }
     }
 
     /// Runs waiting on the user: approvals, checks and failures.
+    /// Whether a conversation's key holds a lease, for tests.
+    #[cfg(test)]
+    pub(in crate::workspace) fn holds_chat(&self, key: &str) -> bool { self.journal.chat_holding(key) }
+
     pub(super) fn pending(&self) -> usize { self.journal.runs.iter().filter(|run| attention(run.status())).count() }
 
     /// Member slots held by delegations, including ones waiting to be checked.
@@ -167,9 +175,9 @@ impl Workspace {
     /// Starts every member whose turn has come, while slots are free.
     pub(in crate::workspace) fn crew_pump(&mut self, cx: &mut Context<Self>) {
         let now = agent_core::now_ms();
-        let limits = cx.global::<AgentHost>().concurrency();
-        let each = limits.per_agent;
-        self.crew.runs.journal.set_limits(Limits { total: limits.total, pi: each, codex: each, claude: each });
+        self.crew_limits(cx);
+        let over: Vec<String> = self.crew.runs.journal.runs.iter().filter(|run| run.status().over() || run.stopping).map(|run| run.id.clone()).collect();
+        for id in over { self.crew.runs.journal.leave_queue(&id); }
         let ids: Vec<String> = self.crew.runs.journal.runs.iter().filter(|run| !run.status().over()).map(|run| run.id.clone()).collect();
         for id in ids {
             let origin = self.crew.runs.origins.get(&id).and_then(WeakEntity::upgrade);
@@ -193,16 +201,21 @@ impl Workspace {
                 }
                 continue;
             }
-            loop {
-                let Some(run) = self.crew.runs.journal.run_mut(&id) else { break };
+            while let Some(run) = self.crew.runs.journal.run_mut(&id) {
                 let Some(index) = run.advance(1).first().copied() else { break };
                 let engine = run.jobs[index].seat.role.engine.clone();
+                let attempt = run.jobs[index].attempt + 1;
                 let Some(agent) = AgentKind::from_id(&engine).filter(|agent| cx.global::<AgentHost>().usable(*agent)) else {
                     run.begin(index, now);
                     run.fail(index, format!("{} 当前不可用", engine_name(&engine)));
                     continue;
                 };
-                if !self.crew_slot(agent, cx) || !self.crew_start(&id, Some(index), agent, cx) { break; }
+                if !self.crew_slot(agent, cx) {
+                    // Full here: keep its place in the shared rotation all the same.
+                    if let Err(error) = self.crew.runs.journal.wait(&id, Some(index), attempt) { log::warn!("delegation could not queue: {error}"); }
+                    break;
+                }
+                if !self.crew_start(&id, Some(index), agent, cx) { break; }
             }
         }
     }
@@ -382,20 +395,144 @@ impl Workspace {
     }
 
     /// Puts finished results ahead of the user's next message in the conversation they came from.
+    /// Hands each finished run's latest result to its conversation's next
+    /// message, through the database inbox so it goes out once. A result that
+    /// was handed over before a restart is first checked against what the
+    /// conversation sent or queued.
     fn crew_deliver(&mut self, cx: &mut Context<Self>) {
-        let runs = &self.crew.runs;
-        let ready: Vec<(String, String)> = runs.journal.runs.iter().filter(|run| !run.delivered && run.plan.mode != Mode::Direct)
-            .filter_map(|run| Some((run.id.clone(), run.carry()?))).collect();
-        for (id, text) in ready {
-            let conversation = self.crew.runs.journal.run(&id).and_then(|run| run.conversation);
-            let origin = self.crew.runs.origins.get(&id).and_then(WeakEntity::upgrade).or_else(|| conversation.and_then(|conversation|
-                self.open_sessions.iter().find(|session| session.read(cx).conversation_id() == Some(conversation)).cloned()));
-            let Some(origin) = origin else { continue };
-            origin.update(cx, |session, cx| { session.add_carry(text); cx.notify(); });
-            if let Some(run) = self.crew.runs.journal.run_mut(&id) { run.delivered = true; }
+        let ready: Vec<String> = self.crew.runs.journal.runs.iter()
+            .filter(|run| run.plan.mode != Mode::Direct).map(|run| run.id.clone()).collect();
+        for id in ready {
+            if !self.crew.runs.journal.kept() {
+                self.crew_deliver_unkept(&id, cx);
+                continue;
+            }
+            // Handed back before results went through the inbox.
+            let journal = &mut self.crew.runs.journal;
+            if journal.report(&id).is_none() && journal.run(&id).is_some_and(|run| run.delivered) { continue; }
+            let report = match journal.post_report(&id) {
+                Ok(Some(report)) => report,
+                Ok(None) => continue,
+                Err(error) => { self.crew.runs.problem = Some(format!("无法记录委派结果：{error}")); continue; }
+            };
+            let state = journal.report(&id).filter(|known| known.version == report.version).map(|known| known.state);
+            let key = (id.clone(), report.version);
+            let result = match state {
+                Some(HostReportState::Ready) => {
+                    let Some(origin) = self.crew_origin(&id, cx) else { continue };
+                    if origin.read(cx).loading { continue; }
+                    let journal = &mut self.crew.runs.journal;
+                    journal.attach(&report).map(|()| {
+                        if let Some(run) = journal.run_mut(&id) { run.delivered = true; }
+                        self.crew.runs.handed.insert(key, origin.downgrade());
+                        origin.update(cx, |session, cx| { session.add_carry_report(report); cx.notify(); });
+                    })
+                }
+                Some(HostReportState::Pending) => match self.crew.runs.handed.get(&key).map(WeakEntity::upgrade) {
+                    // Waiting in the conversation for its next message.
+                    Some(Some(session)) if session.read(cx).carries(&report) => continue,
+                    // Sent; the confirmation is on its way.
+                    Some(Some(_)) => continue,
+                    // The conversation closed before sending it.
+                    Some(None) => {
+                        self.crew.runs.handed.remove(&key);
+                        self.crew.runs.journal.return_report(&report)
+                    }
+                    // Handed over before a restart: possibly sent.
+                    None => {
+                        let Some(origin) = self.crew_origin(&id, cx) else { continue };
+                        let origin = origin.read(cx);
+                        if origin.loading { continue; }
+                        if origin.sent_or_queued(&report.text) { self.crew.runs.journal.confirm(&report) }
+                        else { self.crew.runs.journal.return_report(&report) }
+                    }
+                },
+                _ => continue,
+            };
+            if let Err(error) = result { self.crew.runs.problem = Some(format!("无法记录委派结果：{error}")); }
         }
         for run in &mut self.crew.runs.journal.runs {
             if run.plan.mode == Mode::Direct && run.status().over() { run.delivered = true; }
+        }
+    }
+
+    /// Without the database, results are handed over once per run in memory.
+    fn crew_deliver_unkept(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(text) = self.crew.runs.journal.run(id).filter(|run| !run.delivered).and_then(Run::carry) else { return };
+        let Some(origin) = self.crew_origin(id, cx) else { return };
+        origin.update(cx, |session, cx| { session.add_carry(text); cx.notify(); });
+        if let Some(run) = self.crew.runs.journal.run_mut(id) { run.delivered = true; }
+    }
+
+    /// The conversation a run came from, when it is open in this window.
+    fn crew_origin(&self, id: &str, cx: &App) -> Option<Entity<Session>> {
+        let conversation = self.crew.runs.journal.run(id).and_then(|run| run.conversation);
+        self.crew.runs.origins.get(id).and_then(WeakEntity::upgrade).or_else(|| conversation.and_then(|conversation|
+            self.open_sessions.iter().find(|session| session.read(cx).conversation_id() == Some(conversation)).cloned()))
+    }
+
+    /// A message carrying these results went out.
+    pub(in crate::workspace) fn crew_carry_sent(&mut self, reports: &[ReportRef]) {
+        for report in reports {
+            self.crew.runs.handed.remove(&(report.run.clone(), report.version));
+            if let Err(error) = self.crew.runs.journal.confirm(report) {
+                self.crew.runs.problem = Some(format!("无法记录委派结果：{error}"));
+            }
+        }
+    }
+
+    fn crew_limits(&mut self, cx: &App) {
+        let limits = cx.global::<AgentHost>().concurrency();
+        let each = limits.per_agent;
+        self.crew.runs.journal.set_limits(Limits { total: limits.total, pi: each, codex: each, claude: each });
+    }
+
+    /// Whether `session` may start a turn: a slot in this window, and its turn
+    /// in the shared database queue when its agent takes leases.
+    pub(in crate::workspace) fn chat_slot(&self, session: &Entity<Session>, cx: &App) -> bool {
+        self.crew_slot(session.read(cx).agent, cx) && self.chat_turn(session, cx)
+    }
+
+    /// Whether `session` has its turn in the shared database queue. Agents
+    /// that take no lease, and group chats, only count in this window.
+    pub(in crate::workspace) fn chat_turn(&self, session: &Entity<Session>, cx: &App) -> bool {
+        let state = session.read(cx);
+        let Some(engine) = plan::engine(state.agent.descriptor().id).filter(|_| state.group.is_none()) else { return true };
+        let conversation = state.conversation_id().map(|id| id.to_string());
+        self.crew.runs.journal.chat_can_start(&session.entity_id().to_string(), state.project(), conversation, engine)
+    }
+
+    /// Brings conversation leases in line with the open conversations: a busy
+    /// one holds a slot, a queued one keeps its place, an idle or closed one
+    /// lets go.
+    pub(in crate::workspace) fn chat_sync(&mut self, cx: &mut Context<Self>) {
+        if !self.crew.runs.journal.kept() { return; }
+        self.crew_limits(cx);
+        let mut seen = HashSet::new();
+        for session in &self.open_sessions {
+            let state = session.read(cx);
+            let Some(engine) = plan::engine(state.agent.descriptor().id).filter(|_| state.group.is_none()) else { continue };
+            let busy = state.occupies_slot();
+            if !busy && state.scheduled_order().is_none() { continue; }
+            let key = session.entity_id().to_string();
+            let conversation = state.conversation_id().map(|id| id.to_string());
+            let project = state.project().to_path_buf();
+            let journal = &mut self.crew.runs.journal;
+            let result = if busy {
+                match journal.chat_begin(&key, &project, conversation.clone(), engine) {
+                    // Started while another window held the slot: count it as soon as one frees.
+                    Err(QueueError::Capacity) => journal.chat_wait(&key, &project, conversation, engine),
+                    other => other,
+                }
+            } else {
+                journal.chat_wait(&key, &project, conversation, engine)
+            };
+            if let Err(error) = result { log::warn!("conversation lease: {error}"); }
+            seen.insert(key);
+        }
+        for key in self.crew.runs.journal.chat_keys() {
+            if seen.contains(&key) { continue; }
+            if let Err(error) = self.crew.runs.journal.chat_end(&key) { log::warn!("conversation lease release: {error}"); }
         }
     }
 

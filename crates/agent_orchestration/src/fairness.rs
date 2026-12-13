@@ -452,6 +452,34 @@ pub(crate) fn cancel_resume(db: &Connection, ticket: SessionTicket) -> Result<()
     remove(db, &resume_id(ticket))
 }
 
+/// Drop every wait registered for this session, whatever its generation.
+pub(crate) fn forget_session(db: &Connection, session: Uuid) -> Result<()> {
+    if db.execute(
+        "DELETE FROM fair_runs WHERE session=?1",
+        [session.to_string()],
+    )? != 0
+    {
+        prune(db)?;
+    }
+    Ok(())
+}
+
+/// Read only. A registered wait must be next in the rotation. Otherwise only
+/// headroom left after every live waiter has had its turn may be used.
+pub(crate) fn turn_now(
+    db: &Connection,
+    waiting: Option<SessionTicket>,
+    engine: Engine,
+    now: u64,
+) -> Result<bool> {
+    let target = waiting.map(resume_id).unwrap_or_default();
+    let mut projection = project(db, &target, now)?;
+    Ok(match projection.entries.get("resume") {
+        Some(entry) => entry.state == QueueState::Next,
+        None => projection.spare.take(engine),
+    })
+}
+
 pub(crate) fn revoke(db: &Connection, owner: &str) -> Result<()> {
     if db.execute("DELETE FROM fair_runs WHERE owner=?1", [owner])? != 0 {
         prune(db)?;

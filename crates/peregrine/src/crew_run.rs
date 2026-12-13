@@ -14,9 +14,12 @@ use std::path::{Path, PathBuf};
 
 use agent_core::ConversationId;
 use agent_orchestration::{
-    Engine, HostRun, Limits, Owner, SessionEvent, SessionPermit, SessionState, SessionTicket, Store,
+    Engine, HostReport, HostRun, Limits, Owner, SessionEvent, SessionPermit, SessionState, SessionTicket, Store,
 };
 use serde::{Deserialize, Serialize};
+
+mod queue;
+pub use queue::ReportRef;
 
 use crate::crew::{Access, How, Library, Role, Team};
 
@@ -636,6 +639,14 @@ pub struct Journal {
     /// Lease observations waiting to be saved with their run's record.
     events: Vec<(String, SessionTicket, SessionEvent)>,
     limits: Option<Limits>,
+    /// Runs with a member waiting in the shared queue.
+    waiting: std::collections::HashSet<String>,
+    /// Conversation turns holding or waiting for a slot, by the workspace's key.
+    chats: HashMap<String, queue::Chat>,
+    /// Numbers conversation turns, so each lease has its own operation id.
+    chat_turns: u64,
+    /// Each run's result versions, as last read from or written to the database.
+    reports: HashMap<String, Vec<HostReport>>,
 }
 
 impl Journal {
@@ -647,6 +658,8 @@ impl Journal {
         let mut journal = Self::with(store)?;
         journal.import(dir)?;
         journal.reconcile()?;
+        journal.reconcile_chats()?;
+        journal.reconcile_reports()?;
         Ok(journal)
     }
 
@@ -694,8 +707,12 @@ impl Journal {
         for run in &mut self.runs { run.lost(); }
         let Some(store) = &self.store else { return Ok(()) };
         let mut events = vec![];
+        let mut waits = vec![];
         for run in &mut self.runs {
             let leases = store.session_leases(&run.owner()).map_err(|error| error.to_string())?;
+            // A member that was waiting for a slot queues again on the next pump.
+            waits.extend(leases.iter().filter(|lease| lease.state == SessionState::Paused && lease.ticket.generation == 0)
+                .map(|lease| (run.owner(), lease.ticket)));
             for lease in leases.into_iter().filter(|lease| !matches!(lease.state, SessionState::Paused | SessionState::Exited)) {
                 let ticket = lease.ticket;
                 let job = run.jobs.iter_mut().chain(run.lead.iter_mut()).find(|job| job.lease == Some(ticket));
@@ -709,6 +726,9 @@ impl Journal {
             }
         }
         self.events.extend(events);
+        if let Some(store) = &mut self.store {
+            for (owner, ticket) in waits { store.forget_session(&owner, ticket).map_err(|error| error.to_string())?; }
+        }
         self.save().map_err(|error| error.to_string())
     }
 
@@ -747,13 +767,57 @@ impl Journal {
 
     /// Reserves a slot for the next attempt. `Ok(None)` means there is no
     /// lease to take: the engine is not tracked or nothing is kept.
+    ///
+    /// When there is no slot, or it is someone else's turn, the attempt waits
+    /// in the shared queue and the call returns `Capacity`. Calling again
+    /// renews the wait and takes the slot once the turn comes.
     pub fn reserve(&mut self, id: &str, job: Option<usize>, attempt: u32) -> Result<Option<SessionPermit>, agent_orchestration::Error> {
+        use agent_orchestration::Error;
+        let Some((owner, operation, engine)) = self.attempt(id, job, attempt) else { return Ok(None) };
         let Some(store) = &mut self.store else { return Ok(None) };
-        let Some(run) = self.runs.iter().find(|run| run.id == id) else { return Ok(None) };
-        let target = match job { Some(index) => run.jobs.get(index), None => run.lead.as_ref() };
-        let Some(engine) = target.and_then(|job| engine(&job.seat.role.engine)) else { return Ok(None) };
-        let operation = run.operation(job, attempt);
-        store.reserve_session(&run.owner(), &operation, engine)?.ok_or(agent_orchestration::Error::Conflict).map(Some)
+        let now = agent_core::now_ms();
+        let waiting = store.session_leases(&owner)?.into_iter()
+            .find(|lease| lease.operation == operation && lease.state == SessionState::Paused && lease.ticket.generation == 0)
+            .map(|lease| lease.ticket);
+        let taken = match waiting {
+            Some(ticket) => store.resume_session_at(&owner, ticket, now).map(Some),
+            None => store.reserve_session_at(&owner, &operation, engine, now).and_then(|permit| permit.ok_or(Error::Conflict).map(Some)),
+        };
+        match taken {
+            Err(Error::Capacity) => {
+                self.wait(id, job, attempt)?;
+                Err(Error::Capacity)
+            }
+            other => other,
+        }
+    }
+
+    /// Joins or renews the shared queue for an attempt that cannot start yet.
+    pub fn wait(&mut self, id: &str, job: Option<usize>, attempt: u32) -> Result<(), agent_orchestration::Error> {
+        let Some((owner, operation, engine)) = self.attempt(id, job, attempt) else { return Ok(()) };
+        let Some(store) = &mut self.store else { return Ok(()) };
+        let ticket = store.prepare_session(&owner, &operation, engine)?;
+        store.enqueue_resume(&owner, ticket, agent_core::now_ms())?;
+        self.waiting.insert(id.to_owned());
+        Ok(())
+    }
+
+    /// Leaves the queue for a run that is over or stopping.
+    pub fn leave_queue(&mut self, id: &str) {
+        if !self.waiting.remove(id) { return; }
+        let (Some(store), Some(run)) = (&mut self.store, self.runs.iter().find(|run| run.id == id)) else { return };
+        let owner = run.owner();
+        for lease in store.session_leases(&owner).unwrap_or_default() {
+            if lease.state == SessionState::Paused && lease.ticket.generation == 0 {
+                let _ = store.forget_session(&owner, lease.ticket);
+            }
+        }
+    }
+
+    fn attempt(&self, id: &str, job: Option<usize>, attempt: u32) -> Option<(Owner, String, Engine)> {
+        let run = self.runs.iter().find(|run| run.id == id)?;
+        let target = match job { Some(index) => run.jobs.get(index), None => run.lead.as_ref() }?;
+        Some((run.owner(), run.operation(job, attempt), engine(&target.seat.role.engine)?))
     }
 
     /// Marks the reservation running. Call right before sending.
@@ -787,6 +851,7 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_orchestration::HostReportState;
     use crate::crew::{Pin, Stage};
 
     fn role(name: &str, engine: &str) -> Role {
@@ -966,6 +1031,122 @@ mod tests {
         let journal = Journal::open(dir.path()).unwrap();
         assert_eq!(journal.held(), 0);
         assert_eq!(journal.run(&id).unwrap().jobs[0].state, State::Queue);
+    }
+
+    /// A plan whose members all answered, so the run has a result to hand back.
+    fn done(plan: Plan) -> Run {
+        let mut run = run(plan);
+        run.advance(8);
+        for index in 0..run.jobs.len() {
+            run.begin(index, 1);
+            run.finish(index, "结论：可以", 5);
+        }
+        run.advance(8);
+        assert!(run.status().over(), "a finished plan is over");
+        run
+    }
+
+    #[test]
+    fn conversation_turns_share_the_slot_and_take_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut journal = Journal::open(dir.path()).unwrap();
+        journal.set_limits(Limits { total: 1, pi: 1, codex: 1, claude: 1 });
+        let a = PathBuf::from("/tmp/a");
+        let b = PathBuf::from("/tmp/b");
+        assert!(journal.chat_can_start("a", &a, None, Engine::Pi), "an empty queue has room");
+        journal.chat_wait("a", &a, None, Engine::Pi).unwrap();
+        assert!(journal.chat_can_start("a", &a, None, Engine::Pi));
+        journal.chat_begin("a", &a, None, Engine::Pi).unwrap();
+        assert!(journal.chat_holding("a"));
+        assert!(!journal.chat_can_start("b", &b, None, Engine::Pi), "the only slot is taken");
+        journal.chat_wait("b", &b, None, Engine::Pi).unwrap();
+        assert!(!journal.chat_can_start("b", &b, None, Engine::Pi));
+        assert!(matches!(journal.chat_begin("b", &b, None, Engine::Pi), Err(agent_orchestration::Error::Capacity)));
+        journal.chat_end("a").unwrap();
+        assert!(!journal.chat_holding("a"));
+        journal.chat_wait("b", &b, None, Engine::Pi).unwrap();
+        assert!(journal.chat_can_start("b", &b, None, Engine::Pi), "its turn came");
+        journal.chat_begin("b", &b, None, Engine::Pi).unwrap();
+        assert!(journal.chat_holding("b"));
+    }
+
+    #[test]
+    fn conversation_turns_let_go_on_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut journal = Journal::open(dir.path()).unwrap();
+        journal.set_limits(Limits { total: 1, pi: 1, codex: 1, claude: 1 });
+        let a = PathBuf::from("/tmp/a");
+        let b = PathBuf::from("/tmp/b");
+        journal.chat_wait("a", &a, None, Engine::Codex).unwrap();
+        journal.chat_begin("a", &a, None, Engine::Codex).unwrap();
+        journal.chat_wait("b", &b, None, Engine::Codex).unwrap();
+        assert!(!journal.chat_can_start("b", &b, None, Engine::Codex));
+        drop(journal);
+        // No conversation process is running after a restart.
+        let mut journal = Journal::open(dir.path()).unwrap();
+        assert!(journal.chat_keys().is_empty());
+        assert!(journal.chat_can_start("b", &b, None, Engine::Codex));
+        journal.chat_wait("b", &b, None, Engine::Codex).unwrap();
+        journal.chat_begin("b", &b, None, Engine::Codex).unwrap();
+        assert!(journal.chat_holding("b"));
+    }
+
+    #[test]
+    fn a_result_is_handed_over_and_confirmed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut journal = Journal::open(dir.path()).unwrap();
+        let done = done(Plan::roles(vec![role("甲", "pi")], false));
+        let id = done.id.clone();
+        journal.runs.push(done);
+        let report = journal.post_report(&id).unwrap().unwrap();
+        assert_eq!(report.version, 1);
+        assert_eq!(journal.report(&id).unwrap().state, HostReportState::Ready);
+        journal.attach(&report).unwrap();
+        assert_eq!(journal.report(&id).unwrap().state, HostReportState::Pending);
+        journal.confirm(&report).unwrap();
+        assert_eq!(journal.report(&id).unwrap().state, HostReportState::Received);
+        let same = journal.post_report(&id).unwrap().unwrap();
+        assert_eq!(same.version, 1, "the same result keeps its version");
+        drop(journal);
+        let journal = Journal::open(dir.path()).unwrap();
+        assert_eq!(journal.report(&id).unwrap().state, HostReportState::Received);
+    }
+
+    #[test]
+    fn a_possibly_sent_result_waits_for_a_check_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut journal = Journal::open(dir.path()).unwrap();
+        let done = done(Plan::roles(vec![role("甲", "pi")], false));
+        let id = done.id.clone();
+        journal.runs.push(done);
+        let report = journal.post_report(&id).unwrap().unwrap();
+        journal.attach(&report).unwrap();
+        drop(journal);
+        let mut journal = Journal::open(dir.path()).unwrap();
+        assert_eq!(journal.report(&id).unwrap().state, HostReportState::Pending);
+        let text = journal.run(&id).unwrap().carry().unwrap();
+        let report = ReportRef { run: id.clone(), version: 1, text };
+        journal.return_report(&report).unwrap();
+        assert_eq!(journal.report(&id).unwrap().state, HostReportState::Ready);
+        journal.attach(&report).unwrap();
+        journal.confirm(&report).unwrap();
+    }
+
+    #[test]
+    fn a_new_result_replaces_the_one_still_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut journal = Journal::open(dir.path()).unwrap();
+        let done = done(Plan::roles(vec![role("甲", "pi")], false));
+        let id = done.id.clone();
+        journal.runs.push(done);
+        let first = journal.post_report(&id).unwrap().unwrap();
+        journal.run_mut(&id).unwrap().jobs[0].out = "结论：不行".into();
+        let second = journal.post_report(&id).unwrap().unwrap();
+        assert_eq!(second.version, 2);
+        let versions = journal.reports.get(&id).unwrap();
+        assert_eq!(versions[0].state, HostReportState::Replaced);
+        assert_eq!(versions[1].state, HostReportState::Ready);
+        assert!(journal.attach(&first).is_err(), "a replaced version is never handed over");
     }
 
     #[test]
