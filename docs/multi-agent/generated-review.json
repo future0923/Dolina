@@ -1,0 +1,92 @@
+{
+  "schemaVersion": "0.1",
+  "agents": [
+    {
+      "id": "req-reviewer",
+      "revision": 1,
+      "name": "需求审查员",
+      "description": "独立审查退款重试实现与需求的一致性。",
+      "instructions": "仅依据输入的 requirements 和 patch 进行只读审查。检查退款重试逻辑是否满足需求，识别遗漏、偏差和潜在风险。列出问题、对应需求、实现证据及改进建议。明确标注无法确认的事项。不得使用工具、修改内容或委派任务。",
+      "engine": "pi",
+      "model": "engine-default",
+      "access": "input_only",
+      "tools": [],
+      "memory": "off",
+      "delegation": "none"
+    },
+    {
+      "id": "test-reviewer",
+      "revision": 1,
+      "name": "测试审查员",
+      "description": "独立审查退款重试测试的覆盖范围与有效性。",
+      "instructions": "仅依据输入的 requirements 和 tests 进行只读审查。检查测试是否覆盖退款重试需求、异常路径和边界条件，评估断言有效性。列出覆盖缺口、对应需求、测试证据及补充用例建议。明确标注无法确认的事项。不得使用工具、修改内容或委派任务。",
+      "engine": "codex",
+      "model": "engine-default",
+      "access": "input_only",
+      "tools": [],
+      "memory": "off",
+      "delegation": "none"
+    }
+  ],
+  "team": {
+    "id": "refund-team",
+    "revision": 1,
+    "leader": "current",
+    "members": [
+      {
+        "agent": "req-reviewer",
+        "revision": 1
+      },
+      {
+        "agent": "test-reviewer",
+        "revision": 1
+      }
+    ],
+    "maxParallel": 2,
+    "maxTasks": 2,
+    "timeoutSeconds": 600
+  },
+  "workflow": {
+    "id": "refund-retry",
+    "revision": 1,
+    "team": "refund-team",
+    "teamRevision": 1,
+    "inputs": [
+      "requirements",
+      "patch",
+      "tests"
+    ],
+    "tasks": [
+      {
+        "id": "check-req",
+        "agent": "req-reviewer",
+        "after": [],
+        "instructions": "独立对照需求与补丁审查退款重试逻辑，重点检查重试触发条件、次数限制、幂等性、重复退款风险及失败处理。区分明确的需求偏差与潜在风险，返回完整的需求审查报告。",
+        "input": [
+          "requirements",
+          "patch"
+        ],
+        "timeoutSeconds": 300
+      },
+      {
+        "id": "check-tests",
+        "agent": "test-reviewer",
+        "after": [],
+        "instructions": "独立对照需求与测试审查退款重试的测试覆盖情况，重点检查重试成功、重试耗尽、不可重试错误、重复请求及边界条件。评估断言能否验证预期行为，返回完整的测试审查报告。",
+        "input": [
+          "requirements",
+          "tests"
+        ],
+        "timeoutSeconds": 300
+      }
+    ],
+    "finish": {
+      "after": [
+        "check-req",
+        "check-tests"
+      ],
+      "join": "all_settled",
+      "target": "parent_inbox"
+    }
+  }
+}

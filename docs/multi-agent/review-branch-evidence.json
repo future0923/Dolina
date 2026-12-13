@@ -1,0 +1,27 @@
+{
+  "branch": "audit",
+  "delivered": {
+    "received": 7475,
+    "limit": 7027
+  },
+  "review": {
+    "engine": "pi",
+    "model": "auto/glm-5.3-flash",
+    "tools": [],
+    "usage": {
+      "input": 442,
+      "output": 14,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "totalTokens": 456
+    },
+    "answer": "448",
+    "ms": 1662
+  },
+  "states": {
+    "rule": "ok",
+    "paid": "ok",
+    "audit": "ok",
+    "conclude": "ok"
+  }
+}

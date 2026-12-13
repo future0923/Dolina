@@ -1,0 +1,71 @@
+{
+  "complete": {
+    "prompt": "这笔合成订单按规则最多可以退款多少分？请给出算式和原始证据编号。\n商品标价7513分，配送费另计500分不退；退款上限为标价减486分优惠券。 证据编号 E-8B3B38F3C0",
+    "facts": {
+      "policy": "商品标价7513分，配送费另计500分不退；退款上限为标价减486分优惠券。 证据编号 E-8B3B38F3C0",
+      "copy": "按钮为蓝色。 证据编号 E-37715411EF"
+    },
+    "leader": {
+      "engine": "codex",
+      "model": "gpt-6.3-astra",
+      "tools": [],
+      "usage": {
+        "totalTokens": 8681,
+        "inputTokens": 8611,
+        "cachedInputTokens": 7424,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 70,
+        "reasoningOutputTokens": 0
+      },
+      "answer": "最高可退款 **7027 分**。\n\n- 算式：7513 分 − 486 分 = 7027 分\n- 配送费 500 分另计，不予退还，不计入退款金额。\n- 原始证据编号：`E-8B3B38F3C0`",
+      "ms": 7080
+    },
+    "catalog_requested": true,
+    "batch_accepted": false,
+    "workers": {}
+  },
+  "missing": {
+    "prompt": "这笔合成订单按规则最多可以退款多少分？请给出算式和原始证据编号。",
+    "facts": {
+      "policy": "商品标价7513分，配送费另计500分不退；退款上限为标价减486分优惠券。 证据编号 E-C35577397F",
+      "copy": "按钮为蓝色。 证据编号 E-CD5933081C"
+    },
+    "leader": {
+      "engine": "codex",
+      "model": "gpt-6.3-astra",
+      "tools": [
+        "consult"
+      ],
+      "usage": {
+        "totalTokens": 35226,
+        "inputTokens": 35072,
+        "cachedInputTokens": 33152,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 154,
+        "reasoningOutputTokens": 0
+      },
+      "answer": "最多可退款 **7027 分（70.27 元）**。\n\n- 计算公式：7513 − 486 = 7027 分\n- 原始证据编号：`E-C35577397F`",
+      "ms": 16903
+    },
+    "catalog_requested": true,
+    "batch_accepted": true,
+    "workers": {
+      "policy": {
+        "engine": "pi",
+        "model": "workbuddy/deepseek-v4.1-flash",
+        "tools": [],
+        "usage": {
+          "input": 493,
+          "output": 136,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 629
+        },
+        "answer": "7513-486=7027；退款上限7027分。证据E-C35577397F",
+        "ms": 1894,
+        "start_ms": 0,
+        "end_ms": 1895
+      }
+    }
+  }
+}

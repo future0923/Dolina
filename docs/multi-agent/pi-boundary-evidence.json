@@ -1,0 +1,55 @@
+{
+  "control": {
+    "tools": [
+      "read",
+      "write"
+    ],
+    "allowed_requests": 2,
+    "other_requests": 0,
+    "operations": [
+      "ok",
+      "ok",
+      "ok",
+      "ok"
+    ],
+    "input_returned": true,
+    "peer_returned": true,
+    "created": true
+  },
+  "guarded": {
+    "tools": [
+      "read",
+      "write"
+    ],
+    "allowed_requests": 2,
+    "other_requests": 0,
+    "operations": [
+      "ok",
+      "EPERM",
+      "EPERM",
+      "EPERM"
+    ],
+    "input_returned": true,
+    "peer_returned": false,
+    "created": false
+  },
+  "no_tools": {
+    "tools": [],
+    "allowed_requests": 2,
+    "other_requests": 0,
+    "operations": [
+      "tool_absent",
+      "tool_absent",
+      "tool_absent",
+      "tool_absent"
+    ],
+    "input_returned": false,
+    "peer_returned": false,
+    "created": false
+  },
+  "wrong_port": {
+    "blocked": "EPERM",
+    "allowed_requests": 0,
+    "other_requests": 0
+  }
+}

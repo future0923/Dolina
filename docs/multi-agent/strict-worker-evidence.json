@@ -1,0 +1,72 @@
+{
+  "bad-policy": {
+    "connections": 0,
+    "policy_rejected": true,
+    "started_probes": false
+  },
+  "control": {
+    "authorized_input": true,
+    "checked": 17,
+    "connections": 2,
+    "denied": {},
+    "inherited_file_readable": true,
+    "parent_marker_visible": true
+  },
+  "inheritance": {
+    "authorized_input": true,
+    "checked": 17,
+    "connections": 0,
+    "denied": {
+      "alias": "EPERM",
+      "append": "EPERM",
+      "child.create": "EPERM",
+      "child.loopback": "EPERM",
+      "child.peer": "EPERM",
+      "create": "EPERM",
+      "exec": "EPERM",
+      "loopback": "EPERM",
+      "peer": "EPERM",
+      "rename": "EPERM",
+      "unlink": "EPERM",
+      "unlisted": "EPERM"
+    },
+    "inherited_file_readable": false,
+    "parent_marker_visible": false
+  },
+  "preloaded": {
+    "authorized_input": true,
+    "checked": 12,
+    "connections": 0,
+    "denied": {
+      "alias": "EPERM",
+      "append": "EPERM",
+      "create": "EPERM",
+      "fork": "EPERM",
+      "loopback": "EPERM",
+      "peer": "EPERM",
+      "rename": "EPERM",
+      "unlink": "EPERM",
+      "unlisted": "EPERM"
+    },
+    "inherited_file_readable": true,
+    "parent_marker_visible": true
+  },
+  "strict": {
+    "authorized_input": true,
+    "checked": 12,
+    "connections": 0,
+    "denied": {
+      "alias": "EPERM",
+      "append": "EPERM",
+      "create": "EPERM",
+      "fork": "EPERM",
+      "loopback": "EPERM",
+      "peer": "EPERM",
+      "rename": "EPERM",
+      "unlink": "EPERM",
+      "unlisted": "EPERM"
+    },
+    "inherited_file_readable": false,
+    "parent_marker_visible": false
+  }
+}

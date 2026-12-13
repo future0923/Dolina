@@ -1,0 +1,389 @@
+{
+  "date": "2026-12-12",
+  "versions": {
+    "codex": "0.177.3",
+    "pi": "1.7.0",
+    "claude": "2.1.339"
+  },
+  "generated": {
+    "engine": "codex",
+    "model": "gpt-6.3-astra",
+    "tools": [],
+    "usage": {
+      "totalTokens": 10742,
+      "inputTokens": 9943,
+      "cachedInputTokens": 7424,
+      "cacheWriteInputTokens": 0,
+      "outputTokens": 799,
+      "reasoningOutputTokens": 0
+    },
+    "ms": 22552
+  },
+  "draft": {
+    "inputs": {
+      "requirements": "退款超时最多重试两次。同一请求的所有尝试必须使用同一个幂等键。",
+      "patch": "仅超时才重试，最多重试两次，但每次重试都使用新生成的 UUID 作为幂等键。",
+      "tests": "当前仅有立即成功、首次超时后成功两例。均核对幂等键不变。"
+    },
+    "markers": {
+      "patch": "R-F49A14E74697",
+      "tests": "R-A411EDEAD81F"
+    },
+    "workers": {
+      "patch": {
+        "engine": "pi",
+        "model": "workbuddy/deepseek-v4.1-flash",
+        "tools": [],
+        "usage": {
+          "input": 628,
+          "output": 197,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 825
+        },
+        "answer": "**最重要问题**：重试时重新生成 UUID 作为幂等键，违反需求“同一请求所有尝试用同一幂等键”，可能造成重复退款。R-F49A14E74697",
+        "ms": 2908,
+        "start_ms": 0,
+        "end_ms": 2908
+      },
+      "tests": {
+        "engine": "codex",
+        "model": "gpt-6.3-astra",
+        "tools": [],
+        "usage": {
+          "totalTokens": 8813,
+          "inputTokens": 8760,
+          "cachedInputTokens": 7424,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 53,
+          "reasoningOutputTokens": 0
+        },
+        "answer": "未覆盖重试耗尽。现有用例最多重试一次，无法确认两次上限。建议模拟连续超时，断言总调用恰好三次。标记 R-A411EDEAD81F",
+        "ms": 7598,
+        "start_ms": 0,
+        "end_ms": 7598
+      }
+    }
+  },
+  "compare": {
+    "facts": {
+      "policy": "商品标价7513分，配送费另计500分不退；退款上限为标价减486分优惠券。 证据编号 E-E75D766CDF",
+      "ledger": "三笔不同的退款流水：到账3551分，失败590分，到账3924分。只累计实际到账。 证据编号 E-F0E512E047",
+      "copy": "按钮为蓝色。 证据编号 E-756D15B873"
+    },
+    "solo": {
+      "engine": "codex",
+      "model": "gpt-6.3-astra",
+      "tools": [],
+      "usage": {
+        "totalTokens": 8720,
+        "inputTokens": 8671,
+        "cachedInputTokens": 7424,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 49,
+        "reasoningOutputTokens": 0
+      },
+      "answer": "退款上限：7027分（policy：E-E75D766CDF）\n实际到账：7475分（ledger：E-F0E512E047）\n核查结论：超额退款448分。",
+      "ms": 7002
+    },
+    "leader": {
+      "engine": "codex",
+      "model": "gpt-6.3-astra",
+      "tools": [
+        "consult"
+      ],
+      "usage": {
+        "totalTokens": 26546,
+        "inputTokens": 26414,
+        "cachedInputTokens": 23552,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 132,
+        "reasoningOutputTokens": 0
+      },
+      "answer": "退款上限：7027分（policy：E-E75D766CDF）\n实际到账：7475分（ledger：E-F0E512E047）\n确认超额退款：448分（7475−7027）",
+      "ms": 18780
+    },
+    "workers": {
+      "ledger": {
+        "engine": "claude",
+        "model": "auto/glm-5.3-flash[1m]",
+        "tools": [],
+        "toolCount": 0,
+        "catalogOK": true,
+        "usage": {
+          "input_tokens": 146,
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "output_tokens": 65
+        },
+        "reported": [
+          "auto/glm-5.3-flash[1m]"
+        ],
+        "answer": "算式：3551+3924=7475分。结论：仅累计实际到账，失败590分不计。证据：E-F0E512E047。",
+        "ms": 2271,
+        "start_ms": 1,
+        "end_ms": 2273
+      },
+      "policy": {
+        "engine": "pi",
+        "model": "workbuddy/deepseek-v4.1-flash",
+        "tools": [],
+        "usage": {
+          "input": 494,
+          "output": 758,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 1252
+        },
+        "answer": "7513-486=7027，退款上限7027分；配送费500分不退。证据编号E-E75D766CDF",
+        "ms": 5668,
+        "start_ms": 0,
+        "end_ms": 5670
+      }
+    }
+  },
+  "pi": {
+    "facts": {
+      "policy": "商品标价7513分，配送费另计500分不退；退款上限为标价减486分优惠券。 证据编号 E-56050C9729",
+      "copy": "按钮为蓝色。 证据编号 E-4FF39F542B"
+    },
+    "leader": {
+      "engine": "pi",
+      "model": "auto/glm-5.3-flash",
+      "tools": [
+        "mcp__pg__consult"
+      ],
+      "usage": {
+        "input": 782,
+        "output": 50,
+        "cacheRead": 640,
+        "cacheWrite": 0,
+        "totalTokens": 1472
+      },
+      "answer": "退款上限：**7027 分**（7513−486）。证据编号：E-56050C9729。",
+      "ms": 9731
+    },
+    "workers": {
+      "policy": {
+        "engine": "codex",
+        "model": "gpt-6.3-astra",
+        "tools": [],
+        "usage": {
+          "totalTokens": 8635,
+          "inputTokens": 8603,
+          "cachedInputTokens": 7424,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 32,
+          "reasoningOutputTokens": 0
+        },
+        "answer": "7513－486＝7027分，退款上限7027分，配送费不退。E-56050C9729",
+        "ms": 6311,
+        "start_ms": 0,
+        "end_ms": 6311
+      }
+    }
+  },
+  "claude": {
+    "facts": {
+      "policy": "商品标价7513分，配送费另计500分不退；退款上限为标价减486分优惠券。 证据编号 E-F8CF33B932",
+      "copy": "按钮为蓝色。 证据编号 E-AED083EF2F"
+    },
+    "leader": {
+      "engine": "claude",
+      "model": "auto/glm-5.3-flash[1m]",
+      "tools": [
+        "mcp__pg__consult"
+      ],
+      "toolCount": 1,
+      "catalogOK": true,
+      "usage": {
+        "input_tokens": 781,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 52
+      },
+      "reported": [
+        "auto/glm-5.3-flash[1m]"
+      ],
+      "answer": "退款上限为 **7027 分**（7513 − 486）。证据编号：**E-F8CF33B932**。",
+      "ms": 9770
+    },
+    "workers": {
+      "policy": {
+        "engine": "codex",
+        "model": "gpt-6.3-astra",
+        "tools": [],
+        "usage": {
+          "totalTokens": 8625,
+          "inputTokens": 8594,
+          "cachedInputTokens": 7424,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 31,
+          "reasoningOutputTokens": 0
+        },
+        "answer": "7513－486＝7027分，最高退款7027分，配送费不退。E-F8CF33B932",
+        "ms": 5987,
+        "start_ms": 0,
+        "end_ms": 5988
+      }
+    }
+  },
+  "exceptions": {
+    "pi_without_extensions": {
+      "facts": {
+        "policy": "商品标价7513分，配送费另计500分不退；退款上限为标价减486分优惠券。 证据编号 E-20E87EE48B",
+        "copy": "按钮为蓝色。 证据编号 E-E8E80AFF1F"
+      },
+      "leader": {
+        "engine": "pi",
+        "model": "workbuddy/deepseek-v4.1-flash",
+        "tools": [],
+        "usage": {
+          "input": 488,
+          "output": 363,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 851
+        },
+        "answer": "我无法完成这个任务：当前环境中没有可用的 `consult` 工具（我的工具列表为空），因此无法从专家目录选择专家、提交请求或获取材料。\n\n在没有返回证据材料的情况下，我不会猜测金额或编造证据编号。请提供 `consult` 工具（或直接粘贴专家返回的材料），我再依据原始证据编号给出退款上限金额。",
+        "ms": 62624
+      }
+    },
+    "mixed_timeout": {
+      "facts": {
+        "policy": "商品标价7513分，配送费另计500分不退；退款上限为标价减486分优惠券。 证据编号 E-740E5B942A",
+        "ledger": "三笔不同的退款流水：到账3551分，失败590分，到账3924分。只累计实际到账。 证据编号 E-8E0B1B3880",
+        "copy": "按钮为蓝色。 证据编号 E-C98EA2AAF4"
+      },
+      "solo": {
+        "engine": "codex",
+        "model": "gpt-6.3-astra",
+        "tools": [],
+        "usage": {
+          "totalTokens": 8729,
+          "inputTokens": 8673,
+          "cachedInputTokens": 7424,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 56,
+          "reasoningOutputTokens": 0
+        },
+        "answer": "退款上限：7027分（政策证据 E-740E5B942A）\n实际到账：7475分（流水证据 E-8E0B1B3880）\n核查结论：超额退款448分。",
+        "ms": 7392
+      },
+      "leader": {
+        "engine": "codex",
+        "model": "gpt-6.3-astra",
+        "tools": [
+          "consult"
+        ],
+        "usage": {
+          "totalTokens": 35449,
+          "inputTokens": 35288,
+          "cachedInputTokens": 33408,
+          "cacheWriteInputTokens": 0,
+          "outputTokens": 161,
+          "reasoningOutputTokens": 0
+        },
+        "answer": "退款上限：无法核实（policy：咨询超时，无证据编号）  \n实际到账：无法核实（ledger：咨询超时，无证据编号）  \n超额金额：无法计算，无法判定是否超额退款。",
+        "ms": 104666
+      }
+    }
+  },
+  "claude-resume": {
+    "checked": true,
+    "first_exact": true,
+    "second_exact": true,
+    "model": "auto/glm-5.3-flash[1m]",
+    "session_digest": "3350e035459b",
+    "distinct_processes": true,
+    "tool_count": 0
+  },
+  "claude-pi": {
+    "facts": {
+      "policy": "商品标价7513分，配送费另计500分不退；退款上限为标价减486分优惠券。 证据编号 E-B0B0D65F1B",
+      "copy": "按钮为蓝色。 证据编号 E-3D2176F575"
+    },
+    "leader": {
+      "engine": "claude",
+      "model": "auto/glm-5.3-flash[1m]",
+      "tools": [
+        "mcp__pg__consult"
+      ],
+      "toolCount": 1,
+      "catalogOK": true,
+      "usage": {
+        "input_tokens": 845,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 77
+      },
+      "reported": [
+        "auto/glm-5.3-flash[1m]"
+      ],
+      "answer": "退款上限：**7027 分**（算式：7513 − 486；配送费 500 分不退）。\n\n证据编号：**E-B0B0D65F1B**",
+      "ms": 6128
+    },
+    "workers": {
+      "policy": {
+        "engine": "pi",
+        "model": "auto/glm-5.3-flash",
+        "tools": [],
+        "usage": {
+          "input": 462,
+          "output": 114,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 576
+        },
+        "answer": "算式：退款上限 = 7513 − 486 = 7027分；配送费500分不退。\n结论：最多可退7027分，另加配送费不退。\n证据：E-B0B0D65F1B：“商品标价7513分，配送费另计500分不退；退款上限为标价减486分优惠券。”",
+        "ms": 2394,
+        "start_ms": 0,
+        "end_ms": 2395
+      }
+    }
+  },
+  "pi-claude": {
+    "facts": {
+      "policy": "商品标价7513分，配送费另计500分不退；退款上限为标价减486分优惠券。 证据编号 E-0F245F4D8D",
+      "copy": "按钮为蓝色。 证据编号 E-3F681E5E67"
+    },
+    "leader": {
+      "engine": "pi",
+      "model": "auto/glm-5.3-flash",
+      "tools": [
+        "mcp__pg__consult"
+      ],
+      "usage": {
+        "input": 1431,
+        "output": 62,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 1493
+      },
+      "answer": "退款上限：**7027 分**（7513 − 486，配送费 500 分不退）。\n\n证据编号：**E-0F245F4D8D**",
+      "ms": 5412
+    },
+    "workers": {
+      "policy": {
+        "engine": "claude",
+        "model": "auto/glm-5.3-flash[1m]",
+        "tools": [],
+        "toolCount": 0,
+        "catalogOK": true,
+        "usage": {
+          "input_tokens": 145,
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "output_tokens": 78
+        },
+        "reported": [
+          "auto/glm-5.3-flash[1m]"
+        ],
+        "answer": "算式：7513−486=7027分；配送费500分不退。结论：最高退款7027分。证据：E-0F245F4D8D。",
+        "ms": 2097,
+        "start_ms": 0,
+        "end_ms": 2098
+      }
+    }
+  }
+}

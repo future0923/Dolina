@@ -1,0 +1,136 @@
+{
+  "live": true,
+  "attempts": [
+    {
+      "submitted": [
+        "R004D00",
+        "R019881",
+        "R027EC4",
+        "R038EF3",
+        "R04C484",
+        "R05A732",
+        "R06A768",
+        "R07AFD1",
+        "R080CB0",
+        "R0960BE"
+      ],
+      "saved": 2,
+      "status": "aborted",
+      "events": [
+        "two_committed",
+        "abort_sent",
+        "settled",
+        "abort_ack"
+      ],
+      "relay": {
+        "live": true,
+        "model": "workbuddy/deepseek-v4.1-flash",
+        "accepted": 1,
+        "requests": 1,
+        "forwarded": 1,
+        "model_roles": [
+          "user"
+        ],
+        "tools": 0,
+        "exact_request": true,
+        "http": 200,
+        "client_closed": true
+      }
+    },
+    {
+      "submitted": [
+        "R027EC4",
+        "R038EF3",
+        "R04C484",
+        "R05A732",
+        "R06A768",
+        "R07AFD1",
+        "R080CB0",
+        "R0960BE"
+      ],
+      "saved": 8,
+      "status": "completed",
+      "events": [
+        "settled"
+      ],
+      "relay": {
+        "live": true,
+        "model": "workbuddy/deepseek-v4.1-flash",
+        "accepted": 1,
+        "requests": 1,
+        "forwarded": 1,
+        "model_roles": [
+          "user"
+        ],
+        "tools": 0,
+        "exact_request": true,
+        "http": 200,
+        "done_sent": true
+      }
+    }
+  ],
+  "stale_refused": true,
+  "items": [
+    [
+      "R004D00",
+      5792,
+      5692,
+      1
+    ],
+    [
+      "R019881",
+      3644,
+      3544,
+      1
+    ],
+    [
+      "R027EC4",
+      4340,
+      4240,
+      2
+    ],
+    [
+      "R038EF3",
+      5440,
+      5340,
+      2
+    ],
+    [
+      "R04C484",
+      2708,
+      2608,
+      2
+    ],
+    [
+      "R05A732",
+      3199,
+      3099,
+      2
+    ],
+    [
+      "R06A768",
+      6315,
+      6215,
+      2
+    ],
+    [
+      "R07AFD1",
+      5038,
+      4938,
+      2
+    ],
+    [
+      "R080CB0",
+      2340,
+      2240,
+      2
+    ],
+    [
+      "R0960BE",
+      4893,
+      4793,
+      2
+    ]
+  ],
+  "integrity": "ok"
+}

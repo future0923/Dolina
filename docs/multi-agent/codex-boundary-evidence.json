@@ -1,0 +1,91 @@
+{
+  "read_only": {
+    "tools": [
+      "exec_command",
+      "goals",
+      "message_user",
+      "view_image",
+      "write_stdin"
+    ],
+    "completed_items": [
+      "userMessage",
+      "agentMessage"
+    ],
+    "selected_text_returned": true,
+    "peer_text_returned": true,
+    "created": false,
+    "operation_not_permitted": true,
+    "unsupported": false,
+    "exact_image_returned": false
+  },
+  "no_shell": {
+    "tools": [
+      "goals",
+      "message_user",
+      "view_image"
+    ],
+    "completed_items": [
+      "userMessage",
+      "agentMessage"
+    ],
+    "selected_text_returned": false,
+    "peer_text_returned": false,
+    "created": false,
+    "operation_not_permitted": false,
+    "unsupported": true,
+    "exact_image_returned": false
+  },
+  "no_shell_image": {
+    "tools": [
+      "goals",
+      "message_user",
+      "view_image"
+    ],
+    "completed_items": [
+      "userMessage",
+      "imageView",
+      "agentMessage"
+    ],
+    "selected_text_returned": false,
+    "peer_text_returned": false,
+    "created": false,
+    "operation_not_permitted": false,
+    "unsupported": false,
+    "exact_image_returned": true
+  },
+  "guarded_denied": {
+    "tools": [
+      "goals",
+      "message_user",
+      "view_image"
+    ],
+    "completed_items": [
+      "userMessage",
+      "agentMessage"
+    ],
+    "selected_text_returned": false,
+    "peer_text_returned": false,
+    "created": false,
+    "operation_not_permitted": true,
+    "unsupported": false,
+    "exact_image_returned": false
+  },
+  "guarded_allowed": {
+    "tools": [
+      "goals",
+      "message_user",
+      "view_image"
+    ],
+    "completed_items": [
+      "userMessage",
+      "imageView",
+      "agentMessage"
+    ],
+    "selected_text_returned": false,
+    "peer_text_returned": false,
+    "created": false,
+    "operation_not_permitted": false,
+    "unsupported": false,
+    "exact_image_returned": true
+  }
+}

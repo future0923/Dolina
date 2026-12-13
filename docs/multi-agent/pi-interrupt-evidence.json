@@ -1,0 +1,251 @@
+{
+  "model": "workbuddy/deepseek-v4.1-flash",
+  "requests": [
+    {
+      "roles": [
+        "user"
+      ],
+      "prompts": [
+        1
+      ],
+      "stream": true,
+      "tools": 0,
+      "status": 200,
+      "done_forwarded": true
+    },
+    {
+      "roles": [
+        "user",
+        "assistant",
+        "user"
+      ],
+      "prompts": [
+        1,
+        1
+      ],
+      "stream": true,
+      "tools": 0,
+      "status": 200,
+      "relay_disconnect": true
+    },
+    {
+      "roles": [
+        "user",
+        "assistant",
+        "user",
+        "user"
+      ],
+      "prompts": [
+        1,
+        1,
+        1
+      ],
+      "stream": true,
+      "tools": 0,
+      "status": 200,
+      "done_forwarded": true
+    }
+  ],
+  "denied": 0,
+  "turns": [
+    {
+      "events": [
+        [
+          "ack_go",
+          5
+        ],
+        [
+          "first_text",
+          1746
+        ],
+        [
+          "agent_end",
+          1865
+        ],
+        [
+          "settled",
+          1868
+        ]
+      ],
+      "deltas": 1,
+      "chars": 5,
+      "stop": "stop",
+      "end_chars": 5,
+      "aborted": false
+    },
+    {
+      "events": [
+        [
+          "ack_go",
+          1
+        ],
+        [
+          "first_text",
+          18258
+        ],
+        [
+          "clear_sent",
+          18258
+        ],
+        [
+          "ack_clear",
+          18495
+        ],
+        [
+          "abort_sent",
+          18495
+        ],
+        [
+          "agent_end",
+          18660
+        ],
+        [
+          "settled",
+          18662
+        ],
+        [
+          "ack_stop",
+          18662
+        ]
+      ],
+      "deltas": 3,
+      "chars": 68,
+      "stop": "aborted",
+      "end_chars": 68,
+      "aborted": true
+    },
+    {
+      "events": [
+        [
+          "ack_go",
+          159
+        ],
+        [
+          "first_text",
+          2596
+        ],
+        [
+          "agent_end",
+          2824
+        ],
+        [
+          "settled",
+          2824
+        ]
+      ],
+      "deltas": 1,
+      "chars": 23,
+      "stop": "stop",
+      "end_chars": 23,
+      "aborted": false
+    }
+  ],
+  "session_digest": "10720b40f875",
+  "first_complete": true,
+  "after_stop": [
+    {
+      "role": "user",
+      "stop": null,
+      "chars": 48
+    },
+    {
+      "role": "assistant",
+      "stop": "stop",
+      "chars": 5
+    },
+    {
+      "role": "user",
+      "stop": null,
+      "chars": 68
+    },
+    {
+      "role": "assistant",
+      "stop": "aborted",
+      "chars": 68
+    }
+  ],
+  "idle_after_stop": true,
+  "disk_after_exit": [
+    {
+      "role": "user",
+      "stop": null,
+      "chars": 48
+    },
+    {
+      "role": "assistant",
+      "stop": "stop",
+      "chars": 5
+    },
+    {
+      "role": "user",
+      "stop": null,
+      "chars": 68
+    },
+    {
+      "role": "assistant",
+      "stop": "aborted",
+      "chars": 68
+    }
+  ],
+  "disk_matches_memory": true,
+  "new_process_same_session": true,
+  "reopened": [
+    {
+      "role": "user",
+      "stop": null,
+      "chars": 48
+    },
+    {
+      "role": "assistant",
+      "stop": "stop",
+      "chars": 5
+    },
+    {
+      "role": "user",
+      "stop": null,
+      "chars": 68
+    },
+    {
+      "role": "assistant",
+      "stop": "aborted",
+      "chars": 68
+    }
+  ],
+  "reload_matches_disk": true,
+  "requests_before_new_prompt": 2,
+  "exact_recall": true,
+  "after_new_turn": [
+    {
+      "role": "user",
+      "stop": null,
+      "chars": 48
+    },
+    {
+      "role": "assistant",
+      "stop": "stop",
+      "chars": 5
+    },
+    {
+      "role": "user",
+      "stop": null,
+      "chars": 68
+    },
+    {
+      "role": "assistant",
+      "stop": "aborted",
+      "chars": 68
+    },
+    {
+      "role": "user",
+      "stop": null,
+      "chars": 59
+    },
+    {
+      "role": "assistant",
+      "stop": "stop",
+      "chars": 23
+    }
+  ],
+  "single_append": true,
+  "final_disk_matches": true
+}

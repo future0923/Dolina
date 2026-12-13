@@ -1,0 +1,41 @@
+{
+  "schemaVersion": "0.1",
+  "agents": [
+    {
+      "id": "spec-review", "revision": 3, "name": "需求审查员",
+      "description": "按验收条件审查变更，列出与需求不符的位置。",
+      "instructions": "逐条对照需求与差异。按条件、证据位置、风险、待确认项输出。缺少材料时写明未知。",
+      "engine": "pi", "model": "engine-default", "access": "input_only",
+      "tools": [], "memory": "off", "delegation": "none"
+    },
+    {
+      "id": "test-review", "revision": 2, "name": "测试审查员",
+      "description": "找出测试遗漏的边界条件。",
+      "instructions": "只根据输入列出已有覆盖、缺失场景和最小复现步骤，不声称已运行测试。",
+      "engine": "codex", "model": "engine-default", "access": "read_only",
+      "tools": ["sandboxed-command"], "memory": "off", "delegation": "none"
+    }
+  ],
+  "team": {
+    "id": "reviewers", "revision": 1, "leader": "current",
+    "members": [{"agent": "spec-review", "revision": 3}, {"agent": "test-review", "revision": 2}],
+    "maxParallel": 2, "maxTasks": 2, "timeoutSeconds": 600
+  },
+  "workflow": {
+    "id": "refund-review", "revision": 1, "team": "reviewers", "teamRevision": 1,
+    "inputs": ["requirements", "patch", "test-diff"],
+    "tasks": [
+      {
+        "id": "spec", "agent": "spec-review", "after": [],
+        "instructions": "检查退款部分成功和重复通知是否符合需求。",
+        "input": ["requirements", "patch"], "timeoutSeconds": 180
+      },
+      {
+        "id": "tests", "agent": "test-review", "after": [],
+        "instructions": "列出退款重试和重复通知尚缺的测试，不执行命令。",
+        "input": ["requirements", "test-diff"], "timeoutSeconds": 240
+      }
+    ],
+    "finish": {"after": ["spec", "tests"], "join": "all_settled", "target": "parent_inbox"}
+  }
+}

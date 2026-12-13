@@ -1,0 +1,16 @@
+{
+  "live": true,
+  "model": "workbuddy/deepseek-v4.1-flash",
+  "accepted": 1,
+  "requests": 1,
+  "forwarded": 1,
+  "model_roles": [
+    "user"
+  ],
+  "tools": 0,
+  "exact_request": true,
+  "http": 200,
+  "exact_answer": true,
+  "worker_tool_events": 0,
+  "worker_config": "single_use"
+}

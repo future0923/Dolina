@@ -1,0 +1,75 @@
+{
+  "mode": "interrupt",
+  "model": "auto/glm-5.3-flash[1m]",
+  "session_digest": "0f56e191bc2c",
+  "interrupted": {
+    "events_ms": {
+      "initialized": 1450,
+      "matched_init": 1642,
+      "assistant_without_text": 3300,
+      "first_text": 3307,
+      "requested": 3389,
+      "ack": 3425,
+      "assistant_text": 3431,
+      "message_stop": 3445,
+      "result": 3466,
+      "exited": 3490
+    },
+    "text_deltas": 10,
+    "chars": 15,
+    "result_seen": true,
+    "tool_count": 0,
+    "model_match": true,
+    "chars_at_stop": 14,
+    "ack_ok": true,
+    "result_error": true,
+    "result_subtype": "error_during_execution",
+    "stop_reason": null,
+    "result_chars": 0,
+    "exit_code": 1
+  },
+  "disk_before_resume": {
+    "found": true,
+    "invalid_lines": 0,
+    "user_records": 2,
+    "assistant_records": 2,
+    "original_prompts": 1,
+    "partial_found": true,
+    "fresh_prompts": 0,
+    "fresh_answer": false
+  },
+  "distinct_processes": true,
+  "resumed": {
+    "events_ms": {
+      "initialized": 348,
+      "matched_init": 367,
+      "assistant_without_text": 4381,
+      "first_text": 4382,
+      "assistant_text": 4510,
+      "message_stop": 4553,
+      "result": 4699,
+      "exited": 5007
+    },
+    "text_deltas": 16,
+    "chars": 25,
+    "result_seen": true,
+    "tool_count": 0,
+    "model_match": true,
+    "result_error": false,
+    "result_subtype": "success",
+    "stop_reason": "end_turn",
+    "result_chars": 25,
+    "exact": true,
+    "exit_code": 0
+  },
+  "disk_after_resume": {
+    "found": true,
+    "invalid_lines": 0,
+    "user_records": 4,
+    "assistant_records": 5,
+    "original_prompts": 1,
+    "partial_found": true,
+    "fresh_prompts": 2,
+    "fresh_answer": true
+  }
+}

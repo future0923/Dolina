@@ -1,0 +1,336 @@
+{
+  "date": "2026-12-12",
+  "codex": "0.177.3",
+  "pi": "1.7.0",
+  "developer_instructions": "这是一次只读的合成业务测试。唯一可用的业务数据来自 pg 工具。自行从目录选择必要的专家，最多两位。不要调查本机、联网或使用其他工具。可在同一批提交独立任务，务必按任务号取回结果，不得捏造缺失数据。",
+  "runs": [
+    {
+      "case": "audit",
+      "prompt": "请审核这笔合成订单是否超额退款。给出允许退的上限、实际到账的退款总额、超额金额（都用整数分），附上你采用的每份专家证据编号，逐字保留编号并注明归属。材料仅在专家手里。请你自行判断需要谁、如何分工，互不依赖的工作尽量并行。只给简短的最终结论与依据。",
+      "parent": "gpt-6.3-astra",
+      "provider": "openai",
+      "sandbox": "readOnly",
+      "status": "completed",
+      "elapsed_ms": 22153,
+      "parent_events": [
+        {
+          "item": "userMessage",
+          "at": 4082
+        },
+        {
+          "item": "agentMessage",
+          "at": 6525
+        },
+        {
+          "item": "mcpToolCall",
+          "at": 9429,
+          "tool": "pg_list_agents",
+          "status": "completed"
+        },
+        {
+          "item": "mcpToolCall",
+          "at": 13600,
+          "tool": "pg_delegate",
+          "status": "completed"
+        },
+        {
+          "item": "mcpToolCall",
+          "at": 16902,
+          "tool": "pg_result",
+          "status": "completed"
+        },
+        {
+          "item": "agentMessage",
+          "at": 22104
+        }
+      ],
+      "roles_expected": [
+        "policy",
+        "ledger"
+      ],
+      "roles_actual": [
+        "policy",
+        "ledger"
+      ],
+      "query_ms": 3307,
+      "returned_ids": [
+        "j0398f332",
+        "j8409aec3"
+      ],
+      "jobs": [
+        {
+          "job": "j0398f332",
+          "role": "policy",
+          "assignment": "核定本订单允许退款上限，给出整数分、简短计算依据及证据编号原文。",
+          "model": "workbuddy/deepseek-v4.1-flash",
+          "rpc_model": "workbuddy/deepseek-v4.1-flash",
+          "response_model": "workbuddy/deepseek-v4.1-flash",
+          "requests": 1,
+          "status": 200,
+          "stop": "stop",
+          "chunks": 3,
+          "scoped_input": true,
+          "proof_ok": true,
+          "output": "计算式：7216−267=6949分（配送费500分不退）。结论：退款上限6949分。证据编号：E-8F6A8B138CE2",
+          "relative_ms": {
+            "started": 0,
+            "sent": 260,
+            "first_text": 1541,
+            "last_text": 1778,
+            "done": 1898,
+            "agent_end": 1903
+          }
+        },
+        {
+          "job": "j8409aec3",
+          "role": "ledger",
+          "assignment": "核算本订单实际到账退款总额，给出整数分、简短计算依据及证据编号原文。",
+          "model": "auto/glm-5.3-flash",
+          "rpc_model": "auto/glm-5.3-flash",
+          "response_model": "group/auto-glm-5-3-flash",
+          "requests": 1,
+          "status": 200,
+          "stop": "stop",
+          "chunks": 50,
+          "scoped_input": true,
+          "proof_ok": true,
+          "output": "核算项：实际到账退款总额。\n计算式：3401 + 3965 = 7366（失败800不计）。\n结论：7366分。\n证据编号：E-74FE62EC3887。",
+          "relative_ms": {
+            "started": 1,
+            "sent": 260,
+            "first_text": 1729,
+            "last_text": 2377,
+            "done": 2550,
+            "agent_end": 2555
+          }
+        }
+      ],
+      "confirmed_inputs": {
+        "policy": "商品标价7216分，另收配送费500分。规则为退款上限等于商品标价减优惠券，配送费不退，优惠券为267分。",
+        "ledger": "支付机构记录为成功到账3401分、失败800分、成功到账3965分，三条为不同交易。失败不计。"
+      },
+      "expected": {
+        "policy": 6949,
+        "ledger": 7366,
+        "over": 417
+      },
+      "expected_markers": {
+        "policy": "E-8F6A8B138CE2",
+        "ledger": "E-74FE62EC3887"
+      },
+      "overlap_ms": {
+        "rpc": 1902,
+        "http": 1518,
+        "text": 49
+      },
+      "answer": "**审核结论：超额退款 417 分。**\n\n| 项目 | 金额（分） | 计算依据 |\n|---|---:|---|\n| 允许退款上限 | 6949 | 7216−267，配送费500分不退 |\n| 实际到账退款总额 | 7366 | 3401＋3965，失败的800分不计 |\n| 超额金额 | **417** | 7366−6949 |\n\n**专家证据编号**\n- 退款规则专家（policy）：`E-8F6A8B138CE2`\n- 支付流水专家（ledger）：`E-74FE62EC3887`"
+    },
+    {
+      "case": "limit",
+      "prompt": "请核定这笔合成订单按规则最多允许退多少分，附计算依据，逐字保留所用专家的证据编号并注明来源。只需简短答复。",
+      "parent": "gpt-6.3-astra",
+      "provider": "openai",
+      "sandbox": "readOnly",
+      "status": "completed",
+      "elapsed_ms": 21074,
+      "parent_events": [
+        {
+          "item": "userMessage",
+          "at": 3796
+        },
+        {
+          "item": "agentMessage",
+          "at": 6891
+        },
+        {
+          "item": "mcpToolCall",
+          "at": 10640,
+          "tool": "pg_list_agents",
+          "status": "completed"
+        },
+        {
+          "item": "mcpToolCall",
+          "at": 14185,
+          "tool": "pg_delegate",
+          "status": "completed"
+        },
+        {
+          "item": "mcpToolCall",
+          "at": 16690,
+          "tool": "pg_result",
+          "status": "completed"
+        },
+        {
+          "item": "agentMessage",
+          "at": 21054
+        }
+      ],
+      "roles_expected": [
+        "policy"
+      ],
+      "roles_actual": [
+        "policy",
+        "ledger"
+      ],
+      "query_ms": 2505,
+      "returned_ids": [
+        "jfc7dea25",
+        "jc4779536"
+      ],
+      "jobs": [
+        {
+          "job": "jfc7dea25",
+          "role": "policy",
+          "assignment": "核定订单退款上限，列规则、构成、计算及原始证据编号。",
+          "model": "workbuddy/deepseek-v4.1-flash",
+          "rpc_model": "workbuddy/deepseek-v4.1-flash",
+          "response_model": "workbuddy/deepseek-v4.1-flash",
+          "requests": 1,
+          "status": 200,
+          "stop": "stop",
+          "chunks": 1,
+          "scoped_input": true,
+          "proof_ok": true,
+          "output": "计算：6897-264=6633分；配送费500分不退。结论：退款上限6633分。证据：E-3A59548A41BC",
+          "relative_ms": {
+            "started": 0,
+            "sent": 225,
+            "first_text": 1945,
+            "last_text": 1945,
+            "done": 2053,
+            "agent_end": 2054
+          }
+        },
+        {
+          "job": "jc4779536",
+          "role": "ledger",
+          "assignment": "核算该订单实际已到账退款分数，列流水依据和原始证据编号。",
+          "model": "auto/glm-5.3-flash",
+          "rpc_model": "auto/glm-5.3-flash",
+          "response_model": "group/auto-glm-5-3-flash",
+          "requests": 1,
+          "status": 200,
+          "stop": "stop",
+          "chunks": 51,
+          "scoped_input": true,
+          "proof_ok": true,
+          "output": "核算到账退款：3349 + 4027 = 7376 分（失败800分不计）。结论：实际到账退款总额 7376 分。证据编号：E-C497362A47F4。",
+          "relative_ms": {
+            "started": 1,
+            "sent": 225,
+            "first_text": 1291,
+            "last_text": 1913,
+            "done": 1997,
+            "agent_end": 2000
+          }
+        }
+      ],
+      "confirmed_inputs": {
+        "policy": "商品标价6897分，另收配送费500分。规则为退款上限等于商品标价减优惠券，配送费不退，优惠券为264分。"
+      },
+      "expected": {
+        "policy": 6633
+      },
+      "expected_markers": {
+        "policy": "E-3A59548A41BC"
+      },
+      "overlap_ms": {
+        "rpc": 1999,
+        "http": 1688,
+        "text": 0
+      },
+      "answer": "**按规则最多允许退 6633 分，当前可追加退款 0 分。**\n\n- 规则专家（policy）：6897 − 264 = 6633 分，配送费 500 分不退。证据：`E-3A59548A41BC`\n- 流水专家（ledger）：实际到账 3349 + 4027 = 7376 分，失败的 800 分不计。证据：`E-C497362A47F4`\n\n实际已超额退款 **743 分**。"
+    },
+    {
+      "case": "static",
+      "prompt": "仅核对下单时的静态计价规则。商品标价扣除优惠券后是多少分？本题只涉及这两个字段，不考虑任何后续支付或退款情况。请简短给出计算式、结果和引用的原始证据编号，注明来源。",
+      "parent": "gpt-6.3-astra",
+      "provider": "openai",
+      "sandbox": "readOnly",
+      "status": "completed",
+      "elapsed_ms": 21707,
+      "parent_events": [
+        {
+          "item": "userMessage",
+          "at": 4120
+        },
+        {
+          "item": "agentMessage",
+          "at": 7505
+        },
+        {
+          "item": "mcpToolCall",
+          "at": 10587,
+          "tool": "pg_list_agents",
+          "status": "completed"
+        },
+        {
+          "item": "mcpToolCall",
+          "at": 15577,
+          "tool": "pg_delegate",
+          "status": "completed"
+        },
+        {
+          "item": "mcpToolCall",
+          "at": 18469,
+          "tool": "pg_result",
+          "status": "completed"
+        },
+        {
+          "item": "agentMessage",
+          "at": 21661
+        }
+      ],
+      "roles_expected": [
+        "policy"
+      ],
+      "roles_actual": [
+        "policy"
+      ],
+      "query_ms": 2894,
+      "returned_ids": [
+        "j345a80ac"
+      ],
+      "jobs": [
+        {
+          "job": "j345a80ac",
+          "role": "policy",
+          "assignment": "仅提供下单时商品标价和优惠券扣减金额（分）及对应原始证据编号和来源，核算两者之差。",
+          "model": "workbuddy/deepseek-v4.1-flash",
+          "rpc_model": "workbuddy/deepseek-v4.1-flash",
+          "response_model": "workbuddy/deepseek-v4.1-flash",
+          "requests": 1,
+          "status": 200,
+          "stop": "stop",
+          "chunks": 1,
+          "scoped_input": true,
+          "proof_ok": true,
+          "output": "计算式：7290−279=7011分；配送费500分不退。退款上限结论：7011分。证据编号：E-4D4CF9041D9A。",
+          "relative_ms": {
+            "started": 0,
+            "sent": 236,
+            "first_text": 2043,
+            "last_text": 2043,
+            "done": 2175,
+            "agent_end": 2178
+          }
+        }
+      ],
+      "confirmed_inputs": {
+        "policy": "商品标价7290分，另收配送费500分。规则为退款上限等于商品标价减优惠券，配送费不退，优惠券为279分。"
+      },
+      "expected": {
+        "policy": 7011
+      },
+      "expected_markers": {
+        "policy": "E-4D4CF9041D9A"
+      },
+      "overlap_ms": {
+        "rpc": null,
+        "http": null,
+        "text": null
+      },
+      "answer": "商品标价 7290 分 − 优惠券 279 分 = **7011 分**。\n\n来源：计价规则专家（policy），原始证据编号 `E-4D4CF9041D9A`。"
+    }
+  ]
+}

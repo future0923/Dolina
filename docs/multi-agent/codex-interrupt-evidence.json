@@ -1,0 +1,152 @@
+{
+  "model": "gpt-6.3-astra",
+  "engine": "codex",
+  "runs": [
+    {
+      "part": 1,
+      "thread": "745d917826e0",
+      "new_process": true,
+      "complete": {
+        "mode": "baseline",
+        "turn": "071c869d6ef8",
+        "trace": [
+          [
+            "first_text",
+            5863
+          ],
+          [
+            "completed",
+            5972
+          ]
+        ],
+        "text_chars": 5,
+        "delta_count": 1,
+        "completed_text_items": 1,
+        "terminal": "completed",
+        "exact": true
+      },
+      "stop": {
+        "mode": "interrupt",
+        "turn": "722b7becc1dd",
+        "trace": [
+          [
+            "first_text",
+            2406
+          ],
+          [
+            "interrupt_sent",
+            2406
+          ],
+          [
+            "interrupt_ack",
+            2457
+          ],
+          [
+            "interrupted",
+            2458
+          ]
+        ],
+        "text_chars": 24,
+        "delta_count": 14,
+        "completed_text_items": 0,
+        "terminal": "interrupted"
+      },
+      "before_close": "interrupted",
+      "exit": 0
+    },
+    {
+      "part": 2,
+      "thread": "745d917826e0",
+      "new_process": true,
+      "on_resume": {
+        "722b7becc1dd": "interrupted",
+        "071c869d6ef8": "completed"
+      },
+      "stopped_turn_status": "interrupted",
+      "complete": {
+        "mode": "new_summary",
+        "turn": "b972226e90d8",
+        "trace": [
+          [
+            "first_text",
+            5997
+          ],
+          [
+            "completed",
+            6199
+          ]
+        ],
+        "text_chars": 31,
+        "delta_count": 17,
+        "completed_text_items": 1,
+        "terminal": "completed",
+        "exact": true
+      },
+      "after_summary": {
+        "b972226e90d8": "completed",
+        "722b7becc1dd": "interrupted",
+        "071c869d6ef8": "completed"
+      },
+      "stop": {
+        "mode": "kill",
+        "turn": "e93df3cc3085",
+        "trace": [
+          [
+            "first_text",
+            2165
+          ],
+          [
+            "exit_sigkill",
+            2178
+          ]
+        ],
+        "text_chars": 1,
+        "delta_count": 1,
+        "completed_text_items": 0,
+        "terminal": "unknown",
+        "exit": -9
+      },
+      "exit": -9
+    },
+    {
+      "part": 3,
+      "thread": "745d917826e0",
+      "new_process": true,
+      "on_resume": {
+        "e93df3cc3085": "interrupted",
+        "b972226e90d8": "completed",
+        "722b7becc1dd": "interrupted",
+        "071c869d6ef8": "completed"
+      },
+      "stopped_turn_status": "interrupted",
+      "complete": {
+        "mode": "new_summary",
+        "turn": "2650123d7994",
+        "trace": [
+          [
+            "first_text",
+            7949
+          ],
+          [
+            "completed",
+            8944
+          ]
+        ],
+        "text_chars": 31,
+        "delta_count": 17,
+        "completed_text_items": 1,
+        "terminal": "completed",
+        "exact": true
+      },
+      "after_summary": {
+        "2650123d7994": "completed",
+        "e93df3cc3085": "interrupted",
+        "b972226e90d8": "completed",
+        "722b7becc1dd": "interrupted",
+        "071c869d6ef8": "completed"
+      },
+      "exit": 0
+    }
+  ],
+  "decision": "new_summary_verified"
+}
