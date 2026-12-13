@@ -550,17 +550,30 @@ fn keychain_hint(paths: &Paths, id: &str) -> Option<String> {
 }
 
 pub(crate) fn keychain_get(paths: &Paths, id: &str) -> Option<String> {
+    keychain_password(paths, id).map(|key| key.trim().to_owned()).filter(|key| !key.is_empty())
+}
+
+/// security(1) terminates its output with a newline. Spaces belong to the password.
+pub(crate) fn keychain_password(paths: &Paths, id: &str) -> Option<String> {
     if !paths.keychain { return None; }
     let output = Command::new("/usr/bin/security").args(["find-generic-password", "-s", &keychain_service(id), "-a", KEYCHAIN_ACCOUNT, "-w"])
         .stderr(Stdio::null()).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()).filter(|key| !key.is_empty())
+    if !output.status.success() { return None; }
+    let bytes = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+    std::str::from_utf8(bytes).ok().filter(|value| !value.is_empty()).map(str::to_owned)
 }
 
 pub(crate) fn keychain_delete(paths: &Paths, id: &str) {
-    if paths.keychain {
-        let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", &keychain_service(id), "-a", KEYCHAIN_ACCOUNT])
-            .stdout(Stdio::null()).stderr(Stdio::null()).status();
-    }
+    let _ = keychain_delete_checked(paths, id);
+}
+
+/// A retry may find that an earlier deletion already succeeded. security(1)
+/// returns the low byte of errSecItemNotFound (-25300) in that case.
+pub(crate) fn keychain_delete_checked(paths: &Paths, id: &str) -> bool {
+    paths.keychain && Command::new("/usr/bin/security")
+        .args(["delete-generic-password", "-s", &keychain_service(id), "-a", KEYCHAIN_ACCOUNT])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()
+        .is_ok_and(|status| status.success() || status.code() == Some(44))
 }
 
 /// Resolves a key the way pi does: `!command`, `$NAME`, or the literal value.

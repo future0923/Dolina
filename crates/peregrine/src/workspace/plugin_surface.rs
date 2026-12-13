@@ -5,6 +5,7 @@ use std::{
 
 use gpui_kit::{TestSupportExt as _, assets::IconName};
 use peregrine_plugin_api::ui::{Node, Tone, Tree, View};
+use peregrine_plugin_sdk::project::Projects as _;
 
 use super::*;
 use crate::extensions::settings::action;
@@ -14,10 +15,21 @@ mod task_page;
 #[path = "plugin_progress.rs"]
 pub(crate) mod plugin_progress;
 
+#[path = "plugin_backend.rs"]
+mod backend;
+pub(crate) use backend::accepts_surface;
+#[path = "linked_surface.rs"]
+mod linked;
+pub(crate) use linked::{card_display, conversation_card, install_surfaces, page_reviews, settings_panels, status_indicator};
 
 const PAGE_LIMIT: usize = 3;
 
 enum Status {
+    Native(
+        gpui_kit::AnyView,
+        Arc<crate::plugins::project_read::Access>,
+        peregrine_plugin_sdk::Scope,
+    ),
     Loading,
     Ready(Arc<Tree>),
     Error,
@@ -26,26 +38,29 @@ enum Status {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Entry {
+    Native(crate::plugins::native::Target),
+    Service(crate::extensions::service_ui::Target),
+    Linked(linked::Target),
     Preview(usize, View),
     Installed(pages::Target),
 }
 impl Entry {
     fn view(&self) -> &View {
         match self {
+            Self::Native(target) => &target.view,
+            Self::Service(target)=>&target.view,
+            Self::Linked(target) => &target.view,
             Self::Preview(_, view) => view,
             Self::Installed(target) => &target.view,
         }
     }
     fn provider(&self) -> &str {
         match self {
+            Self::Native(target) => target.name,
+            Self::Service(target)=>&target.name,
+            Self::Linked(target) => &target.name,
             Self::Installed(target) => &target.name,
-            Self::Preview(_, view) => match view.id.as_str() {
-                "zentao" => "禅道示例",
-                "build" => "DevOps 示例",
-                "release" => "发版工具包",
-                "deps" => "依赖助手示例",
-                _ => "项目看板示例",
-            },
+            Self::Preview(_, view) => &view.title,
         }
     }
     fn installed(&self) -> Option<&pages::Target> {
@@ -58,12 +73,15 @@ impl Entry {
 }
 
 enum Backend {
+    Service(crate::extensions::service_ui::Page),
     Preview(PreviewPage),
     Installed(pages::InstalledPage),
 }
 impl Backend {
     fn new(entry: &Entry) -> Result<Self, String> {
         match entry {
+            Entry::Service(target)=>crate::extensions::service_ui::Page::new(crate::extensions::root(),target.clone()).map(Self::Service),
+            Entry::Native(_) | Entry::Linked(_) => Err("原生页面由插件直接挂载".into()),
             Entry::Preview(..) => PreviewPage::new().map(Self::Preview),
             Entry::Installed(target) => {
                 pages::InstalledPage::new(crate::extensions::root(), target.clone())
@@ -73,14 +91,16 @@ impl Backend {
     }
     fn stop(&self) {
         match self {
+            Self::Service(_) => (),
             Self::Preview(worker) => worker.stop(),
             Self::Installed(worker) => worker.stop(),
         }
     }
-    fn render(&self, entry: &Entry, action: Option<(&Tree, &str)>) -> Result<Tree, String> {
+    fn render(&self, entry: &Entry, action: Option<(&Tree, &str)>) -> Result<Arc<Tree>, String> {
         match self {
-            Self::Preview(worker) => worker.render(&entry.view().id, action.map(|(_, id)| id)),
-            Self::Installed(worker) => worker.render(action),
+            Self::Preview(worker) => worker.render(&entry.view().id, action.map(|(_, id)| id)).map(Arc::new),
+            Self::Service(page) => page.render(action),
+            Self::Installed(worker) => worker.render(action).map(Arc::new),
         }
     }
 }
@@ -92,6 +112,7 @@ struct PageSlot {
 }
 
 struct OpenPage {
+    origin_project: Option<PathBuf>,
     entry: Entry,
     generation: u64,
     status: Status,
@@ -99,6 +120,7 @@ struct OpenPage {
     busy: bool,
     project: Option<PathBuf>,
     tasks: Option<task_page::Page>,
+    width: Rc<Cell<f32>>,
 }
 impl Drop for OpenPage {
     fn drop(&mut self) {
@@ -153,6 +175,9 @@ impl Surface {
     }
     fn active(&self, entry: &Entry) -> bool {
         match entry {
+            Entry::Service(target)=>target.active(&crate::extensions::root()),
+            Entry::Native(target) => target.page().is_some(),
+            Entry::Linked(target) => target.active(),
             Entry::Preview(index, view) => {
                 self.views.get(*index) == Some(view) && !self.revoked.contains(index)
             }
@@ -190,6 +215,8 @@ impl Workspace {
     fn open_plugin_page(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
         let project = self.plugin_project(cx);
         if !self.plugin_surface.active(&entry)
+            || matches!(&entry,Entry::Service(target) if Some(&target.project)!=project.as_ref())
+            || matches!(&entry, Entry::Linked(target) if Some(&target.project) != project.as_ref())
             || entry
                 .installed()
                 .is_some_and(|target| !target.belongs_to(project.as_deref()))
@@ -227,6 +254,16 @@ impl Workspace {
         true
     }
 
+    fn native_project(&self, root: Option<&Path>) -> Option<peregrine_gpui::Project> {
+        let root = root?;
+        let project = store::owning_project(&self.projects, root)?;
+        Some(peregrine_gpui::Project {
+            name: project.name(),
+            root: root.to_path_buf(),
+            extra_dirs: project.config.extra_dirs.clone(),
+        })
+    }
+
     fn enter_plugin_page(
         &mut self,
         entry: Entry,
@@ -235,28 +272,94 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let active = self.plugin_surface.active(&entry) && project == self.plugin_project(cx);
+        self.enter_plugin_route(entry, project, configure, serde_json::Value::Null, window, cx);
+    }
+
+    fn enter_plugin_route(
+        &mut self,
+        entry: Entry,
+        project: Option<PathBuf>,
+        configure: bool,
+        route: serde_json::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let origin_project = self.plugin_project(cx);
+        let active = self.plugin_surface.active(&entry) && match &entry {
+            Entry::Linked(t) => Some(&t.project) == project.as_ref() && self.project_dirs().contains(&t.project),
+            _ => project == origin_project,
+        };
         self.plugin_surface.generation += 1;
         let generation = self.plugin_surface.generation;
-        let installed = entry.installed().is_some();
-        let tasks = entry.installed().filter(|target| target.view.surface == peregrine_plugin_api::ui::Surface::TaskSource)
+        let installed = entry.installed().is_some() || matches!(entry,Entry::Service(_));
+        let tasks = entry.installed().filter(|target| active && target.view.surface == peregrine_plugin_api::ui::Surface::TaskSource)
             .map(|target| task_page::Page::new(target, project.as_deref(), window, cx));
+        let width = Rc::new(Cell::new(0.));
+        let linked = matches!(entry, Entry::Linked(_));
         let task_page = tasks.is_some();
+        let native = matches!(entry, Entry::Native(_));
+        let status = if !active {
+            Status::Revoked
+        } else if native || linked {
+            let (plugin, scope) = match &entry {
+                Entry::Native(target) => (target.plugin, peregrine_plugin_sdk::Scope::child(&target.lifetime)),
+                Entry::Linked(target) => (target.plugin, peregrine_plugin_sdk::Scope::default()),
+                _ => unreachable!(),
+            };
+            let project = self.native_project(project.as_deref());
+            let reads = crate::plugins::project_read::Access::new(
+                plugin, project.clone(), scope.lifetime(),
+            );
+            let host = peregrine_gpui::Host {
+                menu: Self::plugin_menu(cx, scope.lifetime()),
+                projects: reads.clone(),
+                git: reads.clone(),
+                storage: peregrine_plugin_sdk::storage::Storage::new(reads.clone()),
+                references: peregrine_plugin_sdk::references::References::new(reads.clone()),
+                lifetime: scope.lifetime(),
+                project,
+                palette: || peregrine_gpui::Palette {
+                    text: color(theme::TEXT),
+                    muted: color(theme::MUTED),
+                    line: color(theme::LINE),
+                    surface: color(theme::LANE),
+                    hover: color(theme::HOVER),
+                    accent_text: color(theme::ACCENT_TEXT),
+                },
+            };
+            let view = match &entry {
+                Entry::Native(target) => {
+                    let Some(page) = target.page_for_mount() else { return };
+                    (page.mount)(host, window, cx)
+                }
+                Entry::Linked(target) => {
+                    let Some(view) = target.mount(self, host, route, width.clone(), window, cx) else { return };
+                    view
+                }
+                _ => unreachable!(),
+            };
+            Status::Native(view, reads, scope)
+        } else {
+            Status::Loading
+        };
         self.plugin_surface.open = Some(OpenPage {
+            origin_project,
             entry,
             project,
             generation,
             busy: false,
             tasks,
+            width,
             slot: Arc::new(Mutex::new(PageSlot::default())),
-            status: if active {
-                Status::Loading
-            } else {
-                Status::Revoked
-            },
+            status,
         });
         window.focus(&self.plugin_surface.focus, cx);
-        if active && task_page {
+        if native {
+            cx.notify();
+            return;
+        }
+        if linked { cx.notify(); }
+        else if active && task_page {
             if configure { self.edit_task_connection(window, cx); }
             else { self.refresh_task_page(window, cx); }
         } else if active {
@@ -264,10 +367,11 @@ impl Workspace {
         } else {
             cx.notify();
         }
-        if !active || !installed {
+        if !active || (!installed && !linked) {
             return;
         }
         let lifetime = self.plugin_surface.open.as_ref().unwrap().slot.clone();
+        let mut revision = crate::extensions::library_change();
         cx.spawn_in(window, async move |workspace, cx| {
             loop {
                 cx.background_executor()
@@ -275,13 +379,20 @@ impl Workspace {
                     .await;
                 let next = workspace
                     .update_in(cx, |workspace, window, cx| {
-                        let valid = workspace.plugin_surface.open.as_ref().is_some_and(|page| {
-                            Arc::ptr_eq(&page.slot, &lifetime)
-                                && !matches!(page.status, Status::Revoked)
-                        });
+                        let Some(page) = workspace.plugin_surface.open.as_ref()
+                            .filter(|page| Arc::ptr_eq(&page.slot, &lifetime)) else { return false };
+                        let valid = !matches!(page.status, Status::Revoked);
+                        let current = crate::extensions::library_change();
+                        // A frame may already have invalidated the old snapshot.
+                        if revision != current && workspace.reload_plugin_snapshot(window, cx) {
+                            return false;
+                        }
                         if valid {
-                            workspace.recheck_plugin_page(cx);
-                            workspace.maybe_refresh_task_page(window, cx);
+                            if revision != current {
+                                workspace.recheck_plugin_page(cx);
+                                revision = current;
+                            }
+                            if !linked { workspace.maybe_refresh_task_page(window, cx); }
                         }
                         valid
                     })
@@ -316,7 +427,37 @@ impl Workspace {
         let Some((entry, project)) = self.plugin_surface.resume.take() else {
             return false;
         };
+        let entry = Self::replacement_page(&entry, project.as_deref()).unwrap_or(entry);
         self.enter_plugin_page(entry, project, false, window, cx);
+        true
+    }
+
+    // Resolve again on return from permission settings as well as on a live
+    // upgrade. Only an approved entry for this project and source may replace it.
+    fn replacement_page(entry: &Entry, project: Option<&Path>) -> Option<Entry> {
+        let root = crate::extensions::root();
+        match entry {
+            Entry::Installed(old) => pages::available(&root, project).into_iter()
+                .find(|t| t.plugin == old.plugin && t.view.id == old.view.id
+                    && t.view.surface == old.view.surface && t.snapshot != old.snapshot)
+                .map(Entry::Installed),
+            Entry::Linked(old) => linked::available(project).into_iter()
+                .find(|t| t.plugin == old.plugin && t.server == old.server && t.snapshot != old.snapshot)
+                .map(Entry::Linked),
+            Entry::Service(old) => crate::extensions::service_ui::available(&root, project).into_iter()
+                .find(|t| t.plugin == old.plugin && t.view.id == old.view.id && t.snapshot != old.snapshot)
+                .map(Entry::Service),
+            _ => None,
+        }
+    }
+
+    fn reload_plugin_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(page) = self.plugin_surface.open.as_ref() else { return false };
+        if page.origin_project != self.plugin_project(cx) { return false }
+        let Some(entry) = Self::replacement_page(&page.entry, page.project.as_deref()) else { return false };
+        // Remount task pages too, discarding the old form, list, connection
+        // state and generation before any new request is issued.
+        self.enter_plugin_page(entry, page.project.clone(), false, window, cx);
         true
     }
 
@@ -324,7 +465,9 @@ impl Workspace {
         if self.plugin_surface.open.as_ref().is_some_and(|page| {
             !matches!(page.status, Status::Revoked)
                 && (!self.plugin_surface.active(&page.entry)
-                    || page.project != self.plugin_project(cx))
+                    || page.origin_project != self.plugin_project(cx)
+                    || matches!(&page.status, Status::Native(_, old, scope) if !scope.is_current() || old.current() != self.native_project(page.project.as_deref()).as_ref())
+                    || matches!(&page.entry, Entry::Linked(t) if page.project != page.origin_project && !self.project_dirs().contains(&t.project)))
         }) {
             self.revoke_plugin_page(cx);
         }
@@ -340,7 +483,7 @@ impl Workspace {
         let Some(page) = self.plugin_surface.open.as_mut() else {
             return;
         };
-        if page.busy || matches!(page.status, Status::Revoked) {
+        if page.busy || matches!(page.status, Status::Revoked | Status::Native(..)) {
             return;
         }
         let tree = if let Some(action) = &action {
@@ -377,9 +520,7 @@ impl Workspace {
                             backend
                         }
                     };
-                    backend
-                        .render(&entry, tree.as_deref().zip(action.as_deref()))
-                        .map(Arc::new)
+                    backend.render(&entry, tree.as_deref().zip(action.as_deref()))
                 })
                 .await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
@@ -436,17 +577,24 @@ impl Workspace {
             .and_then(|page| (!matches!(page.status, Status::Revoked)).then_some(&page.entry));
         let open = !surface.folded;
         let project = self.plugin_project(cx);
+        let linked_pages = linked::available(project.as_deref());
+        let services = crate::extensions::service_ui::available(&crate::extensions::root(), project.as_deref());
         let available = surface
             .views
             .iter()
             .enumerate()
             .filter(|(index, _)| !surface.revoked.contains(index))
             .map(|(index, view)| Entry::Preview(index, view.clone()))
+            .chain(crate::plugins::native::available().map(Entry::Native))
             .chain(
                 pages::available(&crate::extensions::root(), project.as_deref())
                     .into_iter()
                     .map(Entry::Installed),
             )
+            .chain(services.into_iter().filter(|service| !linked_pages.iter().any(|page|
+                page.plugin == service.plugin && page.server == service.server && page.view.id == service.view.id
+            )).map(Entry::Service))
+            .chain(linked_pages.iter().cloned().map(Entry::Linked))
             .collect::<Vec<_>>();
         let total = available.len();
         if total == 0 {
@@ -520,6 +668,9 @@ impl Workspace {
                     let view = entry.view();
                     let selected = selected == Some(&entry);
                     let id = match &entry {
+                        Entry::Native(target) => ElementId::from(format!("native-sidebar:{}:{}", target.plugin, view.id)),
+                        Entry::Linked(target) => ElementId::from(format!("plugin-sidebar:{}:{}", target.plugin, view.id)),
+                        Entry::Service(target)=>ElementId::from(format!("plugin-sidebar:{}:{}",target.plugin,view.id)),
                         Entry::Installed(target) => {
                             ElementId::from(format!("plugin-sidebar:{}:{}", target.plugin, view.id))
                         }
@@ -548,14 +699,12 @@ impl Workspace {
                         .hover(|row| row.bg(color(theme::HOVER)))
                         .focus_visible(|row| row.bg(color(theme::HOVER)))
                         .child(
-                            Icon::new(if view.surface == peregrine_plugin_api::ui::Surface::TaskSource { Lucide::Target } else { match view.id.as_str() {
-                                "zentao" => Lucide::FileText,
-                                "build" => Lucide::Server,
-                                "release" => Lucide::Clock,
-                                "deps" => Lucide::RefreshCw,
+                            Icon::new(match &entry {
+                                Entry::Native(target) => target.icon,
+                                Entry::Linked(target) => target.icon,
+                                _ if view.surface == peregrine_plugin_api::ui::Surface::TaskSource => Lucide::Target,
                                 _ => Lucide::Grid2x2,
-                            }})
-                            .size(px(15.)),
+                            }).size(px(15.)),
                         )
                         .child(div().truncate().child(view.title.clone()))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -605,16 +754,34 @@ impl Workspace {
         )
     }
 
-    pub(super) fn render_plugin_page(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_plugin_page(&self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(page) = &self.plugin_surface.open else {
             return div().into_any_element();
         };
         let view = page.entry.view();
+        page.width.set(width);
         if let Some(tasks) = &page.tasks {
             return self.render_task_page(page, tasks, width, window, cx);
         }
-        let installed = page.entry.installed().is_some();
+        let installed = page.entry.installed().is_some() || matches!(page.entry, Entry::Service(_) | Entry::Linked(_));
         let body = match &page.status {
+            Status::Native(view, ..) => {
+                // The plugin owns the whole content area, including its scrolling and layout.
+                return div()
+                    .id("native-plugin-page")
+                    .test_support()
+                    .key_context("PeregrinePluginPage")
+                    .track_focus(&self.plugin_surface.focus)
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .on_action(cx.listener(|this, _: &CloseSettings, window, cx| {
+                        this.close_plugin_page(window, cx)
+                    }))
+                    .child(view.clone())
+                    .into_any_element();
+            }
             Status::Ready(tree) => draw_node(&tree.root, page.generation, page.busy, cx),
             Status::Loading => panel_message(
                 IconName::RefreshCw,
@@ -659,7 +826,7 @@ impl Workspace {
             ),
         };
         let provider = page.entry.provider();
-        let project = if installed {
+        let project = if installed || matches!(page.entry, Entry::Native(_)) {
             page.project
                 .as_ref()
                 .map_or_else(|| "所有项目".into(), |path| self.project_title(path))
@@ -688,7 +855,7 @@ impl Workspace {
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(px(780.))
+                    .max_w(px(if matches!(page.entry, Entry::Service(_) | Entry::Linked(_)){1180.}else{780.}))
                     .mx_auto()
                     .px(px(pad))
                     .pt(px(60.))
@@ -858,6 +1025,38 @@ fn draw_node(node: &Node, generation: u64, busy: bool, cx: &mut Context<Workspac
 pub(crate) fn draw_component(node: &Node, button: &mut impl FnMut(&str, &str, bool) -> AnyElement) -> AnyElement {
     use crate::model_settings::{State as Pill, status};
     match node {
+        Node::Split { left,right,basis,below } => h_flex().w_full().min_w_0().items_start().flex_wrap().gap(px(16.))
+            .child(div().min_w_0().flex_grow(1.).flex_basis(px(*basis as f32)).child(draw_component(left,button)))
+            .child(div().min_w_0().flex_grow(2.).flex_basis(px((*below-*basis-16) as f32)).child(draw_component(right,button))).into_any_element(),
+        Node::Outline { children } => v_flex().w_full().min_w_0().py(px(4.)).rounded(px(12.))
+            .border_1().border_color(color(theme::LINE)).bg(color(theme::RAISED))
+            .children(children.iter().map(|n|draw_component(n,button))).into_any_element(),
+        Node::Branch { title,action,expanded,children } => v_flex().min_w_0().px(px(10.)).py(px(4.))
+            .child(h_flex().gap(px(6.)).child(Icon::new(if *expanded{Lucide::ChevronDown}else{Lucide::ChevronRight})
+                .size(px(12.)).text_color(color(theme::MUTED))).child(button(title,action,false)))
+            .when(*expanded,|col|col.child(v_flex().gap(px(8.)).ml(px(6.)).pl(px(14.)).py(px(7.))
+                .border_l_1().border_color(color(theme::LINE)).children(children.iter().map(|n|draw_component(n,button)))))
+            .into_any_element(),
+        Node::Meter{label,value,detail:hint}=>v_flex().min_w_0().gap(px(6.)).child(detail(label.clone()))
+            .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(value.clone()))
+            .when_some(hint.clone(),|col,hint|col.child(detail(hint))).into_any_element(),
+        Node::Panel { children } => v_flex().w_full().min_w_0().gap(px(12.)).p(px(16.))
+            .border_1().border_color(color(theme::LINE)).rounded(px(12.)).bg(color(theme::RAISED))
+            .children(children.iter().map(|n|draw_component(n,button))).into_any_element(),
+        Node::Columns { basis, children } => h_flex().w_full().min_w_0().items_start().flex_wrap().gap(px(12.))
+            .children(children.iter().map(|n|div().min_w_0().flex_grow(1.).flex_basis(px(*basis as f32)).child(draw_component(n,button)))).into_any_element(),
+        Node::Tabs { selected, items } => h_flex().gap(px(6.)).flex_wrap().border_b_1().border_color(color(theme::LINE))
+            .children(items.iter().map(|n|match n {
+                Node::Button{action,text,..} if action==selected=>div().px(px(10.)).py(px(7.)).text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM).border_b_2().border_color(color(theme::ACCENT)).child(text.clone()).into_any_element(),
+                _=>draw_component(n,button),
+            })).into_any_element(),
+        Node::Table { headers, rows } => v_flex().min_w_0().w_full()
+            .child(h_flex().w_full().py(px(8.)).gap(px(8.)).children(headers.iter().map(|header|
+                div().flex_1().min_w_0().text_size(px(12.)).text_color(color(theme::MUTED)).child(header.clone()))))
+            .children(rows.iter().map(|cells|h_flex().min_w_0().w_full().gap(px(8.)).py(px(9.))
+                .border_t_1().border_color(color(theme::LINE_SOFT)).children(cells.iter().map(|n|
+                    div().flex_1().min_w_0().child(draw_component(n,button)))))).into_any_element(),
         Node::Stack { children } => v_flex()
             .gap(px(16.))
             .children(
@@ -1004,6 +1203,199 @@ mod tests {
         assert_eq!(visible_pages(5, false, Some(0)), [0, 1, 2]);
         assert_eq!(visible_pages(5, false, Some(4)), [0, 1, 4]);
         assert_eq!(visible_pages(5, true, Some(4)), [0, 1, 2, 3, 4]);
+    }
+
+    #[gpui_kit::test]
+    #[ignore = "requires a fresh pg-task-upgrade-* PEREGRINE_DATA_DIR; offline"]
+    fn task_upgrade_remounts_only_an_approved_replacement(cx: &mut TestAppContext) {
+        use crate::extensions::{self, Library, catalog};
+
+        let root = extensions::root();
+        assert!(root.file_name().unwrap().to_string_lossy().starts_with("pg-task-upgrade-"));
+        assert!(!root.join("library.json").exists());
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/plugins/incident-desk")
+            .canonicalize().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().canonicalize().unwrap();
+        catalog::copy_tree(&fixture, &source).unwrap();
+        let install = |consent| {
+            let mut draft = catalog::plugin_source(source.to_str().unwrap()).unwrap();
+            catalog::prepare_worker_review(&root, &mut draft).unwrap();
+            catalog::install_reviewed_worker(&root, draft, consent).unwrap();
+        };
+        install(catalog::WorkerConsent {
+            sidebar: ["incidents".into()].into(),
+            ..Default::default()
+        });
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path().canonicalize().unwrap();
+        let (handle, workspace) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::apply_test(cx);
+            cx.set_global(AgentHost::fixture());
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                let projects = vec![Project::new(path.clone())];
+                cx.new(|cx| Workspace::new_with(window, cx, Some(path), Some(projects)))
+            }).unwrap()
+        });
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.update(|window, cx| workspace.update(cx, |ws, cx| {
+            let current = ws.plugin_project(cx);
+            let old = pages::available(&root, current.as_deref()).remove(0);
+            ws.open_plugin_page(Entry::Installed(old.clone()), window, cx);
+            let page = ws.plugin_surface.open.as_ref().unwrap();
+            assert!(page.tasks.is_some());
+            let old_generation = page.generation;
+            let slot = page.slot.clone();
+            assert!(!ws.reload_plugin_snapshot(window, cx));
+            // An unchanged page retains its original permission on update.
+            // Selecting it again would be an invalid review of a new entry.
+            let manifest = source.join("peregrine-plugin.json");
+            let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+            data["version"] = "1.0.1".into();
+            std::fs::write(manifest, serde_json::to_vec(&data).unwrap()).unwrap();
+            install(Default::default());
+            assert!(ws.reload_plugin_snapshot(window, cx));
+            let page = ws.plugin_surface.open.as_ref().unwrap();
+            let next = page.entry.installed().unwrap();
+            assert!(page.tasks.is_some() && page.generation > old_generation);
+            assert!(slot.lock().unwrap().canceled);
+            assert_ne!(next.snapshot, old.snapshot);
+            assert_ne!(next.fingerprint(), old.fingerprint());
+            assert_ne!(next.view_epoch(), old.view_epoch());
+            assert!(!old.active(&root));
+            let plugin = Library::load(&root).unwrap().plugins.remove(0);
+            catalog::set_worker_page(&root, &plugin, &next.view, false).unwrap();
+            assert!(!ws.reload_plugin_snapshot(window, cx));
+            ws.recheck_plugin_page(cx);
+            let page = ws.plugin_surface.open.as_ref().unwrap();
+            assert!(page.tasks.is_none() && matches!(page.status, Status::Revoked));
+        }));
+    }
+
+    #[cfg(native_fixture)]
+    include!(concat!(env!("OUT_DIR"), "/native_fixture.rs"));
+
+    #[cfg(native_fixture)]
+    #[gpui_kit::test]
+    #[ignore = "requires an empty, isolated PEREGRINE_DATA_DIR; offline"]
+    fn linked_gpui_plugin_owns_page_and_events(cx: &mut TestAppContext) {
+        let root = crate::extensions::root();
+        assert!(root.file_name().unwrap().to_string_lossy().starts_with("pg-native-"));
+        assert!(!root.join("plugins.json").exists());
+        crate::plugins::native::install(fixture_plugin::PLUGINS);
+        crate::plugins::plugins(&root);
+        assert!(crate::plugins::native::check_install("native.project").is_err());
+        let project = tempfile::tempdir().unwrap();
+        let main = project.path().canonicalize().unwrap();
+        let extra = tempfile::tempdir().unwrap();
+        for (dir, branch) in [(main.as_path(), "one"), (extra.path(), "two")] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(dir)
+                    .env_clear()
+                    .env("PATH", agent_core::agent_path())
+                    .args(["init", "-q", "-b", branch])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let mut fixture = Project::new(main.clone());
+        fixture.config.extra_dirs.push(extra.path().to_path_buf());
+        let (handle, workspace) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::apply_test(cx);
+            cx.bind_keys(key_bindings());
+            cx.set_global(AgentHost::fixture());
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Workspace::new_with(window, cx, Some(main), Some(vec![fixture])))
+            }).unwrap()
+        });
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(gpui_kit::size(px(1440.), px(900.)));
+        visual.run_until_parked();
+        let sidebar = "native-sidebar:native.project:directories";
+        let access = visual.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(sidebar, cx);
+            window.render_frame(cx);
+            let open = workspace.read(cx).plugin_surface.open.as_ref().unwrap();
+            let Status::Native(_, reads, _) = &open.status else {
+                panic!("no native project")
+            };
+            let access = reads.clone();
+            assert_eq!(reads.current().unwrap().extra_dirs, [extra.path()]);
+            assert!(open.slot.lock().unwrap().backend.is_none());
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("native-project-paths").is_none());
+            window.click("native-project-toggle", cx);
+            window.render_frame(cx);
+            assert!(window.find("native-project-paths").visible());
+            access
+        });
+        use peregrine_plugin_sdk::project::{Git as _, ReadError};
+        let directories = smol::block_on(access.roots()).unwrap();
+        assert_eq!(directories.len(), 2);
+        for (dir, branch) in directories.iter().zip(["one", "two"]) {
+            let repo = smol::block_on(access.inspect(&dir.id)).unwrap();
+            assert_eq!(repo.branch.as_deref(), Some(branch));
+        }
+        visual.simulate_resize(gpui_kit::size(px(720.), px(560.)));
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("native-project-paths").visible());
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("native-project-paths").is_none());
+            window.press("space", cx);
+            window.render_frame(cx);
+            assert!(window.find("native-project-paths").visible());
+            let mut targets = crate::plugins::native::available();
+            let old = targets.next().unwrap();
+            let sibling = targets.next().unwrap();
+            assert_eq!(old.view.id, sibling.view.id);
+            assert_ne!(old.plugin, sibling.plugin);
+            let Status::Native(_, _, scope) = &workspace.read(cx).plugin_surface.open.as_ref().unwrap().status else { panic!() };
+            let first = scope.lifetime();
+            assert!(first.is_current());
+            crate::plugins::set_enabled(&root, "native.project", false).unwrap();
+            assert!(!first.is_current());
+            workspace.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+            assert!(window.try_find("native-project-toggle").is_none());
+            assert!(window.try_find(sidebar).is_none());
+            assert!(sibling.lifetime.is_current());
+            window.click("native-sidebar:native.summary:directories", cx);
+            window.render_frame(cx);
+            assert!(window.find("native-summary-page").visible());
+            crate::plugins::set_enabled(&root, "native.project", true).unwrap();
+            assert!(old.page().is_none());
+            assert!(!first.is_current());
+            workspace.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+            window.click(sidebar, cx);
+            window.render_frame(cx);
+            assert!(window.find("native-project-toggle").visible());
+            assert!(window.try_find("native-project-paths").is_none());
+            let Status::Native(_, _, scope) = &workspace.read(cx).plugin_surface.open.as_ref().unwrap().status else { panic!() };
+            let second = scope.lifetime();
+            assert!(second.is_current());
+            workspace.update(cx, |ws, cx| {
+                ws.projects.iter_mut().for_each(|p| p.config.extra_dirs.clear());
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("native-project-toggle").is_none());
+            assert!(!second.is_current());
+            assert!(crate::plugins::native::available().next().unwrap().page().is_some());
+        });
+        assert_eq!(
+            smol::block_on(access.inspect(&directories[0].id)),
+            Err(ReadError::Revoked)
+        );
     }
 
     #[gpui_kit::test]

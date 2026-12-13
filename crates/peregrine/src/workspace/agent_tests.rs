@@ -119,7 +119,7 @@ fn explicit_new_chat_reuses_empty_tab_with_the_current_default(cx: &mut TestAppC
     });
 }
 
-fn fixture_window(cx: &TestAppContext, cwd: &Path) -> (VisualTestContext, Entity<Workspace>) {
+pub(super) fn fixture_window(cx: &TestAppContext, cwd: &Path) -> (VisualTestContext, Entity<Workspace>) {
     let (handle, view) = cx.update(|cx| {
         gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| Workspace::new_with(window, cx, Some(cwd.into()), Some(Vec::new())))
@@ -419,7 +419,7 @@ fn automation_form_saves_paused_and_history_does_not_activate_on_enter(cx: &mut 
     });
 }
 
-fn wait_loopback(window: &mut VisualTestContext, name: &str, mut ready: impl FnMut(&mut VisualTestContext) -> bool) {
+pub(super) fn wait_loopback(window: &mut VisualTestContext, name: &str, mut ready: impl FnMut(&mut VisualTestContext) -> bool) {
     let until = Instant::now() + Duration::from_secs(90);
     loop {
         window.executor().advance_clock(Duration::from_millis(25));
@@ -785,7 +785,7 @@ fn approvals_keep_the_global_slot_and_a_failed_queued_launch_retains_its_message
     });
 }
 
-fn palette_host(cx: &mut TestAppContext) {
+pub(super) fn palette_host(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         theme::apply_test(cx);
@@ -2246,10 +2246,11 @@ fn real_zentao_standalone_plugin_reads_by_id(cx: &mut TestAppContext) {
     assert!(Library::load(&root).unwrap().mcp.is_empty());
     let project = tempfile::tempdir().unwrap();
     let project = project.path().canonicalize().unwrap();
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/zentao");
+    let folder = std::path::PathBuf::from(std::env::var_os("PEREGRINE_TASK_QA_PACKAGE")
+        .expect("set PEREGRINE_TASK_QA_PACKAGE to the reviewed Worker package"));
     let mut draft = catalog::plugin_source(folder.to_str().unwrap()).unwrap();
     catalog::prepare_worker_review(&root, &mut draft).unwrap();
-    let consent = catalog::WorkerConsent { sidebar: ["zentao".into(), "pick".into()].into(), ..Default::default() };
+    let consent = catalog::WorkerConsent { checked:[peregrine_plugin_api::Capability::Network].into(), sidebar: ["zentao".into(), "pick".into()].into(), ..Default::default() };
     catalog::install_reviewed_worker(&root, draft, consent).unwrap();
     let picker = crate::plugins::worker::pages::composer_targets(&root, &project, &Default::default()).into_iter()
         .find(|target| target.view.surface == Surface::ComposerSource && target.view.id == "pick").unwrap();
@@ -2509,7 +2510,7 @@ fn m4_recall_opens_citations_and_demotes_incorrect_memory(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-#[ignore = "requires an isolated copy of a saved ZenTao proposal and plugin configuration"]
+#[ignore = "requires an isolated saved ZenTao proposal with a matching Worker connection"]
 fn saved_writeback_card_keeps_its_position_when_switching_actions(cx: &mut TestAppContext) {
     let root = crate::extensions::root().canonicalize().unwrap();
     assert!(root.parent().unwrap().file_name().unwrap().to_string_lossy().starts_with("pg-layout-"));
@@ -2521,26 +2522,53 @@ fn saved_writeback_card_keeps_its_position_when_switching_actions(cx: &mut TestA
     window.update(|window, cx| workspace.update(cx, |w, cx| w.open_stored(&summary, window, cx)));
     window.run_until_parked();
     let session = window.update(|_, cx| workspace.read(cx).focused_session(cx).unwrap());
+    let (resolutions, builds, initial_build) = window.update(|_, cx| {
+        let state = session.read(cx);
+        let card = state.task_card.as_ref().unwrap();
+        let target = crate::task_sources::target_for(state.project(), &card.link)
+            .expect("the layout fixture needs the Worker connection for this revision");
+        let resolutions = crate::task_sources::resolve_options(&target).unwrap().choices.clone();
+        let builds = card.link.task.resolve.as_ref().map(|r| r.builds.clone()).unwrap_or_default();
+        (resolutions, builds, card.build.clone())
+    });
+    let mut actions = vec![("operation:resolve", None), ("resolution", Some("duplicate")), ("resolution", Some("fixed"))];
+    if let Some((alt, _)) = builds.iter().find(|(id, _)| id != &initial_build) {
+        actions.extend([("build", Some(alt.as_str())), ("build", Some(initial_build.as_str()))]);
+    }
+    actions.push(("operation:comment", None));
     for (width, height) in [(1360., 850.), (900., 700.)] {
         window.simulate_resize(gpui_kit::size(px(width), px(height)));
         window.run_until_parked();
         let bounds = |window: &gpui_kit::Window| {
-            ["plugin-task-card", "comment", "resolve", "write"].map(|id| window.find(id).bounds())
+            ["plugin-task-card", "operation:comment", "operation:resolve", "write"].map(|id| window.find(id).bounds())
         };
         let before = window.update(|window, cx| {
             window.render_frame(cx);
             bounds(window)
         });
-        for (key, expected) in [("resolve", "resolve"), ("duplicate", "resolve"), ("fixed", "resolve"), ("comment", "comment")] {
+        for &(key, selection) in &actions {
             window.update(|window, cx| window.click(key, cx));
+            if let Some(value) = selection {
+                let choices = if key == "resolution" { &resolutions } else { &builds };
+                let index = choices.iter().position(|(id, _)| id == value).unwrap();
+                window.run_until_parked();
+                window.update(|window, cx| {
+                    window.render_frame(cx);
+                    assert!(window.find("popup-menu").visible());
+                    for _ in 0..=index { window.press("down", cx); }
+                    window.press("enter", cx);
+                });
+            }
             window.run_until_parked();
             window.update(|window, cx| {
                 window.render_frame(cx);
                 let card = session.read(cx).task_card.as_ref().unwrap();
-                assert_eq!(serde_json::to_value(card.operation).unwrap(), expected);
+                assert_eq!(card.operation.id(), key.strip_prefix("operation:").unwrap_or("resolve"));
                 assert_eq!(card.decision, crate::task_sources::Decision::Ask);
-                if key == "duplicate" || key == "fixed" { assert_eq!(card.resolution, key); }
-                assert_eq!(bounds(window), before, "{width}×{height} after {key}");
+                if let Some(value) = selection {
+                    assert_eq!(if key == "resolution" { &card.resolution } else { &card.build }, value);
+                }
+                assert_eq!(bounds(window), before, "{width}×{height} after {key} {selection:?}");
             });
         }
     }
@@ -2565,13 +2593,14 @@ fn real_codex_proposes_writeback_after_verification(cx: &mut TestAppContext) {
         let port: u16 = std::env::var("PEREGRINE_WRITEBACK_TEST_PORT").unwrap().parse().unwrap();
         (format!("http://127.0.0.1:{port}"), "qa".into(), "qa-secret".into())
     };
-    let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/zentao");
+    let plugin = std::path::PathBuf::from(std::env::var_os("PEREGRINE_TASK_QA_PACKAGE")
+        .expect("set PEREGRINE_TASK_QA_PACKAGE to the reviewed Worker package"));
     let mut draft = catalog::plugin_source(plugin.to_str().unwrap()).unwrap();
     catalog::prepare_worker_review(&root, &mut draft).unwrap();
-    catalog::install_reviewed_worker(&root, draft, catalog::WorkerConsent { sidebar: ["zentao".into()].into(), ..Default::default() }).unwrap();
+    catalog::install_reviewed_worker(&root, draft, catalog::WorkerConsent { checked:[peregrine_plugin_api::Capability::Network].into(), sidebar: ["zentao".into()].into(), ..Default::default() }).unwrap();
     let target = {
         let target = crate::plugins::worker::pages::available(&root, Some(&project)).into_iter().find(|target| target.view.id == "zentao").unwrap();
-        let cache = tasks::connect(&target, &project, tasks::Config { url, account, write_bug:live_id.clone().unwrap_or_default(), allow_write: true, ..Default::default() }, secret, true).unwrap();
+        let cache = tasks::connect(&target, &project, tasks::Config { url, account, write_id:live_id.clone().unwrap_or_default(), allow_write: true, ..Default::default() }, secret, true).unwrap();
         if live_id.is_some() {
             assert!(cache.tasks.iter().any(|task| task.id == bug && task.title.starts_with("【Peregrine 插件验收专用】")));
         }
@@ -2659,10 +2688,11 @@ fn real_codex_zentao_tool_turn_detail_and_conversation_mcp_off(cx: &mut TestAppC
     fs::create_dir_all(&project).unwrap();
     let project = project.canonicalize().unwrap();
 
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/zentao");
+    let folder = std::path::PathBuf::from(std::env::var_os("PEREGRINE_TASK_QA_PACKAGE")
+        .expect("set PEREGRINE_TASK_QA_PACKAGE to the reviewed Worker package"));
     let mut draft = catalog::plugin_source(folder.to_str().unwrap()).unwrap();
     catalog::prepare_worker_review(&root, &mut draft).unwrap();
-    let consent = catalog::WorkerConsent { sidebar: ["zentao".into(), "pick".into()].into(), ..Default::default() };
+    let consent = catalog::WorkerConsent { checked:[peregrine_plugin_api::Capability::Network].into(), sidebar: ["zentao".into(), "pick".into()].into(), ..Default::default() };
     catalog::install_reviewed_worker(&root, draft, consent).unwrap();
     let source = crate::plugins::worker::pages::available(&root, Some(&project)).into_iter()
         .find(|target| target.view.surface == Surface::TaskSource).unwrap();
@@ -2813,10 +2843,11 @@ fn real_pi_reads_image_from_zentao_composer_source(cx: &mut TestAppContext) {
     assert!(std::env::var_os("PEREGRINE_NO_KEYCHAIN").is_some());
     assert!(store::conversation_store().list().unwrap().conversations.is_empty());
     let port: u16 = std::env::var("PEREGRINE_COMPOSER_ZENTAO_MOCK_PORT").unwrap().parse().unwrap();
-    let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/zentao");
+    let plugin = std::path::PathBuf::from(std::env::var_os("PEREGRINE_TASK_QA_PACKAGE")
+        .expect("set PEREGRINE_TASK_QA_PACKAGE to the reviewed Worker package"));
     let mut draft = catalog::plugin_source(plugin.to_str().unwrap()).unwrap();
     catalog::prepare_worker_review(&data, &mut draft).unwrap();
-    let consent = catalog::WorkerConsent { sidebar: ["zentao".into(), "pick".into()].into(), ..Default::default() };
+    let consent = catalog::WorkerConsent { checked:[peregrine_plugin_api::Capability::Network].into(), sidebar: ["zentao".into(), "pick".into()].into(), ..Default::default() };
     catalog::install_reviewed_worker(&data, draft, consent).unwrap();
     Library::update(&data, |library| { library.memory = false; Ok(()) }).unwrap();
     let target = crate::plugins::worker::pages::available(&data, Some(&project)).into_iter()

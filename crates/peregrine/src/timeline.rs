@@ -20,6 +20,7 @@ use gpui_kit::{
     Window, div, px, relative, size,
 };
 use serde_json::Value;
+use peregrine_gpui::surface::{CardDisplay, CallState, ToolCall};
 
 use agent_core::{ApprovalOutcome, ItemKind, Level, QuestionAnswer, QuestionKind, Todo, TodoStatus, Tool, ToolStatus};
 
@@ -107,7 +108,7 @@ pub fn tool_activity(tool: &Tool) -> String {
     }
 }
 
-/// `(来源, 动作)` for an MCP call, e.g. `("禅道", "读取 Bug 21021")`.
+/// `(来源, 动作)` for an MCP call.
 pub(crate) fn mcp_title(tool: &Tool) -> Option<(String, String)> {
     let (server, name, args) = mcp_identity(tool)?;
     let source = match server {
@@ -115,21 +116,26 @@ pub(crate) fn mcp_title(tool: &Tool) -> Option<(String, String)> {
         "peregrine-knowledge" | "peregrine_knowledge" => "知识库".to_owned(),
         "peregrine-computer" | "peregrine_computer" => "电脑控制".to_owned(),
         "peregrine-images" | "peregrine_images" => "图像".to_owned(),
+        "peregrine-automation" | "peregrine_automation" => "自动化".to_owned(),
         "peregrine" => "Peregrine".to_owned(),
-        other => crate::task_sources::agent_label(other).unwrap_or_else(|| other.to_owned()),
+        other => crate::task_sources::agent_label(other)
+            .or_else(|| crate::extensions::plugin_service(other).map(|service| service.name))
+            .unwrap_or_else(|| other.to_owned()),
     };
     let text = |key: &str| match &args[key] {
         Value::String(text) => text.clone(),
         Value::Number(number) => number.to_string(),
         _ => String::new(),
     };
-    let kind = |value: &str| match value { "bug" => "Bug", "task" => "任务", "story" => "需求", _ => "事项" };
+    let kind = |value: &str| crate::task_sources::agent_kind_label(server,value).unwrap_or_else(||match value { "bug" => "Bug", "task" => "任务", "story" => "需求", _ => "事项" }.to_owned());
     let task_tool = server.starts_with("peregrine-");
     let action = match name {
+        "list_scheduled_jobs" if task_tool=>"查看可用插件任务".into(),
+        "propose_schedule" if task_tool=>format!("生成计划草稿「{}」",text("name")),
         "get_task" if task_tool => format!("读取 {} {}", kind(&text("kind")), text("id")),
         "find_task" if task_tool => format!("按编号查 {}", text("id")),
         "list_my_tasks" if task_tool => "读取我的待办".to_owned(),
-        "propose_writeback" if task_tool => format!("提议写回 Bug {}", text("id")),
+        "propose_writeback" if task_tool => format!("提议写回 {} {}", kind(&text("kind")), text("id")),
         "memory_search" => format!("搜索「{}」", text("query")),
         "knowledge_search" => format!("搜索「{}」", text("query")),
         "view_image" if image_server(server) => "查看图像".to_owned(),
@@ -203,6 +209,32 @@ fn mcp_identity(tool: &Tool) -> Option<(&str, &str, &Value)> {
     }
     let (server, name) = tool.name.strip_prefix("mcp__")?.split_once("__")?;
     Some((server, name, &tool.input))
+}
+
+fn service_call(tool: &Tool) -> Option<(&str, ToolCall<'_>)> {
+    let (server, method, args) = mcp_identity(tool)?;
+    let state = match tool.status {
+        ToolStatus::Pending => CallState::Pending,
+        ToolStatus::Running => CallState::Running,
+        ToolStatus::Done => CallState::Done,
+        _ => CallState::Failed,
+    };
+    Some((server, ToolCall { method, args, state, output: &tool.output }))
+}
+
+fn card_display(project: &std::path::Path, items: &[Item], index: usize) -> CardDisplay {
+    let Some(ItemKind::Tool(tool)) = items.get(index).map(|item| &item.kind) else {
+        return CardDisplay::Default;
+    };
+    let Some((server, call)) = service_call(tool) else { return CardDisplay::Default };
+    let mut previous = items[..index].iter().rev()
+        .take_while(|item| !matches!(item.kind, ItemKind::User { .. }))
+        .filter_map(|item| {
+            let ItemKind::Tool(prior) = &item.kind else { return None };
+            let (service, data) = service_call(prior)?;
+            crate::extensions::same_server(service, server).then_some(data)
+        });
+    crate::workspace::plugin_surface::card_display(project, server, call, &mut previous)
 }
 
 fn render_recall(session: &Entity<Session>, index: usize, cx: &App) -> Option<AnyElement> {
@@ -361,13 +393,16 @@ pub(crate) fn compaction_progress_row() -> AnyElement {
 
 /// One row of the virtual list.
 pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, cx: &mut App) -> AnyElement {
-    let (hidden, fork_note, note_first) = {
+    let (hidden, display, fork_note, note_first) = {
         let conversation = session.read(cx);
-        let hidden = group_head(&conversation.items, index).is_some_and(|head| head != index);
+        let items = &conversation.items;
+        let display = card_display(conversation.project(), items, index);
+        let hidden = display == CardDisplay::Covered
+            || group_head(items, index).is_some_and(|head| head != index);
         let fork_note = conversation.fork_origin().filter(|_| conversation.fork_note_row() == Some(index))
             .map(|origin| if origin.from_message { format!("从「{}」分叉，原对话保持不变", origin.title) }
                 else { format!("复制自「{}」，之后两边互不影响", origin.title) });
-        (hidden, fork_note, conversation.fork_origin().is_some_and(|origin| origin.inherited_turns == 0))
+        (hidden, display, fork_note, conversation.fork_origin().is_some_and(|origin| origin.inherited_turns == 0))
     };
     let tail = session.read(cx).turn_tail(index).map(|tail| turn_tail(session, tail, cx));
     if hidden && fork_note.is_none() && tail.is_none() {
@@ -407,14 +442,14 @@ pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, 
         None
     } else { note };
     let recall = render_recall(session, index, cx);
-    row.when(!hidden, |row| row.child(render_item(session, index, window, cx)))
+    row.when(!hidden, |row| row.child(render_item(session, index, display, window, cx)))
         .when_some(recall, |row, recall| row.child(div().mt(px(10.)).child(recall)))
         .when_some(tail, |row, tail| row.child(div().when(!hidden, |this| this.mt(px(10.))).child(tail)))
         .when_some(note, |row, note| row.child(note.mt(px(if hidden { 0. } else { 10. }))))
         .into_any_element()
 }
 
-fn render_item(session: &Entity<Session>, index: usize, window: &mut Window, cx: &mut App) -> AnyElement {
+fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, window: &mut Window, cx: &mut App) -> AnyElement {
     let session_ref = session.read(cx);
     let Some(item) = session_ref.items.get(index) else {
         return div().into_any_element();
@@ -461,6 +496,23 @@ fn render_item(session: &Entity<Session>, index: usize, window: &mut Window, cx:
         },
         ItemKind::Reasoning { text, .. } => thinking(session, id, text, item.expanded, fold, is_last && running),
         ItemKind::Tool(tool) => {
+            if matches!(display, CardDisplay::Append | CardDisplay::Replace)
+                && tool.status == ToolStatus::Done
+                && let Some((server, method, _)) = mcp_identity(tool)
+            {
+                let (server, method, output) = (server.to_owned(), method.to_owned(), tool.output.clone());
+                let project = session_ref.project().to_owned();
+                let expand = (item.expanded, item.fresh_lines);
+                let tool = tool.clone();
+                if let Some(card) = crate::workspace::plugin_surface::conversation_card(format!("plugin-card-{:?}-{id}", session.entity_id()), &project, &server, &method, &output, window, cx) {
+                    if display == CardDisplay::Append {
+                        let step = tool_row(session,id,&tool,expand,step_kind(&tool.name),&[&tool],fold,window,cx);
+                        return v_flex().w_full().gap(px(14.)).child(step).child(card).into_any_element();
+                    }
+                    return card;
+                }
+                return tool_row(session,id,&tool,expand,step_kind(&tool.name),&[&tool],fold,window,cx);
+            }
             if let Some(name) = tool.input["peregrine_subagent"]["name"].as_str()
                 .or_else(|| (matches!(tool.name.as_str(), "Agent" | "Task")).then(|| tool.input["subagent_type"].as_str()).flatten())
             {
@@ -690,16 +742,7 @@ impl Fold {
     }
 }
 
-pub(crate) fn ease(t: f32, [x1, y1, x2, y2]: [f32; 4]) -> f32 {
-    if t <= 0. || t >= 1. { return t; }
-    let bezier = |u: f32, a, b| 3. * (1. - u).powi(2) * u * a + 3. * (1. - u) * u.powi(2) * b + u.powi(3);
-    let (mut lo, mut hi) = (0., 1.);
-    for _ in 0..12 {
-        let u = (lo + hi) * 0.5;
-        if bezier(u, x1, x2) < t { lo = u; } else { hi = u; }
-    }
-    bezier((lo + hi) * 0.5, y1, y2)
-}
+pub(crate) use peregrine_gpui::theme::{ease, mono};
 
 pub fn todo_list(todos: &[Todo], changed: &[usize], motion: f32) -> gpui_kit::Div {
     v_flex().children(todos.iter().enumerate().map(|(index, todo)| {
@@ -758,10 +801,6 @@ fn icon(name: Lucide) -> Icon {
     Icon::new(name)
 }
 
-pub(crate) fn mono(cx: &App) -> SharedString {
-    cx.theme().mono_font_family.clone()
-}
-
 pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attachments::Attachment>, source: &Entity<Session>,
     fork: bool, window: &mut Window, cx: &mut App) -> AnyElement {
     struct Tools { from: f32, over: bool, changed: Option<Instant> }
@@ -800,6 +839,8 @@ pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attach
     }).collect::<Vec<_>>();
     let focus = window.use_keyed_state(format!("message-focus-{}-{id}", source.entity_id().as_u64()), cx, |_, cx| cx.focus_handle());
     let focus: FocusHandle = focus.read(cx).clone();
+    let task_visibility = files.iter().any(|file| file.task_link().is_some()).then(||
+        window.use_keyed_state(format!("message-task-{}-{id}",source.entity_id().as_u64()),cx,|_,_|std::cell::Cell::new(None)));
     let session = source.read(cx);
     let group = session.group.is_some();
     if let Some(edit) = session.message_edit.as_ref().filter(|edit| edit.row == id) {
@@ -810,7 +851,19 @@ pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attach
     let edit_source = source.clone();
     let edit_focus = focus.clone();
     let plugin_menu = !crate::plugins::declarative::menu_rows(session, crate::plugins::declarative::MenuLocation::Message, cx).is_empty()
-        || session.manual_task_card(id).is_some();
+        || task_visibility.is_some_and(|cached| {
+            // Checking the current task connection reads the library and credentials metadata.
+            // Cache visibility during hover animations; menu actions still recheck the live target.
+            let stamp = (crate::extensions::library_change(), crate::task_sources::connection_version(),
+                session.status(), session.items.len(), session.archived(), session.task_card_busy,
+                session.task_card.as_ref().map(|card|card.decision));
+            let previous = cached.read(cx).get();
+            if let Some((old, visible)) = previous && old == stamp { visible } else {
+                let visible = session.manual_task_card(id).is_some();
+                cached.read(cx).set(Some((stamp,visible)));
+                visible
+            }
+        });
     let session_id = source.entity_id();
     let controls = h_flex().id(("message-actions", id)).relative().gap(px(2.)).opacity(opacity)
         .when(group, |bar| bar.left(px((1. - opacity) * 4.)))
@@ -1052,12 +1105,12 @@ fn mcp_line(id: u64, call: &crate::session::McpCall, cx: &App) -> McpLine {
                 resolved_line(Lucide::ShieldX, color(theme::RED), "已拒绝操作".into(), target, None, cx),
             crate::session::McpState::Decided(Outcome::Project | Outcome::Auto) =>
                 resolved_line(Lucide::ShieldCheck, color(theme::GREEN), "已始终允许操作".into(), target, None, cx),
-            crate::session::McpState::Decided(Outcome::Once) =>
+            crate::session::McpState::Decided(Outcome::Once | Outcome::Session) =>
                 resolved_line(Lucide::ShieldCheck, color(theme::GREEN), "本次对话允许操作".into(), target, None, cx),
         };
         return McpLine::Resolved(line);
     }
-    let target = format!("{} · {}", call.server, call.tool);
+    let target = format!("{} · {}", call.source.as_deref().unwrap_or(&call.server), call.tool);
     let outcome = match call.state {
         crate::session::McpState::Waiting(_) => {
             return McpLine::Waiting(waiting_line(Lucide::ShieldCheck, "等你批准", Some(target), "在下方处理", cx));
@@ -1066,6 +1119,7 @@ fn mcp_line(id: u64, call: &crate::session::McpCall, cx: &App) -> McpLine {
     };
     let project = call.project.as_deref().map(|path| crate::store::project_name(std::path::Path::new(path))).unwrap_or_default();
     let line = match outcome {
+        Outcome::Session => resolved_line(Lucide::ShieldCheck,color(theme::GREEN),"本次对话已允许".into(),Some(target),None,cx),
         Outcome::Once => resolved_line(Lucide::ShieldCheck, color(theme::GREEN), "已允许这一次".into(), Some(target), None, cx),
         Outcome::Denied => resolved_line(Lucide::ShieldX, color(theme::RED), "已拒绝".into(), Some(target), None, cx),
         Outcome::Project | Outcome::Auto => {
@@ -1811,6 +1865,29 @@ mod reasoning_tests {
     fn reasoning_summary_drops_markdown_markers() {
         assert_eq!(super::plain_reasoning("**Reading the attachment**\n\n## Plan\nCheck __both__ files"),
             "Reading the attachment\n\nPlan\nCheck both files");
+    }
+
+    #[test]
+    fn service_cards_receive_normalized_calls_without_tool_envelopes() {
+        use agent_core::{Tool, ToolStatus};
+        use serde_json::json;
+        let mut tool = Tool {
+            call_id: "start".into(), name: "mcp__example__begin".into(),
+            input: json!({"id":1}), output: "response".into(),
+            status: ToolStatus::Done, duration_ms: None, kind: None, locations: vec![],
+            diffs: vec![], approval_request: None, approval_prompt: None, approval: None,
+        };
+        let (server, call) = super::service_call(&tool).unwrap();
+        assert_eq!((server, call.method, call.output), ("example", "begin", "response"));
+        assert_eq!(call.args, &json!({"id":1}));
+        assert_eq!(call.state, super::CallState::Done);
+        tool.name = "mcpToolCall".into();
+        tool.input = json!({"server":"next","tool":"lookup","arguments":{"id":2}});
+        tool.status = ToolStatus::Denied;
+        let (server, call) = super::service_call(&tool).unwrap();
+        assert_eq!((server, call.method), ("next", "lookup"));
+        assert_eq!(call.args, &json!({"id":2}));
+        assert_eq!(call.state, super::CallState::Failed);
     }
 
     #[test]

@@ -1,3 +1,13 @@
+mod market_signature;
+mod local_archive;
+#[cfg(test)]
+mod archive_tests;
+#[cfg(test)]
+mod market_snapshot;
+#[cfg(test)]
+mod market_offline;
+pub(crate) mod market_worker;
+
 use std::fs;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Component, Path, PathBuf};
@@ -226,8 +236,19 @@ pub(crate) fn copy_tree(source: &Path, dest: &Path) -> Result<()> {
     visit(source, dest, 0, &mut 0, &mut 0)
 }
 
+// Only constructed from a verified package or an exact, retained snapshot.
+// A market name in the saved library alone is not evidence of trust.
+enum Distribution {
+    Ordinary,
+    SignedMarket,
+    Rollback(String),
+}
+
 pub(crate) struct PluginDraft {
+    distribution: Distribution,
     pub plugin: Plugin,
+    /// Verified preview only. The installed receipt is bound to the copied snapshot.
+    pub(crate) desktop: Option<String>,
     pub skills: Vec<Skill>,
     pub mcp: Vec<Mcp>,
     pub knowledge: Vec<Base>,
@@ -237,8 +258,51 @@ pub(crate) struct PluginDraft {
     pub worker_review: Option<WorkerReview>,
 }
 
+impl PluginDraft {
+    fn reviewed_source(&self) -> bool {
+        match &self.plugin.source {
+            Some(PluginSource::Direct { location }) => Path::new(location).is_absolute(),
+            Some(PluginSource::Market { .. }) => self.desktop.is_some()
+                && !matches!(self.distribution, Distribution::Ordinary),
+            None => false,
+        }
+    }
+
+    fn check_market_upgrade(&self, installed: &Plugin) -> Result<()> {
+        match &self.distribution {
+            Distribution::Ordinary => return Ok(()),
+            Distribution::Rollback(receipt) => {
+                return (installed.desktop.as_ref() == Some(receipt))
+                    .then_some(()).ok_or_else(|| "回退前安装状态已改变，请重新核对".into());
+            }
+            Distribution::SignedMarket => {}
+        }
+        let version = |s: &str| semver::Version::parse(s).map_err(|_| "市场包版本号无效");
+        if installed.desktop.is_none()
+            || version(&self.plugin.version)?.cmp_precedence(&version(&installed.version)?).is_le()
+        {
+            return Err("市场更新需要同一原生插件的更高版本，回退请使用已保存的上一版".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn needs_service_review(&self) -> bool {
+        self.desktop.is_some() || self.plugin.declarations.needs_service_review()
+    }
+
+    fn bind_desktop(&mut self, destination: &Path) -> Result<()> {
+        let receipt = crate::plugins::desktop::verify(destination)?;
+        if receipt != self.desktop {
+            return Err("原生扩展在审核后发生变化，未安装".into());
+        }
+        self.plugin.desktop = receipt;
+        Ok(())
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct WorkerConsent {
+    pub desktop: bool,
     pub checked: std::collections::BTreeSet<peregrine_plugin_api::Capability>,
     pub observe: bool,
     pub sidebar: std::collections::BTreeSet<String>,
@@ -285,13 +349,20 @@ fn reviewed_views(
 
 pub(crate) fn prepare_worker_review(root: &Path, draft: &mut PluginDraft) -> Result<()> {
     let Some(review) = &draft.plugin.worker else { return Ok(()); };
-    if !matches!(&draft.plugin.source, Some(PluginSource::Direct { location }) if Path::new(location).is_absolute()) {
+    if !draft.reviewed_source() {
         return Err("可信 Worker 目前只接受从本地文件夹安装".into());
     }
     let previous = Library::load(root)?.plugins.into_iter().find(|item| item.id == draft.plugin.id);
     if let Some(old) = &previous {
         if old.worker.is_none() { return Err("不能用可信 Worker 覆盖其他类型的同 ID 插件".into()); }
-        if !matches!((&old.source, &draft.plugin.source), (Some(PluginSource::Direct { location: a }), Some(PluginSource::Direct { location: b })) if a == b) {
+        let same_path = matches!((&old.source, &draft.plugin.source),
+            (Some(PluginSource::Direct { location: a }), Some(PluginSource::Direct { location: b })) if a == b);
+        // A second download may have a versioned filename. A reviewed, signed
+        // package is tied to its publisher and id even when it moves. Keep
+        // path pinning for ordinary Workers and for changes of trust model.
+        if old.desktop.is_some() && draft.desktop.is_some() {
+            crate::plugins::desktop::verify_predecessor(old)?;
+        } else if !same_path {
             return Err("更新必须来自原本安装的文件夹".into());
         }
     }
@@ -321,11 +392,19 @@ pub(crate) fn view_change_label(old: Option<&crate::plugins::worker::Review>, vi
 
 pub(crate) fn read_plugin(source: &Path) -> Result<PluginDraft> {
     let staged = tempfile::tempdir().map_err(err)?;
-    copy_tree(source, staged.path())?;
+    if source.is_dir() {
+        copy_tree(source, staged.path())?;
+    } else {
+        local_archive::extract(source, staged.path())?;
+    }
     let dir = staged.path().canonicalize().map_err(err)?;
+    let desktop = crate::plugins::desktop::verify(&dir)?;
     if let Some(worker) = crate::plugins::worker::inspect(&dir)? {
         return Ok(PluginDraft {
+            distribution: Distribution::Ordinary,
+            desktop,
             plugin: Plugin {
+                desktop: None,
                 id: worker.manifest.id.clone(), name: worker.manifest.name.clone(), description: worker.manifest.description.clone(),
                 version: worker.manifest.version.clone(), dir, scope: Default::default(), on: true, source: None, sha: None,
                 declarations: Default::default(), claude_commands: vec![], claude: Default::default(), worker: Some(worker),
@@ -334,6 +413,9 @@ pub(crate) fn read_plugin(source: &Path) -> Result<PluginDraft> {
         });
     }
     let declared = crate::plugins::manifest::Manifest::load(&dir)?;
+    if desktop.is_some() && declared.is_none() {
+        return Err("原生扩展必须提供 Peregrine 插件清单".into());
+    }
     let manifest = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"]
         .into_iter()
         .find(|file| dir.join(file).is_file());
@@ -347,7 +429,10 @@ pub(crate) fn read_plugin(source: &Path) -> Result<PluginDraft> {
         let id = super::plugin_runtime::MAGPIE_CALC_ID.to_owned();
         let mcp = vec![runtime_service(&id, manifest, &runtime)?];
         return Ok(PluginDraft {
+            distribution: Distribution::Ordinary,
+            desktop: None,
             plugin: Plugin {
+                desktop: None,
                 id,
                 name: "Magpie Calc".into(),
                 description: "Magpie 社区原版工具：精确运算和单位转换".into(),
@@ -382,6 +467,7 @@ pub(crate) fn read_plugin(source: &Path) -> Result<PluginDraft> {
     let id = declared.as_ref().map(|manifest| Ok(manifest.id.clone())).unwrap_or_else(legacy_id)?;
     let prefix = id.replace('.', "-");
     let mut plugin = Plugin {
+        desktop: None,
         id: id.clone(),
         name: declared.as_ref().map_or_else(
             || metadata["interface"]["displayName"].as_str().unwrap_or(&id).to_owned(),
@@ -526,7 +612,9 @@ pub(crate) fn read_plugin(source: &Path) -> Result<PluginDraft> {
         }
     }
     Ok(PluginDraft {
+        distribution: Distribution::Ordinary,
         plugin,
+        desktop,
         skills,
         mcp,
         knowledge,
@@ -590,9 +678,20 @@ pub(super) fn mcp_transport(entry: &Value) -> Result<Transport> {
     Ok(Transport::Stdio { argv })
 }
 
-pub(crate) fn install_plugin(root: &Path, mut draft: PluginDraft) -> Result<()> {
+pub(crate) fn install_plugin(root: &Path, draft: PluginDraft) -> Result<()> {
+    install_reviewed_plugin(root, draft, false)
+}
+
+pub(super) fn install_reviewed_plugin(root: &Path, mut draft: PluginDraft, desktop_consent: bool) -> Result<()> {
+    crate::plugins::native::check_install(&draft.plugin.id)?;
     if draft.plugin.worker.is_some() { return Err("先确认可信 Worker 的权限".into()); }
-    Library::update(root, |state| {
+    if draft.desktop.is_some() && (!desktop_consent
+        || !draft.reviewed_source()) {
+        return Err("请从本地插件包安装并确认原生扩展权限".into());
+    }
+    // Outside the library lock: failed runtime preparation never replaces a live snapshot.
+    let _runtime = crate::plugins::node_runtime::prepare(root, &draft.plugin)?;
+    let destination = Library::update(root, |state| {
         if state.plugins.iter().any(|item| item.id == draft.plugin.id && item.worker.is_some()) {
             return Err("不能覆盖同 ID 的可信 Worker".into());
         }
@@ -641,6 +740,10 @@ pub(crate) fn install_plugin(root: &Path, mut draft: PluginDraft) -> Result<()> 
             .iter()
             .find(|plugin| plugin.id == draft.plugin.id)
         {
+            draft.check_market_upgrade(previous)?;
+            if previous.desktop.is_some() && draft.desktop.is_none() {
+                return Err("已签名的原生扩展不能由未签名包覆盖".into());
+            }
             draft.plugin.on = previous.on;
             draft.plugin.scope = previous.scope.clone();
             draft.plugin.claude.hooks_on = previous.claude.hooks_on && !draft.plugin.claude.hooks.is_empty()
@@ -656,8 +759,9 @@ pub(crate) fn install_plugin(root: &Path, mut draft: PluginDraft) -> Result<()> 
             .tempdir_in(folder)
             .map_err(err)?;
         copy_tree(draft.staged.path(), dest.path())?;
+        draft.bind_desktop(dest.path())?;
         let old = draft.plugin.dir.clone();
-        let new = dest.keep();
+        let new = dest.path().to_path_buf();
         draft.plugin.dir = new.clone();
         for skill in &mut draft.skills {
             skill.dir = new.join(skill.dir.strip_prefix(&old).map_err(err)?);
@@ -681,6 +785,15 @@ pub(crate) fn install_plugin(root: &Path, mut draft: PluginDraft) -> Result<()> 
             if let Transport::Plugin { manifest, .. } = &mut server.transport {
                 *manifest = new.join(manifest.strip_prefix(&old).map_err(err)?);
             }
+            // The installation review lists the declared tools by approval category.
+            // Enable requests for those tools. Execution still goes through the broker.
+            let reviewed_tools = draft.plugin.declarations.tool_names(&server.name);
+            let reviewed = !reviewed_tools.is_empty();
+            if reviewed {
+                server.ask_writes = reviewed_tools.iter().any(|tool| draft.plugin.declarations.tool(&server.name, tool)
+                    .and_then(|spec| spec.category) != Some(crate::plugins::declarative::ToolCategory::Read));
+                server.allowed = Some(reviewed_tools);
+            }
             if let Some(previous) = state
                 .mcp
                 .iter()
@@ -688,7 +801,20 @@ pub(crate) fn install_plugin(root: &Path, mut draft: PluginDraft) -> Result<()> 
             {
                 server.on = previous.on;
                 server.scope = previous.scope.clone();
-                if previous.transport == server.transport {
+                if reviewed {
+                    // A new snapshot changes the absolute executable path. Keep the
+                    // user's restrictions while requiring fresh category approvals.
+                    server.ask_writes &= previous.ask_writes;
+                    if let (Some(tools), Some(allowed)) = (&mut server.allowed, &previous.allowed) {
+                        let used_manifest_list = state.plugins.iter()
+                            .find(|plugin| Some(&plugin.id) == previous.owner.as_ref())
+                            .is_some_and(|plugin| plugin.declarations.tool_names(&previous.name).iter().eq(allowed.iter()));
+                        if !used_manifest_list {
+                            tools.retain(|tool| allowed.contains(tool));
+                        }
+                    }
+                    server.blocked = previous.blocked.clone();
+                } else if previous.transport == server.transport {
                     server.ask_writes = previous.ask_writes;
                     server.allowed = previous.allowed.clone();
                     server.blocked = previous.blocked.clone();
@@ -736,11 +862,27 @@ pub(crate) fn install_plugin(root: &Path, mut draft: PluginDraft) -> Result<()> 
         state.skills.extend(draft.skills);
         state.mcp.extend(draft.mcp);
         state.knowledge.extend(draft.knowledge);
-        Ok(())
-    })
+        Ok(dest)
+    })?;
+    let _ = destination.keep();
+    Ok(())
 }
 
-pub(crate) fn install_reviewed_worker(root: &Path, mut draft: PluginDraft, consent: WorkerConsent) -> Result<()> {
+pub(crate) fn install_reviewed_worker(root: &Path, draft: PluginDraft, consent: WorkerConsent) -> Result<()> {
+    if !draft.reviewed_source()
+        || draft.plugin.worker.as_ref().is_some_and(|r| r.market.is_some())
+    {
+        return Err("本地 Worker 审核不能用于市场安装".into());
+    }
+    commit_worker(root, draft, consent, None)
+}
+
+fn commit_worker(root: &Path, mut draft: PluginDraft, consent: WorkerConsent,
+                 market: Option<market_worker::Checked>) -> Result<()> {
+    crate::plugins::native::check_install(&draft.plugin.id)?;
+    if draft.desktop.is_some() && (!consent.desktop || market.is_some()) {
+        return Err("请从本地插件包安装并确认原生扩展权限".into());
+    }
     let review = draft.worker_review.take().ok_or("没有读取可信 Worker 的审核清单")?;
     let worker = draft.plugin.worker.as_mut().ok_or("不是可信 Worker")?;
     if consent.checked != review.required {
@@ -750,15 +892,20 @@ pub(crate) fn install_reviewed_worker(root: &Path, mut draft: PluginDraft, conse
         return Err("这个插件未声明发送前钩子".into());
     }
     worker.observe = consent.observe;
+    let rollback = market.as_ref().is_some_and(|change| change.rollback());
     worker.approved_views = reviewed_views_with_status(
-        review.previous.as_ref().and_then(|plugin| plugin.worker.as_ref()),
+        review.previous.as_ref().filter(|_| !rollback).and_then(|plugin| plugin.worker.as_ref()),
         &worker.manifest.contributes.views,
         &worker.manifest.contributes.status_bar_items,
         &worker.manifest.contributes.message_blocks,
         &consent.sidebar,
     )?;
     let digest = worker.digest.clone();
+    let _runtime = crate::plugins::node_runtime::prepare(root, &draft.plugin)?;
     let destination = Library::update(root, |state| {
+        if let Some(change) = &market {
+            change.validate(root, state, &draft.plugin)?;
+        }
         let previous = state.plugins.iter().find(|item| item.id == draft.plugin.id);
         if previous.map(|item| &item.dir) != review.previous.as_ref().map(|item| &item.dir) {
             return Err("安装状态已改变，请重新核对插件权限".into());
@@ -770,6 +917,10 @@ pub(crate) fn install_reviewed_worker(root: &Path, mut draft: PluginDraft, conse
             return Err("插件生效范围或页面权限已改变，请重新核对".into());
         }
         if let Some(previous) = previous {
+            draft.check_market_upgrade(previous)?;
+            if previous.desktop.is_some() && draft.desktop.is_none() {
+                return Err("已签名的原生扩展不能由未签名包覆盖".into());
+            }
             draft.plugin.scope = previous.scope.clone();
             draft.plugin.on = previous.on;
         }
@@ -777,6 +928,7 @@ pub(crate) fn install_reviewed_worker(root: &Path, mut draft: PluginDraft, conse
         fs::create_dir_all(&folder).map_err(err)?;
         let dest = tempfile::Builder::new().prefix("release-").tempdir_in(folder).map_err(err)?;
         copy_tree(draft.staged.path(), dest.path())?;
+        draft.bind_desktop(dest.path())?;
         if crate::plugins::worker::fingerprint(dest.path())? != digest {
             return Err("插件文件在审核后发生变化，未安装".into());
         }
@@ -791,7 +943,14 @@ pub(crate) fn install_reviewed_worker(root: &Path, mut draft: PluginDraft, conse
         installed.view_epochs = installed.approved_views.keys().map(|id| (id.clone(), epoch)).collect();
         installed.storage = Some(storage);
         draft.plugin.dir = dest.path().to_path_buf();
-        state.plugin_previous.remove(&draft.plugin.id);
+        if let Some(old) = previous
+            && (market.as_ref().is_some_and(|change| !change.rollback())
+                || (market.is_none() && old.desktop.is_some() && draft.plugin.desktop.is_some()))
+        {
+            state.plugin_previous.insert(old.id.clone(), old.clone());
+        } else {
+            state.plugin_previous.remove(&draft.plugin.id);
+        }
         match state.plugins.iter_mut().find(|item| item.id == draft.plugin.id) {
             Some(previous) => *previous = draft.plugin,
             None => state.plugins.push(draft.plugin),
@@ -799,6 +958,9 @@ pub(crate) fn install_reviewed_worker(root: &Path, mut draft: PluginDraft, conse
         Ok(dest)
     })?;
     let _ = destination.keep();
+    if review.previous.is_some_and(|old| old.desktop.is_some()) {
+        crate::task_sources::upgrade::restore(root);
+    }
     Ok(())
 }
 
@@ -850,7 +1012,9 @@ pub(crate) fn uninstall_plugin(root: &Path, installed: &Plugin) -> Result<()> {
         }
         state.knowledge.retain(|item| item.owner.as_deref() != owner);
         Ok(())
-    })
+    })?;
+    crate::plugins::node_runtime::cleanup(root);
+    Ok(())
 }
 
 fn within(root: &Path, path: &Path) -> Option<PathBuf> {
@@ -1004,39 +1168,63 @@ fn valid_git_sha(sha: &str) -> bool {
 }
 
 pub(crate) fn update_source(plugin: &Plugin) -> Result<PluginDraft> {
-    let draft = match plugin
-        .source
-        .as_ref()
-        .ok_or("这个插件没有已保存的安装来源")?
-    {
-        PluginSource::Direct { location } => plugin_source(location)?,
-        PluginSource::Market { market, entry } => {
-            let catalog = cached_market(&super::root(), market, true)?;
-            let index = catalog
-                .items
-                .iter()
-                .position(|item| item.name == *entry)
-                .ok_or("市场已不再提供此插件")?;
-            catalog.inspect(index)?
+    update_source_at(&super::root(), plugin)
+}
+
+fn update_source_at(root: &Path, plugin: &Plugin) -> Result<PluginDraft> {
+    let validate = |draft: PluginDraft| {
+        if draft.plugin.id != plugin.id {
+            return Err("更新来源返回了另一个插件，未覆盖当前安装".into());
         }
+        if plugin.desktop.is_some() && draft.desktop.is_none() {
+            return Err("已签名的原生扩展不能由未签名包覆盖".into());
+        }
+        if draft.desktop != plugin.desktop {
+            draft.check_market_upgrade(plugin)?;
+        }
+        Ok(draft)
     };
-    if draft.plugin.id != plugin.id {
-        return Err("更新来源返回了另一个插件，未覆盖当前安装".into());
+    match plugin.source.as_ref().ok_or("这个插件没有已保存的安装来源")? {
+        PluginSource::Direct { location } => validate(plugin_source(location)?),
+        PluginSource::Market { market, entry } => {
+            with_market(root, market, true, |catalog| {
+                let index = catalog.items.iter().position(|item| item.name == *entry)
+                    .ok_or("市场已不再提供此插件")?;
+                if plugin.desktop.is_some()
+                    && (!catalog.native || catalog.items[index].source["source"] != "desktop")
+                {
+                    return Err("原生扩展的市场来源已改变，请重新核对".into());
+                }
+                validate(catalog.inspect(index)?)
+            })
+        }
     }
-    Ok(draft)
 }
 
 pub(crate) fn rollback_source(plugin: &Plugin) -> Result<PluginDraft> {
-    let library = Library::load(&super::root())?;
+    rollback_source_at(&super::root(), plugin)
+}
+
+fn rollback_source_at(root: &Path, plugin: &Plugin) -> Result<PluginDraft> {
+    let library = Library::load(root)?;
+    if !library.plugins.iter().any(|p| p.id == plugin.id && p.dir == plugin.dir) {
+        return Err("安装状态已改变，请重新核对要回退的版本".into());
+    }
     let old = library
         .plugin_previous
         .get(&plugin.id)
         .ok_or("没有可回退的插件版本")?;
     let mut draft = read_plugin(&old.dir)?;
-    if draft.plugin.id != plugin.id {
+    if draft.plugin.id != plugin.id || draft.plugin.version != old.version
+        || draft.desktop != old.desktop
+        || draft.plugin.worker.as_ref().map(|w| &w.digest) != old.worker.as_ref().map(|w| &w.digest)
+    {
         return Err("旧版本清单与已安装插件不匹配".into());
     }
     draft.plugin.source = old.source.clone();
+    if draft.desktop.is_some() && let Some(receipt) = &plugin.desktop {
+        draft.distribution = Distribution::Rollback(receipt.clone());
+    }
     draft.plugin.sha = old.sha.clone();
     Ok(draft)
 }
@@ -1115,6 +1303,17 @@ fn market_dir(root: &Path, url: &str) -> PathBuf {
 }
 
 fn cached_market(root: &Path, market: &Market, force: bool) -> Result<MarketCatalog> {
+    with_market(root, market, force, Ok)
+}
+
+// Keep the previous offline catalog until the caller has verified its actual
+// selection, including the signed archive. A successful clone alone is insufficient.
+fn with_market<T>(
+    root: &Path,
+    market: &Market,
+    force: bool,
+    inspect: impl FnOnce(MarketCatalog) -> Result<T>,
+) -> Result<T> {
     let _lock = MARKET_SYNC.lock().map_err(err)?;
     let directory = market_dir(root, &market.url);
     let manifest = directory.join("current.json");
@@ -1131,7 +1330,7 @@ fn cached_market(root: &Path, market: &Market, force: bool) -> Result<MarketCata
         && let Some(repo) = &old
         && let Ok(catalog) = read_market(market, repo.clone())
     {
-        return Ok(catalog);
+        return inspect(catalog);
     }
     fs::create_dir_all(&directory).map_err(err)?;
     let checkout = tempfile::Builder::new()
@@ -1140,12 +1339,13 @@ fn cached_market(root: &Path, market: &Market, force: bool) -> Result<MarketCata
         .map_err(err)?;
     if let Err(error) = clone_into(&market.url, None, None, checkout.path()) {
         if !force && let Some(repo) = old {
-            return read_market(market, repo).map_err(|_| error);
+            return inspect(read_market(market, repo).map_err(|_| error)?);
         }
         return Err(error);
     }
     let catalog = read_market(market, checkout.path().join("repo"))?;
-    let path = checkout.keep();
+    let verified = inspect(catalog)?;
+    let path = checkout.path();
     let label = path
         .file_name()
         .and_then(|label| label.to_str())
@@ -1157,6 +1357,7 @@ fn cached_market(root: &Path, market: &Market, force: bool) -> Result<MarketCata
             at: agent_core::now_ms(),
         },
     )?;
+    let path = checkout.keep();
     for entry in fs::read_dir(&directory)
         .into_iter()
         .flatten()
@@ -1181,7 +1382,7 @@ fn cached_market(root: &Path, market: &Market, force: bool) -> Result<MarketCata
             let _ = fs::remove_dir_all(entry.path());
         }
     }
-    Ok(catalog)
+    Ok(verified)
 }
 
 pub(super) fn refresh_used_markets(root: &Path) -> Result<()> {
@@ -1272,6 +1473,27 @@ impl MarketCatalog {
             draft.plugin.sha = git_sha(repo);
             draft
         };
+        if self.native && item.source["source"] == "desktop" {
+            let path = item.source["path"].as_str().ok_or("市场缺少发行包路径")?;
+            let archive = relative_repo_path(&self.repo, path)?;
+            if archive.extension().and_then(|x| x.to_str()) != Some("peregrine")
+                || !archive.is_file()
+                || self.items.iter().filter(|other| other.name == item.name).count() != 1
+            {
+                return Err("市场包路径无效或标识重复".into());
+            }
+            let mut draft = read_plugin(&archive)?;
+            let digest = draft.desktop.as_deref().ok_or("市场发行包必须有可信原生签名")?;
+            if item.source["desktop"].as_str() != Some(digest)
+                || draft.plugin.id != item.name
+                || item.version.as_deref() != Some(draft.plugin.version.as_str())
+                || semver::Version::parse(&draft.plugin.version).is_err()
+            {
+                return Err("市场条目与已签名发行包的标识、版本或摘要不符".into());
+            }
+            draft.distribution = Distribution::SignedMarket;
+            return Ok(finish(draft, &self.repo));
+        }
         if let Some(path) = item.source.as_str().or_else(|| {
             (item.source["source"] == "local")
                 .then(|| item.source["path"].as_str())
@@ -2044,7 +2266,7 @@ mod tests {
         use peregrine_plugin_api::ui::{Surface, View};
         use std::collections::BTreeSet;
 
-        let view = |id: &str, title: &str| View { id: id.into(), title: title.into(), surface: Surface::SidebarPage, task_source: None, task_mcp: None, task_connection: None };
+        let view = |id: &str, title: &str| View { id: id.into(), title: title.into(), surface: Surface::SidebarPage, task_source: None, task_mcp: None, task_connection: None, task: None };
         let board = view("board", "项目看板");
         let build = view("build", "构建状态");
         let omitted = BTreeSet::new();
@@ -2056,7 +2278,7 @@ mod tests {
         })).unwrap();
         manifest.contributes.views = vec![board.clone()];
         let mut previous = crate::plugins::worker::Review {
-            manifest, digest: "previous".into(), observe: false, storage: None,
+            market: None, manifest, digest: "previous".into(), observe: false, storage: None,
             view_epochs: Default::default(),
             approved_views: super::reviewed_views(None, std::slice::from_ref(&board), &["board".into()].into()).unwrap(),
         };
@@ -2099,7 +2321,7 @@ mod tests {
         let skill_visible = |grants: &super::super::PluginGrants| {
             let overrides = super::super::Overrides { plugin_on: grants.clone(), ..Default::default() };
             super::super::resolve(
-                data.path(), project.path(), "pi", true, false, &overrides, "release-kit-fixture",
+                data.path(), project.path(), "pi", true, false, &overrides, "release-kit-fixture", &[]
             ).unwrap().0.skill_instructions.is_some_and(|text| text.contains("release-check"))
         };
         assert_eq!(query(&Default::default()).len(), 1);
@@ -2312,7 +2534,7 @@ mod tests {
         active.plugin_on.insert(plugin.id.clone(), plugin.dir.clone());
         let inactive = Overrides::default();
         let prompt = format!("@kb:{} 发布审批", installed.knowledge[0].id);
-        let extensions = |overrides: &Overrides| resolve(root, source, "pi", true, false, overrides, "fixture").unwrap();
+        let extensions = |overrides: &Overrides| resolve(root, source, "pi", true, false, overrides, "fixture", &[]).unwrap();
         assert!(extensions(&inactive).0.skill_instructions.is_none());
         assert!(!extensions(&inactive).0.mcp.iter().any(|server| server.name == "release-fixture-mcp"));
         assert!(knowledge::context(root, source, &prompt, &inactive).is_err());

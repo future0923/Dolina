@@ -121,7 +121,7 @@ pub fn save_projects_at(path: &Path, projects: &[Project]) -> std::io::Result<()
     let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     std::fs::create_dir_all(dir)?;
     let entries: Vec<_> = projects.iter()
-        .filter(|p| p.config.name.is_some() || p.config.hidden || p.config.pinned)
+        .filter(|p| p.config.name.is_some() || p.config.hidden || p.config.pinned || !p.config.extra_dirs.is_empty())
         .map(|p| (&p.cwd, &p.config)).collect();
     let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer_pretty(temporary.as_file_mut(), &entries)?;

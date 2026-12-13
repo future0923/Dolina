@@ -4,17 +4,24 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 export type Hook = "prompt.before";
 export type View = { id: string; title: string } & (
   { surface: "sidebarPage" | "composerButton" } |
-  { surface: "taskSource"; taskConnection?: "sharedPassword" } |
-  { surface: "composerSource"; taskSource?: string; taskMcp?: { server: string; routes: { kind: "bug" | "task" | "story"; list: string; detail: string; idParam: string }[] } }
+  { surface: "taskSource"; taskConnection?: "sharedPassword"; task?: TaskSpec } |
+  { surface: "composerSource"; taskSource?: string; taskMcp?: { server: string; routes: { kind: TaskKind; list: string; detail: string; idParam: string }[] } }
 );
 export type ComposerChoice = { id: string; title: string; detail?: string };
 export type ComposerContent = { kind: "text"; text: string } | { kind: "image" | "file"; name: string; data: string };
-export type TaskKind = "bug" | "task" | "story";
+export type TaskField = { id: string; label: string; placeholder?: string; help?: string; required?: boolean; numeric?: boolean };
+export type TaskSpec = {
+  reuseSession?: boolean; writeAuthorization?: "perAction"; connection: TaskField[];
+  kinds: { id: TaskKind; label: string; aliases: string[]; prompt?: string }[];
+  resolve?: { choices: [string,string][]; default: string; build: string; buildLabel: string; duplicateLabel: string };
+  operations?: { id: string; fields?: TaskField[]; label: string; kinds: TaskKind[]; statuses?: string[] }[];
+};
+export type TaskKind = string;
 export type Task = { id: string; kind: TaskKind; title: string; status: string; updated?: string;
   severity?: string; fields?: [string, string][]; sections?: [string, string][]; history?: string[];
   path?: string; resolve?: { assignedTo?: string; build?: string; builds?: [string, string][] };
   screenshots?: { id: string; name: string }[] };
-export type TaskConnection = { url: string; account: string; product: string; execution: string; token: boolean; secret: string; allowWrite?: boolean; writeBug?: string };
+export type TaskConnection = { url: string; account: string; product: string; execution: string; token: boolean; secret: string; allowWrite?: boolean; writeBug?: string; writeId?: string; fields?: Record<string,string> };
 export type McpTaskList = { backend: "mcp"; rows: { kind: TaskKind; payload: Json }[] };
 export type McpTaskDetail = { backend: "mcp"; payload: Json };
 export type TaskSource = {
@@ -22,7 +29,7 @@ export type TaskSource = {
   get(connection: TaskConnection | McpTaskDetail, task: { id: string; kind: TaskKind }): Promise<Task | { issue: "missing" | "denied" | "unknown" }>;
   lookup?(connection: TaskConnection, query: { id: string; kinds: TaskKind[] }): Promise<(Task | { issue: "missing" | "denied" | "unknown" })[]>;
   image?(connection: TaskConnection, task: { id: string; kind: TaskKind; image: string }): Promise<{ data: string }>;
-  write?(connection: TaskConnection, task: { id: string; kind: TaskKind; note: string; assignedTo?: string; build?: string; operation?: "comment" | "resolve" | "activate"; resolution?: string; duplicate?: string; status?: string; updated?: string }): Promise<void | { applied: true } | { rejected: string }>;
+  write?(connection: TaskConnection, task: { id: string; kind: TaskKind; note: string; assignedTo?: string; build?: string; operation?: string; fields?: Record<string,string>; resolution?: string; duplicate?: string; status?: string; updated?: string; history?: string[] }): Promise<void | { applied: true } | { rejected: string }>;
 };
 export type Tone = "neutral" | "success" | "warning" | "danger";
 export type StatusItem = { id: string; title: string; view: string };
@@ -35,7 +42,19 @@ export type AutomationRun = { plan: string; project: string; status: "complete" 
 export type AutomationCheck = { plan: string; project: string };
 export type TurnEnd = { agent: string; turn: number };
 export type BlockValue = { text: string; tree: ViewNode };
-export type ViewNode =
+export type ViewUpdate = ViewNode
+  | { kind: "snapshot"; revision: number; root: ViewNode }
+  | { kind: "patch"; base: number; next: number; ops: { op: "replace"; key: string; node: ViewNode }[] };
+export type ViewNode = { key?: string } & ViewComponent;
+export type ViewComponent =
+  | { type: "meter"; label: string; value: string; detail?: string }
+  | { type: "split"; left: ViewNode; right: ViewNode; basis?: number; below?: number }
+  | { type: "outline"; children: ViewNode[] }
+  | { type: "branch"; title: string; action: string; expanded: boolean; children: ViewNode[] }
+  | { type: "panel"; children: ViewNode[] }
+  | { type: "columns"; basis?: number; children: ViewNode[] }
+  | { type: "tabs"; selected: string; items: { type: "button"; text: string; action: string; disabled?: boolean }[] }
+  | { type: "table"; headers: string[]; rows: ViewNode[][] }
   | { type: "progress"; id: string; value?: number; max?: number; label?: string }
   | { type: "stack" | "row"; children: ViewNode[] }
   | { type: "list"; items: ViewNode[] }
@@ -51,14 +70,17 @@ export interface WorkerManifest {
   name: string;
   description?: string;
   version: string;
-  api: "^1.3" | "^1.4" | "^1.5" | "^1.6" | "^1.7";
+  api: "^1.3" | "^1.4" | "^1.5" | "^1.6" | "^1.7" | "^1.8" | "^1.9";
   execution: "worker";
+  /** A host-managed Node range, e.g. ">=24 <27". Omit to keep the legacy runtime policy. */
+  runtime?: { node: string };
   main: string;
   files?: string[];
   capabilities?: Capability[];
   contributes?: { commands?: { id: string; title: string }[]; hooks?: Hook[]; views?: View[]; statusBarItems?: StatusItem[]; messageBlocks?: MessageBlock[];
     commitMessage?: { title: string }; reviewProviders?: { id: string; title: string }[];
     handoffTargets?: { id: string; title: string; description?: string }[];
+    jobs?: { id: string; title: string; version: number; schedule: boolean; provider: {kind: "worker"}; input: Record<string, unknown> }[];
     automationActions?: { id: string; title: string }[]; automationTriggers?: { id: string; title: string; minutes: number }[] };
 }
 export type Host = {
@@ -70,8 +92,8 @@ export type Host = {
 export interface Handlers {
   commands?: Record<string, (args: Json, host: Host) => Json | Promise<Json>>;
   hooks?: Partial<Record<Hook, (event: { text: string }, host: Host) => void | Promise<void>>>;
-  views?: Record<string, { render(host: Host): ViewNode | Promise<ViewNode>;
-    action?(action: string, host: Host): ViewNode | Promise<ViewNode> }>;
+  views?: Record<string, { render(host: Host): ViewUpdate | Promise<ViewUpdate>;
+    action?(action: string, host: Host): ViewUpdate | Promise<ViewUpdate> }>;
   statusBarItems?: Record<string, (host: Host) => StatusValue | null | Promise<StatusValue | null>>;
   messageBlocks?: Record<string, {
     render(event: TurnEnd, host: Host): BlockValue | null | Promise<BlockValue | null>;
@@ -86,6 +108,7 @@ export interface Handlers {
   commitMessage?: (changes: Changes, host: Host) => { message: string } | Promise<{ message: string }>;
   reviewProviders?: Record<string, (changes: Changes, host: Host) => { comments: ReviewComment[] } | Promise<{ comments: ReviewComment[] }>>;
   handoffTargets?: Record<string, (handoff: Handoff, host: Host) => { message: string; url?: string } | Promise<{ message: string; url?: string }>>;
+  jobs?: Record<string, Record<"describe" | "start" | "lookup" | "status" | "cancel" | "result", (request: Record<string, unknown>, host: Host) => unknown>>;
   automationActions?: Record<string, (run: AutomationRun, host: Host) => { message?: string } | void | Promise<{ message?: string } | void>>;
   automationTriggers?: Record<string, (check: AutomationCheck, host: Host) => { fire: boolean; note?: string } | Promise<{ fire: boolean; note?: string }>>;
 }

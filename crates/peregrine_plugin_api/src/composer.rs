@@ -26,6 +26,12 @@ pub struct TaskRoute {
 
 pub fn validate(views: &[View]) -> Result<(), String> {
     for view in views {
+        if let Some(task) = &view.task {
+            if view.task_connection != Some(crate::ui::TaskConnection::SharedPassword) {
+                return Err("task 声明要求 sharedPassword 任务来源".into());
+            }
+            task.validate()?;
+        }
         if view.task_connection.is_some() && view.surface != Surface::TaskSource {
             return Err("taskConnection 只能声明在任务来源上".into());
         }
@@ -37,9 +43,11 @@ pub fn validate(views: &[View]) -> Result<(), String> {
         }
         if let Some(mcp) = &view.task_mcp {
             let mut kinds = std::collections::HashSet::new();
+            let spec=views.iter().find(|v|Some(&v.id)==view.task_source.as_ref()).and_then(|v|v.task.as_ref());
             if view.task_source.is_none() || !crate::ui::valid_id(&mcp.server)
-                || mcp.routes.is_empty() || mcp.routes.len() > 3
+                || mcp.routes.is_empty() || mcp.routes.len() > 16
                 || mcp.routes.iter().any(|route| !kinds.insert(route.kind)
+                    || spec.map_or(matches!(route.kind,crate::tasks::Kind::Custom(_)),|s|s.item(route.kind).is_none())
                     || !crate::ui::valid_id(&route.list) || !crate::ui::valid_id(&route.detail)
                     || !crate::ui::valid_id(&route.id_param) || route.list == route.detail)
             {

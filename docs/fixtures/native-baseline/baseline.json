@@ -1,0 +1,10 @@
+{
+  "commit": "0e82a1f",
+  "sha256": {
+    "workspace": "8558cea42dacaba75357b13dde841c8fd05dd6cb8f06f61105d52754fb697b38",
+    "native": "b7605c5a59044dda2afb0b40b2341780e787bd4c19e1167066467e88dff1d436",
+    "test": "8495a61fae407fda8daadd7073f4828108bf9ab8317e77f423933927d6d0910a",
+    "issues": "36fb746a1f0d98c2f695b0133d8970aaeab9a863640b830c2dace1a12e13616d",
+    "second": "c9fb53c4213d880d79f09d211b20527a1fb65e7c2551fcc3864d03ec693da310"
+  }
+}

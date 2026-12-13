@@ -1,0 +1,156 @@
+{
+  "diagnoses": [],
+  "sourceConversation": "52451b98-abcc-4216-93d2-80aae08e3320",
+  "htmlReport": null,
+  "buildLog": "",
+  "planned": 2,
+  "plannedByProject": {
+    "ios": 1,
+    "android": 1
+  },
+  "phaseTitle": null,
+  "queuePosition": null,
+  "run": {
+    "title": "android · ios 回归",
+    "projects": [
+      "android",
+      "ios"
+    ],
+    "runId": "34d77c37-5abc-4d85-8c84-436c51f73c60",
+    "state": "failed",
+    "startedAt": "2026-12-01T00:00:00Z",
+    "endedAt": "2026-12-01T00:00:05Z",
+    "environment": "local"
+  },
+  "summary": {
+    "total": 2,
+    "passed": 1,
+    "failed": 1,
+    "skipped": 0,
+    "flaky": 0,
+    "notRun": 0
+  },
+  "cases": [
+    {
+      "caseId": "ios-case",
+      "logicalCaseId": "amount",
+      "title": "金额核对",
+      "project": "ios",
+      "file": "amount.spec.ts",
+      "line": 11,
+      "attempts": [
+        {
+          "steps": [
+            {
+              "stepId": "page",
+              "semantic": "business",
+              "category": "test.step",
+              "title": "查看详情",
+              "artifacts": [
+                {
+                  "id": "ios-shot",
+                  "name": "screen.png",
+                  "contentType": "image/png",
+                  "bytes": 68,
+                  "purged": true,
+                  "expiresAt": 1
+                }
+              ],
+              "durationMs": 2000,
+              "error": "金额不符"
+            },
+            {
+              "stepId": "price",
+              "parentId": "page",
+              "semantic": "assertion",
+              "title": "金额核对",
+              "durationMs": 100,
+              "error": "金额不符",
+              "evidence": [
+                {
+                  "kind": "check",
+                  "data": {
+                    "rule": "AMOUNT",
+                    "expected": 1000,
+                    "actual": 900
+                  }
+                }
+              ]
+            }
+          ],
+          "checks": [
+            {
+              "rule": "AMOUNT",
+              "expected": 1000,
+              "actual": 900
+            }
+          ],
+          "observations": [],
+          "status": "failed",
+          "durationMs": 2100,
+          "error": "金额不符"
+        }
+      ],
+      "result": "failed"
+    },
+    {
+      "caseId": "android-case",
+      "logicalCaseId": "amount",
+      "title": "金额核对",
+      "project": "android",
+      "file": "amount.spec.ts",
+      "line": 11,
+      "attempts": [
+        {
+          "steps": [
+            {
+              "stepId": "page",
+              "semantic": "business",
+              "category": "test.step",
+              "title": "查看详情",
+              "artifacts": [
+                {
+                  "id": "android-shot",
+                  "name": "screen.png",
+                  "contentType": "image/png",
+                  "bytes": 68,
+                  "purged": false
+                }
+              ],
+              "durationMs": 2000
+            },
+            {
+              "stepId": "price",
+              "parentId": "page",
+              "semantic": "assertion",
+              "title": "金额核对",
+              "durationMs": 100,
+              "evidence": [
+                {
+                  "kind": "check",
+                  "data": {
+                    "rule": "AMOUNT",
+                    "expected": 1000,
+                    "actual": 1000
+                  }
+                }
+              ]
+            }
+          ],
+          "checks": [
+            {
+              "rule": "AMOUNT",
+              "expected": 1000,
+              "actual": 1000
+            }
+          ],
+          "observations": [],
+          "status": "passed",
+          "durationMs": 2100
+        }
+      ],
+      "result": "passed"
+    }
+  ],
+  "errors": []
+}

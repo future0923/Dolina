@@ -8,13 +8,132 @@ use crate::agents::AgentKind;
 pub(crate) use crate::plugins::worker::points::Point;
 
 pub const POLL: Duration = Duration::from_secs(2);
-const LATE_MS: u64 = 10_000;
+pub(crate) const LATE_MS: u64 = 10_000;
 pub const DAY_NAMES: [&str; 7] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+
+// A service call can outlive the UI's first few frames. Ask the runner to yield,
+// but never sleep on the GPUI thread. Only the lock owner may load a journal.
+pub fn foreground_lease(dir: &Path) -> io::Result<std::fs::File> {
+    match lease(dir) {
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+            let resume = dir.join("automation.resume");
+            if dir.join("automation.runner").is_file() && !resume.exists() {
+                std::fs::write(resume, b"resume")?;
+            }
+            Err(e)
+        }
+        result => result,
+    }
+}
+
+fn background_enabled(plan: &Plan) -> bool {
+    plan.enabled && plan.repeat != Repeat::Plugin && plan.after.is_none() &&
+        plan.job.as_ref().is_some_and(|job| job.approved && job.background && job.project == plan.project)
+}
+
+fn background_run(run: &Run) -> bool {
+    run.status == RunStatus::Running && run.job.as_ref().is_some_and(|j| {
+        j.binding.approved && j.binding.background && j.plan == run.task && j.after.is_none()
+    })
+}
+
+const HANDOFF: &str = "PEREGRINE_AUTOMATION_HANDOFF_MS";
+
+pub fn handoff(dir: &Path) {
+    use std::process::{Command, Stdio};
+    if !Journal::load(dir).is_ok_and(|j| j.plans.iter().any(background_enabled) || j.runs.iter().any(background_run)) {
+        return;
+    }
+    if let Ok(program) = std::env::current_exe() {
+        // Cover the last foreground poll, including a slot reached while the new
+        // process is starting. Previously recorded slots are always excluded.
+        let from = agent_core::now_ms().saturating_sub(POLL.as_millis() as u64);
+        if let Err(error) = Command::new(program).arg("--automation-runner")
+            .env("PEREGRINE_DATA_DIR", dir).env(HANDOFF, from.to_string())
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            log::warn!("无法启动后台调度：{error}");
+        }
+    }
+}
+
+pub fn runner(dir: &Path) -> io::Result<()> {
+    let start = Instant::now();
+    let _lock = loop {
+        match lease(dir) {
+            Ok(lock) => break lock,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && start.elapsed() < Duration::from_secs(10) => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let marker = dir.join("automation.runner");
+    let resume = dir.join("automation.resume");
+    let _ = std::fs::remove_file(&resume);
+    std::fs::write(&marker, std::process::id().to_string())?;
+    let now = agent_core::now_ms();
+    let previous = std::env::var(HANDOFF).ok().and_then(|s| s.parse().ok())
+        .filter(|at| *at <= now && now - *at <= LATE_MS).unwrap_or(now);
+    let result = background_loop(dir, &resume, previous);
+    let _ = std::fs::remove_file(marker);
+    let _ = std::fs::remove_file(resume);
+    result
+}
+
+fn background_loop(dir: &Path, resume: &Path, mut previous: u64) -> io::Result<()> {
+    let mut journal = Journal::load(dir)?;
+    while !resume.exists() && crate::plugins::is_active(dir, crate::plugins::worker::points::AUTOMATION) {
+        let now = agent_core::now_ms();
+        let active = journal.plans.iter().any(background_enabled);
+        let due = journal.due_since(previous, now, now.saturating_sub(previous) <= LATE_MS);
+        previous = now;
+        let mut pending = Vec::new();
+        let before = journal.runs.len();
+        for (plan, at, live) in due.into_iter().filter(|(p, _, _)| background_enabled(p)) {
+            if let Some(job) = journal.register_plugin(&plan, at, live) {
+                pending.push(job.request);
+            }
+        }
+        if before != journal.runs.len() {
+            journal.save(dir)?;
+        }
+        let mut running = false;
+        for i in 0..journal.runs.len() {
+            if resume.exists() { break; }
+            let run = &journal.runs[i];
+            if !background_run(run) { continue; }
+            let mut job = run.job.clone().unwrap();
+            running = true;
+            if now.saturating_sub(job.started) > 6 * 3600 * 1000 { job.cancel = true; }
+            let reply = job.step(dir, pending.contains(&job.request));
+            let before = serde_json::to_value(&journal.runs[i])?;
+            journal.runs[i].apply(reply);
+            if before != serde_json::to_value(&journal.runs[i])? {
+                journal.pause_invalid(i);
+                journal.save(dir)?;
+            }
+        }
+        if !active && !running { break; }
+        for _ in 0..20 {
+            if resume.exists() { break; }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    if resume.exists() {
+        // A foreground-only plan may not catch up during a background handover.
+        journal.background_checked = Some(previous);
+        journal.save(dir)?;
+    }
+    Ok(())
+}
 
 pub fn lease(dir: &Path) -> io::Result<std::fs::File> {
     std::fs::create_dir_all(dir)?;
     let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("automation.lock"))?;
-    file.try_lock().map_err(|_| io::Error::other("此数据目录已有自动化调度实例"))?;
+    file.try_lock().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => io::Error::new(io::ErrorKind::WouldBlock, "此数据目录已有自动化调度实例"),
+        std::fs::TryLockError::Error(e) => e,
+    })?;
     Ok(file)
 }
 
@@ -40,6 +159,8 @@ pub struct Plan {
     pub name: String,
     pub project: PathBuf,
     pub agent: String,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub job: Option<crate::extensions::jobs::Binding>,
     pub repeat: Repeat,
     pub weekday: u8,
     pub time: NaiveTime,
@@ -101,11 +222,11 @@ pub fn format_time(at: u64) -> String {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum RunStatus { Running, Complete, Failed, Skipped }
+pub enum RunStatus { Running, Complete, Failed, Skipped, Cancelled }
 
 impl RunStatus {
     pub fn label(self) -> &'static str {
-        match self { Self::Running => "正在运行…", Self::Complete => "已完成", Self::Failed => "运行失败", Self::Skipped => "已跳过" }
+        match self { Self::Running => "正在运行…", Self::Complete => "已完成", Self::Failed => "运行失败", Self::Skipped => "已跳过", Self::Cancelled => "已取消" }
     }
 }
 
@@ -118,6 +239,8 @@ pub struct Run {
     pub detail: String,
     pub chat: Option<ConversationId>,
     pub handled: bool,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub job: Option<crate::extensions::jobs::Execution>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -127,6 +250,45 @@ pub struct Journal {
     pub runs: Vec<Run>,
     pub sequence: u64,
     pub checked: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background_checked: Option<u64>,
+}
+
+impl Run {
+    pub(crate) fn plugin(plan:&Plan,at:u64,manual:bool)->Option<Self>{
+        let binding=plan.job.clone()?;
+        if !binding.approved {return None}
+        let job=crate::extensions::jobs::Execution::new(binding,plan.id,at,manual,plan.after.clone());
+        Some(Self{task:plan.id,at,manual,status:RunStatus::Running,detail:"正在启动…".into(),chat:None,handled:false,job:Some(job)})
+    }
+
+    pub(crate) fn apply(&mut self,result:Result<crate::extensions::jobs::Receipt,String>){
+        let Some(job)=self.job.as_mut() else{return};
+        match result {
+            Ok(receipt)=>{
+                if let Some(handle)=receipt.handle {job.handle=Some(handle);}
+                if let Some(cursor)=receipt.cursor {job.cursor=cursor;}
+                job.counts=receipt.counts.into_iter().take(32).collect();
+                self.status=match receipt.state.as_str(){
+                    "passed"=>RunStatus::Complete,
+                    "cancelled"=>RunStatus::Cancelled,
+                    "failed"|"error"|"interrupted"|"missing"=>RunStatus::Failed,
+                    _=>RunStatus::Running
+                };
+                job.report=receipt.report.filter(|id|Some(id)==job.handle.as_ref());
+                let detail=match receipt.state.as_str(){
+                    "missing"=>"未找到已提交的任务，未自动重试",
+                    "queued"=>"等待执行","building"=>"正在构建","cancelling"=>"正在取消…",
+                    _=>self.status.label()
+                };
+                self.detail=preview(receipt.summary.as_deref().unwrap_or(detail));
+            }
+            Err(error)=>{
+                self.detail=format!("待核对 · {}",preview(&error));
+                if error.starts_with("计划已暂停") || agent_core::now_ms().saturating_sub(job.started)>86_400_000 {self.status=RunStatus::Failed;}
+            }
+        }
+    }
 }
 
 impl Journal {
@@ -147,20 +309,89 @@ impl Journal {
         Ok(())
     }
 
+    pub fn pause_invalid(&mut self,index:usize){
+        let run=&self.runs[index];
+        // A failed request from a previous installation must not disarm a
+        // replacement the user has already approved under the same plan ID.
+        if run.status==RunStatus::Failed && let Some(job)=run.job.as_ref().filter(|job|job.handle.is_none())
+            && let Some(plan)=self.plans.iter_mut().find(|plan|plan.id==run.task)
+            && let Some(binding)=&mut plan.job && *binding==job.binding {
+            plan.enabled=false;
+            binding.approved=false;
+        }
+    }
+
+    pub fn import_drafts(&mut self,dir:&Path)->Vec<PathBuf>{
+        let mut loaded=vec![];
+        for file in std::fs::read_dir(dir.join("schedule-drafts")).into_iter().flatten().flatten().take(64) {
+            let path=file.path();
+            if path.extension().is_none_or(|ext|ext!="json") || !file.file_type().is_ok_and(|t|t.is_file()) || !file.metadata().is_ok_and(|m|m.len()<=131072){continue}
+            let Some(mut plan)=std::fs::read(&path).ok().and_then(|bytes|serde_json::from_slice::<Plan>(&bytes).ok()) else{continue};
+            let Some(binding)=plan.job.as_mut() else{continue};
+            if binding.project!=plan.project || plan.repeat==Repeat::Plugin {continue}
+            plan.enabled=false;
+            plan.trigger=None;
+            plan.after=None;
+            plan.agent="plugin".into();
+            plan.prompt.clear();
+            binding.approved=false;
+            binding.background=false;
+            binding.diagnose=None;
+            loaded.push(path);
+            if self.plans.iter().any(|p|p.since==plan.since && p.name==plan.name && p.job==plan.job){continue}
+            self.sequence+=1;
+            plan.id=self.sequence;
+            self.plans.insert(0,plan);
+        }
+        loaded
+    }
+
     pub fn running(&self, id: u64) -> bool {
         self.runs.iter().any(|run| run.task == id && run.status == RunStatus::Running)
     }
 
+    // Both schedulers reserve exactly the same slot and request before starting a provider.
+    pub fn register_plugin(&mut self, plan: &Plan, at: u64, live: bool) -> Option<crate::extensions::jobs::Execution> {
+        if !plan.enabled || self.runs.iter().any(|r| r.task == plan.id && !r.manual && r.at == at) {
+            return None;
+        }
+        let mut run = Run::plugin(plan, at, false)?;
+        if !live || self.running(plan.id) {
+            run.status = RunStatus::Skipped;
+            run.detail = if live { "上一次运行尚未结束；不补跑。" } else { "到点时应用未运行、电脑休眠或调度不可用；不补跑。" }.into();
+            run.job = None;
+        }
+        let job = run.job.clone();
+        self.runs.push(run);
+        job
+    }
+
     pub fn due(&self, now: u64, live: bool) -> Vec<(Plan, u64, bool)> {
+        self.due_since(self.checked, now, live)
+    }
+
+    pub fn foreground_due(&mut self, now: u64, live: bool) -> Vec<(Plan, u64, bool)> {
+        let previous = self.background_checked.take()
+            .filter(|t| *t <= now && now - *t <= LATE_MS);
+        let mut due = self.due(now, live);
+        if let Some(previous) = previous {
+            for (plan, at, on_time) in &mut due {
+                if *at > previous && background_enabled(plan) { *on_time = true; }
+            }
+        }
+        due
+    }
+
+    fn due_since(&self, checked: u64, now: u64, live: bool) -> Vec<(Plan, u64, bool)> {
         let mut due = Vec::new();
-        for plan in self.plans.iter().filter(|plan| plan.enabled) {
-            let since = self.checked.max(plan.since);
+        for plan in self.plans.iter().filter(|plan| plan.enabled && plan.job.as_ref().is_none_or(|job|job.approved)) {
+            let since = checked.max(plan.since);
             if since >= now { continue; }
             let (Some(start), Some(end)) = (local_at(since), local_at(now)) else { continue; };
             let days = (end.date_naive() - start.date_naive()).num_days().max(0) as u64;
             for at in plan.occurrences(&start, days).map(|at| stamp(&at)).filter(|at| *at > since && *at <= now) {
                 if self.runs.iter().any(|run| run.task == plan.id && !run.manual && run.at == at) { continue; }
-                due.push((plan.clone(), at, live && now.saturating_sub(self.checked) <= LATE_MS));
+                due.push((plan.clone(), at, live && now.saturating_sub(checked) <= LATE_MS));
             }
         }
         due.sort_by_key(|(_, at, _)| *at);
@@ -292,7 +523,7 @@ mod tests {
     }
 
     fn plan(repeat: Repeat) -> Plan {
-        Plan { id: 1, name: "测试".into(), project: "/tmp".into(), agent: "pi".into(), repeat,
+        Plan { job:None,id: 1, name: "测试".into(), project: "/tmp".into(), agent: "pi".into(), repeat,
             weekday: 4, time: NaiveTime::from_hms_opt(9, 30, 0).unwrap(), prompt: "只读".into(),
             enabled: true, since: at(3, 8, 0), trigger: None, after: None }
     }
@@ -319,11 +550,95 @@ mod tests {
         assert!(index.due(friday, true).is_empty());
         let next_friday = at(11, 9, 30);
         assert_eq!(index.due(next_friday, false).len(), 1);
-        index.runs.push(Run { task: 1, at: next_friday, manual: false, status: RunStatus::Skipped,
+        index.runs.push(Run { job:None,task: 1, at: next_friday, manual: false, status: RunStatus::Skipped,
             detail: "应用未运行".into(), chat: None, handled: false });
         assert!(index.due(next_friday, true).is_empty());
         index.plans[0].enabled = false;
         assert!(index.due(at(18, 10, 0), true).is_empty());
+    }
+
+    fn plugin_plan(id: u64, background: bool) -> Plan {
+        let mut plan = plan(Repeat::Daily);
+        plan.id = id;
+        plan.agent = "plugin".into();
+        plan.job = Some(serde_json::from_value(serde_json::json!({
+            "plugin":"example.check", "label":"check", "project":plan.project, "dirs":[plan.project],
+            "snapshot":"/tmp/fixture", "digest":"digest", "input":{}, "scope":"local",
+            "approved":true, "background":background,
+            "job":{"id":"check","version":1,"title":"check","schedule":true,
+                "provider":{"kind":"worker"}, "input":{"type":"object","additionalProperties":false,"properties":{}}}
+        })).unwrap());
+        plan
+    }
+
+    #[test]
+    fn automation_takeover_covers_only_recent_background_slots() {
+        let at = at(4, 9, 30);
+        let mut journal = Journal {
+            checked: at - 60_000, background_checked: Some(at - 500),
+            plans: vec![plugin_plan(1, true), plugin_plan(2, false), plan(Repeat::Daily)],
+            ..Default::default()
+        };
+        journal.plans[2].id = 3;
+        let due = journal.foreground_due(at + 500, false);
+        assert_eq!(due.iter().map(|(p, _, live)| (p.id, *live)).collect::<Vec<_>>(),
+            [(1, true), (2, false), (3, false)]);
+        assert!(journal.background_checked.is_none());
+        journal.background_checked = Some(at - 10_001);
+        assert!(journal.foreground_due(at + 500, false).iter().all(|r| !r.2));
+        assert!(journal.due_since(at - 1, at + 500, true)[0].2);
+    }
+
+    #[test]
+    fn automation_reserves_slots_once_across_restart_and_skips_overlap() {
+        let folder = tempfile::tempdir().unwrap();
+        let slot = at(4, 9, 30);
+        let plan = plugin_plan(42, true);
+        let mut journal = Journal { plans: vec![plan.clone()], ..Default::default() };
+        let job = journal.register_plugin(&plan, slot, true).unwrap();
+        assert_eq!(job.request, format!("p42_{slot}"));
+        journal.save(folder.path()).unwrap();
+        let mut journal = Journal::load(folder.path()).unwrap();
+        assert!(journal.register_plugin(&plan, slot, true).is_none());
+        assert!(journal.due_since(slot - 1000, slot + 1000, true).is_empty());
+        assert!(journal.register_plugin(&plan, at(5, 9, 30), true).is_none());
+        assert_eq!(journal.runs.len(), 2);
+        assert_eq!(journal.runs[1].status, RunStatus::Skipped);
+        assert!(journal.runs[1].job.is_none());
+        assert!(background_run(&journal.runs[0]));
+        journal.runs[0].apply(Ok(serde_json::from_value(serde_json::json!({
+            "handle":"saved","state":"passed","report":"saved","cursor":7
+        })).unwrap()));
+        assert!(!background_run(&journal.runs[0]));
+        assert_eq!(journal.runs[0].job.as_ref().unwrap().report.as_deref(), Some("saved"));
+        assert!(journal.register_plugin(&plan, slot, true).is_none());
+        assert!(journal.register_plugin(&plan, at(6, 9, 30), true).is_some());
+        let mut unapproved = plugin_plan(43, true);
+        unapproved.job.as_mut().unwrap().approved = false;
+        assert!(!background_enabled(&unapproved));
+        assert!(journal.register_plugin(&unapproved, slot, true).is_none());
+    }
+
+    #[test]
+    fn automation_runner_yields_without_blocking_foreground() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let mut future = plugin_plan(2, true);
+        future.since = u64::MAX;
+        Journal { plans: vec![future], ..Default::default() }.save(dir).unwrap();
+        let owned = dir.to_owned();
+        let runner = std::thread::spawn(move || runner(&owned));
+        let limit = Instant::now() + Duration::from_secs(5);
+        while !dir.join("automation.runner").exists() {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(foreground_lease(dir).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        runner.join().unwrap().unwrap();
+        let _owner = foreground_lease(dir).unwrap();
+        assert!(!dir.join("automation.runner").exists());
+        assert!(!dir.join("automation.resume").exists());
+        assert!(Journal::load(dir).unwrap().background_checked.is_some());
     }
 
     #[test]

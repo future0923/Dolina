@@ -1,0 +1,31 @@
+{
+  "manifestVersion": 1,
+  "api": "^1.6",
+  "execution": "declarative",
+  "id": "example.native-jobs",
+  "name": "离线队列",
+  "version": "0.1.0",
+  "description": "检查固定的三项示例队列，不读取项目文件，不访问网络。每次执行保存一份本机回执。",
+  "files": ["bin/queue-check"],
+  "executables": ["bin/queue-check"],
+  "contributes": {
+    "context": ["project"],
+    "mcpServers": {
+      "queue-check": {"command": "${PLUGIN_ROOT}/bin/queue-check", "args": []}
+    },
+    "tools": {
+      "queue-check": {
+        "queue_info": {"category": "read"},
+        "queue_check": {"category": "execute", "approval": {"title": "检查离线队列并保存回执"}}
+      }
+    },
+    "jobs": [{
+      "id": "check", "title": "检查待处理数量", "version": 1, "schedule": true,
+      "provider": {"kind": "mcp", "server": "queue-check", "execute": "queue_check"},
+      "input": {
+        "type": "object", "additionalProperties": false, "required": ["limit"],
+        "properties": {"limit": {"type": "integer", "enum": [2, 5]}}
+      }
+    }]
+  }
+}

@@ -15,6 +15,12 @@ pub(super) enum Execution {
 pub(super) enum Bundled {
     Skills,
     McpServers,
+    Jobs,
+    Ui,
+    TestReports,
+    Tools,
+    Context,
+    Environment,
     KnowledgeBases,
     Commands,
     Keybindings,
@@ -29,6 +35,12 @@ impl Bundled {
     fn name(self) -> &'static str {
         match self {
             Self::Skills => "skills",
+            Self::Jobs => "jobs",
+            Self::Ui => "ui",
+            Self::TestReports => "testReports",
+            Self::Tools => "tools",
+            Self::Context => "context",
+            Self::Environment => "environment",
             Self::McpServers => "mcpServers",
             Self::KnowledgeBases => "knowledgeBases",
             Self::Commands => "commands",
@@ -79,11 +91,12 @@ const RESERVED: &[&str] = &[
 /// B-6 points live in a Worker's own manifest (`contributes` of Worker API ^1.7).
 const WORKER_POINTS: &[&str] = &["commitMessage", "reviewProviders", "handoffTargets", "automationActions", "automationTriggers"];
 
-pub(super) fn bundled(name: &str, execution: Execution) -> Result<Bundled> {
-    let point = [Bundled::Skills, Bundled::McpServers, Bundled::KnowledgeBases, Bundled::Commands,
+const BUNDLED: &[Bundled] = &[Bundled::Ui,Bundled::Jobs, Bundled::TestReports, Bundled::Tools, Bundled::Context, Bundled::Environment, Bundled::Skills, Bundled::McpServers, Bundled::KnowledgeBases, Bundled::Commands,
         Bundled::Keybindings, Bundled::Settings, Bundled::SlashCommands, Bundled::Menus,
-        Bundled::Agents, Bundled::Models]
-        .into_iter()
+        Bundled::Agents, Bundled::Models];
+
+pub(super) fn bundled(name: &str, execution: Execution) -> Result<Bundled> {
+    let point = BUNDLED.iter().copied()
         .find(|point| point.name() == name)
         .ok_or_else(|| {
             if WORKER_POINTS.contains(&name) {
@@ -117,10 +130,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn declarative_api_versions_match_public_schema() {
+        let schema: serde_json::Value = serde_json::from_str(SCHEMA).unwrap();
+        let versions = schema["properties"]["api"]["enum"].as_array().unwrap();
+        let (major, minor) = crate::plugins::API;
+        let expected = std::iter::once(format!("^{major}"))
+            .chain((0..=minor).map(|version| format!("^{major}.{version}")))
+            .collect::<Vec<_>>();
+        assert_eq!(versions, &expected);
+        assert!(expected.iter().all(|version| compatible(version)));
+        assert!(!compatible(&format!("^{major}.{}", minor + 1)));
+        assert!(!compatible("^2"));
+    }
+
+    #[test]
     fn public_schema_only_lists_supported_contributions() {
         let schema: serde_json::Value = serde_json::from_str(SCHEMA).unwrap();
         let fields = schema.pointer("/properties/contributes/properties").unwrap().as_object().unwrap();
-        assert_eq!(fields.len(), 10);
+        assert_eq!(fields.len(), BUNDLED.len());
         for name in fields.keys() {
             assert!(bundled(name, Execution::Declarative).is_ok());
             assert!(bundled(name, Execution::Data).is_err());

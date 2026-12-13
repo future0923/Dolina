@@ -27,6 +27,7 @@ pub(crate) mod claude_ui;
 mod declarative_dialog;
 mod conversation;
 mod plugin_page;
+mod service_environment;
 mod project_ui;
 mod skill_update;
 mod mcp_dialog;
@@ -1499,7 +1500,7 @@ impl FormKind {
         match self {
             Self::Plugin => vec![field(
                 "来源",
-                "文件夹绝对路径、owner/repo 或 HTTPS Git 地址",
+                "插件包、文件夹路径或 Git 地址",
             )],
             Self::NewMarket => vec![
                 field("名称", "团队市场"),
@@ -1569,6 +1570,8 @@ struct Form {
     oauth_waiting: bool,
     worker_consent: catalog::WorkerConsent,
     claude_ack: bool,
+    review_stops: [FocusHandle;3],
+    review_scroll: ScrollHandle,
 }
 
 impl Drop for Form {
@@ -1598,7 +1601,7 @@ fn open(kind: FormKind, window: &mut Window, cx: &mut App) {
         draft.plugin.scope = super::PluginScope::Project { root: project };
     }
     let claude = matches!(&kind, FormKind::ClaudeHooks(_)) || matches!(&kind, FormKind::PluginConfirm(draft)
-        if draft.lock().ok().and_then(|guard| guard.as_ref().map(|draft| claude_ui::is_claude(&draft.plugin))).unwrap_or(false));
+        if draft.lock().ok().and_then(|guard| guard.as_ref().map(|draft| claude_ui::is_claude(&draft.plugin) || draft.needs_service_review())).unwrap_or(false));
     let view = cx.new(|cx| Form {
         fields: kind
             .fields()
@@ -1617,6 +1620,8 @@ fn open(kind: FormKind, window: &mut Window, cx: &mut App) {
             .collect(),
         worker_consent: worker_ui::initial_consent(&kind),
         claude_ack: false,
+        review_stops: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+        review_scroll: ScrollHandle::new(),
         kind,
         focus: cx.focus_handle(),
         busy: false,
@@ -1657,7 +1662,7 @@ enum Outcome {
     ProjectApproved,
     Uninstalled(String),
     Revoked(String),
-    WorkerSaved(String, bool),
+    WorkerSaved(String, bool, bool),
     Next(FormKind),
     Authorize(Box<(oauth::Pending, McpTest)>),
     Tested(Box<TestedMcp>),
@@ -1840,7 +1845,9 @@ fn scope(path: &str) -> Result<Scope> {
     })
 }
 
-fn execute(kind: FormKind, values: &[String], copy: bool) -> Result<Outcome> {
+const DESKTOP_WARNING: &str = "此插件的原生扩展会在 Peregrine 进程内运行，拥有与应用相同的权限，可访问应用能读取的文件和数据。请只安装你信任的版本。";
+
+fn execute(kind: FormKind, values: &[String], copy: bool, review_ack: bool) -> Result<Outcome> {
     use FormKind::*;
     let root = root();
     let value = |index| values.get(index).map_or("", |value: &String| value.trim());
@@ -1849,15 +1856,14 @@ fn execute(kind: FormKind, values: &[String], copy: bool) -> Result<Outcome> {
         UpdatePlugin(plugin) => {
             let draft = catalog::update_source(&plugin)?;
             if plugin.sha.is_some() && plugin.sha == draft.plugin.sha
+                || plugin.desktop.is_some() && plugin.desktop == draft.desktop
                 || matches!((&plugin.worker, &draft.plugin.worker), (Some(a), Some(b)) if a.digest == b.digest) {
                 Report("插件已是最新版本", vec![plugin.name])
             } else {
                 worker_ui::review(&root, draft)?
             }
         }
-        RollbackPlugin(plugin) => PluginConfirm(Arc::new(std::sync::Mutex::new(Some(
-            catalog::rollback_source(&plugin)?,
-        )))),
+        RollbackPlugin(plugin) => worker_ui::review(&root, catalog::rollback_source(&plugin)?)?,
         UninstallPlugin(plugin) => {
             catalog::uninstall_plugin(&root, &plugin)?;
             return Ok(Outcome::Uninstalled(plugin.name));
@@ -1879,12 +1885,20 @@ fn execute(kind: FormKind, values: &[String], copy: bool) -> Result<Outcome> {
             return Ok(Outcome::Done);
         }
         PluginConfirm(draft) => {
-            let draft = draft
+            let mut draft = draft
                 .lock()
                 .map_err(err)?
                 .take()
                 .ok_or("安装清单已用过，请重新预览")?;
-            catalog::install_plugin(&root, draft)?;
+            let library=Library::load(&root)?;
+            if !library.plugins.iter().any(|old|old.id==draft.plugin.id) {
+                let declarations=draft.plugin.declarations.clone();
+                for server in &mut draft.mcp {
+                    let tools=declarations.tool_names(&server.name);
+                    if !tools.is_empty() { server.ask_writes=true; server.allowed=Some(tools); }
+                }
+            }
+            catalog::install_reviewed_plugin(&root, draft, review_ack)?;
             return Ok(Outcome::Done);
         }
         MarketPreview(catalog, index) => worker_ui::review(&root, catalog.inspect(index)?)?,
@@ -2100,7 +2114,7 @@ impl Form {
         if !self.claude_ack
             && let FormKind::PluginConfirm(draft) = &self.kind
             && draft.lock().ok().is_some_and(|guard| guard.as_ref().is_some_and(|draft|
-                claude_ui::is_claude(&draft.plugin) && claude_ui::needs_ack(draft)))
+                (claude_ui::is_claude(&draft.plugin) && claude_ui::needs_ack(draft)) || draft.needs_service_review()))
         {
             return;
         }
@@ -2114,7 +2128,8 @@ impl Form {
             .collect::<Vec<_>>();
         let kind = self.kind.clone();
         let copy = self.copy;
-        self.run(window, cx, move || execute(kind, &values, copy));
+        let review_ack = self.claude_ack;
+        self.run(window, cx, move || execute(kind, &values, copy, review_ack));
     }
 
     fn run(
@@ -2167,10 +2182,11 @@ impl Form {
                         with_workspace(window, cx);
                         window.push_notification(message, cx);
                     }
-                    Ok(Outcome::WorkerSaved(name, update)) => {
+                    Ok(Outcome::WorkerSaved(name, update, desktop)) => {
                         window.close_dialog(cx);
                         with_workspace(window, cx);
-                        window.push_notification(format!("已{}{name}，首次使用时才启动", if update { "更新" } else { "安装" }), cx);
+                        let suffix = if desktop { "" } else { "，首次使用时才启动" };
+                        window.push_notification(format!("已{}{name}{suffix}", if update { "更新" } else { "安装" }), cx);
                     }
                     Ok(Outcome::Tested(_)) => unreachable!("添加服务在独立弹窗中测试"),
                     Ok(Outcome::Authorize(flow)) => {
@@ -2192,11 +2208,12 @@ impl Form {
     }
 
     fn pick(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let plugin = matches!(self.kind, FormKind::Plugin);
         let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
+            files: plugin,
             directories: true,
             multiple: false,
-            prompt: Some("选择文件夹".into()),
+            prompt: Some(if plugin { "选择插件包或文件夹" } else { "选择文件夹" }.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picker.await
@@ -2241,6 +2258,9 @@ impl Form {
                 }));
                 items.extend(draft.mcp.iter().map(|item| note(format!("MCP {}：{}", item.name, item.transport.label()))));
                 let contributions = &draft.plugin.declarations;
+                for page in crate::workspace::plugin_surface::page_reviews(&draft.plugin) {
+                    items.extend(page.details.into_iter().map(note));
+                }
                 items.extend(contributions.commands.iter().map(|item| note(format!("命令：{}（只填草稿）", item.title))));
                 items.extend(contributions.slash_commands.iter().map(|item| note(format!("斜杠命令：/{}", item.name))));
                 items.extend(contributions.keybindings.iter().map(|item| note(format!("快捷键：{}", item.key))));
@@ -2449,7 +2469,7 @@ impl Render for Form {
                                         action(
                                             ("extension-pick", index),
                                             Some(IconName::Folder),
-                                            "选择文件夹",
+                                            if matches!(kind, FormKind::Plugin) { "选择插件包或文件夹" } else { "选择文件夹" },
                                             false,
                                         )
                                         .on_click(
@@ -2566,6 +2586,57 @@ mod tests {
 
     #[gpui_kit::test]
     #[ignore = "requires an isolated PEREGRINE_DATA_DIR, no model"]
+    fn service_review_space_toggles_acknowledgment_once(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let fixture = tempfile::tempdir().unwrap();
+        std::fs::write(
+            fixture.path().join("peregrine-plugin.json"),
+            r#"{
+                "manifestVersion":1, "id":"sample.service", "name":"Sample",
+                "api":"^1.4", "version":"1.0.0", "execution":"declarative",
+                "contributes":{
+                    "context":["project"],
+                    "mcpServers":{"sample":{"command":"unused","args":[]}}
+                }
+            }"#,
+        ).unwrap();
+        let draft = catalog::read_plugin(fixture.path()).unwrap();
+        assert!(draft.plugin.declarations.needs_service_review());
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply_test(cx);
+            cx.set_reduce_motion(true);
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                window.defer(cx, move |window, cx| {
+                    open(FormKind::PluginConfirm(Arc::new(std::sync::Mutex::new(Some(draft)))), window, cx);
+                });
+                cx.new(|_| Blank)
+            }).unwrap()
+        });
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            assert_ne!(window.find("claude-review-confirm").focused(), Some(true));
+            assert_ne!(window.find("claude-review-cancel").focused(), Some(true));
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("claude-review-confirm").disabled(), Some(true));
+            window.press("tab", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("service-install-ack").focused(), Some(true));
+            for checked in [true, false] {
+                window.press("space", cx);
+                window.render_frame(cx);
+                assert_eq!(window.find("service-install-ack").checked(), Some(checked));
+                assert_eq!(window.find("claude-review-confirm").disabled() == Some(true), !checked);
+            }
+            window.press("escape", cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    #[ignore = "requires an isolated PEREGRINE_DATA_DIR, no model"]
     fn claude_review_keeps_actions_unfocused_and_requires_ack(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let fixture = tempfile::tempdir().unwrap();
@@ -2630,6 +2701,7 @@ mod tests {
     fn uninstall_requires_explicit_confirmation(cx: &mut TestAppContext) {
         let fixture = tempfile::tempdir().unwrap();
         let plugin = super::super::Plugin {
+            desktop: None,
             id: "uninstalled-ui-fixture".into(),
             name: "卸载验收插件".into(),
             description: String::new(),

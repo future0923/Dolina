@@ -1,0 +1,43 @@
+{
+  "manifestVersion": 1,
+  "id": "example.zentao",
+  "name": "禅道",
+  "description": "直接连接禅道，读取我的待办和有权查看的 Bug、任务与研发需求。",
+  "version": "0.9.0",
+  "api": "^1.9",
+  "execution": "worker",
+  "capabilities": ["network"],
+  "main": "main.mjs",
+  "files": ["sdk.mjs"],
+  "contributes": {
+    "views": [
+      {"id": "zentao", "title": "禅道", "surface": "taskSource", "taskConnection": "sharedPassword",
+        "task": {
+          "reuseSession": true,
+          "connection": [
+            {"id":"url", "label":"禅道地址", "placeholder":"http://zentao.example.com/zentao/", "help":"填浏览器里打开禅道的地址，支持 HTTP 和 HTTPS。"},
+            {"id":"account", "label":"账号", "placeholder":"禅道登录账号"},
+            {"id":"secret", "label":"密码", "placeholder":"请输入密码"},
+            {"id":"allowWrite", "label":"允许写回"},
+            {"id":"writeBug", "label":"允许写回的 Bug 编号"}
+          ],
+          "kinds": [
+            {"id":"bug","label":"Bug","aliases":["bug"],"prompt":"处理这个 Bug：先找原因，改完跑测试。"},
+            {"id":"task","label":"任务","aliases":["task","任务","t-"]},
+            {"id":"story","label":"需求","aliases":["story","研发需求","需求","s-"]}
+          ],
+          "resolve": {
+            "choices": [["fixed","已解决"],["bydesign","设计如此"],["duplicate","重复 Bug"],["notrepro","无法重现"],["postponed","延期"],["willnotfix","不予解决"]],
+            "default":"fixed", "build":"trunk", "buildLabel":"解决版本", "duplicateLabel":"重复的 Bug 编号"
+          },
+          "operations": [
+            {"id":"comment","label":"加备注","kinds":["bug"]},
+            {"id":"resolve","label":"解决","kinds":["bug"],"statuses":["激活"]},
+            {"id":"activate","label":"重新激活","kinds":["bug"],"statuses":["已解决","已关闭"]}
+          ]
+        }
+      },
+      {"id": "pick", "title": "禅道…", "surface": "composerSource", "taskSource": "zentao"}
+    ]
+  }
+}

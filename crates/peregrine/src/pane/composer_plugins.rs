@@ -164,7 +164,7 @@ impl Pane {
         let project = project(self, session.read(cx), cx);
         let source = target.composer_task(&crate::extensions::root()).filter(|source| tasks::shared(&source.view));
         let disconnected = source.as_ref().is_some_and(|source| tasks::config(source, &project).is_none());
-        let placeholder = if source.is_some() { "搜索待办，或输入编号：588、Bug 588" } else { "搜索编号或标题…" };
+        let placeholder = if let Some(t) = &source { format!("搜索待办，或输入编号：{}", tasks::examples(t.view.task.as_ref(), 1)) } else { "搜索编号或标题…".into() };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let sub = cx.subscribe_in(&input, window, |pane, _, event, window, cx| match event {
             InputEvent::Change => {
@@ -220,7 +220,7 @@ impl Pane {
     fn lookup_composer_task(&mut self, immediate: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = &mut self.composer_picker else { return; };
         let Some(source) = picker.source.clone() else { cx.notify(); return; };
-        let lookup = tasks::Lookup::parse(picker.input.read(cx).value().as_ref());
+        let lookup = tasks::Lookup::parse_for(picker.input.read(cx).value().as_ref(), source.view.task.as_ref());
         if immediate && (lookup.is_none() || picker.lookup == lookup && picker.lookup_result.as_ref().is_some_and(Result::is_ok)) { return; }
         picker.revision += 1;
         picker.lookup = lookup.clone();
@@ -230,7 +230,7 @@ impl Pane {
         let Some(lookup) = lookup else { return; };
         let project = picker.project.clone();
         let Some(revision) = tasks::config(&source, &project).map(|config| config.revision) else {
-            picker.lookup_result = Some(Err("请先连接禅道".into())); return;
+            picker.lookup_result = Some(Err(format!("请先连接{}",source.view.title))); return;
         };
         let generation = picker.revision;
         let cancel = picker.cancel.clone();
@@ -274,6 +274,7 @@ impl Pane {
             && live(self, session.read(cx), &picker.target, cx))?;
         let bounds = self.composer_bounds.bounds();
         let viewport = window.viewport_size().width;
+        let provider = picker.source.as_ref().map_or(picker.target.name.as_str(), |t| &t.view.title);
         let task_picker = picker.source.is_some();
         let limit = if task_picker { px((self.width - 24.).clamp(0., 540.)) } else { px(380.) };
         let width = (viewport - px(16.)).max(px(0.)).min(limit);
@@ -294,7 +295,7 @@ impl Pane {
         let rows = v_flex().id("composer-plugin-choices").h(rows_height).overflow_y_scroll().track_scroll(&picker.scroll)
             .p(px(6.)).when(picker.source.is_some(), |rows| rows.child(div().px(px(8.)).pt(px(4.)).pb(px(3.))
                 .text_size(px(11.5)).text_color(color(theme::FAINT)).child(if let Some(query) = numbered {
-                    format!("{} · 按编号查，含已关闭", query.label())
+                    format!("{} · 按编号查，含已关闭", query.label(picker.source.as_ref().and_then(|t| t.view.task.as_ref())))
                 } else {
                     picker.result.as_ref().and_then(|result| result.as_ref().ok()).map_or_else(|| "我的待办".into(), |rows| format!("我的待办 · {}", rows.len()))
                 }))).children(choices.iter().enumerate().map(|(index, choice)| {
@@ -318,8 +319,8 @@ impl Pane {
                     }))
             })).children(unavailable.iter().map(|(kind, issue)| h_flex().gap(px(6.)).p(px(8.)).text_size(px(12.))
                 .text_color(color(theme::MUTED)).child(Icon::new(if matches!(issue, tasks::LookupIssue::Denied) { Lucide::Lock } else { Lucide::Minus }).size(px(12.)))
-                .child(div().flex_none().child(format!("{} {}", kind.label(), numbered.map_or("", |query| query.id.as_str()))))
-                .child(div().min_w_0().child(issue.text()))))
+                .child(div().flex_none().child(format!("{} {}", crate::task_sources::kind_label(picker.source.as_ref().and_then(|t| t.view.task.as_ref()),*kind), numbered.map_or("", |query| query.id.as_str()))))
+                .child(div().min_w_0().child(issue.text(provider)))))
             .when(choices.is_empty() && unavailable.is_empty(), |rows| rows.child(h_flex().id(match result {
                     None => "composer-source-loading",
                     Some(Err(_)) => "composer-source-error",
@@ -329,7 +330,7 @@ impl Pane {
                 .child(match result {
                     None => format!("正在从{}读取…", picker.target.name),
                     Some(Err(error)) => error.clone(),
-                    Some(Ok(_)) if picker.source.is_some() => "没有匹配的待办，输入编号可以查禅道事项".into(),
+                    Some(Ok(_)) if picker.source.is_some() => format!("没有匹配的待办，输入编号可以查{provider}事项"),
                     Some(Ok(_)) => "没有匹配的事项".into(),
                 })));
         let source = picker.source.clone();
@@ -350,7 +351,7 @@ impl Pane {
                     .border_1().border_color(color(theme::LINE)).rounded(px(5.)).label("esc").accessibility_label("关闭来源选择器")
                     .on_click(cx.listener(|pane, _, window, cx| pane.close_composer_picker(window, cx)))))
             .when(picker.disconnected, |panel| panel.child(v_flex().px(px(14.)).pb(px(14.)).gap(px(6.))
-                .child(div().text_size(px(13.)).child("还没连接禅道"))
+                .child(div().text_size(px(13.)).child(format!("还没连接{provider}")))
                 .child(div().text_size(px(12.5)).text_color(color(theme::MUTED)).child("连接后可以选待办，或按编号查事项。"))
                 .child(h_flex().child(Button::new("composer-source-connect").small().label("去连接")
                     .on_click(cx.listener(move |pane, _, window, cx| {
@@ -509,7 +510,13 @@ impl Pane {
                         match result {
                             Ok(effect) => {
                                 state.composer_job = None;
-                                if let Some(Effect::Attachments(files)) = effect { Self::append_draft_attachments(state, files, cx); }
+                                if let Some(Effect::Attachments(files)) = effect {
+                                    if files.first().is_some_and(|file| file.task_link().is_some()) {
+                                        attachments::Attachment::merge_task_draft(&mut state.draft_attachments, files);
+                                    } else {
+                                        Self::append_draft_attachments(state, files, cx);
+                                    }
+                                }
                             }
                             Err(error) => if let Some(job) = &mut state.composer_job { job.error = Some(error); },
                         }

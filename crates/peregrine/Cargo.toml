@@ -7,6 +7,9 @@ edition = "2024"
 ui-test = ["gpui-kit/test-support", "peregrine_update/fixtures"]
 
 [dependencies]
+libloading = "0.8.9"
+peregrine_gpui = { path = "../peregrine_gpui" }
+peregrine_plugin_sdk = { path = "../peregrine_plugin_sdk" }
 base64 = "0.22"
 form_urlencoded = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
@@ -24,7 +27,9 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rquickjs = { version = "0.15", default-features = false, features = ["std", "loader"] }
 sha2 = "0.10"
+ring = "0.17"
 async-channel = "2"
+smol = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
 getrandom = "0.3"
 hf-hub = { version = "0.5", default-features = false, features = ["ureq", "native-tls"] }

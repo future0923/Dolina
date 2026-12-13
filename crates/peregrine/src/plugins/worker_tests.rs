@@ -303,6 +303,99 @@ fn host_grants_and_namespace_are_enforced() {
 }
 
 #[test]
+fn declarative_executables_are_limited_to_local_service_files() {
+    let source = tempfile::tempdir().unwrap();
+    let root = source.path().canonicalize().unwrap();
+    fs::create_dir(root.join("bin")).unwrap();
+    let names = (0..17).map(|i| format!("bin/helper-{i}")).collect::<Vec<_>>();
+    for file in &names {
+        fs::write(root.join(file), "fixture").unwrap();
+    }
+    fs::write(root.join("outside"), "fixture").unwrap();
+    let manifest = json!({
+        "manifestVersion":1,"id":"example.helpers","name":"Local helpers","version":"1.0.0",
+        "api":"^1.6","execution":"declarative","files":names,"executables":&names[..16],
+        "contributes":{"mcpServers":{"local":{"command":"node"}}}
+    });
+    let check = |doc: &Value| {
+        fs::write(root.join(crate::plugins::manifest::FILE), doc.to_string()).unwrap();
+        crate::plugins::manifest::Manifest::load(&root).map(|_| ())
+    };
+    check(&manifest).unwrap();
+    for (key, invalid) in [
+        ("api", json!("^1.5")),
+        ("contributes", json!({})),
+        ("contributes", json!({"mcpServers":{"remote":{"url":"https://example.invalid/"}}})),
+        ("executables", json!(names)),
+        ("executables", json!(["bin/helper-1","bin/helper-1"])),
+        ("executables", json!(["outside"])),
+        ("files", json!(["bin/helper-0"])),
+    ] {
+        let mut doc = manifest.clone();
+        doc[key] = invalid;
+        if key == "executables" && doc[key] == json!(["outside"]) {
+            doc["files"] = json!(["outside"]);
+        }
+        assert!(check(&doc).unwrap_err().contains("executables"), "{doc}");
+    }
+    for path in ["bin/../outside", "bin/absent", "bin/", "bin/.hidden"] {
+        let mut doc = manifest.clone();
+        doc["files"] = json!([path]);
+        doc["executables"] = json!([path]);
+        assert!(check(&doc).is_err(), "{path}");
+    }
+    #[cfg(unix)]
+    {
+        let mut doc = manifest.clone();
+        std::os::unix::fs::symlink(root.join("outside"), root.join("bin/link")).unwrap();
+        doc["files"] = json!(["bin/link"]);
+        doc["executables"] = json!(["bin/link"]);
+        assert!(check(&doc).is_err());
+    }
+}
+
+#[test]
+fn pack_marks_only_declarative_executables_and_local_commands() {
+    let source = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let root = source.path();
+    fs::create_dir(root.join("bin")).unwrap();
+    for path in ["service", "bin/tool", "bin/data"] {
+        fs::write(root.join(path), "never execute").unwrap();
+    }
+    let manifest = json!({
+        "manifestVersion":1,"id":"example.archive","name":"Archive","version":"1.0.0",
+        "api":"^1.6","execution":"declarative","files":["service","bin/tool","bin/data"],
+        "executables":["bin/tool"],
+        "contributes":{"mcpServers":{"local":{"command":"${PLUGIN_ROOT}/service","args":["${PLUGIN_ROOT}/bin/data"]}}}
+    });
+    fs::write(root.join(crate::plugins::manifest::FILE), manifest.to_string()).unwrap();
+    let archive = output.path().join("plugin.tar");
+    dev(["pack".into(), root.as_os_str().to_owned(), archive.as_os_str().to_owned()].into_iter()).unwrap();
+    let modes = tar::Archive::new(fs::File::open(archive).unwrap()).entries().unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (entry.path().unwrap().to_str().unwrap().to_owned(), entry.header().mode().unwrap())
+        }).collect::<BTreeMap<_,_>>();
+    assert_eq!(modes["service"], 0o755);
+    assert_eq!(modes["bin/tool"], 0o755);
+    assert_eq!(modes["bin/data"], 0o644);
+    assert_eq!(modes[crate::plugins::manifest::FILE], 0o644);
+}
+
+#[test]
+fn worker_cannot_declare_executables() {
+    let package = fixture("example.denied", "throw Error('must not start');");
+    let path = package.path().join(crate::plugins::manifest::FILE);
+    let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    doc["api"] = json!("^1.6");
+    doc["executables"] = json!([]);
+    fs::write(path, doc.to_string()).unwrap();
+    let error = distribution(package.path(), &[]).err().unwrap();
+    assert!(error.contains("executables"), "{error}");
+}
+
+#[test]
 fn developer_pack_uses_an_explicit_allowlist_and_never_overwrites() {
     let package = fixture("example.archive", "throw Error('packing must not execute');");
     let output = tempfile::tempdir().unwrap();
@@ -460,6 +553,7 @@ createInterface({ input: process.stdin }).on("line", line => {
     let mut allowed = safe_env().into_iter().map(|(name, _)| name).collect::<Vec<_>>();
     if cfg!(target_os = "macos") { allowed.push("__CF_USER_TEXT_ENCODING".into()); }
     if crate::plugins::sandbox::supported() { allowed.push("TMPDIR".into()); }
+    if cfg!(windows) { allowed.extend(["TEMP", "TMP"].map(str::to_owned)); }
     let actual = short.command("run", Value::Null).unwrap();
     assert!(actual.as_array().unwrap().iter().all(|name| name.as_str().is_some_and(|name| allowed.iter().any(|entry| entry == name))), "{actual}");
     let until = Instant::now() + Duration::from_secs(2);

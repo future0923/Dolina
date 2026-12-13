@@ -1,3 +1,4 @@
 [workspace]
 resolver = "3"
-members = ["crates/agent_core", "crates/agent_pi", "crates/agent_codex", "crates/agent_acp", "crates/agent_claude", "crates/peregrine", "crates/peregrine_update", "crates/peregrine_plugin_api", "crates/peregrine_sandbox"]
+members = ["crates/agent_core", "crates/agent_pi", "crates/agent_codex", "crates/agent_acp", "crates/agent_claude", "crates/peregrine", "crates/peregrine_update", "crates/peregrine_plugin_api", "crates/peregrine_sandbox", "crates/peregrine_gpui", "crates/peregrine_plugin_sdk"]
+exclude = ["examples/rust"]

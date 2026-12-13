@@ -1,0 +1,17 @@
+[package]
+name = "peregrine-desktop-example"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[features]
+pair = ["dep:native-summary"]
+
+[dependencies]
+peregrine = { path = "../../../crates/peregrine" }
+peregrine_gpui = { path = "../../../crates/peregrine_gpui" }
+native-project = { path = "../native-project" }
+native-summary = { path = "../native-summary", optional = true }

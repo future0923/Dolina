@@ -45,15 +45,63 @@ trap cleanup EXIT
 bundle="$staging/Peregrine.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 install -m 755 "$binary" "$bundle/Contents/MacOS/$executable"
+if [[ -n "${PEREGRINE_DESKTOP_RUNTIME:-}" ]]; then
+    frameworks="$bundle/Contents/Frameworks"
+    mkdir -p "$frameworks"
+    stdlib=$(otool -L "$binary" | awk '/@rpath\/libstd-.*dylib / {sub(/^.*@rpath\//, "", $1); print $1}')
+    [[ "$stdlib" == libstd-*.dylib && "$stdlib" != */* ]] || exit 2
+    for library in libperegrine_desktop_sdk.dylib "$stdlib"; do
+        install -m 755 "$PEREGRINE_DESKTOP_RUNTIME/$library" "$frameworks/$library"
+        if [[ "${PEREGRINE_CODESIGN_IDENTITY:--}" == "-" ]]; then
+            codesign --force --sign - "$frameworks/$library"
+        else
+            codesign --force --options runtime --timestamp --sign "$PEREGRINE_CODESIGN_IDENTITY" "$frameworks/$library"
+        fi
+    done
+fi
 install -m 644 "$root/crates/peregrine/macos/Info.plist" "$bundle/Contents/Info.plist"
+if [[ -n "${PEREGRINE_DESKTOP_RUNTIME:-}" ]]; then
+    [[ "${PEREGRINE_DESKTOP_ABI:-}" =~ ^[0-9a-f]{64}$ && "${PEREGRINE_DESKTOP_PUBLISHER:-}" =~ ^[0-9a-f]{64}$ ]] ||
+        { echo "Desktop SDK digest and verification key required" >&2; exit 2; }
+    plutil -insert PeregrineDesktopABI -string "$PEREGRINE_DESKTOP_ABI" "$bundle/Contents/Info.plist"
+    plutil -insert PeregrineDesktopPublisher -string "$PEREGRINE_DESKTOP_PUBLISHER" "$bundle/Contents/Info.plist"
+fi
 install -m 644 "$root/crates/peregrine/macos/AppIcon.icns" "$bundle/Contents/Resources/AppIcon.icns"
 # Ship local install sources with the app. Worker permissions are reviewed at install time.
 plugin_resources="$bundle/Contents/Resources/plugins"
 mkdir -p "$plugin_resources"
-for folder in "$root"/examples/plugins/*; do
+# A publisher may provide a pre-reviewed directory of unpacked packages.
+# Regular builds with no external composition retain the example catalog.
+sources="${PEREGRINE_PACKAGED_PLUGINS:-$root/examples/plugins}"
+[[ -d "$sources" ]] || { echo "Missing package directory: $sources" >&2; exit 2; }
+for folder in "$sources"/*; do
     [[ -f "$folder/peregrine-plugin.json" || -f "$folder/.codex-plugin/plugin.json" ]] || continue
+    if [[ -n "${PEREGRINE_PACKAGED_PLUGINS:-}" ]]; then
+        "$bundle/Contents/MacOS/$executable" --plugin-worker-dev validate "$folder" >/dev/null
+        mkdir "$plugin_resources/${folder##*/}"
+        # Copy exactly the reviewed files, including executable permissions.
+        rsync -rp "$folder/" "$plugin_resources/${folder##*/}/"
+        continue
+    fi
     rsync -r --exclude='mock-*.mjs' --exclude='*.test.mjs' --exclude='.DS_Store' "$folder/" "$plugin_resources/${folder##*/}/"
 done
+if [[ -n "${PEREGRINE_PACKAGE_NODE_HOME:-}" ]]; then
+    # Only ship the official runtime and npm, never global packages or user settings.
+    from="$PEREGRINE_PACKAGE_NODE_HOME"
+    runtime="$bundle/Contents/Resources/runtime"
+    "$from/bin/node" -e 'if (Number(process.versions.node.split(".")[0]) < 24) process.exit(1)'
+    mkdir -p "$runtime/bin" "$runtime/lib/node_modules/npm"
+    install -m 755 "$from/bin/node" "$runtime/bin/node"
+    install -m 644 "$from/LICENSE" "$runtime/LICENSE"
+    rsync -rp --exclude='.npmrc' --exclude='.DS_Store' "$from/lib/node_modules/npm/" "$runtime/lib/node_modules/npm/"
+    cat > "$runtime/bin/npm" <<'SH'
+#!/bin/sh
+bin=$(dirname "$0")
+exec "$bin/node" "$bin/../lib/node_modules/npm/bin/npm-cli.js" "$@"
+SH
+    chmod 755 "$runtime/bin/npm"
+    "$runtime/bin/npm" --version >/dev/null
+fi
 if [[ "$executable" == peregrine-acceptance ]]; then
     plist="$bundle/Contents/Info.plist"
     plutil -replace CFBundleIdentifier -string "$bundle_id" "$plist"

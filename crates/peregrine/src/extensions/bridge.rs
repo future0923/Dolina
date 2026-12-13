@@ -13,7 +13,12 @@ use agent_core::{Output, Process, Spawn};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Library, Mcp, PluginGrants, Result, Scope, Transport, err, knowledge, memory, read_json};
+#[cfg(test)]
+use super::Scope;
+use super::{
+    Library, Mcp, PluginGrants, Result, Transport, err, knowledge, memory, native_commands, read_json,
+};
+use peregrine_plugin_sdk::commands::{Origin, Project as CommandProject};
 
 mod push_stream;
 #[cfg(test)]
@@ -24,11 +29,13 @@ const HANDSHAKE_TIME: Duration = Duration::from_secs(10);
 const CALL_TIME: Duration = Duration::from_secs(60);
 const FRAME_LIMIT: u64 = 4 * 1024 * 1024;
 const LIST_CHANGED: &str = "notifications/tools/list_changed";
+const ROOTS_CHANGED: &str = "notifications/roots/list_changed";
 const TOOLS_CACHE_AGE: Duration = Duration::from_secs(30);
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Target {
+    Schedules {root:PathBuf,project:PathBuf,providers:Vec<String>},
     Knowledge {
         root: PathBuf,
         project: PathBuf,
@@ -88,11 +95,14 @@ enum Wire {
 
 struct Upstream {
     wire: Wire,
+    _node: Option<crate::plugins::node_runtime::Node>,
     next: u64,
     tool_catalog: Arc<Mutex<ToolCatalog>>,
     push: Option<PushStream>,
     session_expired: bool,
     capabilities: Value,
+    /// Directories answered to `roots/list`. `None` means the client does not offer roots to this server.
+    roots: Option<Vec<PathBuf>>,
 }
 
 #[derive(Default)]
@@ -129,7 +139,7 @@ fn read_line(reader: &mut impl BufRead) -> Result<Option<String>> {
 
 impl Upstream {
     fn open(transport: &Transport, cwd: &Path, secret: Option<(&str, &str)>) -> Result<Self> {
-        Self::open_auth(transport, cwd, &secret.into_iter().collect::<Vec<_>>(), None, false, &|_| Ok(()))
+        Self::open_auth(transport, cwd, &secret.into_iter().collect::<Vec<_>>(), None, false, None, &|_| Ok(()))
     }
 
     fn open_auth(
@@ -138,6 +148,7 @@ impl Upstream {
         secrets: &[(&str, &str)],
         oauth: Option<super::oauth::Binding>,
         clean: bool,
+        roots: Option<Vec<PathBuf>>,
         on_spawn: &dyn Fn(&Process) -> Result<()>,
     ) -> Result<Self> {
         let wire = match transport {
@@ -202,7 +213,8 @@ impl Upstream {
                 }
             }
         };
-        let mut server = Self { wire, next: 1, tool_catalog: Default::default(), push: None, session_expired: false, capabilities: Value::Null };
+        let roots = roots.filter(|_| matches!(wire, Wire::Stdio { .. }));
+        let mut server = Self { wire, _node: None, next: 1, tool_catalog: Default::default(), push: None, session_expired: false, capabilities: Value::Null, roots };
         server.initialize(&|| Ok(()))?;
         Ok(server)
     }
@@ -215,9 +227,10 @@ impl Upstream {
             *session = None;
             *protocol = None;
         }
+        let client_capabilities = if self.roots.is_some() { json!({"roots":{"listChanged":true}}) } else { json!({}) };
         let init = self.call_checked(
             "initialize",
-            json!({"protocolVersion":"2025-03-26","capabilities":{},
+            json!({"protocolVersion":"2025-03-26","capabilities":client_capabilities,
             "clientInfo":{"name":"Peregrine","version":env!("CARGO_PKG_VERSION")}}),
             HANDSHAKE_TIME, check,
         )?;
@@ -241,6 +254,34 @@ impl Upstream {
         Ok(())
     }
 
+    /// Tells a server offered roots that the conversation project's directories changed.
+    fn update_roots(&mut self, dirs: Vec<PathBuf>) -> Result<()> {
+        if self.roots.as_ref().is_none_or(|roots| *roots == dirs) {
+            return Ok(());
+        }
+        self.roots = Some(dirs);
+        if let Wire::Stdio { process, .. } = &mut self.wire {
+            process.write(&json!({"jsonrpc":"2.0","method":ROOTS_CHANGED})).map_err(err)?;
+        }
+        Ok(())
+    }
+
+    fn roots_reply(roots: Option<&Vec<PathBuf>>, request: &Value) -> Value {
+        let Some(roots) = roots else {
+            return json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32601,"message":"Method not found"}});
+        };
+        let roots: Vec<Value> = roots
+            .iter()
+            .filter_map(|dir| {
+                let uri = reqwest::Url::from_file_path(dir).ok()?;
+                let name = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                Some(json!({"uri": uri.as_str(), "name": name}))
+            })
+            .collect();
+        json!({"jsonrpc":"2.0","id":request["id"],"result":{"roots":roots}})
+    }
+
+    #[cfg(test)]
     fn call(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
         self.call_checked(method, params, timeout, &|| Ok(()))
     }
@@ -266,6 +307,7 @@ impl Upstream {
         {
             check()?;
             let fresh = || Upstream {
+                _node: None,
                 wire: Wire::Http {
                     client: client.clone(),
                     url: url.clone(),
@@ -276,6 +318,7 @@ impl Upstream {
                 next: 0,
                 tool_catalog: self.tool_catalog.clone(), push: None, session_expired: false,
                 capabilities: self.capabilities.clone(),
+                roots: None,
             };
             let mut request = fresh();
             let (send, receive) = std::sync::mpsc::sync_channel(1);
@@ -351,6 +394,11 @@ impl Upstream {
                                 && frame.get("method").is_none() =>
                         {
                             return Ok(Some(frame));
+                        }
+                        Ok(Output::Frame { frame, .. })
+                            if frame["method"] == "roots/list" && frame.get("id").is_some() =>
+                        {
+                            process.write(&Self::roots_reply(self.roots.as_ref(), &frame)).map_err(err)?;
                         }
                         Ok(Output::Frame { frame, .. }) => self.tool_catalog.lock().map_err(err)?.observe(&frame),
                         Ok(Output::Exit(_)) | Err(async_channel::TryRecvError::Closed) => {
@@ -547,10 +595,16 @@ pub(super) fn probe(
 
 pub(super) fn probe_fields(transport: &Transport, cwd: &Path, fields: &[(String,String)]) -> Result<Vec<ToolSummary>> {
     let secrets = fields.iter().map(|(k,v)| (k.as_str(),v.as_str())).collect::<Vec<_>>();
-    describe(Upstream::open_auth(transport,cwd,&secrets,None,false,&|_| Ok(()))?)
+    describe(Upstream::open_auth(transport,cwd,&secrets,None,false,None,&|_| Ok(()))?)
 }
 
 pub(super) fn probe_saved(root: &Path, server: &Mcp, cwd: &Path) -> Result<Vec<ToolSummary>> {
+    if native_commands::linked_revision(server)?.is_some() {
+        let library = Library::load(root)?;
+        let plugin = library.plugins.iter().find(|p| Some(&p.id) == server.owner.as_ref());
+        let native = native_commands::bind(plugin, server)?.ok_or("没有匹配的原生服务")?;
+        return Ok(descriptions(&native.tools()));
+    }
     describe(open_saved(root, server, cwd)?)
 }
 
@@ -574,13 +628,16 @@ fn record_capabilities(root: &Path, server: &str, capabilities: &Value) -> Resul
 }
 
 fn describe(mut upstream: Upstream) -> Result<Vec<ToolSummary>> {
-    Ok(upstream
-        .tools()?
+    Ok(descriptions(&upstream.tools()?))
+}
+
+fn descriptions(tools: &[Value]) -> Vec<ToolSummary> {
+    tools
         .iter()
         .filter_map(|tool| {
             Some(ToolSummary {name: tool["name"].as_str()?.to_owned(), description: tool["description"].as_str().unwrap_or_default().to_owned(), read_only: read_only_tool(tool)})
         })
-        .collect())
+        .collect()
 }
 
 pub(super) fn saved_secret(server: &Mcp) -> Result<Option<(&str, String)>> {
@@ -699,6 +756,47 @@ pub(crate) fn shutdown_pool() {
     }
 }
 
+// Both transports use the same descriptor checks, approvals, audit record
+// and success notification. The native branch never leases an MCP process.
+enum CommandEndpoint<'a> {
+    Process(&'a mut Upstream),
+    Native(native_commands::Binding, native_commands::Caller<'a>),
+}
+
+impl CommandEndpoint<'_> {
+    fn tools_checked(&mut self, check: &dyn Fn() -> Result<()>) -> Result<Vec<Value>> {
+        match self {
+            Self::Process(upstream) => upstream.tools_checked(check),
+            Self::Native(binding, _) => {
+                check()?;
+                Ok(binding.tools())
+            }
+        }
+    }
+
+    fn invoke(
+        &mut self,
+        params: Value,
+        timeout: Duration,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Value> {
+        match self {
+            Self::Process(upstream) => upstream.call_checked("tools/call", params, timeout, check),
+            Self::Native(binding, caller) => binding.call(caller, params, timeout, check),
+        }
+    }
+}
+
+// A page job has host provenance but no gesture. It uses the same visibility
+// and project approval rules as an ordinary tool.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallerMode {
+    Agent,
+    HostRead,
+    HostJob,
+    Button,
+}
+
 pub(super) struct Broker {
     root: PathBuf,
     project: PathBuf,
@@ -708,6 +806,10 @@ pub(super) struct Broker {
     plugin_on: PluginGrants,
     project_reviews: BTreeMap<String, super::project_sources::Review>,
     read_only: bool,
+    caller: CallerMode,
+    extra_dirs: Vec<PathBuf>,
+    /// Display name of the project in Peregrine's sidebar.
+    project_name: String,
     leases: Mutex<BTreeMap<String, Arc<Pooled>>>,
 }
 
@@ -735,17 +837,76 @@ impl Broker {
         servers: Vec<Mcp>,
         read_only: bool,
     ) -> Self {
-        Self {
+        let project = super::canonical(project);
+        // Page buttons and conversation cards have no session. They still describe the saved project.
+        let saved = crate::store::load_projects_at(&root.join("projects.json")).unwrap_or_default();
+        let owner = crate::store::owning_project(&saved, &project).filter(|entry| super::canonical(&entry.cwd) == project);
+        let project_name = owner.map_or_else(|| crate::store::project_name(&project), crate::store::Project::name);
+        let extra_dirs = owner.map(|entry| entry.config.extra_dirs.clone()).unwrap_or_default();
+        let broker = Self {
             root: super::canonical(root),
-            project: super::canonical(project),
+            project,
             session: session.to_owned(),
             conversation: conversation.into(),
             servers,
             plugin_on: PluginGrants::new(),
             project_reviews: BTreeMap::new(),
             read_only,
+            caller: CallerMode::Agent,
+            extra_dirs: Vec::new(),
+            project_name,
             leases: Mutex::new(BTreeMap::new()),
+        };
+        broker.with_extra_dirs(&extra_dirs)
+    }
+
+    pub(super) fn host_read(mut self) -> Self {
+        self.read_only = true;
+        self.caller = CallerMode::HostRead;
+        self
+    }
+
+    pub(super) fn host_job(mut self) -> Self {
+        self.caller = CallerMode::HostJob;
+        self
+    }
+
+    pub(super) fn user_gesture(mut self) -> Self {
+        self.caller = CallerMode::Button;
+        self
+    }
+
+    // UI access is a host decision. Tool arguments cannot select this mode.
+    fn hidden_from_caller(&self, plugin: Option<&super::Plugin>, server: &str, tool: &str) -> bool {
+        !matches!(self.caller, CallerMode::HostRead | CallerMode::Button)
+            && plugin.is_some_and(|p| p.declarations.ui_only(server, tool))
+    }
+
+    pub(super) fn with_extra_dirs(mut self, dirs: &[PathBuf]) -> Self {
+        self.extra_dirs = dirs.iter().map(|dir| super::canonical(dir)).filter(|dir| *dir != self.project).collect();
+        self
+    }
+
+    /// The conversation project's directories, root first.
+    fn project_dirs(&self) -> Vec<&Path> {
+        std::iter::once(self.project.as_path()).chain(self.extra_dirs.iter().map(PathBuf::as_path)).collect()
+    }
+
+    /// Local servers the user added, and plugin services that declare the `project` context,
+    /// see the conversation project's directories as MCP roots.
+    fn offered_roots(&self, server: &Mcp) -> Result<Option<Vec<PathBuf>>> {
+        if self.project_reviews.contains_key(&server.name) || !matches!(server.transport, Transport::Stdio { .. }) {
+            return Ok(None);
         }
+        let offered = match &server.owner {
+            None => true,
+            Some(owner) => Library::load(&self.root)?
+                .plugins
+                .iter()
+                .find(|plugin| &plugin.id == owner)
+                .is_some_and(|plugin| plugin.declarations.wants(crate::plugins::declarative::CallContext::Project)),
+        };
+        Ok(offered.then(|| self.project_dirs().into_iter().map(Path::to_path_buf).collect()))
     }
 
     pub(super) fn with_plugin_grants(mut self, grants: PluginGrants) -> Self {
@@ -758,20 +919,87 @@ impl Broker {
         self
     }
 
+    pub(super) fn page_request(&self,target:&super::service_ui::Target,mut params:Value)->Result<Value>{
+        let server=self.server(&target.server)?;
+        let check=|| {
+            let library=Library::load(&self.root)?;
+            let live=self.server(&target.server)?;
+            if !target.authorized(&library) || server.transport!=live.transport ||
+                live.owner.as_deref()!=Some(&target.plugin) || !matches!(live.transport,Transport::Stdio{..}) {
+                return Err("页面来源已变化".into())
+            }
+            Ok(())
+        };
+        check()?;
+        if target.project_context {
+            params["project"]=json!({"root":self.project,"name":self.project_name,"dirs":self.project_dirs()});
+        }
+        let method=if params.get("action").is_some(){"peregrine/ui/event"}else{"peregrine/ui/open"};
+        self.with_upstream(&server,&check,|upstream|upstream.call_checked(method,params,Duration::from_secs(8),&check))
+    }
+
+    pub(super) fn job_request(
+        &self,
+        name: &str,
+        expected: &super::Plugin,
+        execute: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        let owner = expected.id.as_str();
+        let (server, plugin) = self.server_with_owner(name)?;
+        let check = || {
+            let (live, installed) = self.server_with_owner(name)?;
+            if installed.as_ref().is_none_or(|p| {
+                p.dir != expected.dir || p.declarations != expected.declarations
+            }) || live.owner.as_deref() != Some(owner)
+                || !matches!(live.transport, Transport::Stdio { .. })
+                || live.transport != server.transport
+                || !live.ask_writes
+                || live.options.manual
+                || live.blocked.contains(execute)
+                || live.allowed.as_ref().is_some_and(|list| !list.iter().any(|tool| tool == execute))
+            {
+                return Err("插件运行授权已变更".into());
+            }
+            Ok(())
+        };
+        check()?;
+        let result = if let Some(binding) = native_commands::bind(plugin.as_ref(), &server)? {
+            let project = self.command_project();
+            binding.job(&self.command_caller(&project), execute, method, params, &check)
+        } else {
+            self.with_upstream(&server, &check, |upstream| {
+                upstream.call_checked(method, params, Duration::from_secs(30), &check)
+            })
+        };
+        if result.is_ok() && matches!(method, "jobs.start" | "jobs.cancel" | "jobs.result") {
+            super::jobs::changes(&self.root, &self.project, owner, name, true);
+        }
+        result
+    }
+
     fn server(&self, name: &str) -> Result<Mcp> {
+        self.server_with_owner(name).map(|(server, _)| server)
+    }
+
+    // Read tool restrictions and the active transport from the same snapshot.
+    fn server_with_owner(&self, name: &str) -> Result<(Mcp, Option<super::Plugin>)> {
         let requested = self
             .servers
             .iter()
             .find(|item| item.name == name)
             .ok_or("未知 MCP 服务")?;
         if let Some(review) = self.project_reviews.get(name) {
-            return super::project_sources::approved(&self.root, &self.project, review)
-                .then(|| requested.clone()).ok_or_else(|| "项目 MCP 审核已撤销或来源已变更".into());
+            return (requested.owner.is_none() && super::project_sources::approved(&self.root, &self.project, review))
+                .then(|| (requested.clone(), None)).ok_or_else(|| "项目 MCP 审核已撤销或来源已变更".into());
         }
         let library = Library::load(&self.root)?;
-        active_server(&library, requested, &self.project, &self.plugin_on)
+        let live = active_server(&library, requested, &self.project, &self.plugin_on)
             .cloned()
-            .ok_or_else(|| "MCP 服务已禁用，或配置在启动后发生变化".into())
+            .ok_or("MCP 服务已禁用，或配置在启动后发生变化")?;
+        let owner = live.owner.as_ref().and_then(|id| library.plugins.into_iter().find(|p| &p.id == id));
+        Ok((live, owner))
     }
 
     fn lease(&self, server: &Mcp) -> Result<Arc<Pooled>> {
@@ -867,6 +1095,7 @@ impl Broker {
             }
         };
         if slot.retired.load(Ordering::Acquire) { return Err("MCP 服务配置已变化".into()); }
+        let roots = self.offered_roots(server)?;
         if wire.is_none() {
             self.server(&server.name)?;
             let on_spawn = |process: &Process| {
@@ -880,9 +1109,9 @@ impl Broker {
             let opened = if self.project_reviews.contains_key(&server.name) {
                 // A repository declaration must not inherit provider secrets or
                 // borrow auth tokens from a similarly named managed MCP service.
-                Upstream::open_auth(&server.transport, &self.project, &[], None, true, &on_spawn)
+                Upstream::open_auth(&server.transport, &self.project, &[], None, true, None, &on_spawn)
             } else {
-                open_saved_observed(&self.root, server, &self.project, &on_spawn)
+                open_saved_observed(&self.root, server, &self.project, roots.clone(), &on_spawn)
             };
             match opened {
                 Ok(opened) => *wire = Some(opened),
@@ -891,6 +1120,8 @@ impl Broker {
                     return Err(error);
                 }
             }
+        } else if let Some(roots) = roots {
+            wire.as_mut().expect("upstream initialized").update_roots(roots)?;
         }
         check()?;
         let result = run(wire.as_mut().expect("upstream initialized"));
@@ -902,12 +1133,53 @@ impl Broker {
         result
     }
 
+    fn command_project(&self) -> CommandProject {
+        CommandProject {
+            name: self.project_name.clone(),
+            root: self.project.clone(),
+            dirs: self.project_dirs().into_iter().map(Path::to_path_buf).collect(),
+        }
+    }
+
+    fn command_caller<'a>(&'a self, project: &'a CommandProject) -> native_commands::Caller<'a> {
+        let origin = match self.caller {
+            CallerMode::Agent => Origin::Agent,
+            CallerMode::HostRead | CallerMode::HostJob => Origin::Host,
+            CallerMode::Button => Origin::Button,
+        };
+        native_commands::Caller { root: &self.root, project, origin }
+    }
+
+    fn with_command<T>(
+        &self,
+        server: &Mcp,
+        plugin: Option<&super::Plugin>,
+        check: &dyn Fn() -> Result<()>,
+        run: impl FnOnce(CommandEndpoint<'_>) -> Result<T>,
+    ) -> Result<T> {
+        if let Some(binding) = native_commands::bind(plugin, server)? {
+            let project = self.command_project();
+            run(CommandEndpoint::Native(binding, self.command_caller(&project)))
+        } else {
+            self.with_upstream(server, check, |upstream| run(CommandEndpoint::Process(upstream)))
+        }
+    }
+
     pub(super) fn tools(&self, name: &str) -> Result<Vec<Value>> {
-        let server = self.server(name)?;
-        let tools = self.with_upstream(&server, &|| self.server(name).map(|_| ()), Upstream::list_tools)?;
-        let live = self.server(name)?;
+        let (server, owner) = self.server_with_owner(name)?;
+        let tools = self.with_command(
+            &server,
+            owner.as_ref(),
+            &|| self.server(name).map(|_| ()),
+            |endpoint| match endpoint {
+                CommandEndpoint::Process(upstream) => upstream.list_tools(),
+                CommandEndpoint::Native(binding, _) => Ok(binding.tools()),
+            },
+        )?;
+        let (live, plugin) = self.server_with_owner(name)?;
         Ok(tools
             .into_iter()
+            .filter(|tool| !self.hidden_from_caller(plugin.as_ref(), &live.name, tool["name"].as_str().unwrap_or_default()))
             .filter(|tool| visible_tool(&live, tool, !self.read_only))
             .collect())
     }
@@ -924,60 +1196,125 @@ impl Broker {
         let result = (|| {
             let check = || state.check(epoch);
             check()?;
-            let server = self.server(name)?;
-            let descriptor = self
-                .with_upstream(&server, &check, |upstream| upstream.tools_checked(&check))?
-                .into_iter()
+            let (server, plugin) = self.server_with_owner(name)?;
+            if self.hidden_from_caller(plugin.as_ref(), &server.name, tool) {
+                return Err("此工具只供宿主界面使用".into());
+            }
+            use crate::plugins::declarative::ToolCategory;
+            let declared = plugin.as_ref().and_then(|p| p.declarations.tool(&server.name, tool));
+            let external = declared.as_ref().and_then(|spec| spec.category) == Some(ToolCategory::External);
+            let (descriptors, native_external) = self.with_command(
+                &server,
+                plugin.as_ref(),
+                &check,
+                |mut endpoint| {
+                    if let CommandEndpoint::Native(binding, caller) = &endpoint {
+                        binding.validate(tool, &args)?;
+                        if external && caller.is_chat() {
+                            return Err("外部操作需要在项目中执行".into());
+                        }
+                    }
+                    let bound = external && matches!(endpoint, CommandEndpoint::Native(..));
+                    Ok((endpoint.tools_checked(&check)?, bound))
+                },
+            )?;
+            let descriptor = descriptors.iter().cloned()
                 .find(|item| item["name"] == tool && visible_tool(&server, item, !self.read_only))
                 .ok_or("此工具未加入准许清单或当前模式下不可用")?;
             let args = if args.is_object() { args } else { json!({}) };
             let mut candidate = None;
             let mut auto = false;
             let mut remember = false;
-            if !read_only_tool(&descriptor) {
+            let mut session_auto = false;
+            let mut remember_session = false;
+            let mut category = None;
+            // A plugin's reviewed manifest, when it declares the tool, decides whether a call only reads.
+            let reads = match &declared {
+                Some(spec) => spec.category == Some(ToolCategory::Read)
+                    && spec.destructive_when.is_empty() && descriptor["annotations"]["destructiveHint"] != true,
+                None => read_only_tool(&descriptor),
+            };
+            let resolve = |service: &Mcp, owner: Option<&super::Plugin>| {
+                use super::mcp_rules::Category;
+                if native_external {
+                    let plugin = owner.ok_or("插件运行授权已变更")?;
+                    return Category::native_external(plugin, service, &descriptor, &args, &self.project)
+                        .map(Some);
+                }
+                Ok(Category::resolve(
+                    &Library::load(&self.root)?, service, &descriptor, &args, &self.project,
+                ))
+            };
+            if !reads {
                 use super::approval::Decision;
+                if server.owner.is_some() {
+                    category = resolve(&server, plugin.as_ref())?;
+                }
+
                 if !self.read_only && state.allows_project_rules(epoch)
                     && !self.project_reviews.contains_key(name)
+                    && (!native_external
+                        || plugin.as_ref().is_some_and(|p| p.active(&self.project, &Default::default())))
                 {
-                    candidate = super::mcp_rules::Rule::for_tool(&self.project, &server, &descriptor);
+                    candidate = category.as_ref()
+                        .and_then(|c| super::mcp_rules::Rule::for_category(&self.project, &server, &descriptors, c))
+                        .or_else(|| super::mcp_rules::Rule::for_tool(&self.project, &server, &descriptor));
                 }
-                if let Some(rule) = &candidate { auto = rule.active(&self.root)?; }
-                if !auto {
-                    match state.ask(epoch, name.into(), tool.into(), args.clone(), candidate.as_ref())? {
+                if let Some(rule) = &candidate {
+                    auto = rule.active(&self.root)?;
+                    session_auto = state.session_rule(epoch, rule);
+                }
+                if !auto && !session_auto {
+                    match state.ask(epoch, name.into(), tool.into(), args.clone(), candidate.as_ref(), category.clone())? {
                         Decision::Deny => return Err("写操作没有获得批准，或本轮已停止".into()),
+                        Decision::Session => remember_session = true,
                         Decision::Once => {}
                         Decision::Project => remember = true,
                     }
                 }
             }
             let live = self.server(name)?;
-            self.with_upstream(&live, &check, |upstream| {
+            self.with_command(&live, plugin.as_ref(), &check, |mut upstream| {
                 let latest = self.server(name)?;
+                let current_tools = upstream.tools_checked(&check)?;
                 if latest.per_session != live.per_session
                     || latest.idle_minutes != live.idle_minutes
                     || !visible_tool(&latest, &descriptor, !self.read_only)
-                    || !upstream
-                        .tools_checked(&check)?
-                        .iter()
+                    || !current_tools.iter()
                         .any(|item| item == &descriptor)
                 {
                     return Err("工具配置已变化，操作没有执行".into());
                 }
                 // A permission change during the descriptor fetch must also take effect.
-                let latest = self.server(name)?;
+                let (latest, owner) = self.server_with_owner(name)?;
                 if !visible_tool(&latest, &descriptor, !self.read_only)
+                    || owner.as_ref().map(|p| (&p.dir, &p.declarations))
+                        != plugin.as_ref().map(|p| (&p.dir, &p.declarations))
                     || latest.per_session != live.per_session
                     || latest.idle_minutes != live.idle_minutes
                 {
                     return Err("工具配置已变化，操作没有执行".into());
                 }
+                if let Some(c) = &category {
+                    if resolve(&latest, owner.as_ref())?.as_ref() != Some(c) {
+                        return Err("插件、工具或授权范围已变化".into());
+                    }
+                    if c.kind=="external" && c.digest.is_none() {
+                        return Err("请配置有效的项目环境后重试".into());
+                    }
+                }
                 if let Some(rule) = &candidate {
                     check()?;
+                    if let Some(c)=&category {
+                        if super::mcp_rules::Rule::for_category(&self.project,&latest,&current_tools,c).as_ref()!=Some(rule){return Err("插件、工具或授权范围已变化".into());}
+                        if session_auto && !state.session_rule(epoch,rule){return Err("会话授权已结束".into());}
+                        if remember_session {state.retain_rule(epoch,rule)?;}
+                    }
                     if auto && (!state.allows_project_rules(epoch) || !rule.active(&self.root)?) {
                         return Err("项目批准已收回，操作没有执行".into());
                     }
                     if auto {
-                        state.note_auto(epoch, rule);
+                        state.note_auto(epoch, rule,tool);
                         if let Err(error) = rule.used(&self.root) {
                             log::debug!("could not count a project approval use: {error}");
                         }
@@ -989,16 +1326,42 @@ impl Broker {
                         rule.store(&self.root)?;
                     }
                 }
-                upstream.call_checked(
-                    "tools/call",
-                    json!({"name":tool,"arguments":args}),
+                let mut params = json!({"name":tool,"arguments":args});
+                if let Some(plugin) = plugin.as_ref().filter(|p| latest.owner.as_ref() == Some(&p.id)) {
+                    use crate::plugins::declarative::CallContext;
+                    let wants = |context| plugin.declarations.wants(context);
+                    if wants(CallContext::Conversation) && let Some(id) = state.source_conversation(epoch) {
+                        params["_meta"]["peregrine/sourceConversation"] = json!(id);
+                    }
+                    if wants(CallContext::Project) {
+                        params["_meta"]["peregrine/project"] = json!({"root": self.project, "name": self.project_name, "dirs": self.project_dirs()});
+                    }
+                    if wants(CallContext::HostProcess) {
+                        params["_meta"]["peregrine/hostProcess"] = json!(std::process::id());
+                    }
+                }
+                if self.caller == CallerMode::Button {
+                    params["_meta"]["peregrine/userGesture"] = json!(true);
+                }
+                if let Some(digest) = category.as_ref().and_then(|c| c.digest.as_ref()) {
+                    params["_meta"]["peregrine/environmentDigest"] = json!(digest);
+                }
+                let reply = upstream.invoke(
+                    params,
                     if matches!(live.transport, Transport::Plugin { .. }) {
                         super::plugin_runtime::SUPERVISOR_BUDGET
                     } else {
                         CALL_TIME
                     },
                     &check,
-                )
+                )?;
+                if let Some(plugin) = &plugin
+                    && reply.is_object() && reply.get("isError").is_none_or(|flag| flag == false)
+                    && plugin.declarations.notifies_changes(name, tool)
+                {
+                    super::jobs::changes(&self.root, &self.project, &plugin.id, name, true);
+                }
+                Ok(reply)
             })
         })();
         append_log(
@@ -1299,34 +1662,106 @@ pub(super) fn maintain_logs(root: &Path) -> Result<()> {
 }
 
 fn open_saved(root: &Path, server: &Mcp, project: &Path) -> Result<Upstream> {
-    open_saved_observed(root, server, project, &|_| Ok(()))
+    open_saved_observed(root, server, project, None, &|_| Ok(()))
+}
+
+// Only an installed plugin's bare "node" opts in. Preserve the reviewed argv
+// in the catalogue and bind the runtime just for the child being launched.
+fn bundled_stdio(
+    owner: Option<&str>,
+    transport: &Transport,
+    runtime: impl FnOnce() -> Option<PathBuf>,
+) -> Result<Option<(Transport, String)>> {
+    let Transport::Stdio { argv } = transport else { return Ok(None); };
+    if owner.is_none_or(str::is_empty) || argv.first().is_none_or(|arg| arg != "node") {
+        return Ok(None);
+    }
+    let Some(node) = runtime() else { return Ok(None); };
+    let bin = node.parent().ok_or("随包 Node 路径无效")?;
+    let inherited = std::env::split_paths(agent_core::agent_path()).filter(|dir| dir.is_absolute());
+    let path = std::env::join_paths(std::iter::once(bin.to_owned()).chain(inherited)).map_err(err)?;
+    let mut argv = argv.clone();
+    argv[0] = node.into_os_string().into_string().map_err(|_| "随包 Node 路径不是 UTF-8")?;
+    Ok(Some((Transport::Stdio { argv }, path.into_string().map_err(|_| "插件 PATH 不是 UTF-8")?)))
 }
 
 fn open_saved_observed(
     root: &Path,
     server: &Mcp,
     project: &Path,
+    roots: Option<Vec<PathBuf>>,
     on_spawn: &dyn Fn(&Process) -> Result<()>,
 ) -> Result<Upstream> {
     let secrets = if let Some(bundle) = &server.options.secret_bundle {
         let value = crate::model_config::keychain_get(&crate::model_config::Paths::detect(), bundle).ok_or("无法从钥匙串读取该服务的密钥")?;
         serde_json::from_str::<Vec<(String, String)>>(&value).map_err(|_| "钥匙串里的 MCP 配置格式无效")?
     } else { saved_secret(server)?.into_iter().map(|(k,v)| (k.to_owned(),v)).collect() };
-    let secrets = secrets.iter().map(|(k,v)| (k.as_str(),v.as_str())).collect::<Vec<_>>();
+    let mut fields = secrets.iter().map(|(k,v)| (k.as_str(),v.as_str())).collect::<Vec<_>>();
+    // This runs on a fresh connection, not each request. A settings probe or
+    // headless job may have no desktop registry to quarantine an invalid owner.
+    let managed = if let Some(owner) = &server.owner
+        && let Transport::Stdio { argv } = &server.transport
+    {
+        let library = Library::load(root)?;
+        let plugin = library.plugins.iter().find(|item| &item.id == owner).ok_or("插件已卸载")?;
+        let saved = |library: &Library| library.mcp.iter().any(|m| {
+            m.name == server.name && m.owner == server.owner && m.transport == server.transport
+        });
+        if !saved(&library) {
+            return Err("服务已变化，请重新打开插件".into());
+        }
+        let node = argv.first().is_some_and(|cmd| cmd == "node");
+        if !plugin.on && (plugin.desktop.is_some() || node && crate::plugins::node_runtime::requirement(plugin).is_some()) {
+            return Err("插件已关闭".into());
+        }
+        let runtime = if node { crate::plugins::node_runtime::prepare(root, plugin)? } else { None };
+        crate::plugins::desktop::verify_snapshot(plugin)?;
+        if runtime.is_some() || plugin.desktop.is_some() {
+            let latest = Library::load(root)?;
+            if !saved(&latest) || !latest.plugins.iter().any(|p| {
+                &p.id == owner && p.dir == plugin.dir && p.on && p.scope == plugin.scope && p.desktop == plugin.desktop
+            }) {
+                return Err("安装的插件版本或授权已变化".into());
+            }
+        }
+        runtime
+    } else {
+        None
+    };
+    // Agent bridges may be launched without the parent profile's environment.
+    // Do not carry user-level Node preload paths into a managed interpreter.
+    let profile;
+    if managed.is_some() {
+        profile = root.canonicalize().map_err(err)?;
+        fields.push(("PEREGRINE_DATA_DIR", profile.to_str().ok_or("配置目录路径不是 UTF-8")?));
+        fields.push(("NODE_OPTIONS", ""));
+        fields.push(("NODE_PATH", ""));
+    }
+    let bundled = bundled_stdio(server.owner.as_deref(), &server.transport, || {
+        managed.as_ref().map(|node| node.path.clone()).or_else(crate::plugins::worker::bundled_node)
+    })?;
+    let transport = if let Some((transport, path)) = &bundled {
+        fields.push(("PATH", path.as_str()));
+        transport
+    } else {
+        &server.transport
+    };
     let oauth = match &server.transport {
         Transport::Http { url } if secrets.is_empty() => {
             Some(super::oauth::Binding::new(root, &server.name, url, server.oauth_client.as_ref())?)
         }
         _ => None,
     };
-    let upstream = Upstream::open_auth(
-        &server.transport,
+    let mut upstream = Upstream::open_auth(
+        transport,
         project,
-        &secrets,
+        &fields,
         oauth,
         false,
+        roots,
         on_spawn,
     )?;
+    upstream._node = managed;
     record_capabilities(root, &server.name, &upstream.capabilities)?;
     Ok(upstream)
 }
@@ -1342,6 +1777,10 @@ impl Bridge {
         let string = json!({"type":"string"});
         let integer = json!({"type":"integer","minimum":1,"maximum":20});
         match &self.config {
+            Target::Schedules { .. } => Ok(vec![
+                tool("list_scheduled_jobs","List schedulable plugin presets for the current project.",&[],json!({}),true),
+                tool("propose_schedule","Create a paused draft using a listed preset. Local HH:MM, weekdays or daily or weekly (Monday=1). Only the user can authorize and enable it.",&["name","time","repeat","preset"],json!({"name":string,"time":string,"repeat":{"enum":["daily","weekdays","weekly"],"type":"string"},"weekday":{"type":"integer","minimum":1,"maximum":7},"preset":string}),false)
+            ]),
             Target::Tasks(source) => Ok(source.tools()),
             Target::Images { .. } => Ok(super::images::tools()),
             Target::Computer { root, grant, .. } if !grant.current(root) => Ok(vec![]),
@@ -1456,6 +1895,7 @@ impl Bridge {
             .as_u64()
             .map(|value| value.clamp(1, 20) as usize);
         match &self.config {
+            Target::Schedules{root,project,providers}=>text(super::jobs::proposal(root,project,providers,name,args)?),
             Target::Tasks(source) => source.call(name, args),
             Target::Images { project, .. } if name == "view_image" => super::images::view(project, args),
             Target::Computer { root, grant, gate } => {
@@ -1653,7 +2093,7 @@ impl Bridge {
 pub(crate) fn run_bridge(path: &Path) -> Result<()> {
     let config = read_json::<Target>(path)?.ok_or("找不到本阶段的 MCP 清单")?;
     if let Target::Tasks(source) = &config {
-        source.prepare_process();
+        source.prepare_process()?;
     }
     let mut service = Bridge {
         config,
@@ -1715,6 +2155,7 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
                         Target::Computer { root, .. } => (root.as_path(), Origin::Capture),
                         Target::Proxy { root, .. } | Target::Memory { root, .. } | Target::Knowledge { root, .. } =>
                             (root.as_path(), Origin::Tool),
+                        Target::Schedules{root,..}=>(root.as_path(), Origin::Tool),
                         Target::Tasks(source) => (source.data_root(), Origin::Tool),
                     };
                     images::record(root, origin, &mut result);
@@ -1743,6 +2184,181 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_plugin_owned_bare_node_uses_the_app_runtime_and_child_path() {
+        let transport = |name: &str| Transport::Stdio { argv: vec![name.into(), "entry.mjs".into()] };
+        for (owner, name) in [
+            (None, "node"), (Some("plugin"), "/opt/bin/node"), (Some("plugin"), "./node"),
+            (Some("plugin"), "nodejs"), (Some("plugin"), "node "), (Some("plugin"), "npm"),
+        ] {
+            assert!(bundled_stdio(owner, &transport(name), || panic!("unexpected runtime lookup")).unwrap().is_none());
+        }
+        let original = transport("node");
+        assert!(bundled_stdio(Some("plugin"), &original, || None).unwrap().is_none());
+        let bin = Path::new("/Applications/App Demo.app/Contents/Resources/runtime/bin");
+        let (bound, path) = bundled_stdio(Some("plugin"), &original, || Some(bin.join("node"))).unwrap().unwrap();
+        assert_eq!(bound, transport(bin.join("node").to_str().unwrap()));
+        assert_eq!(original, transport("node"));
+        let mut paths = std::env::split_paths(&path);
+        assert_eq!(paths.next().as_deref(), Some(bin));
+        assert!(paths.all(|entry| entry.is_absolute()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plugin_ui_only_tools_and_success_notifications_are_scoped_to_the_service() {
+        use crate::extensions::{approval::Gate, catalog, jobs};
+        let profile = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let package = tempfile::tempdir().unwrap();
+        let root = profile.path().canonicalize().unwrap();
+        let cwd = project.path().canonicalize().unwrap();
+        let descriptors = ["private", "ordinary", "changed", "old_projects", "old_start", "action"]
+            .map(|name| json!({"name":name,"annotations":{"readOnlyHint":true},"inputSchema":{"type":"object"}}));
+        let script = r#"
+while IFS= read -r msg; do
+  id=$(printf '%s' "$msg" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$msg" in
+    *'"method":"initialize"'*) result='{"protocolVersion":"2025-03-26"}' ;;
+    *'"method":"tools/list"'*) result=$1 ;;
+    *'"fail":"rpc"'*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"error"}}\n' "$id"; continue ;;
+    *'"fail":"tool"'*) result='{"isError":true}' ;;
+    *'"method":"tools/call"'*) result='{"value":"done"}' ;;
+    *) result='{}' ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done"#;
+        let transport = json!({"command":"/bin/sh","args":["-c",script,"fixture",json!({"tools":descriptors}).to_string()]});
+        let doc = json!({
+            "manifestVersion":1,"id":"example.changes","name":"Changes","version":"1.0.0",
+            "execution":"declarative","api":"^1.6",
+            "contributes":{
+                "mcpServers":{"modern":transport,"legacy":transport},
+                "tools":{
+                    "modern":{
+                        "private":{"category":"read","uiOnly":true,"notifyChanges":true},
+                        "ordinary":{"category":"read"},
+                        "changed":{"category":"read","notifyChanges":true},
+                        "action":{"category":"execute","userAction":true,"notifyChanges":true}
+                    },
+                    "legacy":{"old_projects":{"category":"read"},"old_start":{"category":"read"}}
+                },
+                "testReports":{"server":"legacy","title":"Old","list":"list","report":"report",
+                    "projects":"old_projects","start":"old_start"}
+            }
+        });
+        fs::write(package.path().join(crate::plugins::manifest::FILE), doc.to_string()).unwrap();
+        catalog::install_plugin(&root, catalog::read_plugin(package.path()).unwrap()).unwrap();
+        let servers = Library::load(&root).unwrap().mcp;
+        let broker = |id: &str| Broker::new(&root, &cwd, &root.join(id), id, servers.clone(), false);
+        let gate = |broker| {
+            let gate = Gate::with_broker(Some(broker)).unwrap();
+            gate.begin(false);
+            gate
+        };
+        let agent = gate(broker("agent"));
+        let client = agent.client();
+        let revision = |server| jobs::changes(&root, &cwd, "example.changes", server, false);
+        for (server, hidden) in [("modern", "private"), ("legacy", "old_projects")] {
+            assert!(!client.tools(server).unwrap().iter().any(|item| item["name"] == hidden));
+            assert!(client.call(server, hidden, &json!({"_meta":{"peregrine/userGesture":true}})).is_err());
+        }
+        assert!(client.call("modern", "action", &json!({})).is_err());
+        assert_eq!(client.call("modern", "ordinary", &json!({})).unwrap()["value"], "done");
+        assert_eq!(client.call("modern", "changed", &json!({"fail":"tool"})).unwrap()["isError"], true);
+        assert!(client.call("modern", "changed", &json!({"fail":"rpc"})).is_err());
+        assert_eq!(revision("modern"), 0);
+        client.call("modern", "changed", &json!({})).unwrap();
+        assert!(revision("modern") > 0);
+        assert_eq!(revision("legacy"), 0);
+        client.call("legacy", "old_start", &json!({})).unwrap();
+        assert!(revision("legacy") > 0);
+        for host in [broker("read").host_read(), broker("button").user_gesture()] {
+            let host = gate(host);
+            assert!(host.client().tools("modern").unwrap().iter().any(|item| item["name"] == "private"));
+            let previous = revision("modern");
+            host.client().call("modern", "private", &json!({})).unwrap();
+            assert!(revision("modern") > previous);
+            host.client().call("legacy", "old_projects", &json!({})).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn declared_resources_and_prompts_are_recorded_for_the_service() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r msg; do
+  id=$(printf '%s' "$msg" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$msg" in
+    *'"method":"initialize"'*) result='{"protocolVersion":"2025-03-26","capabilities":{"tools":{},"resources":{"listChanged":true},"prompts":{}}}' ;;
+    *'"method":"tools/list"'*) result='{"tools":[]}' ;;
+    *) result='{}' ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done"#;
+        let server = Mcp {
+            name: "with-docs".into(),
+            transport: Transport::Stdio { argv: vec!["/bin/sh".into(), "-c".into(), script.into()] },
+            owner: None, scope: Scope::All, on: true, allowed: None,
+            options: Default::default(), oauth_client: None, secret_name: None, ask_writes: false,
+            blocked: BTreeSet::new(), per_session: false, idle_minutes: super::super::default_mcp_idle(),
+        };
+        probe_saved(data.path(), &server, project.path()).unwrap();
+        let text = fs::read_to_string(data.path().join("mcp/capabilities.jsonl")).unwrap();
+        let value: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!((value["server"].as_str(), value["resources"].as_bool(), value["prompts"].as_bool()), (Some("with-docs"), Some(true), Some(true)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stdio_servers_offered_roots_list_project_dirs_and_hear_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let (root, extra) = (dir.path().join("app"), dir.path().join("ios"));
+        let script = r#"
+while IFS= read -r msg; do
+  printf '%s\n' "$msg" >> "$1"
+  id=$(printf '%s' "$msg" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$msg" in
+    *'"method":"initialize"'*) result='{"protocolVersion":"2025-03-26","capabilities":{"tools":{}}}' ;;
+    *'"method":"tools/list"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":900,"method":"roots/list"}'
+      IFS= read -r reply; printf '%s\n' "$reply" >> "$1"
+      result='{"tools":[]}' ;;
+    *) result='{}' ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done"#;
+        let transport = Transport::Stdio { argv: vec!["/bin/sh".into(), "-c".into(), script.into(), "fixture".into(), log.to_string_lossy().into_owned()] };
+        let lines = || fs::read_to_string(&log).unwrap().lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
+
+        let mut offered = Upstream::open_auth(&transport, dir.path(), &[], None, false, Some(vec![root.clone(), extra.clone()]), &|_| Ok(())).unwrap();
+        offered.list_tools().unwrap();
+        let sent = lines();
+        assert_eq!(sent[0]["params"]["capabilities"]["roots"]["listChanged"], true);
+        let roots = &sent.iter().find(|line| line["id"] == 900).unwrap()["result"]["roots"];
+        assert_eq!(roots[0]["uri"], reqwest::Url::from_file_path(&root).unwrap().as_str());
+        assert_eq!((roots[1]["name"].as_str(), roots.as_array().unwrap().len()), (Some("ios"), 2));
+        offered.update_roots(vec![root.clone(), extra.clone()]).unwrap();
+        offered.update_roots(vec![root.clone()]).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(lines().iter().filter(|line| line["method"] == ROOTS_CHANGED).count(), 1);
+        drop(offered);
+
+        fs::remove_file(&log).unwrap();
+        let mut plain = Upstream::open(&transport, dir.path(), None).unwrap();
+        plain.list_tools().unwrap();
+        let sent = lines();
+        assert!(sent[0]["params"]["capabilities"].get("roots").is_none());
+        assert_eq!(sent.iter().find(|line| line["id"] == 900).unwrap()["error"]["code"], -32601);
+    }
 
     #[cfg(unix)]
     #[test]
@@ -1920,7 +2536,7 @@ while IFS= read -r msg; do
 done"#;
         fs::write(&script_path, script).unwrap();
         fs::write(&config, r#"{"mcpServers":{"fixture-project":{"command":"./mcp-fixture.sh"}}}"#).unwrap();
-        let launch = |path: &Path, group| resolve(data.path(), path, "pi", false, group, &Overrides::default(), "review-fixture").unwrap();
+        let launch = |path: &Path, group| resolve(data.path(), path, "pi", false, group, &Overrides::default(), "review-fixture", &[]).unwrap();
         let has_project = |set: &agent_core::ExtensionSet| set.mcp.iter().any(|server| server.name == "fixture-project");
         assert!(!has_project(&launch(repo, false).0));
         let discovery = project_sources::discover(repo).unwrap();
@@ -2017,10 +2633,10 @@ done"#;
         let rule = memory::Input { text: Some("报告必须注明进度和风险".into()), kind: Some("rule".into()), ..Default::default() };
         memory::save(root.path(), rule, memory::FROM_USER, None).unwrap();
 
-        let (solo, _solo_stage) = resolve(root.path(), &project_path, "pi", false, false, &Overrides::default(), "solo").unwrap();
+        let (solo, _solo_stage) = resolve(root.path(), &project_path, "pi", false, false, &Overrides::default(), "solo", &[]).unwrap();
         assert!(solo.mcp.iter().any(|server| server.name == "pg-text-tools"));
         assert!(!solo.skills.is_empty());
-        let (group, _group_stage) = resolve(root.path(), &project_path, "pi", false, true, &Overrides::default(), "group").unwrap();
+        let (group, _group_stage) = resolve(root.path(), &project_path, "pi", false, true, &Overrides::default(), "group", &[]).unwrap();
         assert!(group.skills.is_empty() && group.skill_instructions.is_none());
         assert_eq!(group.mcp.iter().map(|server| server.name.as_str()).collect::<Vec<_>>(),
             ["peregrine-knowledge", "peregrine-memory"]);
@@ -2082,7 +2698,7 @@ done"#;
         }).unwrap();
         let mut granted = Overrides::default();
         granted.group_mcp_on.insert("fixture".into(), transport);
-        let launch = |overrides: &Overrides| resolve(root.path(), project.path(), "pi", false, true, overrides, "group");
+        let launch = |overrides: &Overrides| resolve(root.path(), project.path(), "pi", false, true, overrides, "group", &[]);
         let (set, stage) = launch(&granted).unwrap();
         assert!(set.mcp.iter().any(|server| server.name == "fixture"));
         let gate = stage.as_ref().unwrap().gate.as_ref().unwrap();
@@ -2136,7 +2752,7 @@ child.on("error", () => process.exit(3));
             server.allowed = Some(reads.iter().map(|name| (*name).into()).collect());
             Ok(())
         }).unwrap();
-        let (_, stage) = resolve(root.path(), project.path(), "pi", true, false, &Overrides::default(), "zentao-readonly-qa").unwrap();
+        let (_, stage) = resolve(root.path(), project.path(), "pi", true, false, &Overrides::default(), "zentao-readonly-qa", &[]).unwrap();
         let stage = stage.unwrap();
         let gate = stage.gate.as_ref().unwrap();
         gate.begin(false);
@@ -2614,3 +3230,7 @@ done"#;
         assert!(!calls.contains("memory_context"), "the host answers memory_context itself");
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "bridge_runtime_tests.rs"]
+mod runtime_tests;

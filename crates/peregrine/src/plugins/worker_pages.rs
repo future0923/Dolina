@@ -14,7 +14,14 @@ pub(crate) struct Target {
     project: Option<PathBuf>,
     scope: extensions::PluginScope,
     digest: String,
+    desktop: Option<String>,
     epoch: u64,
+}
+
+// Never substitute the Worker-only implementation when an approved desktop
+// companion for this installation could not be activated.
+fn desktop_available(plugin: &extensions::Plugin) -> bool {
+    plugin.desktop.is_none() || crate::plugins::desktop::get(&plugin.id, &plugin.dir).is_some()
 }
 
 fn in_scope(scope: &extensions::PluginScope, project: Option<&Path>) -> bool {
@@ -30,6 +37,21 @@ impl Target {
         self.installed(&extensions::Library::load(root).ok()?)?.storage.clone()
     }
 
+    pub(crate) fn managed_node(&self, library: &extensions::Library) -> bool {
+        self.installed(library).is_some_and(|review| review.manifest.runtime.is_some())
+    }
+
+    pub(crate) fn fingerprint(&self) -> &str { &self.digest }
+    pub(crate) fn requires_desktop(&self) -> bool { self.desktop.is_some() }
+    pub(crate) fn desktop_receipt(&self) -> Option<&str> { self.desktop.as_deref() }
+    pub(crate) fn view_epoch(&self) -> u64 { self.epoch }
+    pub(crate) fn native_authorized(&self, library: &extensions::Library, storage: &str) -> bool {
+        self.installed(library).is_some_and(|review| {
+            review.storage.as_deref() == Some(storage)
+                && review.manifest.capabilities.contains(&api::Capability::Network)
+        })
+    }
+
     pub(crate) fn belongs_to(&self, project: Option<&Path>) -> bool {
         self.project.as_deref() == project
     }
@@ -39,12 +61,14 @@ impl Target {
                 && plugin.dir == self.snapshot
                 && plugin.scope == self.scope
                 && plugin.on
+                && plugin.desktop == self.desktop
+                && desktop_available(plugin)
                 && (in_scope(&plugin.scope, self.project.as_deref())
                     || (self.view.surface.composer() && plugin.scope == extensions::PluginScope::Manual))
         })?;
         let review = plugin.worker.as_ref()?;
         (review.digest == self.digest
-            && matches!(review.manifest.api.strip_prefix('^'), Some(api::ui::API | api::tasks::API | api::composer::API | api::points::API))
+            && matches!(review.manifest.api.strip_prefix('^'), Some(api::ui::API | api::tasks::API | api::composer::API | api::points::API | api::task_spec::API | api::task_spec::EXTENDED_API))
             && review.approved_views.get(&self.view.id) == Some(&self.view)
             && review.view_epochs.get(&self.view.id) == Some(&self.epoch)
             && review.manifest.contributes.views.contains(&self.view))
@@ -78,7 +102,7 @@ impl Target {
             return Err("已审核的 Worker 文件已改变".into());
         }
         let data = tempfile::tempdir().map_err(extensions::err)?;
-        let worker = Arc::new(Worker::new(node()?, package, data.path(), BTreeSet::new()));
+        let worker = Arc::new(Worker::new(node_runtime::worker(root, package.manifest.runtime.as_ref())?, package, data.path(), BTreeSet::new()));
         {
             let mut leases = PAGES.lock().map_err(extensions::err)?;
             if !self.active(root) { return Err("输入框入口授权已撤回".into()); }
@@ -128,11 +152,12 @@ fn approved_for(library: &extensions::Library, project: Option<&Path>, grants: O
             (Some(project), Some(grants)) => plugin.active(project, grants),
             _ => plugin.on && in_scope(&plugin.scope, project),
         })
+        .filter(|plugin| desktop_available(plugin))
         .flat_map(|plugin| {
             let Some(review) = plugin
                 .worker
                 .as_ref()
-                .filter(|review| matches!(review.manifest.api.strip_prefix('^'), Some(api::ui::API | api::tasks::API | api::composer::API | api::points::API)))
+                .filter(|review| matches!(review.manifest.api.strip_prefix('^'), Some(api::ui::API | api::tasks::API | api::composer::API | api::points::API | api::task_spec::API | api::task_spec::EXTENDED_API)))
             else {
                 return vec![];
             };
@@ -153,6 +178,7 @@ fn approved_for(library: &extensions::Library, project: Option<&Path>, grants: O
                         project: project.map(Path::to_owned),
                         scope: plugin.scope.clone(),
                         digest: review.digest.clone(),
+                        desktop: plugin.desktop.clone(),
                         epoch: *review.view_epochs.get(&view.id)?,
                     })
                 })
@@ -217,7 +243,7 @@ impl BlockTarget {
             "message.action"
         } else { "message.render" };
         let data = tempfile::tempdir().map_err(extensions::err)?;
-        let worker = Arc::new(Worker::new(node()?, package, data.path(), BTreeSet::new()));
+        let worker = Arc::new(Worker::new(node_runtime::worker(root, package.manifest.runtime.as_ref())?, package, data.path(), BTreeSet::new()));
         {
             let mut leases = PAGES.lock().map_err(extensions::err)?;
             if !live() { return Err("消息卡片授权已撤回".into()); }
@@ -244,7 +270,7 @@ impl StatusTarget {
             return Err("已审核的 Worker 文件已改变，请从安装来源重新确认".into());
         }
         let data = tempfile::tempdir().map_err(extensions::err)?;
-        let worker = Arc::new(Worker::new(node()?, package, data.path(), BTreeSet::new()));
+        let worker = Arc::new(Worker::new(node_runtime::worker(root, package.manifest.runtime.as_ref())?, package, data.path(), BTreeSet::new()));
         {
             let mut leases = PAGES.lock().map_err(extensions::err)?;
             if !live(&extensions::Library::load(root)?) { return Err("底栏状态授权已撤回".into()); }
@@ -267,6 +293,7 @@ struct Lease {
 static PAGES: LazyLock<Mutex<Vec<Lease>>> = LazyLock::new(Mutex::default);
 
 pub(super) fn sync(root: &Path, library: &extensions::Library) {
+    crate::task_sources::native::sync(root, library);
     if let Ok(mut pages) = PAGES.lock() {
         pages.retain(|lease| {
             let Some(worker) = lease.worker.upgrade() else {
@@ -288,7 +315,39 @@ pub(crate) struct InstalledPage {
     actions: Mutex<Option<BTreeSet<String>>>,
 }
 
+// Only explicitly opted-in sources share a Worker. No credentials in this index.
+// Idle children are reaped by Worker, and sync() revokes disabled installations.
+static CONNECTION_PAGES: Mutex<Vec<(String,Arc<InstalledPage>)>> = Mutex::new(Vec::new());
 impl InstalledPage {
+    pub(crate) fn for_connection(root:PathBuf, target:&Target, revision:&str)->Result<Arc<Self>> {
+        if revision.is_empty() || !target.view.task.as_ref().is_some_and(|s| s.reuse_session) {
+            return Self::new(root,target.clone()).map(Arc::new);
+        }
+        let mut pool=CONNECTION_PAGES.lock().map_err(extensions::err)?;
+        pool.retain(|(_,page)| !page.worker.revoked.load(Ordering::Acquire));
+        if let Some(i)=pool.iter().position(|(r,p)|r==revision && p.root==root && &p.target==target) {
+            let entry=pool.remove(i);
+            let result=entry.1.clone();
+            pool.push(entry);
+            return Ok(result);
+        }
+        let page=Arc::new(Self::new(root,target.clone())?);
+        if pool.len()>=16 {pool.remove(0);}
+        pool.push((revision.into(),page.clone()));
+        Ok(page)
+    }
+
+    pub(crate) fn end_connection(revision:&str) {
+        crate::task_sources::native::end_connection(revision);
+        if let Ok(mut pool)=CONNECTION_PAGES.lock() {
+            pool.retain(|(r,p)| {
+                if r!=revision {return true;}
+                p.worker.stop();
+                false
+            });
+        }
+    }
+
     pub(crate) fn task_request(&self, method: &str, params: Value) -> Result<Value> {
         if self.target.view.surface != api::ui::Surface::TaskSource
             || !matches!(method, "tasks.list" | "tasks.get" | "tasks.write" | "tasks.image" | "tasks.lookup")
@@ -319,7 +378,7 @@ impl InstalledPage {
             .filter(|id| extensions::valid_id(id))
             .ok_or("Worker 存储未授权")?;
         let worker = Arc::new(Worker::new(
-            node()?,
+            node_runtime::worker(&root, package.manifest.runtime.as_ref())?,
             package,
             &root.join("worker-data").join(storage),
             review.manifest.capabilities.clone(),
@@ -377,7 +436,7 @@ impl InstalledPage {
             self.stop();
             return Err("页面授权已撤回".into());
         }
-        let tree = Tree::decode(&value)?;
+        let tree = Tree::response(action.map(|(tree,_)|tree),&value)?;
         *approved = Some(tree.actions.clone());
         Ok(tree)
     }

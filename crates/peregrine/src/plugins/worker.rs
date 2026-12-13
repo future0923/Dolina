@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::extensions::{self, Result};
+use super::node_runtime::{self,Node};
 
 #[path = "worker_watch.rs"]
 pub(crate) mod development;
@@ -58,7 +59,17 @@ impl Package {
         let manifest_bytes = read_file(&directory.join(super::manifest::FILE), 256 * 1024)?;
         let manifest: WorkerManifest = serde_json::from_slice(&manifest_bytes)
             .map_err(|error| format!("Worker 清单无效：{error}"))?;
-        let ui_preview = matches!(manifest.api.strip_prefix('^'), Some(api::ui::API | api::tasks::API | api::composer::API | api::points::API));
+        let ui_preview = matches!(manifest.api.strip_prefix('^'), Some(api::ui::API | api::tasks::API | api::composer::API | api::points::API | api::task_spec::API | api::task_spec::EXTENDED_API));
+        let extended = manifest.api.strip_prefix('^') == Some(api::task_spec::EXTENDED_API);
+        if !extended && !manifest.contributes.jobs.is_empty() { return Err("插件任务需要 Worker API ^1.9".into()); }
+        api::jobs::validate(&manifest.contributes.jobs, true)?;
+        let task_api = extended || manifest.api.strip_prefix('^') == Some(api::task_spec::API);
+        if !extended && manifest.contributes.views.iter().any(|v| v.task.as_ref().is_some_and(|task| task.extended())) {
+            return Err("自定义事项或连接会话要求 ^1.9".into());
+        }
+        if manifest.contributes.views.iter().any(|v| v.task.is_some() != (task_api && v.surface == api::ui::Surface::TaskSource)) {
+            return Err("task 声明只能用于 ^1.8 或 ^1.9 的任务来源且不能为空".into());
+        }
         if manifest.manifest_version != 1 || (!ui_preview && manifest.api != format!("^{}", api::API)) || manifest.execution != "worker" {
             return Err(format!("开发 Worker 需要 manifestVersion: 1、api: ^{} 或 ^{}、execution: worker", api::API, api::ui::API));
         }
@@ -66,11 +77,11 @@ impl Package {
         api::ui::validate_views(&manifest.contributes.views)?;
         api::composer::validate(&manifest.contributes.views)?;
         if manifest.contributes.views.iter().any(|view| view.surface.composer())
-            && !matches!(manifest.api.strip_prefix('^'), Some(api::composer::API | api::points::API)) {
+            && !matches!(manifest.api.strip_prefix('^'), Some(api::composer::API | api::points::API | api::task_spec::API | api::task_spec::EXTENDED_API)) {
             return Err("输入框入口要求 Worker API ^1.6".into());
         }
         if manifest.contributes.views.iter().any(|view| view.surface == api::ui::Surface::TaskSource)
-            && !matches!(manifest.api.strip_prefix('^'), Some(api::tasks::API | api::composer::API | api::points::API)) {
+            && !matches!(manifest.api.strip_prefix('^'), Some(api::tasks::API | api::composer::API | api::points::API | api::task_spec::API | api::task_spec::EXTENDED_API)) {
             return Err("任务来源要求 Worker API ^1.5".into());
         }
         if manifest.capabilities.iter().any(|cap| cap.since_points()) && !strict_api(&manifest.api) {
@@ -82,7 +93,7 @@ impl Package {
         api::points::validate(&manifest.contributes, &manifest.capabilities)?;
         api::ui::validate_status_items(&manifest.contributes.status_bar_items, &manifest.contributes.views)?;
         api::blocks::validate(&manifest.contributes.message_blocks, &manifest.contributes.views)?;
-        if !manifest.contributes.message_blocks.is_empty() && !matches!(manifest.api.strip_prefix('^'), Some(api::tasks::API | api::composer::API | api::points::API)) {
+        if !manifest.contributes.message_blocks.is_empty() && !matches!(manifest.api.strip_prefix('^'), Some(api::tasks::API | api::composer::API | api::points::API | api::task_spec::API | api::task_spec::EXTENDED_API)) {
             return Err("消息卡片要求 Worker API ^1.5".into());
         }
         if !super::manifest::namespace_id(&manifest.id) || !label(&manifest.name, 96)
@@ -116,13 +127,17 @@ impl Package {
     }
 
     fn file(&self, relative: &str) -> Result<PathBuf> {
+        package_file(&self.directory, relative)
+    }
+}
+
+pub(super) fn package_file(directory: &Path, relative: &str) -> Result<PathBuf> {
         if !portable_file(relative) { return Err("只能使用明确指定的包内普通文件（不含隐藏文件）".into()); }
-        let path = self.directory.join(relative);
+        let path = directory.join(relative);
         if path.canonicalize().ok().as_ref() != Some(&path) || !path.is_file() {
             return Err(format!("文件不存在、使用了符号链接或不在包内：{relative}"));
         }
         Ok(path)
-    }
 }
 
 fn portable_file(value: &str) -> bool {
@@ -133,6 +148,8 @@ fn portable_file(value: &str) -> bool {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Review {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market: Option<extensions::catalog::market_worker::Receipt>,
     pub manifest: WorkerManifest,
     pub digest: String,
     pub observe: bool,
@@ -150,7 +167,7 @@ pub(crate) fn inspect(dir: &Path) -> Result<Option<Review>> {
     let raw: Value = serde_json::from_slice(&read_file(&path, 256 * 1024)?).map_err(extensions::err)?;
     if raw["execution"] != "worker" { return Ok(None); }
     let package = Package::load(dir)?;
-    Ok(Some(Review { manifest: package.manifest, digest: fingerprint(dir)?, observe: false,
+    Ok(Some(Review { market: None, manifest: package.manifest, digest: fingerprint(dir)?, observe: false,
         approved_views: BTreeMap::new(), view_epochs: BTreeMap::new(), storage: None }))
 }
 
@@ -160,7 +177,7 @@ pub(crate) fn local_update_version(plugin: &extensions::Plugin) -> Option<String
     if !path.is_absolute() { return None; }
     let manifest: WorkerManifest = serde_json::from_slice(&read_file(&path.join(super::manifest::FILE), 256 * 1024).ok()?).ok()?;
     (manifest.id == plugin.id && manifest.execution == "worker" && manifest.version != plugin.version
-        && matches!(manifest.api.strip_prefix('^'), Some(api::API | api::ui::API | api::tasks::API | api::composer::API | api::points::API))
+        && matches!(manifest.api.strip_prefix('^'), Some(api::API | api::ui::API | api::tasks::API | api::composer::API | api::points::API | api::task_spec::API | api::task_spec::EXTENDED_API))
         && semver::Version::parse(&manifest.version).is_ok()).then_some(manifest.version)
 }
 
@@ -181,8 +198,9 @@ pub(crate) fn fingerprint(dir: &Path) -> Result<String> {
                 visit(root, &path, depth + 1, hash, count, size)?;
             } else if kind.is_file() {
                 hash.update([1]);
-                let bytes = read_file(&path, api::MAX_FRAME)?;
-                *size += bytes.len();
+                let module = relative == super::desktop::MODULE;
+                let bytes = read_file(&path, if module { 64 * 1024 * 1024 } else { api::MAX_FRAME })?;
+                if !module { *size += bytes.len(); }
                 if *size > 32 * 1024 * 1024 { return Err("Worker 快照超过 32 MiB".into()); }
                 hash.update((bytes.len() as u64).to_le_bytes()); hash.update(&bytes);
             } else { return Err("Worker 快照含符号链接或特殊文件".into()); }
@@ -206,6 +224,10 @@ impl Files {
         if additional.len() > 125 { return Err("开发包最多包含 127 个文件".into()); }
         let names: BTreeSet<_> = [super::manifest::FILE, package.manifest.main.as_str()].into_iter()
             .chain(package.manifest.files.iter().chain(additional).map(String::as_str)).collect();
+        Self::from_names(&package.directory, &package.manifest_bytes, names)
+    }
+
+    fn from_names(directory: &Path, manifest: &[u8], names: BTreeSet<&str>) -> Result<Self> {
         if names.len() > 127 { return Err("开发包最多包含 127 个文件".into()); }
         let mut size = 0;
         let mut files = BTreeMap::new();
@@ -217,9 +239,9 @@ impl Files {
                     return Err("文件或目录不能仅用大小写区分".into());
                 }
             }
-            let bytes = if relative == super::manifest::FILE { package.manifest_bytes.clone() }
-                else { read_file(&package.file(relative)?, api::MAX_FRAME)? };
-            size += bytes.len();
+            let bytes = if relative == super::manifest::FILE { manifest.to_vec() }
+                else { read_file(&package_file(directory, relative)?, if relative == super::desktop::MODULE { 64 * 1024 * 1024 } else { api::MAX_FRAME })? };
+            if relative != super::desktop::MODULE { size += bytes.len(); }
             if size > 32 * 1024 * 1024 { return Err("开发包最多 32 MiB".into()); }
             files.insert(relative.to_owned(), bytes);
         }
@@ -245,15 +267,52 @@ impl Files {
     }
 }
 
+fn distribution(path: &Path, additional: &[String]) -> Result<(Value, Files)> {
+    let directory = path.canonicalize().map_err(extensions::err)?;
+    let bytes = read_file(&package_file(&directory, super::manifest::FILE)?, 256 * 1024)?;
+    let manifest: Value = serde_json::from_slice(&bytes).map_err(extensions::err)?;
+    if manifest["execution"] == "worker" {
+        let package = Package::load(path)?;
+        let files = Files::collect(&package, additional)?;
+        if files.0.contains_key(super::desktop::MODULE) || files.0.contains_key("native/desktop.json") {
+            let staged = tempfile::tempdir().map_err(extensions::err)?;
+            files.write_to(staged.path())?;
+            super::desktop::verify(staged.path())?;
+        }
+        return Ok((json!(package.manifest), files));
+    }
+    let listed: Vec<String> = manifest.get("files").cloned().map(serde_json::from_value)
+        .transpose().map_err(extensions::err)?.unwrap_or_default();
+    let names = std::iter::once(super::manifest::FILE)
+        .chain(listed.iter().chain(additional).map(String::as_str)).collect();
+    let files = Files::from_names(&directory, &bytes, names)?;
+    let staged = tempfile::tempdir().map_err(extensions::err)?;
+    files.write_to(staged.path())?;
+    extensions::catalog::read_plugin(staged.path())?;
+    Ok((manifest, files))
+}
+
+#[cfg(test)]
 fn pack(package: &Package, output: &Path, additional: &[String]) -> Result<Value> {
-    let files = Files::collect(package, additional)?;
+    archive_files(Files::collect(package, additional)?, output)
+}
+
+fn archive_files(files: Files, output: &Path) -> Result<Value> {
     let parent = output.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut archive = tempfile::NamedTempFile::new_in(parent).map_err(extensions::err)?;
     {
+        let manifest: Value = serde_json::from_slice(&files.0[super::manifest::FILE]).map_err(extensions::err)?;
+        // Only package-local service commands and validated helper declarations
+        // get execute bits, independent of the working tree's permissions.
+        let commands = manifest["contributes"]["mcpServers"].as_object().into_iter()
+            .flat_map(|map| map.values())
+            .filter_map(|entry| entry["command"].as_str()?.strip_prefix("${PLUGIN_ROOT}/"));
+        let helpers = manifest["executables"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let binaries: BTreeSet<_> = commands.chain(helpers).collect();
         let mut tar = tar::Builder::new(archive.as_file_mut());
         for (relative, bytes) in &files.0 {
             let mut header = tar::Header::new_gnu();
-            header.set_mode(0o644);
+            header.set_mode(if binaries.contains(relative.as_str()){0o755}else{0o644});
             header.set_size(bytes.len() as u64);
             header.set_cksum();
             tar.append_data(&mut header, relative, bytes.as_slice()).map_err(extensions::err)?;
@@ -266,7 +325,7 @@ fn pack(package: &Package, output: &Path, additional: &[String]) -> Result<Value
 
 /// Worker API ^1.7 is held to the sandbox permissions it declares.
 pub(crate) fn strict_api(api: &str) -> bool {
-    api.strip_prefix('^') == Some(api::points::API)
+    matches!(api.strip_prefix('^'), Some(api::points::API | api::task_spec::API | api::task_spec::EXTENDED_API))
 }
 
 fn safe_env() -> Vec<(String, String)> {
@@ -278,21 +337,73 @@ fn safe_env() -> Vec<(String, String)> {
     }
 }
 
-pub(crate) fn node() -> Result<PathBuf> {
-    let exact = std::env::var_os("PEREGRINE_PLUGIN_NODE").map(PathBuf::from);
-    let command = if cfg!(windows) { "node.exe" } else { "node" };
-    let candidates = exact.map_or_else(|| std::env::split_paths(agent_core::agent_path())
-        .filter(|path| path.is_absolute()).map(|path| path.join(command)).collect(), |path| vec![path]);
-    for path in candidates {
-        let Ok(path) = path.canonicalize() else { continue; };
-        if !agent_core::executable(&path) { continue; }
-        let Ok(result) = std::process::Command::new(&path).arg("--version").env_clear().envs(safe_env()).output()
-        else { continue; };
-        if result.status.success() && std::str::from_utf8(&result.stdout).ok()
-            .and_then(|version| semver::Version::parse(version.trim().strip_prefix('v')?).ok())
-            .is_some_and(|version| version.major >= MIN_NODE) { return Ok(path); }
+// Only the running app supplies a runtime. Never search relative to the plugin
+// or project, and reject links in the runtime path, including its parents.
+fn bundled_node_for(executable: &Path) -> Option<PathBuf> {
+    let executable = executable.canonicalize().ok()?;
+    let macos = executable.parent()?;
+    let contents = macos.parent()?;
+    if !macos.ends_with("Contents/MacOS") || contents.parent()?.extension()? != "app" {
+        return None;
     }
-    Err(format!("找不到 Node.js {MIN_NODE}+。可用 PEREGRINE_PLUGIN_NODE 指定本机 Node 的绝对路径。"))
+    let node = contents.join("Resources/runtime/bin/node");
+    (node.canonicalize().ok()? == node && agent_core::executable(&node)).then_some(node)
+}
+
+pub(crate) fn bundled_node() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") { return None; }
+    bundled_node_for(&std::env::current_exe().ok()?)
+}
+
+fn worker_node(path: PathBuf) -> Option<PathBuf> {
+    if !path.is_absolute() { return None; }
+    let path = path.canonicalize().ok()?;
+    if !agent_core::executable(&path) { return None; }
+    let result = std::process::Command::new(&path).arg("--version").env_clear().envs(safe_env()).output().ok()?;
+    let version = std::str::from_utf8(&result.stdout).ok()?.trim().strip_prefix('v')?;
+    (result.status.success() && semver::Version::parse(version).ok()?.major >= MIN_NODE).then_some(path)
+}
+
+pub(crate) fn node() -> Result<PathBuf> {
+    let found = match std::env::var_os("PEREGRINE_PLUGIN_NODE") {
+        Some(exact) => worker_node(exact.into()),
+        None => bundled_node().and_then(worker_node).or_else(|| {
+            let command = if cfg!(windows) { "node.exe" } else { "node" };
+            std::env::split_paths(agent_core::agent_path()).find_map(|dir| worker_node(dir.join(command)))
+        }),
+    };
+    found.ok_or_else(|| format!("找不到 Node.js {MIN_NODE}+。可用 PEREGRINE_PLUGIN_NODE 指定本机 Node 的绝对路径。"))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn bundled_node_requires_a_regular_executable_inside_the_running_app() {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let contents = root.join("Demo.app/Contents");
+    let executable = contents.join("MacOS/Demo");
+    let bin = contents.join("Resources/runtime/bin");
+    let node = bin.join("node");
+    fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    fs::write(&executable, "").unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(&node, "#!/bin/sh\necho v20.0.0\n").unwrap();
+    assert!(bundled_node_for(&executable).is_none());
+    fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(bundled_node_for(&executable).as_ref(), Some(&node));
+    assert_eq!(worker_node(node.clone()).as_ref(), Some(&node));
+    assert!(worker_node("node".into()).is_none());
+    let outside = root.join("tools");
+    fs::rename(&bin, &outside).unwrap();
+    symlink(&outside, &bin).unwrap();
+    assert!(bundled_node_for(&executable).is_none());
+    fs::remove_file(&bin).unwrap();
+    fs::create_dir(&bin).unwrap();
+    symlink(outside.join("node"), &node).unwrap();
+    assert!(bundled_node_for(&executable).is_none());
 }
 
 struct Child {
@@ -482,7 +593,7 @@ impl State {
 }
 
 struct Worker {
-    node: PathBuf,
+    node: Node,
     package: Package,
     host: Host,
     state: Arc<Mutex<State>>,
@@ -493,11 +604,11 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(node: PathBuf, package: Package, data: &Path, granted: BTreeSet<Capability>) -> Self {
+    fn new(node: impl Into<Node>, package: Package, data: &Path, granted: BTreeSet<Capability>) -> Self {
         Self::with_policy(node, package, data, granted, IDLE_LIMIT, [1, 5, 30].map(Duration::from_secs))
     }
 
-    fn with_policy(node: PathBuf, package: Package, data: &Path, granted: BTreeSet<Capability>, idle: Duration, backoff: [Duration; 3]) -> Self {
+    fn with_policy(node: impl Into<Node>, package: Package, data: &Path, granted: BTreeSet<Capability>, idle: Duration, backoff: [Duration; 3]) -> Self {
         let host = Host {
             directory: data.join(&package.manifest.id),
             grants: granted.intersection(&package.manifest.capabilities).copied().collect(),
@@ -521,7 +632,7 @@ impl Worker {
                 }
             }
         });
-        Self { node, package, host, state, slots: AtomicUsize::new(0), backoff,
+        Self { node:node.into(), package, host, state, slots: AtomicUsize::new(0), backoff,
             revoked: AtomicBool::new(false), process: Mutex::default() }
     }
 
@@ -572,7 +683,7 @@ impl Worker {
         if state.failed >= 3 { return Err("Worker 出错：连续 3 次异常，须手动重试".into()); }
         if state.next.is_some_and(|next| next > Instant::now()) { return Err("Worker 稍后重试：正在退避".into()); }
         if state.child.is_none() {
-            let launched = Child::start(&self.node, &self.package, &self.host.directory, &self.host.grants).and_then(|child| {
+            let launched = Child::start(&self.node.path, &self.package, &self.host.directory, &self.host.grants).and_then(|child| {
                 {
                     let mut process = self.process.lock().map_err(extensions::err)?;
                     if self.revoked.load(Ordering::Acquire) { return Err("Worker 已停用".into()); }
@@ -625,11 +736,11 @@ impl Worker {
         let info = self.package.manifest.contributes.views.iter().find(|v| v.id == view)
             .ok_or("Worker 未声明这个插件页面")?;
         let (value, mut notices) = self.invoke_report("ui.render", json!({"view":view}), VIEW_LIMIT)?;
-        let mut tree = api::ui::Tree::decode(&value)?;
+        let mut tree = api::ui::Tree::response(None,&value)?;
         if let Some(action) = action {
             tree.authorize_action(action)?;
             let (value, next) = self.invoke_report("ui.action", json!({"view":view,"action":action}), VIEW_LIMIT)?;
-            tree = api::ui::Tree::decode(&value)?;
+            tree = api::ui::Tree::response(Some(&tree),&value)?;
             notices.extend(next);
         }
         Ok(json!({"view":info,"tree":tree,"notices":notices}))
@@ -641,13 +752,22 @@ pub(crate) struct PreviewPage {
     _directory: tempfile::TempDir,
 }
 
+#[cfg(feature = "ui-test")]
 const BOARD_MANIFEST: &str = include_str!("../../../../examples/plugins/project-board/peregrine-plugin.json");
 
 impl PreviewPage {
+    #[cfg(not(feature = "ui-test"))]
+    pub(crate) fn views() -> Vec<api::ui::View> { Vec::new() }
+
+    #[cfg(not(feature = "ui-test"))]
+    pub(crate) fn new() -> Result<Self> { Err("当前构建未启用页面预览".into()) }
+
+    #[cfg(feature = "ui-test")]
     pub(crate) fn views() -> Vec<api::ui::View> {
         serde_json::from_str::<api::WorkerManifest>(BOARD_MANIFEST).expect("bundled preview manifest").contributes.views
     }
 
+    #[cfg(feature = "ui-test")]
     pub(crate) fn new() -> Result<Self> {
         let directory = tempfile::tempdir().map_err(extensions::err)?;
         for (name, contents) in [
@@ -661,7 +781,7 @@ impl PreviewPage {
         if !package.manifest.capabilities.is_empty() {
             return Err("示例页面不得请求宿主权限".into());
         }
-        let worker = Worker::new(node()?, package, directory.path(), BTreeSet::new());
+        let worker = Worker::new(node_runtime::worker(&extensions::root(), package.manifest.runtime.as_ref())?, package, directory.path(), BTreeSet::new());
         Ok(Self { worker, _directory: directory })
     }
 
@@ -765,7 +885,7 @@ fn acquire(root: &Path, project: &Path, grants: &extensions::PluginGrants, id: &
     let package = Package::load(dir)?;
     if package.manifest.id != id { return Err("Worker ID 与授权不一致".into()); }
     let storage = review.storage.as_ref().filter(|key| extensions::valid_id(key)).ok_or("Worker 数据目录未授权")?;
-    let mut worker = Worker::new(node()?, package, &root.join("worker-data").join(storage), review.manifest.capabilities.clone());
+    let mut worker = Worker::new(node_runtime::worker(root, package.manifest.runtime.as_ref())?, package, &root.join("worker-data").join(storage), review.manifest.capabilities.clone());
     worker.host.observe = review.observe;
     let mut registry = LIVE.lock().map_err(extensions::err)?;
     let active = authorized(root, project, grants, id, dir, observe)?;
@@ -812,18 +932,22 @@ pub(crate) fn observe(conversation: &super::Conversation, text: &str) -> Vec<Str
     notices
 }
 
+pub(crate) fn job_call(root:&Path,project:&Path,plugin:&extensions::Plugin,method:&str,params:Value)->Result<Value>{
+    let worker=acquire(root,project,&Default::default(),&plugin.id,&plugin.dir,false)?;
+    worker.invoke(method,params,Duration::from_secs(30))
+}
+
 pub(crate) fn dev(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Value> {
     let args = args.map(|arg| arg.into_string().map_err(|_| "参数不是 UTF-8".to_owned())).collect::<Result<Vec<_>>>()?;
     if let [action, path] = args.as_slice()
         && action == "validate" {
-        let package = Package::load(Path::new(path))?;
-        let files = Files::collect(&package, &[])?;
-        return Ok(json!({"valid":true,"manifest":package.manifest,"files":files.0.keys().collect::<Vec<_>>(),"digest":files.digest()}));
+        let (manifest, files) = distribution(Path::new(path), &[])?;
+        return Ok(json!({"valid":true,"manifest":manifest,"files":files.0.keys().collect::<Vec<_>>(),"digest":files.digest()}));
     }
     if let [action, path, output, additional @ ..] = args.as_slice()
         && action == "pack" {
-        let package = Package::load(Path::new(path))?;
-        return pack(&package, Path::new(output), additional);
+        let (_, files) = distribution(Path::new(path), additional)?;
+        return archive_files(files, Path::new(output));
     }
     if let [trust, path, verb, id] = args.as_slice()
         && verb == "status" {
@@ -833,7 +957,7 @@ pub(crate) fn dev(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Valu
             return Err("底栏状态未声明".into());
         }
         let data = tempfile::tempdir().map_err(extensions::err)?;
-        let worker = Worker::new(node()?, package, data.path(), BTreeSet::new());
+        let worker = Worker::new(node_runtime::worker(&extensions::root(), package.manifest.runtime.as_ref())?, package, data.path(), BTreeSet::new());
         let response = worker.invoke_report("status.render", json!({"id":id}), pages::STATUS_LIMIT);
         worker.stop();
         return serde_json::to_value(api::ui::StatusValue::decode(response?.0)?).map_err(extensions::err);
@@ -843,10 +967,10 @@ pub(crate) fn dev(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Valu
         if trust != "--trust-local-code" { return Err("预览本机插件代码必须使用 --trust-local-code".into()); }
         if action.len() > 1 { return Err("用法：view <页面 ID> [明确要运行的动作 ID]".into()); }
         let package = Package::load(Path::new(path))?;
-        if !matches!(package.manifest.api.strip_prefix('^'), Some(api::ui::API | api::tasks::API | api::composer::API | api::points::API)) { return Err("view 需要 ^1.4 或更新的 Worker API".into()); }
+        if !matches!(package.manifest.api.strip_prefix('^'), Some(api::ui::API | api::tasks::API | api::composer::API | api::points::API | api::task_spec::API | api::task_spec::EXTENDED_API)) { return Err("view 需要 ^1.4 或更新的 Worker API".into()); }
         let data = tempfile::tempdir().map_err(extensions::err)?;
         let granted = package.manifest.capabilities.clone();
-        let worker = Worker::new(node()?, package, data.path(), granted);
+        let worker = Worker::new(node_runtime::worker(&extensions::root(), package.manifest.runtime.as_ref())?, package, data.path(), granted);
         return worker.dev_view(id, action.first().map(String::as_str));
     }
     if let [trust, path, verb, id, action @ ..] = args.as_slice()
@@ -858,7 +982,7 @@ pub(crate) fn dev(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Valu
             return Err("消息卡片未声明".into());
         }
         let data = tempfile::tempdir().map_err(extensions::err)?;
-        let worker = Worker::new(node()?, package, data.path(), BTreeSet::new());
+        let worker = Worker::new(node_runtime::worker(&extensions::root(), package.manifest.runtime.as_ref())?, package, data.path(), BTreeSet::new());
         let mut params = json!({"block":id,"event":{"agent":"pi","turn":1}});
         let card = api::blocks::Content::decode(worker.invoke("message.render", params.clone(), VIEW_LIMIT)?)?;
         let card = if let Some(action) = action.first() {
@@ -873,10 +997,41 @@ pub(crate) fn dev(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Valu
     let package = Package::load(path)?;
     let data = tempfile::tempdir().map_err(extensions::err)?;
     let granted = package.manifest.capabilities.clone();
-    let worker = Worker::new(node()?, package, data.path(), granted);
+    let worker = Worker::new(node_runtime::worker(&extensions::root(), package.manifest.runtime.as_ref())?, package, data.path(), granted);
     task.execute(&worker)
 }
 
 #[cfg(test)]
 #[path = "worker_tests.rs"]
 mod tests;
+
+#[test]
+fn task_declarations_require_a_strict_worker() {
+    assert!(strict_api("^1.8"));
+    assert!(strict_api("^1.9"));
+    let root = tempfile::tempdir().unwrap();
+    let mut manifest = json!({
+        "manifestVersion":1,"id":"fixture.issues","name":"工单","version":"1.0.0","description":"工单测试",
+        "execution":"worker","api":"^1.8","main":"main.mjs","capabilities":["network"],
+        "contributes":{"views":[{"id":"issues","title":"工单","surface":"taskSource","taskConnection":"sharedPassword",
+            "task":{"connection":[{"id":"url","label":"服务"},{"id":"account","label":"用户"},{"id":"secret","label":"密码"}],
+                    "kinds":[{"id":"task","label":"工单","aliases":["issue"]}]}}]}
+    });
+    std::fs::write(root.path().join("main.mjs"),"export {};").unwrap();
+    let load = |value:&Value| {
+        std::fs::write(root.path().join(super::manifest::FILE),value.to_string()).unwrap();
+        Package::load(root.path()).map(|_| ())
+    };
+    load(&manifest).unwrap();
+    let mut extended=manifest.clone();
+    extended["contributes"]["views"][0]["task"]["kinds"][0]["id"]=json!("incident");
+    assert!(load(&extended).is_err());
+    extended["api"]=json!("^1.9");
+    load(&extended).unwrap();
+    manifest["api"] = json!("^1.7");
+    assert!(load(&manifest).is_err());
+    manifest["contributes"]["views"][0].as_object_mut().unwrap().remove("task");
+    load(&manifest).unwrap();
+    manifest["api"] = json!("^1.8");
+    assert!(load(&manifest).is_err());
+}

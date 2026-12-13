@@ -94,6 +94,7 @@ pub(crate) enum Revision {
 #[derive(PartialEq, Eq)]
 struct PermissionBaseline {
     id: String,
+    runtime: Option<api::runtime::NodeRuntime>,
     capabilities: BTreeSet<Capability>,
     hooks: Vec<Hook>,
 }
@@ -102,6 +103,7 @@ impl From<&WorkerManifest> for PermissionBaseline {
     fn from(manifest: &WorkerManifest) -> Self {
         Self {
             id: manifest.id.clone(),
+            runtime: manifest.runtime.clone(),
             capabilities: manifest.capabilities.clone(),
             hooks: manifest.contributes.hooks.clone(),
         }
@@ -147,7 +149,7 @@ impl Drop for Active {
 fn start(
     state: &Path,
     snapshot: &Capture,
-    node: &Path,
+    node: &Node,
     task: &Task,
     granted: &PermissionBaseline,
     test_hook: bool,
@@ -159,7 +161,7 @@ fn start(
     snapshot.files.write_to(directory.path())?;
     let package = Package::load(directory.path())?;
     let mut worker = Worker::new(
-        node.to_path_buf(),
+        node.clone(),
         package,
         state,
         granted.capabilities.clone(),
@@ -192,7 +194,7 @@ pub(crate) struct DeveloperSession {
     source: PathBuf,
     baseline: PermissionBaseline,
     test_hook: bool,
-    node: PathBuf,
+    node: Node,
     pending: Option<Reading>,
     applied: Option<Reading>,
     ready: Option<Capture>,
@@ -216,7 +218,7 @@ impl DeveloperSession {
         if first.files.digest() != review.digest {
             return Err("文件在审核后发生变化，请重新查看权限".into());
         }
-        let node = node()?;
+        let node = node_runtime::worker(&extensions::root(), review.manifest.runtime.as_ref())?;
         let state = tempfile::Builder::new()
             .prefix("peregrine-worker-watch-")
             .tempdir()

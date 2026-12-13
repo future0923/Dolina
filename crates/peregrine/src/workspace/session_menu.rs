@@ -20,6 +20,7 @@ pub(super) fn key_bindings() -> [KeyBinding; 7] {
 }
 
 const MENU_WIDTH: f32 = 180.;
+const DROPDOWN_WIDTH: f32 = 296.;
 const MENU_MAX_WIDTH: f32 = 320.;
 const MENU_PADDING: f32 = 5.;
 const MENU_BORDER: f32 = 1.;
@@ -42,72 +43,30 @@ pub(crate) enum MenuConversation {
     Stored(SessionSummary),
 }
 
-/// Where the menu opens: at the pointer after a right click, or below the "…" button.
-pub(crate) enum MenuPlace {
-    Pointer(Point<Pixels>),
-    Below(Bounds<Pixels>),
-}
-
-/// The sidebar row or tab whose right-click menu is open; it keeps an outline until the menu closes.
-#[derive(Default)]
-struct OutlinedTarget(Option<ElementId>);
-
-impl Global for OutlinedTarget {}
-
-pub(crate) fn is_outlined(id: &ElementId, cx: &App) -> bool {
-    cx.try_global::<OutlinedTarget>().and_then(|target| target.0.as_ref()) == Some(id)
-}
+pub(crate) use peregrine_gpui::menu::{MenuPlace, is_outlined};
+use peregrine_gpui::menu::set_outlined;
 
 /// Drawn over a right-clicked row or tab, so it does not shift the row's content.
 pub(crate) fn outline(radius: f32) -> gpui_kit::Div {
     div().absolute().top_0().left_0().size_full().rounded(px(radius)).border(px(1.5)).border_color(color(theme::ACCENT))
 }
 
-type MenuAction = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+pub(super) type Entry = peregrine_gpui::menu::Entry<Workspace>;
+pub(super) type Line = peregrine_gpui::menu::Line<Workspace>;
 
-struct Entry {
-    label: SharedString,
-    icon: Lucide,
-    note: Option<SharedString>,
-    shortcut: Option<&'static str>,
-    enabled: bool,
-    run: MenuAction,
+trait LineHeight {
+    fn height(&self, full: bool) -> f32;
 }
 
-impl Entry {
-    fn new(label: impl Into<SharedString>, icon: Lucide, run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) -> Self {
-        Self { label: label.into(), icon, note: None, shortcut: None, enabled: true, run: Rc::new(run) }
-    }
-
-    fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-
-    fn note(mut self, note: Option<impl Into<SharedString>>) -> Self {
-        self.note = note.map(Into::into);
-        self
-    }
-
-    fn shortcut(mut self, shortcut: Option<&'static str>) -> Self {
-        self.shortcut = shortcut;
-        self
-    }
-}
-
-enum Line {
-    Item(Entry),
-    Rule,
-    Heading,
-}
-
-impl Line {
-    fn height(&self) -> f32 {
+impl LineHeight for Line {
+    fn height(&self, full:bool) -> f32 {
         match self {
+            Line::Item(entry) if full => if entry.note.is_some() {50.} else {32.},
+            Line::Rule if full => 13.,
             Line::Item(entry) if entry.note.is_some() => ROW_HEIGHT + NOTE_HEIGHT,
             Line::Item(_) => ROW_HEIGHT,
             Line::Rule => 2. * RULE_MARGIN + RULE_THICKNESS,
-            Line::Heading => 22.,
+            Line::Heading | Line::Caption(_) => 22.,
         }
     }
 }
@@ -122,6 +81,8 @@ pub(super) struct SessionMenu {
     position: Point<Pixels>,
     /// Opened above its anchor because it did not fit below.
     above: bool,
+    full: bool,
+    align_end: bool,
     height: f32,
     /// Counts menus opened, so each one plays its entrance and a stale outside click cannot close a newer one.
     generation: usize,
@@ -139,6 +100,12 @@ pub(crate) fn copy_path(file: Option<&Path>, window: &mut Window, cx: &mut App) 
 }
 
 impl Workspace {
+    pub(super) fn plugin_menu(
+        cx: &Context<Self>, lifetime: peregrine_plugin_sdk::Lifetime,
+    ) -> peregrine_gpui::menu::Menu {
+        peregrine_gpui::menu::Menu::new(cx, lifetime, Self::open_menu_lines)
+    }
+
     /// Opens the menu for `conversation`. `outlined` is the right-clicked row or tab; the "…" button passes none.
     pub(crate) fn open_session_menu(
         &mut self, conversation: MenuConversation, outlined: Option<ElementId>, place: MenuPlace,
@@ -179,19 +146,24 @@ impl Workspace {
         }
     }
 
-    fn open_menu_lines(&mut self, lines: Vec<Line>, label: &'static str, outlined: Option<ElementId>, place: MenuPlace,
+    pub(super) fn open_menu_lines(&mut self, lines: Vec<Line>, label: &'static str, outlined: Option<ElementId>, place: MenuPlace,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
         let lines: Rc<[Line]> = lines.into();
-        let height = 2. * (MENU_PADDING + MENU_BORDER) + lines.iter().map(Line::height).sum::<f32>();
+        let align_end = matches!(place, MenuPlace::DropdownEnd(_));
+        let full = align_end || matches!(place, MenuPlace::Dropdown(_));
+        let width = if full { DROPDOWN_WIDTH } else { MENU_WIDTH };
+        let padding=if full {6.}else{MENU_PADDING};
+        let height = 2. * (padding + MENU_BORDER) + lines.iter().map(|l|l.height(full)).sum::<f32>();
         let (anchor_top, anchor_bottom, anchor_left, gap) = match place {
             MenuPlace::Pointer(at) => (at.y, at.y, at.x, px(2.)),
-            MenuPlace::Below(bounds) => (bounds.top(), bounds.bottom(), bounds.left(), px(6.)),
+            MenuPlace::DropdownEnd(bounds) => (bounds.top(), bounds.bottom(), bounds.right() - px(width), px(6.)),
+            MenuPlace::Below(bounds) | MenuPlace::Dropdown(bounds) => (bounds.top(), bounds.bottom(), bounds.left(), px(6.)),
         };
         let viewport = window.viewport_size();
-        let above = anchor_bottom + px(height + WINDOW_MARGIN) > viewport.height;
+        let above = anchor_bottom + gap + px(height + WINDOW_MARGIN) > viewport.height;
         let top = if above { anchor_top - px(height) - gap } else { anchor_bottom + gap };
-        let left = anchor_left.min(viewport.width - px(MENU_WIDTH + WINDOW_MARGIN)).max(px(WINDOW_MARGIN));
+        let left = anchor_left.min(viewport.width - px(width + WINDOW_MARGIN)).max(px(WINDOW_MARGIN));
 
         let restore = self.session_menu.take().map_or_else(|| window.focused(cx), |menu| menu.restore);
         let focus = cx.focus_handle();
@@ -203,12 +175,14 @@ impl Workspace {
             focus,
             restore,
             position: point(left, top),
+            full,
+            align_end,
             above,
             height,
             generation: self.session_menus_opened,
             label,
         });
-        cx.set_global(OutlinedTarget(outlined));
+        set_outlined(outlined, cx);
         cx.refresh_windows();
     }
 
@@ -217,7 +191,7 @@ impl Workspace {
         if menu.focus.contains_focused(window, cx) && let Some(restore) = menu.restore {
             restore.focus(window, cx);
         }
-        cx.set_global(OutlinedTarget(None));
+        set_outlined(None, cx);
         cx.refresh_windows();
     }
 
@@ -338,7 +312,7 @@ impl Workspace {
         let menu = self.session_menu.as_ref()?;
         let generation = menu.generation;
         let (lines, rows) = (menu.lines.clone(), menu.rows.clone());
-        let (above, height) = (menu.above, menu.height);
+        let (above, height, full, align_end) = (menu.above, menu.height, menu.full, menu.align_end);
         let owner = cx.entity().downgrade();
         let panel = v_flex().id(("session-menu", generation)).test_support().role(Role::Menu).aria_label(menu.label)
             .key_context(MENU_CONTEXT).track_focus(&menu.focus).occlude()
@@ -360,16 +334,18 @@ impl Workspace {
                     let scaled = |length| px(length * scale);
                     let lift = if above { height * (1. - scale) + 4. * scale * (1. - t) } else { -4. * scale * (1. - t) };
                     panel.relative().top(px(lift)).opacity(t)
-                        .min_w(scaled(MENU_WIDTH)).max_w(scaled(MENU_MAX_WIDTH))
-                        .p(scaled(MENU_PADDING)).border(scaled(MENU_BORDER)).rounded(scaled(12.))
+                        .min_w(scaled(if full {220.}else{MENU_WIDTH})).max_w(scaled(MENU_MAX_WIDTH))
+                        .when(full,|v|v.w(scaled(DROPDOWN_WIDTH)))
+                        .when(align_end, |v| v.left(px(DROPDOWN_WIDTH * (1. - scale))))
+                        .p(scaled(if full {6.}else{MENU_PADDING})).border(scaled(MENU_BORDER)).rounded(scaled(12.))
                         .shadow(vec![BoxShadow { color: theme::shadow(0.45, 0.12), offset: point(px(0.), scaled(18.)),
                             blur_radius: scaled(40.), spread_radius: px(0.), inset: false }])
                         .children(lines.iter().enumerate().map(|(index, line)| match line {
-                            Line::Rule => div().mx(scaled(11.)).my(scaled(RULE_MARGIN)).h(scaled(RULE_THICKNESS))
+                            Line::Rule => div().mx(scaled(if full{4.}else{11.})).my(scaled(if full{6.}else{RULE_MARGIN})).h(scaled(RULE_THICKNESS))
                                 .flex_none().bg(color(theme::MENU_RULE)).into_any_element(),
-                            Line::Heading => div().h(scaled(22.)).px(scaled(12.)).pt(scaled(3.))
-                                .text_size(scaled(11.5)).text_color(color(theme::FAINT)).child("插件动作").into_any_element(),
-                            Line::Item(entry) => render_row(index, entry, &rows[index], scaled, &owner),
+                            Line::Heading | Line::Caption(_) => div().h(scaled(22.)).px(scaled(12.)).pt(scaled(3.))
+                                .text_size(scaled(11.5)).text_color(color(theme::FAINT)).child(if let Line::Caption(text) = line { text.clone() } else { "插件动作".into() }).into_any_element(),
+                            Line::Item(entry) => render_row(index, entry, &rows[index], scaled, &owner, full),
                         }))
                 });
         Some(gpui_kit::deferred(gpui_kit::anchored().position(menu.position)
@@ -401,19 +377,20 @@ impl Workspace {
 }
 
 fn render_row(
-    index: usize, entry: &Entry, focus: &FocusHandle, scaled: impl Fn(f32) -> Pixels, owner: &WeakEntity<Workspace>,
+    index: usize, entry: &Entry, focus: &FocusHandle, scaled: impl Fn(f32) -> Pixels, owner: &WeakEntity<Workspace>,full:bool,
 ) -> AnyElement {
     let owner = owner.clone();
+    let note_height=if full{18.}else{NOTE_HEIGHT};
     let text = v_flex().flex_1().min_w_0().whitespace_nowrap()
         .child(div().h(scaled(LABEL_HEIGHT)).line_height(scaled(LABEL_HEIGHT)).truncate().child(entry.label.clone()))
-        .when_some(entry.note.clone(), |text, note| text.child(div().h(scaled(NOTE_HEIGHT)).truncate()
-            .text_size(scaled(11.)).line_height(scaled(NOTE_HEIGHT)).text_color(color(theme::FAINT)).child(note)));
+        .when_some(entry.note.clone(), |text, note| text.child(div().h(scaled(note_height)).when(!full,|el|el.truncate())
+            .text_size(scaled(if full{12.}else{11.})).line_height(scaled(note_height)).text_color(color(theme::FAINT)).child(note)));
     h_flex().id(("session-menu-item", index)).test_support().role(Role::MenuItem).aria_label(entry.label.clone())
         .when_some(entry.note.clone(), |row, note| row.aria_description(note))
         .when_some(entry.shortcut, |row, keys| row.aria_keyshortcuts(keys))
-        .flex_none().h(scaled(ROW_HEIGHT + entry.note.as_ref().map_or(0., |_| NOTE_HEIGHT)))
-        .px(scaled(12.)).gap(scaled(7.)).rounded(scaled(6.))
-        .text_size(scaled(13.)).text_color(color(theme::TEXT))
+        .flex_none().h(scaled(if full{32.}else{ROW_HEIGHT} + entry.note.as_ref().map_or(0., |_| note_height)))
+        .px(scaled(if full{10.}else{12.})).when(full,|el|el.pr(scaled(3.))).gap(scaled(if full{10.}else{7.})).rounded(scaled(if full{8.}else{6.}))
+        .text_size(scaled(if full{13.5}else{13.})).text_color(color(if full{theme::TEXT_2}else{theme::TEXT}))
         .child(Icon::new(entry.icon).size(scaled(14.)).text_color(color(theme::TEXT_2)))
         .child(text)
         .when_some(entry.shortcut, |row, keys| row.child(div().flex_none().pl(scaled(16.))

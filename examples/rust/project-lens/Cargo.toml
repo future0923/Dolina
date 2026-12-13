@@ -1,0 +1,13 @@
+[package]
+name = "project-lens"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+peregrine_plugin_api = { path = "../../../crates/peregrine_plugin_api" }
+
+[profile.release]
+strip = true

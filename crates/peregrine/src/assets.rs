@@ -19,13 +19,43 @@ gpui_kit::assets::icon_assets!(
 /// Peregrine's brand mark, drawn in the current text color.
 pub const MARK: &str = "icons/peregrine-mark.svg";
 pub const OVERVIEW: &str = "icons/peregrine-overview.svg";
-pub const PLUGIN_EMPTY_GLOW: &str = "icons/plugin-empty-glow.svg";
+pub use peregrine_gpui::theme::PLUGIN_EMPTY_GLOW;
 pub const COMMAND_GLOW: &str = "icons/peregrine-command-glow.svg";
 pub const HANDOFF_TOAST: &str = "icons/peregrine-handoff-toast.svg";
 /// The memory chart's bar and line styles.
 pub const CHART_BARS: &str = "icons/peregrine-chart-bars.svg";
 pub const CHART_LINE: &str = "icons/peregrine-chart-line.svg";
 
+/// Icons a plugin manifest may name in `icon`, as kebab-case Lucide names.
+pub fn plugin_icon(name: &str) -> Option<gpui_kit::assets::IconName> {
+    use gpui_kit::assets::IconName as I;
+    Some(match name {
+        "flask-conical" => I::FlaskConical,
+        "target" => I::Target,
+        "file-text" => I::FileText,
+        "server" => I::Server,
+        "clock" => I::Clock,
+        "refresh-cw" => I::RefreshCw,
+        "grid-2x2" => I::Grid2x2,
+        "bug" => I::Bug,
+        "list-checks" => I::ListChecks,
+        "wrench" => I::Wrench,
+        "bot" => I::Bot,
+        "puzzle" => I::Puzzle,
+        "git-branch" => I::GitBranch,
+        "monitor" => I::Monitor,
+        "terminal" => I::Terminal,
+        "shield-check" => I::ShieldCheck,
+        "sparkles" => I::Sparkles,
+        "message-square" => I::MessageSquare,
+        _ => return None,
+    })
+}
+
+/// Icon a plugin declared, or the generic plugin icon.
+pub fn plugin_icon_or_default(name: Option<&str>) -> gpui_kit::assets::IconName {
+    name.and_then(plugin_icon).unwrap_or(gpui_kit::assets::IconName::Grid2x2)
+}
 
 pub struct Assets;
 

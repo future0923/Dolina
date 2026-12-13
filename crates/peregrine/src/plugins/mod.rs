@@ -3,9 +3,15 @@
 //! kernel never names a feature. See docs/PLUGIN_PLATFORM.md.
 
 pub(crate) mod declarative;
+pub(crate) mod desktop;
 mod hooks;
 pub(crate) mod input_context;
+#[cfg(test)]
+mod legacy_contract_tests;
 pub(crate) mod manifest;
+pub(crate) mod native;
+pub(crate) mod node_runtime;
+pub(crate) mod project_read;
 mod registry;
 pub(crate) mod sandbox;
 pub(crate) mod settings_pages;
@@ -30,7 +36,7 @@ pub(crate) use hooks::{
 };
 
 /// The host API built-in and third-party plugins are written against.
-pub(crate) const API: (u32, u32) = (1, 3);
+pub(crate) const API: (u32, u32) = (1, 6);
 /// Services the kernel provides without any plugin.
 pub(crate) const CORE: &[&str] = &["sessions", "settings", "approval"];
 const CONFIG_VERSION: u32 = 1;
@@ -298,10 +304,12 @@ pub(crate) struct Status {
 struct Entry {
     manifest: &'static Manifest,
     state: State,
+    activation: u64,
     parts: Option<Parts>,
 }
 
 struct Parts {
+    lifetime: peregrine_plugin_sdk::Scope,
     context: Vec<Arc<dyn AgentContext>>,
     prompt: Vec<(OnError, Arc<PromptHook>)>,
     turn: Vec<(Moment, Arc<TurnHook>)>,
@@ -319,12 +327,15 @@ struct Config {
 #[derive(Deserialize)]
 struct Row {
     enabled: Option<bool>,
+    #[serde(default)]
+    activation: u64,
 }
 
 struct Runtime {
     root: PathBuf,
     background: bool,
     entries: Vec<Entry>,
+    native_pages: Vec<native::Target>,
     seen: Option<Option<Vec<u8>>>,
     enabled: BTreeSet<&'static str>,
     revision: u64,
@@ -340,42 +351,56 @@ impl Runtime {
                 .map(|manifest| Entry {
                     manifest,
                     state: State::Off,
+                    activation: 0,
                     parts: None,
                 })
                 .collect(),
+            native_pages: Vec::new(),
             seen: None,
             enabled: registry.iter().map(|manifest| manifest.id).collect(),
             revision: 0,
         }
     }
 
-    /// Reads plugins.json again when it changed. A file that can't be read
-    /// keeps the last good choice (every plugin on before the first one).
+    /// Only a missing file restores defaults. On I/O errors keep the published
+    /// state, or leave the entries off until the first successful read.
     fn refresh(&mut self) {
-        let bytes = std::fs::read(self.root.join("plugins.json")).ok();
+        let bytes = match std::fs::read(self.root.join("plugins.json")) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                log::warn!("keeping plugin choices: plugins.json: {error}");
+                return;
+            }
+        };
         if self.seen.as_ref() == Some(&bytes) {
             return;
         }
         match parse(bytes.as_deref()) {
             Ok(config) => {
-                self.enabled = self
-                    .entries
-                    .iter()
-                    .map(|entry| entry.manifest.id)
-                    .filter(|id| {
-                        config
-                            .builtin
-                            .get(*id)
-                            .and_then(|row| row.enabled)
-                            .unwrap_or(true)
-                    })
-                    .collect();
+                self.enabled.clear();
+                for entry in &mut self.entries {
+                    let id = entry.manifest.id;
+                    let row = config.builtin.get(id);
+                    if row.and_then(|row| row.enabled).unwrap_or(true) {
+                        self.enabled.insert(id);
+                    }
+                    let activation = row.map_or(0, |row| row.activation);
+                    if entry.activation != activation {
+                        // Another process may have toggled off and back on between
+                        // reads. Withdraw services before reconciling dependents.
+                        entry.parts = None;
+                        entry.state = State::Off;
+                        entry.activation = activation;
+                    }
+                }
             }
             Err(error) => log::warn!("keeping plugin choices: plugins.json: {error}"),
         }
         self.seen = Some(bytes);
         self.revision = self.revision.wrapping_add(1);
         self.reconcile();
+        self.native_pages = native::targets(self);
     }
 
     fn reconcile(&mut self) {
@@ -461,6 +486,7 @@ impl Runtime {
             vec![]
         };
         Ok(Parts {
+            lifetime: peregrine_plugin_sdk::Scope::default(),
             context: ctx.context,
             prompt: ctx.prompt,
             turn: ctx.turn,
@@ -554,8 +580,8 @@ fn spawn(plugin: &'static str, root: PathBuf, task: Task) -> mpsc::Sender<()> {
 
 static RUNTIMES: LazyLock<Mutex<HashMap<PathBuf, Runtime>>> = LazyLock::new(Default::default);
 
-fn registry() -> &'static [&'static Manifest] {
-    crate::builtin::ALL
+fn registry() -> Vec<&'static Manifest> {
+    crate::builtin::ALL.iter().copied().chain(native::manifests()).collect()
 }
 
 fn with<T>(root: &Path, action: impl FnOnce(&mut Runtime) -> T) -> T {
@@ -564,14 +590,40 @@ fn with<T>(root: &Path, action: impl FnOnce(&mut Runtime) -> T) -> T {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let runtime = runtimes
         .entry(root.to_owned())
-        .or_insert_with(|| Runtime::new(root, false, registry()));
+        .or_insert_with(|| Runtime::new(root, false, &registry()));
     runtime.refresh();
     action(runtime)
 }
 
+/// Reconcile an existing mount on a worker thread. Standalone SDK fixtures
+/// have no registered runtime and must never start one or read user choices.
+fn refresh_mount(root: &Path, id: &str) {
+    let mut runtimes = RUNTIMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(runtime) = runtimes.get_mut(root)
+        && runtime.entries.iter().any(|entry| entry.manifest.id == id)
+    {
+        runtime.refresh();
+    }
+}
+
+/// Drawing a native page must not read configuration or start a runtime.
+fn cached_native_pages(root: &Path) -> Vec<native::Target> {
+    RUNTIMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(root)
+        .map(|runtime| runtime.native_pages.clone())
+        .unwrap_or_default()
+}
+
 /// Starts the plugins of the app's own data directory, with their background tasks.
 pub(crate) fn start(root: &Path) {
-    let mut runtime = Runtime::new(root, true, registry());
+    let profile = root.to_owned();
+    let _ = std::thread::Builder::new().name("plugin runtime cleanup".into())
+        .spawn(move || node_runtime::cleanup(&profile));
+    let mut runtime = Runtime::new(root, true, &registry());
     runtime.refresh();
     for status in runtime.status() {
         log::info!("plugin {} ({}): {:?}", status.id, status.name, status.state);
@@ -815,6 +867,72 @@ mod tests {
     }
 
     #[test]
+    fn activation_jump_replaces_provider_and_dependents_but_keeps_siblings() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = [
+            manifest("view", "^1", &["data"], &[], ok),
+            manifest("data", "^1", &["source"], &["data"], ok),
+            manifest("source", "^1", &[], &["source"], ok),
+            manifest("sibling", "^1", &[], &[], ok),
+        ];
+        let mut runtime = Runtime::new(root.path(), false, &registry);
+        runtime.refresh();
+        let old: Vec<_> = runtime
+            .active()
+            .map(|(_, p)| p.lifetime.lifetime())
+            .collect();
+        // The other process switched the source off then on between two reads.
+        std::fs::write(
+            root.path().join("plugins.json"),
+            r#"{"v":1,"builtin":{"source":{"enabled":true,"activation":2}}}"#,
+        )
+        .unwrap();
+        runtime.refresh();
+        assert!(old[..3].iter().all(|token| !token.is_current()));
+        assert!(old[3].is_current());
+        assert_eq!(runtime.active().count(), 4);
+        assert!(runtime.active().all(|(_, p)| p.lifetime.is_current()));
+    }
+
+    #[test]
+    fn unreadable_choices_do_not_restore_disabled_plugins() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("plugins.json");
+        let registry = [manifest("example", "^1", &[], &[], ok)];
+        let mut runtime = Runtime::new(root.path(), false, &registry);
+        std::fs::write(&path, r#"{"v":1,"builtin":{"example":{"enabled":false}}}"#).unwrap();
+        runtime.refresh();
+        let published = runtime.revision;
+        // A directory fails even if tests have permission to read every file.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        runtime.refresh();
+        assert_eq!(runtime.revision, published);
+        assert_eq!(states(&runtime), [("example", State::Off)]);
+        std::fs::remove_dir(&path).unwrap();
+        runtime.refresh();
+        assert_eq!(states(&runtime), [("example", State::Active)]);
+    }
+
+    #[test]
+    fn drawing_cached_pages_keeps_the_snapshot_until_explicit_refresh() {
+        let root = tempfile::tempdir().unwrap();
+        let (id, lifetime) = with(root.path(), |runtime| {
+            let (manifest, parts) = runtime.active().next().unwrap();
+            (manifest.id, parts.lifetime.lifetime())
+        });
+        std::fs::write(
+            root.path().join("plugins.json"),
+            serde_json::json!({"v": 1, "builtin": {(id): {"enabled": false}}}).to_string(),
+        )
+        .unwrap();
+        let _ = cached_native_pages(root.path());
+        assert!(lifetime.is_current());
+        assert!(!is_active(root.path(), id));
+        assert!(!lifetime.is_current());
+    }
+
+    #[test]
     fn services_order_failures_and_config() {
         let root = tempfile::tempdir().unwrap();
         let registry = [
@@ -840,6 +958,8 @@ mod tests {
             ]
         );
 
+        let active: Vec<_> = runtime.active().map(|(_, parts)| parts.lifetime.lifetime()).collect();
+        assert_eq!(active.len(), 2);
         std::fs::write(
             root.path().join("plugins.json"),
             r#"{"v":1,"builtin":{"tasks":{"enabled":false}}}"#,
@@ -868,6 +988,8 @@ mod tests {
             states(&runtime)[..2],
             [("tasks.view", State::Active), ("tasks", State::Active)]
         );
+        assert!(active.iter().all(|token| !token.is_current()));
+        assert!(runtime.active().all(|(_, parts)| parts.lifetime.is_current()));
     }
 
     #[test]

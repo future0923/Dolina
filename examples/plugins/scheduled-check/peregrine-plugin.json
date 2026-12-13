@@ -1,0 +1,14 @@
+{
+  "manifestVersion": 1, "api": "^1.9", "execution": "worker",
+  "id": "example.scheduled-check", "name": "值班检查", "version": "1.0.0",
+  "description": "离线检查模拟队列，验证任务找回与取消。",
+  "main": "main.mjs", "files": ["sdk.mjs"], "capabilities": ["storage:own"],
+  "contributes": {
+    "views": [{"id":"queue","title":"值班队列","surface":"sidebarPage"}],
+    "jobs": [{
+      "id": "check", "title": "检查待处理数量", "version": 1, "schedule": true,
+      "provider": {"kind":"worker"},
+      "input": {"type":"object","additionalProperties":false,"required":["limit"],"properties":{"limit":{"type":"integer"}}}
+    }]
+  }
+}

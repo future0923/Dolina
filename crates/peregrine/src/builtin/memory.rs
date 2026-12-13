@@ -220,7 +220,7 @@ mod tests {
             false,
             false,
             &Overrides::default(),
-            "memory-test"
+            "memory-test", &[]
         )
         .unwrap();
         (
@@ -341,7 +341,7 @@ mod tests {
             false,
             false,
             &overrides,
-            "memory-test"
+            "memory-test", &[]
         )
         .unwrap();
         let names = set.mcp.iter().map(|server| server.name.as_str()).collect::<Vec<_>>();

@@ -7,6 +7,9 @@
   "api": "^1.0",
   "engines": { "peregrine": ">=0.1.0" },
   "execution": "declarative",
+  "files": [
+    "server.py"
+  ],
   "contributes": {
     "mcpServers": {
       "memory": {

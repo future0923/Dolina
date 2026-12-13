@@ -61,7 +61,6 @@ try {
   const manifestFile = join(source, "peregrine-plugin.json");
   const entry = join(source, "main.mjs");
   const helper = join(source, "greeting.mjs");
-  const pidFile = join(qa, "worker-pid.txt");
   const manifest = JSON.parse(await readFile(manifestFile, "utf8"));
   manifest.files.push("greeting.mjs");
   manifest.capabilities = ["storage:own"];
@@ -105,10 +104,17 @@ serve({commands:{async hello(_,host){
   assert.deepEqual((await waits(cursor, "result")).result, { greeting: "v2", count: 4 });
   console.log("OK no silent permission changes; fixing a broken entry resumes execution");
 
-  await writeFile(entry, `import { writeFileSync } from 'node:fs'; import { serve } from './sdk.mjs';
-serve({commands:{hello(){writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+  // Announce readiness through the existing storage grant. No filesystem
+  // permission outside the watcher's private state is required.
+  const states = (await readdir(scratch)).filter(name => name.startsWith("peregrine-worker-watch-"));
+  assert.equal(states.length, 1);
+  const storage = join(scratch, states[0], manifest.id, "storage.json");
+  await writeFile(entry, `import { serve } from './sdk.mjs';
+serve({commands:{async hello(_,host){await host.storage.set("workerPid", process.pid);
 return new Promise(() => { setInterval(() => {}, 1000); });}}});`);
-  const pid = Number(await until(async () => readFile(pidFile, "utf8").catch(() => null), "running Worker PID"));
+  const pid = await until(async () => JSON.parse(await readFile(storage, "utf8")).workerPid, "running Worker PID");
+  assert(Number.isSafeInteger(pid) && pid > 0);
+  process.kill(pid, 0);
   watcher.kill("SIGINT");
   assert.deepEqual(await Promise.race([closed, delay(4000, "shutdown timeout", { ref: false })]), { code: 130, signal: null });
   await until(() => { try { process.kill(pid, 0); return false; } catch (error) { return error.code === "ESRCH"; } }, "Worker was not reaped");

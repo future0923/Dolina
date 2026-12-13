@@ -24,10 +24,15 @@ pub(crate) struct Prompt {
     pub server: String,
     pub tool: String,
     pub preview: String,
+    pub category: Option<super::mcp_rules::Category>,
     pub project_rule: Option<String>,
     /// Set when the agent wants to operate an app on this Mac; the answer
     /// covers the whole app, not this one call.
     pub app: Option<super::computer::App>,
+    /// Name of the plugin that owns the service, for declared tools.
+    pub source: Option<String>,
+    /// Approval title the plugin declared.
+    pub title: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -91,14 +96,15 @@ struct Request {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Decision { Deny, Once, Project }
+pub(super) enum Decision { Deny, Once, Session, Project }
 
 /// How a write call to an MCP server got through, for the line in the transcript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Outcome { Once, Project, Auto, Denied }
+pub(crate) enum Outcome { Once, Session, Project, Auto, Denied }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Event {
+    pub source: Option<String>,
     pub server: String,
     pub tool: String,
     /// The project path a project approval covers.
@@ -115,10 +121,12 @@ struct Runtime {
     epoch: Option<u64>,
     allow_writes: bool,
     project_rules: bool,
+    source_conversation: Option<agent_core::ConversationId>,
     pending: BTreeMap<u64, Request>,
     events: Vec<Event>,
     /// Apps the user allowed 「仅本次」 in this conversation.
     apps: BTreeSet<String>,
+    session_rules: Vec<Rule>,
     /// The app the agent is operating in this turn.
     operating: Option<String>,
     /// The window of that app the agent last read or acted in.
@@ -172,6 +180,96 @@ fn mask(value: &mut Value) {
         Value::Array(items) => items.iter_mut().for_each(mask),
         _ => {}
     }
+}
+
+/// Title and argument summary a plugin declared for one of its tools.
+/// See docs/PLUGIN_HOST_INTERFACES.md §3.2.
+fn declared_text(server: &str, tool: &str, args: &Value, category: &super::mcp_rules::Category) -> (Option<String>, Option<String>, Option<String>) {
+    use crate::plugins::declarative::ApprovalTitle;
+    let Ok(library) = super::Library::load(&super::root()) else { return (None, None, None) };
+    let Some(plugin) = library.plugins.iter().find(|p| p.id == category.plugin) else { return (None, None, None) };
+    let approval = plugin.declarations.tool(server, tool).and_then(|spec| spec.approval).unwrap_or_default();
+    let destructive = category.kind == "destructive";
+    let action = match approval.title {
+        Some(ApprovalTitle::Plain(title)) => title,
+        Some(ApprovalTitle::ByEffect { default, destructive: title }) => if destructive { title } else { default },
+        None if category.kind == "external" => format!("访问 {}", category.environment.as_deref().unwrap_or("外部环境")),
+        None => format!("执行 {tool}"),
+    };
+    let preview = approval.preview.and_then(|preview| render_preview(&preview, args, category.destination.as_deref()));
+    (Some(plugin.name.clone()), Some(format!("允许 {} {action}？", plugin.name)), preview)
+}
+
+/// Renders each part whose placeholders all have values. Any argument the
+/// template does not cover makes the host show the full masked arguments.
+fn render_preview(preview: &crate::plugins::declarative::Preview, args: &Value, target: Option<&str>) -> Option<String> {
+    let fields = args.as_object()?;
+    let placeholders = |part: &str| -> Vec<String> {
+        part.split('{').skip(1).filter_map(|rest| rest.split_once('}')).map(|(name, _)| name.to_owned()).collect()
+    };
+    let referenced: Vec<String> = preview.parts.iter().flat_map(|part| placeholders(part))
+        .map(|name| name.split_once('=').map_or(name.clone(), |(path, _)| path.to_owned())).collect();
+    for (key, value) in fields {
+        if !preview.allow.contains(key) { return None; }
+        if let Value::Object(inner) = value
+            && !inner.keys().all(|field| referenced.contains(&format!("{key}.{field}")))
+        {
+            return None;
+        }
+    }
+    let lookup = |path: &str| -> std::result::Result<Option<String>, ()> {
+        let mut value = args;
+        for key in path.split('.') {
+            match value.get(key) { Some(next) => value = next, None => return Ok(None) }
+        }
+        let shown = |text: &str| preview.values.get(path).and_then(|map| map.get(text)).cloned().unwrap_or_else(|| text.to_owned());
+        match value {
+            Value::String(text) => Ok(Some(shown(text))),
+            Value::Number(number) => Ok(Some(number.to_string())),
+            Value::Array(items) => items.iter().map(|item| item.as_str().map(shown)).collect::<Option<Vec<_>>>()
+                .map(|list| Some(list.join("、"))).ok_or(()),
+            Value::Null => Ok(None),
+            _ => Err(()),
+        }
+    };
+    let mut rendered = Vec::new();
+    'parts: for part in &preview.parts {
+        // Parse only the template. Argument text can itself contain braces.
+        let mut text = String::new();
+        let mut rest = part.as_str();
+        while let Some((prefix, tail)) = rest.split_once('{') {
+            let (name, suffix) = tail.split_once('}')?;
+            rest = suffix;
+            text.push_str(prefix);
+            let value = if name == "@target" {
+                target.map(|base| base.trim_end_matches('/').to_owned())
+            } else {
+                let (path, default) = name.split_once('=').map_or((name, None), |(path, default)| (path, Some(default)));
+                lookup(path).ok()?.or_else(|| default.map(str::to_owned))
+            };
+            let Some(value) = value else {
+                // Do not silently drop a supplied revision, path, etc. when
+                // a different field in this same part was omitted.
+                if placeholders(part).iter().any(|name| {
+                    let field = name.split(['.', '=']).next().unwrap_or_default();
+                    fields.contains_key(field)
+                }) {
+                    return None;
+                }
+                continue 'parts;
+            };
+            text.push_str(&value);
+        }
+        text.push_str(rest);
+        // A path after the reviewed address must stay on that host.
+        if let Some((_, path)) = target.zip(part.split_once("{@target}")).and_then(|(base, _)| text.split_once(base.trim_end_matches('/')))
+            && !path.is_empty() && (!path.starts_with('/') || path.starts_with("//"))
+        {
+            return None;
+        }
+        rendered.push(text);
+    }
+    (!rendered.is_empty()).then(|| rendered.join(" · "))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(stream: &TcpStream, limit: u64) -> Result<T> {
@@ -261,9 +359,14 @@ impl Gate {
     }
 
     pub(crate) fn begin_with_project_rules(&self, allow_writes: bool, project_rules: bool) {
+        self.begin_turn(allow_writes, project_rules, None);
+    }
+
+    pub(crate) fn begin_turn(&self, allow_writes: bool, project_rules: bool, source: Option<agent_core::ConversationId>) {
         if let Ok(mut state) = self.shared.state.lock() {
             state.sequence += 1;
             state.epoch = Some(state.sequence);
+            state.source_conversation = source;
             state.allow_writes = allow_writes;
             state.project_rules = allow_writes && project_rules;
             state.pending.clear();
@@ -332,7 +435,7 @@ impl Gate {
         let shared = self.shared.clone();
         let epoch = shared.state.lock().ok().and_then(|state| state.epoch).expect("begin the gate first");
         let (server, tool) = (server.to_owned(), tool.to_owned());
-        std::thread::spawn(move || match shared.ask_about(epoch, server, tool, serde_json::json!({"text":"本次验收记录"}), project, None) {
+        std::thread::spawn(move || match shared.ask_about(epoch, server, tool, serde_json::json!({"text":"本次验收记录"}), project, None,None) {
             Ok(Decision::Once) => Outcome::Once,
             Ok(Decision::Project) => Outcome::Project,
             _ => Outcome::Denied,
@@ -351,13 +454,15 @@ impl Gate {
     #[cfg(test)]
     pub(crate) fn note_auto_for_test(&self, server: &str, tool: &str, project: &str) {
         if let Ok(mut state) = self.shared.state.lock() {
-            state.events.push(Event { server: server.into(), tool: tool.into(), project: Some(project.into()), app: None, outcome: Outcome::Auto });
+            state.events.push(Event { source: None, server: server.into(), tool: tool.into(), project: Some(project.into()), app: None, outcome: Outcome::Auto });
         }
     }
 
     pub(crate) fn decide(&self, id: u64, allow: bool) -> bool {
         self.set_decision(id, if allow { Decision::Once } else { Decision::Deny })
     }
+
+    pub(crate) fn remember_session(&self,id:u64)->bool{self.set_decision(id,Decision::Session)}
 
     pub(crate) fn remember(&self, id: u64) -> bool {
         self.set_decision(id, Decision::Project)
@@ -377,6 +482,7 @@ impl Gate {
         if decision == Decision::Project && item.prompt.project_rule.is_none() && item.prompt.app.is_none() {
             return false;
         }
+        if decision==Decision::Session && (item.prompt.project_rule.is_none() || item.prompt.category.is_none()) {return false;}
         item.decided = Some(decision);
         self.shared.wake.notify_all();
         true
@@ -463,6 +569,11 @@ fn handle(
 }
 
 impl Shared {
+    pub(super) fn source_conversation(&self, epoch: u64) -> Option<agent_core::ConversationId> {
+        let state = self.state.lock().ok()?;
+        state.source_conversation.filter(|_| state.epoch == Some(epoch))
+    }
+
     pub(super) fn check(&self, epoch: u64) -> Result<()> {
         if self.state.lock().map_err(err)?.epoch != Some(epoch) {
             return Err("本轮已停止".into());
@@ -477,7 +588,7 @@ impl Shared {
         tool: String,
         args: Value,
     ) -> Result<bool> {
-        Ok(self.ask(expected, server, tool, args, None)? == Decision::Once)
+        Ok(self.ask(expected, server, tool, args, None,None)? == Decision::Once)
     }
 
     /// Whether the agent may operate `app` now; `Ok(true)` means the user
@@ -502,11 +613,11 @@ impl Shared {
         }
         let name = app.name.clone();
         let bundle = app.bundle_id.clone();
-        let decision = self.ask_about(expected, super::computer::SERVER.into(), tool, Value::Null, None, Some(app))?;
+        let decision = self.ask_about(expected, super::computer::SERVER.into(), tool, Value::Null, None, Some(app),None)?;
         let mut state = self.state.lock().map_err(err)?;
         match decision {
             _ if state.computer_stopped || state.epoch != Some(expected) => Err("用户已停止电脑控制".into()),
-            Decision::Deny => Err(format!("用户没有允许操作「{name}」。不要再尝试操作它，也不要换别的方式绕过。")),
+            Decision::Session | Decision::Deny => Err(format!("用户没有允许操作「{name}」。不要再尝试操作它，也不要换别的方式绕过。")),
             Decision::Once => {
                 state.apps.insert(bundle);
                 state.operating = Some(name);
@@ -526,14 +637,15 @@ impl Shared {
     }
 
     /// A project approval let a write call through without asking.
-    pub(super) fn note_auto(&self, epoch: u64, rule: &Rule) {
+    pub(super) fn note_auto(&self, epoch: u64, rule: &Rule,tool:&str) {
         if let Ok(mut state) = self.state.lock()
             && state.epoch == Some(epoch)
             && state.events.len() < 64
         {
             state.events.push(Event {
+                source: None,
                 server: rule.server.clone(),
-                tool: rule.tool.clone(),
+                tool: tool.into(),
                 project: Some(rule.project.to_string_lossy().into_owned()),
                 app: None,
                 outcome: Outcome::Auto,
@@ -541,6 +653,8 @@ impl Shared {
         }
     }
 
+    pub(super) fn session_rule(&self,epoch:u64,rule:&Rule)->bool{self.state.lock().is_ok_and(|s|s.epoch==Some(epoch)&&s.allow_writes&&s.project_rules&&s.session_rules.contains(rule))}
+    pub(super) fn retain_rule(&self,epoch:u64,rule:&Rule)->Result<()>{let mut s=self.state.lock().map_err(err)?;if s.epoch!=Some(epoch)||!s.project_rules||rule.category.is_none(){return Err("会话已变化".into());}if !s.session_rules.contains(rule){if s.session_rules.len()>=128{return Err("会话授权过多".into());}s.session_rules.push(rule.clone());}Ok(())}
     pub(super) fn ask(
         &self,
         expected: u64,
@@ -548,8 +662,9 @@ impl Shared {
         tool: String,
         args: Value,
         candidate: Option<&Rule>,
+        category:Option<super::mcp_rules::Category>,
     ) -> Result<Decision> {
-        self.ask_about(expected, server, tool, args, candidate.map(|candidate| candidate.project.to_string_lossy().into_owned()), None)
+        self.ask_about(expected, server, tool, args, candidate.map(|candidate| candidate.project.to_string_lossy().into_owned()), None,category)
     }
 
     fn ask_about(
@@ -560,6 +675,7 @@ impl Shared {
         mut args: Value,
         project: Option<String>,
         app: Option<super::computer::App>,
+        category:Option<super::mcp_rules::Category>,
     ) -> Result<Decision> {
         let mut state = self.state.lock().map_err(err)?;
         if state.epoch != Some(expected) || !state.allow_writes || state.pending.len() >= 8 {
@@ -567,7 +683,10 @@ impl Shared {
         }
         let project_rule = project.filter(|_| state.project_rules);
         mask(&mut args);
-        let detail = if args.is_null() { String::new() } else { serde_json::to_string_pretty(&args).map_err(err)? };
+        let (source, title, summary) = category.as_ref().map(|c| declared_text(&server, &tool, &args, c)).unwrap_or_default();
+        let detail = if let Some(summary) = summary {
+            summary
+        } else if args.is_null() { String::new() } else { serde_json::to_string_pretty(&args).map_err(err)? };
         let preview = std::iter::FromIterator::from_iter(detail.chars().take(3500));
         let id = NEXT_PROMPT.fetch_add(1, Ordering::Relaxed);
         state.pending.insert(
@@ -579,7 +698,10 @@ impl Shared {
                     tool,
                     preview,
                     project_rule,
+                    category,
                     app,
+                    source,
+                    title,
                 },
                 decided: None,
             },
@@ -603,6 +725,7 @@ impl Shared {
             && state.events.len() < 64
         {
             state.events.push(Event {
+                source: request.prompt.source,
                 server: request.prompt.server,
                 tool: request.prompt.tool,
                 project: request.prompt.project_rule,
@@ -611,6 +734,7 @@ impl Shared {
                     Decision::Deny => Outcome::Denied,
                     Decision::Once => Outcome::Once,
                     Decision::Project => Outcome::Project,
+                    Decision::Session => Outcome::Session,
                 },
             });
         }
@@ -712,6 +836,35 @@ impl Client {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn declared_preview_keeps_known_arguments_and_falls_back_for_unknown_fields() {
+        use crate::plugins::declarative::Preview;
+        let preview: Preview = serde_json::from_value(json!({
+            "allow": ["projects","select","environment","repeat","retries","requestId","source"],
+            "parts": ["{projects}", "筛选 {select.grep}", "环境 {environment}", "源码 {source.app} · {source.revision}",
+                      "重复 {repeat} 次", "重试 {retries} 次"],
+            "values": {"projects": {"ios": "iOS", "android": "Android", "api": "接口"}}})).unwrap();
+        let mut args = json!({"projects":["ios","android"],"select":{"grep":"券"},
+            "repeat":3,"retries":1,"environment":"offline","requestId":"replay"});
+        assert_eq!(render_preview(&preview, &args, None).as_deref(),
+            Some("iOS、Android · 筛选 券 · 环境 offline · 重复 3 次 · 重试 1 次"));
+        args["source"] = json!({"revision":"HEAD"});
+        assert_eq!(render_preview(&preview, &args, None), None);
+        args["source"] = json!({"app":"{source.revision}","revision":"v1"});
+        assert!(render_preview(&preview, &args, None).unwrap().contains("源码 {source.revision} · v1"));
+        args["select"]["extra"] = json!("future option");
+        assert_eq!(render_preview(&preview, &args, None), None);
+        let http: Preview = serde_json::from_value(json!({"allow":["environment","method","path"],
+            "parts":["{method=GET} {@target}{path}"]})).unwrap();
+        let call = json!({"environment":"local","path":"/api/orders"});
+        assert_eq!(render_preview(&http, &call, Some("http://127.0.0.1:8080/")).as_deref(), Some("GET http://127.0.0.1:8080/api/orders"));
+        let mut extra = json!({"environment":"local", "path":"/orders", "token":"private"});
+        mask(&mut extra);
+        assert_eq!(extra["token"], "•••");
+        assert_eq!(render_preview(&http, &extra, Some("https://example.test/")), None);
+        assert_eq!(render_preview(&http, &json!({"path":"//evil.example"}), Some("http://127.0.0.1:8080/")), None);
+    }
 
     fn wait_prompt(gate: &Gate) -> Prompt {
         let deadline = Instant::now() + Duration::from_secs(8);

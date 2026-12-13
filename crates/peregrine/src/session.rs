@@ -102,6 +102,8 @@ pub enum Pending<'a> {
 /// An MCP write call Peregrine asked about or let through.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct McpCall {
+    /// The display name is never used for matching a tool or looking up grants.
+    pub source: Option<String>,
     pub server: String,
     pub tool: String,
     /// The project path a project approval covers.
@@ -214,6 +216,7 @@ pub struct Session {
     pub(crate) task_card: Option<crate::task_sources::Card>,
     pub(crate) message_blocks: crate::message_blocks::Cards,
     pub(crate) task_card_busy: bool,
+    pub(crate) task_field_editors: std::collections::BTreeMap<String, Entity<gpui_kit::component::input::InputState>>,
     pub(crate) task_duplicate_editor: Option<Entity<gpui_kit::component::input::InputState>>,
     pub(crate) task_card_editor: Option<Entity<gpui_kit::component::input::TextareaState>>,
     pub(crate) project_commands: Option<(PathBuf, Vec<AgentCommand>)>,
@@ -351,6 +354,7 @@ impl Session {
             task_card: None,
             message_blocks: Default::default(),
             task_card_busy: false,
+            task_field_editors: Default::default(),
             task_duplicate_editor: None,
             task_card_editor: None,
             project_commands: None,
@@ -1637,7 +1641,7 @@ impl Session {
             let allow_writes = self.link.is_none() && self.group.is_none() && self.automation_id().is_none()
                 && !matches!(self.state().mode, PermissionMode::ReadOnly | PermissionMode::Plan);
             let ordinary_chat = self.origin_group.is_none() && record.from_group.is_none() && record.handoffs.is_empty();
-            gate.begin_with_project_rules(allow_writes, ordinary_chat);
+            gate.begin_turn(allow_writes, ordinary_chat, Some(record.id));
         }
         let sent = self.runner.send_recorded(&message, index.active_stages(record));
         if begin && sent.is_err() && let Some(gate) = gate { gate.stop(); }
@@ -1993,7 +1997,7 @@ impl Session {
         let binary = cx.global::<AgentHost>().get(self.agent).binary.clone().ok_or(self.agent.missing_hint())?;
         let state = self.state();
         let conversation = format!("{:?}", cx.entity_id());
-        let (extensions, stage) = crate::extensions::resolve(&root, &project, self.descriptor().id, read_only, group, &self.extension_overrides, &conversation)
+        let (extensions, stage) = crate::extensions::resolve(&root, &project, self.descriptor().id, read_only, group, &self.extension_overrides, &conversation, &self.extra_dirs)
             .map_err(|error| format!("无法准备会话扩展：{error}"))?;
         let launch = Launch { cwd: self.cwd.clone(), resume, mode: state.mode, extra_dirs: self.extra_dirs.clone(), extensions };
         let mut spawn = self.agent.adapter().command(&binary, &launch);
@@ -2315,9 +2319,12 @@ impl Session {
                 _ => None,
             }
         }) else { return; };
-        if task_sources::target_for(self.project(), &link).is_none() { return; }
+        let Some(target) = task_sources::target_for(self.project(), &link) else { return; };
+        if !proposal.operation.permitted(&target, &link.task)
+            || (target.view.task.is_some() && task_sources::default_operation(self.project(), &link).is_none()) { return; }
+        let (resolution, build) = task_sources::defaults(&target);
         let card = Card { anchor, answer_digest: task_sources::answer_digest(answer), link,
-            note: proposal.note, decision: Decision::Ask, operation: proposal.operation, resolution: "fixed".into(), build: "trunk".into(), duplicate: String::new(), feedback: String::new() };
+            fields:proposal.fields, note: proposal.note, decision: Decision::Ask, operation: proposal.operation, resolution, build, duplicate: String::new(), feedback: String::new() };
         if self.set_task_card(card, cx) {
             self.task_card_editor = None;
             self.task_duplicate_editor = None;
@@ -2332,6 +2339,9 @@ impl Session {
         }
         let anchor = card.anchor;
         let previous = self.task_card.as_ref().map(|card| card.anchor);
+        if self.task_card.as_ref().is_none_or(|old|old.anchor!=card.anchor || old.operation!=card.operation || old.link.revision!=card.link.revision || old.link.task.id!=card.link.task.id || old.link.task.kind!=card.link.task.kind || old.fields!=card.fields) {
+            self.task_field_editors.clear();
+        }
         self.task_card = Some(card);
         if let Some(previous) = previous.filter(|old| *old != anchor) { self.refresh_task_card(previous, cx); }
         self.refresh_task_card(anchor, cx);
@@ -2339,19 +2349,19 @@ impl Session {
     }
 
     pub(crate) fn manual_task_card(&self, message: u64) -> Option<crate::task_sources::Card> {
-        use crate::task_sources::{self, Card, Decision, Operation};
+        use crate::task_sources::{self, Card, Decision};
         if self.archived() || self.status() != Status::Idle || self.group.is_some() || self.link.is_some()
             || self.automation_id().is_some() || self.task_card_busy || self.task_card.as_ref().is_some_and(|card| card.decision == Decision::Unknown) { return None; }
         let user = self.index_of(message)?;
-        let link = self.items[user].attachments.iter().filter_map(Attachment::task_link)
-            .find(|link| link.task.kind == peregrine_plugin_api::tasks::Kind::Bug)?;
+        let (link, (operation, resolution, build)) = self.items[user].attachments.iter().filter_map(Attachment::task_link)
+            .find_map(|link| task_sources::default_operation(self.project(), link).map(|op| (link, op)))?;
         let (anchor, answer) = self.items.iter().enumerate().skip(user + 1).take_while(|(_, item)| !matches!(item.kind, ItemKind::User { .. }))
             .filter_map(|(index, item)| match &item.kind {
                 ItemKind::Assistant { text, streaming: false } if !text.trim().is_empty() => Some((index, text)), _ => None,
             }).last()?;
         Some(Card { anchor, answer_digest: task_sources::answer_digest(answer), link: link.clone(),
-            note: task_sources::bounded(answer.trim(), 4096).into(), decision: Decision::Ask, operation: Operation::Comment,
-            resolution: "fixed".into(), build: "trunk".into(), duplicate: String::new(), feedback: String::new() })
+            note: task_sources::bounded(answer.trim(), 4096).into(), decision: Decision::Ask, operation, fields:Default::default(),
+            resolution, build, duplicate: String::new(), feedback: String::new() })
     }
 
     pub(crate) fn refresh_task_card(&self, anchor: usize, cx: &mut Context<Self>) {
@@ -2498,7 +2508,7 @@ impl Session {
             && let Some(call_id) = self.mcp_candidate(&prompt.tool, false)
         {
             self.mcp_calls.insert(call_id, McpCall {
-                server: prompt.server.clone(), tool: prompt.tool.clone(),
+                source: prompt.source.clone(), server: prompt.server.clone(), tool: prompt.tool.clone(),
                 project: prompt.project_rule.clone(), app: prompt.app.as_ref().map(|app| app.name.clone()),
                 state: McpState::Waiting(prompt.id),
             });
@@ -2515,7 +2525,7 @@ impl Session {
                 continue;
             };
             self.mcp_calls.insert(call_id, McpCall {
-                server: event.server, tool: event.tool, project: event.project, app: event.app, state: McpState::Decided(event.outcome),
+                source: event.source, server: event.server, tool: event.tool, project: event.project, app: event.app, state: McpState::Decided(event.outcome),
             });
             changed = true;
         }
@@ -2545,6 +2555,16 @@ impl Session {
     pub(crate) fn decide_extension(&mut self, id: u64, allow: bool, cx: &mut Context<Self>) {
         let Some(gate) = self.extension_stage.as_ref().and_then(|stage| stage.gate.as_ref()) else { return; };
         if gate.decide(id, allow) {
+            let prompt = gate.pending();
+            self.set_extension_approval(prompt);
+            cx.notify();
+            cx.emit(SessionEvent::Updated);
+        }
+    }
+
+    pub(crate) fn remember_session_extension(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(gate) = self.extension_stage.as_ref().and_then(|stage| stage.gate.as_ref()) else { return; };
+        if gate.remember_session(id) {
             let prompt = gate.pending();
             self.set_extension_approval(prompt);
             cx.notify();

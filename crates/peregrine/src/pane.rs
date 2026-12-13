@@ -1219,6 +1219,12 @@ impl Pane {
         }).detach();
     }
 
+    pub(crate) fn attach_to_draft(&mut self, file: attachments::Attachment, cx: &mut Context<Self>) {
+        if let Some(session) = self.active_session() {
+            session.update(cx, |session, cx| Self::append_draft_attachments(session, [file], cx));
+        }
+    }
+
     fn append_draft_attachments(
         session: &mut Session,
         files: impl IntoIterator<Item = attachments::Attachment>,
@@ -1460,6 +1466,11 @@ impl Pane {
             if prompt.app.is_some() {
                 return vec![("仅本次允许".into(), false), ("始终允许".into(), false), ("拒绝".into(), true)];
             }
+            if let Some(category)=&prompt.category {
+                let mut options:Vec<(SharedString,bool)>=vec![(if category.kind=="destructive"{"允许这一次"}else{"仅这一次"}.into(),false)];
+                if let Some(project)=&prompt.project_rule {options.push((format!("本次对话允许{}",category.label()).into(),false));options.push((format!("在 {} 内始终允许{}",store::project_name(Path::new(project)),category.label()).into(),false));}
+                options.push(("拒绝".into(),true));return options;
+            }
             let mut options: Vec<(SharedString, bool)> = vec![("允许这一次".into(), false)];
             if let Some(project) = &prompt.project_rule {
                 options.push((format!("在 {} 内总是允许 {}", store::project_name(Path::new(project)), prompt.tool).into(), false));
@@ -1538,6 +1549,7 @@ impl Pane {
         if let Some(prompt) = session.read(cx).extension_prompt().filter(|prompt| self.dock.extension == Some(prompt.id)) {
             let (id, remembers) = (prompt.id, prompt.project_rule.is_some() || prompt.app.is_some());
             let Some(selected) = self.dock.selected else { return; };
+            if prompt.category.is_some() && remembers { match selected {0=>self.leave_dock(session,cx,move|s,cx|s.decide_extension(id,true,cx)),1=>self.leave_dock(session,cx,move|s,cx|s.remember_session_extension(id,cx)),2=>self.leave_dock(session,cx,move|s,cx|s.remember_extension(id,cx)),_=>self.leave_dock(session,cx,move|s,cx|s.decide_extension(id,false,cx))};return;}
             match (selected, remembers) {
                 (0, _) => self.leave_dock(session, cx, move |s, cx| s.decide_extension(id, true, cx)),
                 (1, true) => self.leave_dock(session, cx, move |s, cx| s.remember_extension(id, cx)),
@@ -3069,14 +3081,19 @@ impl Pane {
                 let single = state.agent == AgentKind::Pi && !state.mcp_prompt_asked_by_agent(prompt.id);
                 let via = h_flex().flex_wrap().gap(px(6.)).ml(px(4.)).mb(px(2.)).text_size(px(12.)).text_color(color(theme::MUTED))
                     .child(agents::mark(setup, 16.))
-                    .child(format!("{} 要调用本机 MCP 服务", setup.name))
-                    .child(div().font_family(mono.clone()).text_color(color(theme::TEXT_2)).child(prompt.server.clone()))
-                    .child(if single { format!("· 会改动数据 · 选一次就好，{} 不会再单独问你", setup.name) } else { "· 会改动数据".to_owned() });
+                    .child(match prompt.source.as_deref().filter(|_| prompt.category.is_some()) {
+                        Some(plugin) => format!("{} 要调用插件 {plugin} 的", setup.name),
+                        None => format!("{} 要调用本机 MCP 服务", setup.name),
+                    })
+                    .child(div().font_family(mono.clone()).text_color(color(theme::TEXT_2))
+                        .child(if prompt.category.is_some() && prompt.source.is_some() { prompt.tool.clone() } else { prompt.server.clone() }))
+                    .child(if let Some(cat)=&prompt.category { cat.explanation() }else if single { format!("· 会改动数据 · 选一次就好，{} 不会再单独问你", setup.name) } else { "· 会改动数据".to_owned() });
                 let target = div().id("mcp-approval-preview").test_support().mt(px(12.)).px(px(12.)).py(px(9.)).rounded(px(11.))
                     .max_h(px(145.)).overflow_y_scroll().bg(color(theme::FIELD)).border_1().border_color(color(theme::LINE_SOFT))
                     .font_family(mono.clone()).text_size(px(13.)).child(prompt.preview.clone());
                 let body = v_flex().mt(px(4.)).child(via).child(target);
-                (Lucide::ShieldCheck, format!("允许 {} 执行 {}？", prompt.server, prompt.tool).into(), Some(body.into_any_element()), None, None)
+                let title = prompt.title.clone().unwrap_or_else(|| format!("允许 {} 执行 {}？",prompt.server,prompt.tool));
+                (Lucide::ShieldCheck, title.into(), Some(body.into_any_element()), None, None)
             }
             (None, None) => return None,
             (None, Some(pending)) => match pending {
@@ -3199,7 +3216,7 @@ impl Pane {
                             .child((index + 1).to_string()),
                     )
                     .child(label.clone())
-                    .when(index == 1 && extension.as_ref().is_some_and(|prompt| prompt.project_rule.is_some()), |this| {
+                    .when(extension.as_ref().is_some_and(|prompt| prompt.project_rule.is_some() && index == if prompt.category.is_some(){2}else{1}), |this| {
                         this.child(div().ml_auto().flex_none().text_size(px(11.5)).text_color(color(theme::FAINT)).child("可在设置里撤回"))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| this.dock_pick(index, window, cx)))
@@ -3338,7 +3355,7 @@ impl Pane {
         )
     }
 
-    fn render_status(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_status(&mut self, session: &Entity<Session>, window:&mut Window, cx: &mut Context<Self>) -> AnyElement {
         let state = session.read(cx);
         let turns = state.turns();
         let branch = state.branch.clone();
@@ -3471,13 +3488,14 @@ impl Pane {
                 )
             })
             .when(width <= 640., |this| this.child(div().flex_1()))
+            .when(self.focused && width>320.,|el|el.child(crate::workspace::plugin_surface::status_indicator(session.read(cx).project().to_owned().as_path(),width<=790.,window,cx)))
             .children(self.render_plugin_status(&session.read(cx).project().to_owned(), cx))
             .child(stats)
             .into_any_element()
     }
 
     fn render_card(&self, session: &Entity<Session>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.is_last || self.review_open || self.width < 1180. {
+        if !self.is_last || self.review_open || self.width < 1180. || !crate::plugins::worker::points::on(crate::plugins::worker::points::CHANGES) {
             return None;
         }
         let state = session.read(cx);
@@ -3760,7 +3778,7 @@ impl Render for Pane {
                     .relative().top(px((1. - shown) * 10. + leaving * 6.)).opacity(shown * (1. - leaving)).child(dock)
             }))
             .when(!asking && session.read(cx).automation_id().is_none(), |this| this.child(self.render_composer(&session, window, cx)))
-            .when(!empty, |this| this.child(self.render_status(&session, cx)));
+            .when(!empty, |this| this.child(self.render_status(&session, window, cx)));
 
         let body = if empty {
             let space = if compact {

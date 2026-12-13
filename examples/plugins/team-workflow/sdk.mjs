@@ -5,7 +5,7 @@ const MAX_FRAME = 8 * 1024 * 1024;
 
 /** Start the protocol; stdout is reserved for JSON-RPC. Log on stderr. */
 export function serve({ commands = {}, hooks = {}, views = {}, statusBarItems = {}, taskSources = {}, messageBlocks = {}, composerActions = {},
-  commitMessage, reviewProviders = {}, handoffTargets = {}, automationActions = {}, automationTriggers = {} }) {
+  commitMessage, reviewProviders = {}, handoffTargets = {}, automationActions = {}, automationTriggers = {}, jobs = {} }) {
   const pending = new Map();
   let next = 1;
   let initialized = false;
@@ -94,6 +94,9 @@ export function serve({ commands = {}, hooks = {}, views = {}, statusBarItems = 
         write({ id, result: await reviewProviders[params.provider](params.changes, host) });
       } else if (method === "handoff.send" && Object.hasOwn(handoffTargets, params.target)) {
         write({ id, result: await handoffTargets[params.target](params.handoff, host) });
+      } else if (method.startsWith("jobs.") && Object.hasOwn(jobs, params.job) &&
+          ["describe", "start", "lookup", "status", "cancel", "result"].includes(method.slice(5))) {
+        write({ id, result: await jobs[params.job][method.slice(5)](params, host) });
       } else if (method === "automation.after" && Object.hasOwn(automationActions, params.action)) {
         write({ id, result: (await automationActions[params.action](params.run, host)) ?? {} });
       } else if (method === "automation.check" && Object.hasOwn(automationTriggers, params.trigger)) {

@@ -86,13 +86,13 @@ pub(super) fn initial_consent(kind: &FormKind) -> catalog::WorkerConsent {
     }
 }
 
-fn preview(kind: &FormKind) -> Option<(crate::plugins::worker::Review, catalog::WorkerReview)> {
+fn preview(kind: &FormKind) -> Option<(crate::plugins::worker::Review, catalog::WorkerReview, bool)> {
     let FormKind::WorkerConfirm(draft, _) = kind else {
         return None;
     };
     let draft = draft.lock().ok()?;
     let draft = draft.as_ref()?;
-    Some((draft.plugin.worker.clone()?, draft.worker_review.clone()?))
+    Some((draft.plugin.worker.clone()?, draft.worker_review.clone()?, draft.desktop.is_some()))
 }
 
 fn permission(cap: Capability) -> (IconName, &'static str, &'static str) {
@@ -137,6 +137,7 @@ fn permission(cap: Capability) -> (IconName, &'static str, &'static str) {
 
 #[derive(Clone, Copy)]
 enum Choice {
+    Desktop,
     Capability(Capability),
     Hook,
 }
@@ -146,10 +147,10 @@ impl Form {
         let FormKind::WorkerConfirm(draft, update) = self.kind.clone() else {
             return;
         };
-        let Some((_, review)) = preview(&self.kind) else {
+        let Some((_, review, desktop)) = preview(&self.kind) else {
             return;
         };
-        if self.worker_consent.checked != review.required {
+        if self.worker_consent.checked != review.required || (desktop && !self.worker_consent.desktop) {
             return;
         }
         let consent = self.worker_consent.clone();
@@ -159,7 +160,7 @@ impl Form {
             drop(slot);
             let name = draft.plugin.name.clone();
             catalog::install_reviewed_worker(&root(), draft, consent)?;
-            Ok(Outcome::WorkerSaved(name, update))
+            Ok(Outcome::WorkerSaved(name, update, desktop))
         });
     }
 
@@ -168,6 +169,7 @@ impl Form {
             return;
         }
         match choice {
+            Choice::Desktop => self.worker_consent.desktop = !self.worker_consent.desktop,
             Choice::Capability(cap) => {
                 if !self.worker_consent.checked.remove(&cap) {
                     self.worker_consent.checked.insert(cap);
@@ -216,7 +218,8 @@ impl Form {
         let allowed = !self.busy
             && possible
                 .as_ref()
-                .is_some_and(|(_, review)| review.required == self.worker_consent.checked);
+                .is_some_and(|(_, review, desktop)| review.required == self.worker_consent.checked
+                    && (!desktop || self.worker_consent.desktop));
         let mut body = v_flex()
             .id("worker-review-body")
             .test_support()
@@ -225,17 +228,18 @@ impl Form {
             .pb(px(14.))
             .gap(px(12.))
             .max_h((window.viewport_size().height - px(132.)).max(px(90.)));
-        if let Some((worker, review)) = possible {
+        if let Some((worker, review, desktop)) = possible {
             let previous = review.previous.as_ref();
             let sidebar = !worker.manifest.contributes.views.is_empty()
                 || previous
                     .and_then(|plugin| plugin.worker.as_ref())
                     .is_some_and(|old| !old.manifest.contributes.views.is_empty());
+            let source = if desktop { "本地原生插件" } else { "本地文件夹" };
             let version = previous.map_or_else(
-                || format!("{} · 本地文件夹", worker.manifest.version),
+                || format!("{} · {source}", worker.manifest.version),
                 |old| {
                     format!(
-                        "{} → {} · 都来自同一个本地文件夹",
+                        "{} → {} · 都来自同一个{source}",
                         old.version, worker.manifest.version
                     )
                 },
@@ -247,7 +251,7 @@ impl Form {
                 vec!["本地代码插件".into()],
                 vec![],
             )]);
-            let warning = if crate::plugins::sandbox::supported() && !sidebar {
+            let warning = if crate::plugins::sandbox::supported() && !sidebar && !desktop {
                 h_flex().id("worker-sandbox-note").test_support().items_start().gap(px(8.)).mx(px(4.))
                     .text_size(px(12.5)).line_height(relative(1.6)).text_color(color(theme::MUTED))
                     .child(Icon::new(IconName::Shield).size(px(14.)).mt(px(3.)).flex_none().text_color(color(theme::FAINT)))
@@ -256,7 +260,9 @@ impl Form {
                 .p(px(10.)).rounded(px(10.)).border_1().border_color(theme::alpha(theme::ACCENT_TEXT, 0.29))
                 .bg(theme::alpha(theme::ACCENT, 0.08))
                 .child(Icon::new(IconName::TriangleAlert).size(px(14.)).text_color(color(theme::ACCENT_TEXT)))
-                .child(paragraph(if sidebar && crate::plugins::sandbox::supported() {
+                .child(paragraph(if desktop {
+                    super::DESKTOP_WARNING
+                } else if sidebar && crate::plugins::sandbox::supported() {
                     "插件在系统沙箱里运行，读不到你的其他文件。入口权限只决定它能否在 Peregrine 侧栏显示页面。"
                 } else if sidebar {
                     "插件代码在这台电脑上运行，不受系统沙箱限制。入口权限只决定它能否在 Peregrine 侧栏显示页面；只安装你信任的来源。"
@@ -278,6 +284,12 @@ impl Form {
                 .child(warning);
 
             let mut permissions = Vec::new();
+            if desktop {
+                let label = "运行原生扩展";
+                let checkbox = self.worker_choice("desktop", label, Choice::Desktop, self.worker_consent.desktop, cx);
+                permissions.push(row(Some(IconName::Shield), label, "在应用进程内运行，拥有 Peregrine 的权限。",
+                    vec![], vec![checkbox]));
+            }
             for cap in Capability::ALL {
                 if !worker.manifest.capabilities.contains(&cap) {
                     continue;
@@ -462,7 +474,7 @@ impl Form {
         }
         let title = if update
             && preview(&self.kind)
-                .is_some_and(|(worker, _)| !worker.manifest.contributes.views.is_empty())
+                .is_some_and(|(worker, _, _)| !worker.manifest.contributes.views.is_empty())
         {
             "更新插件前，核对新增入口"
         } else {
@@ -559,7 +571,7 @@ impl Form {
                     .child(list([row(
                         Some(IconName::Grid2x2),
                         plugin.name.clone(),
-                        format!("{} · 本地文件夹", plugin.version),
+                        format!("{} · {}", plugin.version, if plugin.desktop.is_some() { "本地原生插件" } else { "本地文件夹" }),
                         vec!["本地代码插件".into()],
                         vec![],
                     )]))

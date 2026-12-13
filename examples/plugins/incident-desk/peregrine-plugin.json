@@ -1,0 +1,26 @@
+{
+  "manifestVersion": 1, "api": "^1.9", "execution": "worker",
+  "id": "example.incident-desk", "name": "事件工单示例", "version": "1.0.0",
+  "description": "离线演示自定义事件类型、团队字段及移交确认。只用虚构凭据，写回仅模拟回执。",
+  "main": "main.mjs", "files": ["sdk.mjs"], "capabilities": [],
+  "contributes": {
+    "views": [
+      {"id":"incidents","title":"事件工单","surface":"taskSource","taskConnection":"sharedPassword",
+       "task":{
+         "reuseSession":true,
+         "connection":[
+           {"id":"url","label":"示例地址","placeholder":"http://127.0.0.1/"},
+           {"id":"account","label":"示例账号"},
+           {"id":"secret","label":"演示口令","placeholder":"只填虚构口令"},
+           {"id":"team","label":"团队","required":true,"placeholder":"值班组"},
+           {"id":"allowWrite","label":"允许模拟移交"},
+           {"id":"writeId","label":"允许移交的事件编号","placeholder":"42"}
+         ],
+         "kinds":[{"id":"incident","label":"事件","aliases":["inc-","事件"],"prompt":"请核查这条事件并提出处理建议。"}],
+         "operations":[{"id":"handoff","label":"移交","kinds":["incident"],"statuses":["待处理"],
+           "fields":[{"id":"ownerId","label":"接手人工号","placeholder":"输入数字","required":true,"numeric":true}]}]
+       }},
+      {"id":"pickIncident","title":"事件工单…","surface":"composerSource","taskSource":"incidents"}
+    ]
+  }
+}

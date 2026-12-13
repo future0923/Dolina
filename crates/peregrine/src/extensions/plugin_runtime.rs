@@ -689,7 +689,7 @@ mod tests {
                 true,
                 false,
                 &Overrides::default(),
-                "plugin-smoke",
+                "plugin-smoke", &[]
             )
             .unwrap();
             let stage = stage.unwrap();

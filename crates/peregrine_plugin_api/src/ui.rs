@@ -24,6 +24,8 @@ pub struct View {
     pub task_mcp: Option<crate::composer::TaskMcp>,
     #[serde(default, rename = "taskConnection", skip_serializing_if = "Option::is_none")]
     pub task_connection: Option<TaskConnection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<crate::task_spec::Spec>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,7 +114,7 @@ fn status_is_typed_bounded_and_has_no_action() {
         json!({"text":"通过","tone":"success","detail":"a".repeat(121)}),
         json!({"text":"亮".repeat(33),"tone":"success"}),
     ] { assert!(StatusValue::decode(value).is_err()); }
-    let view = View { id: "build".into(), title: "构建状态".into(), surface: Surface::SidebarPage, task_source: None, task_mcp: None, task_connection: None };
+    let view = View { id: "build".into(), title: "构建状态".into(), surface: Surface::SidebarPage, task_source: None, task_mcp: None, task_connection: None, task: None };
     let item = StatusItem { id: "summary".into(), title: "构建".into(), view: "build".into() };
     assert!(validate_status_items(std::slice::from_ref(&item), &[]).is_err());
     assert!(validate_status_items(&[item.clone(), item.clone()], std::slice::from_ref(&view)).is_err());
@@ -122,6 +124,14 @@ fn status_is_typed_bounded_and_has_no_action() {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Node {
+    Split { left: Box<Node>, right: Box<Node>, basis: u16, below: u16 },
+    Outline { children: Vec<Node> },
+    Branch { title: String, action: String, expanded: bool, children: Vec<Node> },
+    Meter { label: String, value: String, #[serde(skip_serializing_if = "Option::is_none")] detail: Option<String> },
+    Panel { children: Vec<Node> },
+    Columns { basis: u16, children: Vec<Node> },
+    Tabs { selected: String, items: Vec<Node> },
+    Table { headers: Vec<String>, rows: Vec<Vec<Node>> },
     Stack {
         children: Vec<Node>,
     },
@@ -210,12 +220,54 @@ pub fn validate_views(views: &[View]) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(tag="kind",rename_all="camelCase",deny_unknown_fields)]
+enum Update {
+    Snapshot { revision:u64, root:Value },
+    Patch { base:u64, next:u64, ops:Vec<Change> },
+}
+
+#[derive(Deserialize)]
+#[serde(tag="op",rename_all="camelCase",deny_unknown_fields)]
+enum Change { Replace {key:String,node:Value} }
+
+fn replace_key(root:&mut Value,key:&str,node:&Value)->bool{
+    if root.get("key").and_then(Value::as_str)==Some(key) {
+        *root=node.clone();
+        return true;
+    }
+    match root {
+        Value::Object(map)=>map.values_mut().any(|v|replace_key(v,key,node)),
+        Value::Array(items)=>items.iter_mut().any(|v|replace_key(v,key,node)),
+        _=>false
+    }
+}
+
+fn strip_keys(value:&mut Value,seen:&mut BTreeSet<String>)->Result<(),String>{
+    match value{
+        Value::Object(map)=>{
+            if let Some(key)=map.remove("key"){
+                let key=text(Some(&key),"key",128,false)?;
+                if !seen.insert(key){return Err("页面节点 key 重复".into())}
+            }
+            for v in map.values_mut(){strip_keys(v,seen)?;}
+        }
+        Value::Array(items)=>for v in items{strip_keys(v,seen)?;},
+        _=>{}
+    }
+    Ok(())
+}
+
 /// Type-checked render result and the exact set of enabled actions it exposed.
 #[derive(Debug, Serialize)]
 pub struct Tree {
     pub root: Node,
     pub actions: BTreeSet<String>,
     pub unsupported: usize,
+    #[serde(skip)]
+    pub revision: u64,
+    #[serde(skip)]
+    document: Option<Value>,
 }
 
 impl Tree {
@@ -229,7 +281,42 @@ impl Tree {
             root,
             actions: budget.enabled,
             unsupported: budget.unsupported,
+            revision: 0,
+            document: None,
         })
+    }
+
+    pub fn response(previous: Option<&Self>, value:&Value) -> Result<Self,String>{
+        if value.get("type").is_some(){
+            if previous.is_some_and(|tree|tree.revision!=0){return Err("页面协议发生变化".into())}
+            return Self::decode(value)
+        }
+        let update: Update=serde_json::from_value(value.clone()).map_err(|e|e.to_string())?;
+        let (revision,document)=match update{
+            Update::Snapshot{revision,root}=>{
+                if revision<=previous.map_or(0,|tree|tree.revision){return Err("页面版本已过期".into())}
+                (revision,root)
+            }
+            Update::Patch{base,next,ops}=>{
+                let old=previous.filter(|t|t.revision==base && next>base).ok_or("页面版本不匹配")?;
+                let mut root=old.document.clone().ok_or("缺少初始页面")?;
+                if ops.is_empty() || ops.len()>64{return Err("页面更新数量无效".into())}
+                let mut changed=BTreeSet::new();
+                for op in ops {
+                    let Change::Replace{key,node}=op;
+                    if node.get("key").and_then(Value::as_str)!=Some(&key) || !changed.insert(key.clone()) || !replace_key(&mut root,&key,&node){
+                        return Err("页面更新目标无效".into())
+                    }
+                }
+                (next,root)
+            }
+        };
+        let mut clean=document.clone();
+        strip_keys(&mut clean,&mut BTreeSet::new())?;
+        let mut tree=Self::decode(&clean)?;
+        tree.revision=revision;
+        tree.document=Some(document);
+        Ok(tree)
     }
 
     pub fn authorize_action(&self, action: &str) -> Result<(), String> {
@@ -321,6 +408,66 @@ fn read(value: &Value, depth: usize, budget: &mut Budget) -> Result<Node, String
         })
     };
     Ok(match kind.as_str() {
+        "split" => {
+            fields(o,&["left","right","basis","below"])?;
+            let dim=|key:&str,default:u64|o.get(key).map_or(Ok(default),|v|v.as_u64().filter(|n|(160..=1600).contains(n)).ok_or("分栏尺寸无效"));
+            let basis=dim("basis",320)?;
+            let below=dim("below",720)?;
+            if below<basis+120 {return Err("分栏断点过小".into())}
+            Node::Split{basis:basis as u16,below:below as u16,left:Box::new(read(&value["left"],depth+1,budget)?),right:Box::new(read(&value["right"],depth+1,budget)?)}
+        }
+        "outline" => {
+            fields(o,&["children"])?;
+            Node::Outline{children:children(o,"children",depth,budget)?}
+        }
+        "branch" => {
+            fields(o,&["title","action","expanded","children"])?;
+            let action=t("action",64)?;
+            if !valid_id(&action)||!budget.all_actions.insert(action.clone()){return Err("树节点动作无效或重复".into())}
+            budget.enabled.insert(action.clone());
+            let expanded=o.get("expanded").and_then(Value::as_bool).ok_or("树节点需要展开状态")?;
+            let children=children(o,"children",depth,budget)?;
+            if !expanded && !children.is_empty(){return Err("收起的分支不能提供隐藏操作".into())}
+            Node::Branch{title:t("title",128)?,action,expanded,children}
+        }
+        "meter" => {
+            fields(o,&["label","value","detail"])?;
+            Node::Meter{label:t("label",80)?,value:t("value",80)?,detail:optional("detail",160)?}
+        }
+        "panel" => {
+            fields(o,&["children"])?;
+            Node::Panel{children:children(o,"children",depth,budget)?}
+        }
+        "columns" => {
+            fields(o,&["children","basis"])?;
+            let basis=match o.get("basis"){
+                None=>280,
+                Some(v)=>v.as_u64().filter(|n|(120..=960).contains(n)).ok_or("列宽应为 120 到 960")? as u16
+            };
+            Node::Columns{basis,children:children(o,"children",depth,budget)?}
+        }
+        "tabs" => {
+            fields(o,&["selected","items"])?;
+            let selected=t("selected",64)?;
+            let items=children(o,"items",depth,budget)?;
+            if !(2..=12).contains(&items.len()) || !items.iter().all(|n|matches!(n,Node::Button{..})) ||
+                !items.iter().any(|n|matches!(n,Node::Button{action,disabled:false,..} if action==&selected)) {
+                return Err("选项卡需要 2 到 12 个按钮及有效的当前选项".into())
+            }
+            budget.enabled.remove(&selected);
+            Node::Tabs{selected,items}
+        }
+        "table" => {
+            fields(o,&["headers","rows"])?;
+            let headers=o.get("headers").and_then(Value::as_array).filter(|h|(1..=12).contains(&h.len())).ok_or("表格需要 1 到 12 个列名")?
+                .iter().map(|h|text(Some(h),"headers",64,false)).collect::<Result<Vec<_>,_>>()?;
+            let rows=o.get("rows").and_then(Value::as_array).filter(|r|r.len()<=200).ok_or("表格最多 200 行")?
+                .iter().map(|line|{
+                    line.as_array().filter(|row|row.len()==headers.len()).ok_or("表格行列不匹配")?
+                        .iter().map(|v|read(v,depth+1,budget)).collect::<Result<Vec<_>,_>>()
+                }).collect::<Result<Vec<_>,String>>()?;
+            Node::Table{headers,rows}
+        }
         "stack" => {
             fields(o, &["children"])?;
             Node::Stack {
@@ -438,6 +585,33 @@ fn read(value: &Value, depth: usize, budget: &mut Budget) -> Result<Node, String
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn patches_validate_before_replacing_visible_actions(){
+        let snapshot=json!({"kind":"snapshot","revision":1,"root":{"type":"outline","children":[{"key":"x","type":"button","action":"before","text":"打开"}]}});
+        let tree=Tree::response(None,&snapshot).unwrap();
+        let mut patch=json!({"kind":"patch","base":1,"next":2,"ops":[{"op":"replace","key":"x","node":{"key":"x","type":"button","action":"after","text":"关闭"}}]});
+        let updated=Tree::response(Some(&tree),&patch).unwrap();
+        assert!(updated.authorize_action("before").is_err());
+        assert!(updated.authorize_action("after").is_ok());
+        assert!(Tree::response(Some(&updated),&patch).is_err());
+        patch["ops"][0]["node"]["type"]=json!("branch");
+        assert!(Tree::response(Some(&tree),&patch).is_err());
+        assert!(tree.authorize_action("before").is_ok());
+        assert!(Tree::decode(&json!({"type":"branch","title":"收起","action":"show","expanded":false,"children":[{"type":"button","action":"hidden","text":"隐藏"}]})).is_err());
+    }
+
+    #[test]
+    fn composed_page_actions_only_belong_to_rendered_controls(){
+        let tree=Tree::decode(&json!({"type":"columns","children":[{"type":"panel","children":[
+            {"type":"tabs","selected":"a","items":[{"type":"button","text":"A","action":"a"},{"type":"button","text":"B","action":"b"}]},
+            {"type":"table","headers":["项目"],"rows":[[{"type":"button","text":"详情","action":"open"}]]}
+        ]}]})).unwrap();
+        assert_eq!(tree.actions,BTreeSet::from(["b".into(),"open".into()]));
+        for bad in [json!({"type":"table","headers":["a"],"rows":[[]]}),json!({"type":"columns","basis":5,"children":[]}),json!({"type":"tabs","selected":"a","items":[]})]{
+            assert!(Tree::decode(&bad).is_err());
+        }
+    }
 
     #[test]
     fn unknown_and_disabled_components_cannot_dispatch_actions() {

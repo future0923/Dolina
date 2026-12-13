@@ -1,0 +1,36 @@
+{
+  "manifestVersion": 1,
+  "id": "example.project-check",
+  "version": "0.1.0",
+  "name": "项目检查",
+  "description": "核对对话项目的各个目录是否可读，在项目内保存最近一次检查结果。",
+  "api": "^1.4",
+  "execution": "declarative",
+  "files": [
+    "main.mjs"
+  ],
+  "icon": "list-checks",
+  "contributes": {
+    "context": ["project", "conversation"],
+    "mcpServers": {
+      "project-check": { "command": "node", "args": ["${PLUGIN_ROOT}/main.mjs"] }
+    },
+    "tools": {
+      "project-check": {
+        "check_folders": { "category": "execute", "approval": { "title": "检查目录并保存报告" } },
+        "recent_checks": { "category": "read" },
+        "check_states": { "category": "read" },
+        "check_details": { "category": "read" }
+      }
+    },
+    "testReports": {
+      "title": "目录检查",
+      "server": "project-check",
+      "list": "recent_checks",
+      "runs": "check_states",
+      "report": "check_details",
+      "start": "check_folders",
+      "platforms": [{ "id": "filesystem", "label": "本地目录", "kind": "service" }]
+    }
+  }
+}

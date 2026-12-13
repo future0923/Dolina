@@ -504,7 +504,7 @@ mod tests {
         draft.plugin.on = true;
         draft.plugin.scope = super::super::PluginScope::All;
         super::super::catalog::install_plugin(&root, draft).unwrap();
-        let (extensions, _stage) = super::super::resolve(&root, &project, &agent, agent == "codex", false, &Default::default(), "test").unwrap();
+        let (extensions, _stage) = super::super::resolve(&root, &project, &agent, agent == "codex", false, &Default::default(), "test", &[]).unwrap();
         assert!(extensions.subagent_display.contains_key("verify-check"));
         let adapter = crate::agents::AgentKind::from_id(&agent).unwrap().adapter();
         let mode = if agent == "codex" { PermissionMode::ReadOnly } else { PermissionMode::Ask };

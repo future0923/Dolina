@@ -53,7 +53,55 @@ pub enum Kind {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct PluginReference {
+    pub plugin: String,
+    pub project: PathBuf,
+    // Older references predate the service key and used a flat page route.
+    #[serde(default, rename = "_service", skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    pub title: String,
+    pub summary: String,
+    #[serde(flatten)]
+    route: serde_json::Map<String,serde_json::Value>,
+}
+
+impl PluginReference {
+    pub(crate) fn bind(mut self, plugin: &str, server: &str, project: &std::path::Path) -> Result<Self,String> {
+        if self.plugin != plugin || self.project != project
+            || self.server.as_deref().is_some_and(|name| name != server)
+        {
+            return Err("引用不属于此插件或项目".into());
+        }
+        if self.route.is_empty() || self.title.trim().is_empty() || self.title.chars().any(char::is_control) {
+            return Err("插件引用缺少有效标题或路由".into());
+        }
+        self.server = Some(server.to_owned());
+        Ok(self)
+    }
+
+    fn icon(&self) -> Lucide {
+        let Some(server) = self.server.as_deref() else { return Lucide::FlaskConical };
+        let service = crate::extensions::plugin_service(server);
+        crate::assets::plugin_icon_or_default(service.as_ref().and_then(|s| s.declarations.icon.as_deref()))
+    }
+}
+
+// A selection is one task and its pictures. Group by source identity only
+// while editing, so reselecting replaces stale pictures without touching files
+// the user attached independently. This key is never in a submitted bundle.
+#[derive(PartialEq, Eq)]
+struct DraftTaskKey {
+    plugin: String,
+    source: String,
+    revision: String,
+    kind: peregrine_plugin_api::tasks::Kind,
+    id: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct Metadata {
+    #[serde(skip)]
+    draft_task: Option<Arc<DraftTaskKey>>,
     path: PathBuf,
     name: String,
     size: u64,
@@ -66,12 +114,14 @@ struct Metadata {
     task: Option<crate::task_sources::Link>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider: Option<String>,
+    #[serde(default, rename = "test_step", skip_serializing_if = "Option::is_none")]
+    plugin_reference: Option<PluginReference>,
 }
 
 impl Metadata {
     fn file(path: PathBuf, size: u64) -> Self {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        Self { path, name, size, kind: Kind::File, as_path: false, text: String::new(), duration: None, dimensions: None, task: None, provider: None }
+        Self { draft_task: None, path, name, size, kind: Kind::File, as_path: false, text: String::new(), duration: None, dimensions: None, task: None, provider: None, plugin_reference: None }
     }
 }
 
@@ -105,6 +155,12 @@ impl Attachment {
         Ok(file)
     }
 
+    pub(crate) fn plugin_image(image: Image, name: String) -> Result<Self, String> {
+        let mut file = load_pasted_image(image)?;
+        Arc::make_mut(&mut file.meta).name = name;
+        Ok(file)
+    }
+
     pub(crate) fn task_image(path: PathBuf, name: String) -> Result<Self, String> {
         let mut file = load(path)?;
         if file.kind() != Kind::Image { return Err("截图格式不受支持".into()); }
@@ -121,12 +177,44 @@ impl Attachment {
         self.meta.task.as_ref()
     }
 
+    pub(crate) fn merge_task_draft(draft: &mut Vec<Self>, mut batch: Vec<Self>) {
+        let Some(link) = batch.first().and_then(Self::task_link) else { return };
+        let key = Arc::new(DraftTaskKey {
+            plugin: link.plugin.clone(),
+            source: link.source.clone(),
+            revision: link.revision.clone(),
+            kind: link.task.kind,
+            id: link.task.id.clone(),
+        });
+        let now = Instant::now();
+        for file in &mut batch {
+            Arc::make_mut(&mut file.meta).draft_task = Some(key.clone());
+            file.born = Some(now);
+        }
+        let same = |file: &Self| file.meta.draft_task.as_ref() == Some(&key);
+        let at = draft.iter().position(same).unwrap_or(draft.len());
+        draft.retain(|file| !same(file));
+        draft.splice(at..at, batch);
+        draft.sort_by_key(Self::kind);
+    }
+
+    pub(crate) fn plugin_reference(provider: String, link: PluginReference, text: String) -> Self {
+        let mut meta = Metadata::file(PathBuf::new(), text.len() as u64);
+        meta.kind = Kind::Text;
+        let label = link.route.get("label").or_else(||link.route.get("run")).and_then(|v|v.as_str());
+        meta.name = label.map_or_else(||provider.clone(), |label|format!("{provider} · {label}"));
+        meta.provider = Some(provider);
+        meta.plugin_reference = Some(link);
+        meta.text = text;
+        Self { meta: Arc::new(meta), thumbnail: None, image: None, cache: None, born: Some(Instant::now()) }
+    }
+
     pub(crate) fn task(link: crate::task_sources::Link, url: Option<String>) -> Self {
         let fetched = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
         let text = task_text(&link.provider, &link.task, url.as_deref(), &fetched);
         let name = format!("{} · {}", link.provider, link.task.label());
-        let meta = Metadata { path: PathBuf::new(), name, size: text.len() as u64, kind: Kind::Text,
-            as_path: false, text, duration: None, dimensions: None, provider: Some(link.provider.clone()), task: Some(link) };
+        let meta = Metadata { draft_task: None, path: PathBuf::new(), name, size: text.len() as u64, kind: Kind::Text,
+            as_path: false, text, duration: None, dimensions: None, provider: Some(link.provider.clone()), task: Some(link), plugin_reference: None };
         Self { meta: Arc::new(meta), thumbnail: None, image: None, cache: None, born: Some(Instant::now()) }
     }
 
@@ -586,7 +674,7 @@ pub fn tile<Remove: Fn(&mut Window, &mut App) + 'static>(
 ) -> AnyElement {
     let task = file.meta.task.as_ref();
     let (width, height) = match (file.meta.kind, sent) {
-        (Kind::Text, _) if task.is_some() => (216., 64.),
+        (Kind::Text, _) if task.is_some() || file.meta.plugin_reference.is_some() => (216., 64.),
         (Kind::Image, false) => (64., 64.),
         (Kind::Image, true) => (96., 96.),
         (Kind::Video, false) => (114., 64.),
@@ -724,14 +812,20 @@ pub fn tile<Remove: Fn(&mut Window, &mut App) + 'static>(
                         .child(badge),
                 )
             }),
-        Kind::Text if let Some(link) = task => {
+        Kind::Text if task.is_some() || file.meta.plugin_reference.is_some() => {
+            let (icon, title, summary) = if let Some(link) = &file.meta.plugin_reference {
+                (link.icon(), link.title.clone(), format!("{} · 引用随消息发送",link.summary))
+            } else {
+                let link = task.unwrap();
+                (Lucide::Target, link.task.title.clone(), format!("{} · 详情随消息发送", link.task.status))
+            };
             v_flex().size_full().py(px(6.)).px(px(9.)).gap(px(2.))
                 .child(h_flex().h(px(18.)).flex_none().gap(px(6.)).text_size(px(12.))
-                    .child(div().flex_none().child(Icon::new(Lucide::Target).size(px(13.)).text_color(color(theme::ACCENT_TEXT))))
+                    .child(div().flex_none().child(Icon::new(icon).size(px(13.)).text_color(color(theme::ACCENT_TEXT))))
                     .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                     .when_some(remove.clone(), |head, remove| head.child(remove_button(remove).size(px(18.)).rounded(px(5.)))))
-                .child(div().truncate().text_size(px(12.)).line_height(px(14.)).text_color(color(theme::TEXT_2)).child(link.task.title.clone()))
-                .child(div().truncate().text_size(px(11.)).line_height(px(13.)).text_color(color(theme::FAINT)).child(format!("{} · 详情随消息发送", link.task.status)))
+                .child(div().truncate().text_size(px(12.)).line_height(px(14.)).text_color(color(theme::TEXT_2)).child(title))
+                .child(div().truncate().text_size(px(11.)).line_height(px(13.)).text_color(color(theme::FAINT)).child(summary))
         }
         Kind::Text => v_flex()
             .size_full()
@@ -928,6 +1022,10 @@ fn preview_gallery(
     let Some(file) = files.get(index) else {
         return;
     };
+    if let Some(link) = file.meta.plugin_reference.clone() {
+        crate::workspace::Workspace::with_global(window, cx, move |ws,w,cx| ws.open_plugin_reference(link,w,cx));
+        return;
+    }
     if file.meta.kind == Kind::Text {
         open_text_preview(file.name().to_owned(), file.size(), Ok(file.meta.text.clone()),
             false, window, cx);
@@ -1574,7 +1672,61 @@ impl Render for Gallery {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plugin_reference_preserves_legacy_routes_and_rejects_mismatched_owners() {
+        let old = serde_json::json!({
+            "plugin":"example.history", "project":"/project", "run":"r", "case":"item",
+            "step":"open", "attempt":1, "title":"Open", "summary":"Passed"
+        });
+        let link: super::PluginReference = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&link).unwrap(),old);
+        let project = std::path::Path::new("/project");
+        assert!(link.clone().bind("other","peer",project).is_err());
+        assert!(link.clone().bind("example.history","peer",std::path::Path::new("/other")).is_err());
+        let link = link.bind("example.history","peer",project).unwrap();
+        let stored = serde_json::to_value(&link).unwrap();
+        assert_eq!(stored["_service"],"peer");
+        assert!(link.bind("example.history","other",project).is_err());
+        let generic = serde_json::json!({
+            "plugin":"example.reader", "project":"/project", "title":"Page", "summary":"Detail",
+            "resource":{"kind":"document","anchor":"paragraph-1"}
+        });
+        let link: super::PluginReference = serde_json::from_value(generic.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&link).unwrap(),generic);
+    }
+
+
     use super::*;
+
+    #[test]
+    fn reselecting_a_task_replaces_its_pictures_and_preserves_other_sources() {
+        let task = |kind: &str, revision: &str, source: &str, title: &str| {
+            let link = crate::task_sources::Link {
+                plugin: "example.provider".into(), provider: "Provider".into(),
+                source: source.into(), revision: revision.into(),
+                task: serde_json::from_value(serde_json::json!({
+                    "kind":kind, "id":"588", "title":title, "status":"open"
+                })).unwrap(),
+            };
+            Attachment::task(link, None)
+        };
+        let mut draft = Vec::new();
+        let image = Attachment {
+            meta: Arc::new(Metadata::file("photo.png".into(), 5)),
+            thumbnail: None, image: None, cache: None, born: None,
+        };
+        draft.push(image.clone());
+        Attachment::merge_task_draft(&mut draft, vec![task("bug","1","a","old"), image.clone()]);
+        for (kind, revision, source) in [("task","1","a"), ("bug","2","a"), ("bug","1","b")] {
+            Attachment::merge_task_draft(&mut draft, vec![task(kind,revision,source,"another")]);
+        }
+        Attachment::merge_task_draft(&mut draft, vec![task("bug","1","a","new")]);
+        assert_eq!(draft.len(), 5);
+        assert!(draft.iter().any(|f| f.same_draft(&image)));
+        let titles: Vec<_> = draft.iter().filter_map(Attachment::task_link)
+            .map(|link| link.task.title.as_str()).collect();
+        assert_eq!(titles, ["new", "another", "another", "another"]);
+    }
 
     #[test]
     fn task_bundle_is_readable_marks_external_text_and_restores_old_and_new_formats() {

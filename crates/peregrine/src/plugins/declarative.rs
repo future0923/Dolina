@@ -10,6 +10,13 @@ use crate::extensions::claude_commands;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Contributions {
+    /// From the manifest root, preserved for installed service launches and rollback.
+    #[serde(default, deserialize_with = "peregrine_plugin_api::runtime::optional", skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<peregrine_plugin_api::runtime::NodeRuntime>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub ui: Option<ServiceUi>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<peregrine_plugin_api::jobs::Job>,
     #[serde(default)]
     pub commands: Vec<Command>,
     #[serde(default)]
@@ -20,10 +27,264 @@ pub(crate) struct Contributions {
     pub slash_commands: Vec<SlashCommand>,
     #[serde(default)]
     pub menus: Vec<Menu>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_reports: Option<TestReports>,
+    /// Approval category and presentation of each tool, keyed by the plugin's MCP server.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, BTreeMap<String, ToolSpec>>,
+    /// Conversation facts the host adds to `_meta` of every call to this plugin.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub context: BTreeSet<CallContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<Environment>,
+    /// Lucide icon name for the plugin card, sidebar page and conversation cards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Captions of the installation review rows and its closing warning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<PluginAgent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<PluginModel>,
+}
+
+#[derive(Clone,Debug,PartialEq,Eq,Deserialize,Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ServiceUi {
+    pub protocol:u8,
+    pub provider:UiProvider,
+    pub views:Vec<peregrine_plugin_api::ui::View>,
+    #[serde(default)]
+    pub requires:Vec<String>,
+}
+
+#[derive(Clone,Debug,PartialEq,Eq,Deserialize,Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UiProvider {
+    pub kind:String,
+    pub server:String,
+}
+
+#[test]
+fn only_project_control_methods_are_reserved_for_host() {
+    let page: TestReports = serde_json::from_value(serde_json::json!({
+        "title":"检查","server":"local","list":"history","report":"detail","inspect":"describe",
+        "projects":"known","bind":"link","forget":"unlink"
+    })).unwrap();
+    for method in ["known", "link", "unlink"] { assert!(page.is_project_control(method)); }
+    for method in ["describe", "history", "detail", "project_list"] { assert!(!page.is_project_control(method)); }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TestReports {
+    /// Read by installations from manifests before `api: ^1.4`. Newer manifests use `tools`.
+    #[serde(default, rename="toolCategories", skip_serializing_if="BTreeMap::is_empty")]
+    pub tool_categories: BTreeMap<String,String>,
+    pub title: String,
+    pub server: String,
+    pub list: String,
+    pub report: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purge: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub configure:Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explore: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export: Option<String>,
+    /// Lists runs for status indicators.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<String>,
+    /// Reads one run. A conversation card absorbs routine calls for its own run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// Describes the repositories of the conversation project as a card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspect: Option<String>,
+    /// Receives a directory the user picked for that card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind: Option<String>,
+    /// Lists the projects the plugin remembers, for the settings card and the page's project menu.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects: Option<String>,
+    /// Forgets one remembered project. The user starts it from the settings card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forget: Option<String>,
+    /// Draft placed in the composer by "let the Agent write a case".
+    #[serde(default, rename = "writePrompt", skip_serializing_if = "Option::is_none")]
+    pub write_prompt: Option<String>,
+    /// URI scheme of references and exported files.
+    #[serde(default, rename = "referenceScheme", skip_serializing_if = "Option::is_none")]
+    pub reference_scheme: Option<String>,
+    /// Targets a run can cover, in page order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<Platform>,
+}
+
+/// One target of test runs, such as a mobile OS or an HTTP backend.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Platform {
+    pub id: String,
+    pub label: String,
+    pub kind: PlatformKind,
+    /// Caption of the menu item that creates an emulator. Without it the item is hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create: Option<String>,
+    /// What registering a physical device needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub register: Option<String>,
+    /// The build picker accepts folders, such as `.app` bundles.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub install_folders: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum PlatformKind {
+    /// Runs lease a device.
+    Device,
+    /// Runs call a service and lease nothing.
+    Service,
+}
+
+/// Plugin-written text of the installation review. See docs/PLUGIN_HOST_INTERFACES.md §3.8.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Review {
+    /// What the background service does, shown before its launch command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    /// What the bundled skills teach the Agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<String>,
+    /// Closing warning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    /// Text of the checkbox the user ticks before installing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acknowledge: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum CallContext { Conversation, Project, HostProcess }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ToolCategory { Read, Device, Execute, External, Destructive }
+
+impl ToolCategory {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Device => "device",
+            Self::Execute => "execute",
+            Self::External => "external",
+            Self::Destructive => "destructive",
+        }
+    }
+    fn parse(key: &str) -> Option<Self> {
+        [Self::Read, Self::Device, Self::Execute, Self::External, Self::Destructive].into_iter().find(|c| c.key() == key)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ToolSpec {
+    pub category: Option<ToolCategory>,
+    /// Exclude this tool from both discovery and direct calls by agents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ui_only: bool,
+    /// On success, invalidate observers of this project's service.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notify_changes: bool,
+    /// A request to bind to a host-approved button. Never an authorization.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub user_action: bool,
+    /// The call is destructive when every listed argument equals its value.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub destructive_when: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<ExternalTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ApprovalText>,
+}
+
+/// Where the host itself reads the destination of an external call, so a
+/// grant binds to the reviewed address and not to what the plugin claims.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExternalTarget {
+    /// Argument naming the entry, such as `environment`.
+    pub argument: String,
+    /// JSON file relative to the project root.
+    pub file: String,
+    /// Field of the entry holding the base URL.
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ApprovalText {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<ApprovalTitle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<Preview>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum ApprovalTitle {
+    Plain(String),
+    ByEffect { default: String, destructive: String },
+}
+
+/// Summary of a call's arguments. See docs/PLUGIN_HOST_INTERFACES.md §3.2.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Preview {
+    pub allow: Vec<String>,
+    pub parts: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Environment {
+    pub server: String,
+    pub check: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configure: Option<String>,
+    /// Explanation next to the background switch. Without it the switch is hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    /// Installation review caption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -214,9 +475,118 @@ fn key_letter(key: &str) -> Option<char> {
 
 impl Contributions {
     pub(crate) fn is_empty(&self) -> bool {
-        self.commands.is_empty() && self.keybindings.is_empty() && self.settings.is_empty()
-            && self.slash_commands.is_empty() && self.menus.is_empty()
-            && self.agents.is_empty() && self.models.is_empty()
+        self.runtime.is_none() && self.ui.is_none() && self.jobs.is_empty() && self.commands.is_empty() && self.keybindings.is_empty() && self.settings.is_empty()
+            && self.slash_commands.is_empty() && self.menus.is_empty() && self.test_reports.is_none()
+            && self.agents.is_empty() && self.models.is_empty() && self.tools.is_empty() && self.context.is_empty()
+            && self.environment.is_none() && self.icon.is_none() && self.review.is_none()
+    }
+
+    /// Declared tool of `server`. Installations from `api: ^1.2` manifests keep
+    /// their categories in `testReports.toolCategories`, where resetting through
+    /// the device tool was destructive.
+    pub(crate) fn tool(&self, server: &str, name: &str) -> Option<ToolSpec> {
+        if let Some(spec) = self.tools.get(server).and_then(|tools| tools.get(name)) {
+            return Some(spec.clone());
+        }
+        let legacy = self.test_reports.as_ref().filter(|page| page.server == server)?;
+        let category = ToolCategory::parse(legacy.tool_categories.get(name)?)?;
+        let destructive_when = if legacy.devices.as_deref() == Some(name) {
+            BTreeMap::from([("action".to_owned(), "reset".to_owned())])
+        } else {
+            BTreeMap::new()
+        };
+        Some(ToolSpec { category: Some(category), destructive_when, ..Default::default() })
+    }
+
+    pub(crate) fn ui_only(&self, server: &str, name: &str) -> bool {
+        self.tools.get(server).and_then(|tools| tools.get(name)).is_some_and(|spec| spec.ui_only)
+            || self.test_reports.as_ref().is_some_and(|page| page.server == server && page.is_project_control(name))
+    }
+
+    pub(crate) fn notifies_changes(&self, server: &str, name: &str) -> bool {
+        self.tools.get(server).and_then(|tools| tools.get(name)).is_some_and(|spec| spec.notify_changes)
+            || self.test_reports.as_ref().is_some_and(|page| page.server == server
+                && [page.start.as_deref(), page.retry.as_deref(), page.cancel.as_deref()].contains(&Some(name)))
+    }
+
+    /// Names of the declared tools of `server`, which installation enables.
+    pub(crate) fn tool_names(&self, server: &str) -> Vec<String> {
+        if let Some(tools) = self.tools.get(server) {
+            return tools.keys().cloned().collect();
+        }
+        self.test_reports.as_ref().filter(|page| page.server == server)
+            .map(|page| page.tool_categories.keys().cloned().collect()).unwrap_or_default()
+    }
+
+    /// Category of every declared tool, across servers.
+    pub(crate) fn tool_categories(&self) -> Vec<ToolCategory> {
+        let mut servers: BTreeSet<&str> = self.tools.keys().map(String::as_str).collect();
+        servers.extend(self.test_reports.as_ref().map(|page| page.server.as_str()));
+        servers.into_iter()
+            .flat_map(|server| self.tool_names(server).into_iter()
+                .filter_map(move |name| self.tool(server, &name)?.category))
+            .collect()
+    }
+
+    /// Plugins with declared tools, an environment check or a test page get the
+    /// installation review that lists them and asks for acknowledgment.
+    pub(crate) fn needs_service_review(&self) -> bool {
+        !self.context.is_empty() || !self.tool_categories().is_empty() || self.environment().is_some() || self.test_reports.is_some()
+    }
+
+    pub(crate) fn wants(&self, context: CallContext) -> bool {
+        self.context.contains(&context)
+            || self.test_reports.as_ref().is_some_and(|page| !page.tool_categories.is_empty())
+                && matches!(context, CallContext::Conversation | CallContext::HostProcess)
+    }
+
+    pub(crate) fn environment(&self) -> Option<Environment> {
+        if let Some(environment) = &self.environment {
+            return Some(environment.clone());
+        }
+        let page = self.test_reports.as_ref()?;
+        Some(Environment {
+            server: page.server.clone(),
+            check: page.health.clone()?,
+            repair: page.repair.clone(),
+            configure: page.configure.clone(),
+            background: page.configure.as_ref().map(|_| "Peregrine 退出后，插件服务做完进行中的工作再停止".to_owned()),
+            review: None,
+        })
+    }
+
+    /// One unambiguous, reviewed local job. This does not grant permission to
+    /// execute it: service_action additionally requires a project approval.
+    pub(crate) fn surface_job(&self, server: &str, tool: &str) -> Option<&peregrine_plugin_api::jobs::Job> {
+        let spec = self.tools.get(server)?.get(tool)?;
+        if spec.category != Some(ToolCategory::Execute)
+            || spec.ui_only
+            || !spec.destructive_when.is_empty()
+            || spec.target.is_some()
+            || self.test_reports.as_ref().is_some_and(|page| page.server == server)
+        {
+            return None;
+        }
+        let mut jobs = self.jobs.iter().filter(|job| matches!(
+            &job.provider,
+            peregrine_plugin_api::jobs::Provider::Mcp { server: owner, execute }
+                if owner == server && execute == tool
+        ));
+        let job = jobs.next()?;
+        jobs.next().is_none().then_some(job)
+    }
+
+    /// One-shot actions explicitly bound to host UI controls.
+    pub(crate) fn user_actions(&self, server: &str) -> Vec<&str> {
+        let mut tools = Vec::new();
+        if let Some(page) = self.test_reports.as_ref().filter(|page| page.server == server) {
+            tools.extend([&page.start, &page.devices, &page.repair, &page.cancel, &page.retry, &page.control,
+                &page.purge, &page.configure, &page.bind, &page.forget].into_iter().flatten().map(String::as_str));
+        }
+        if let Some(environment) = self.environment.as_ref().filter(|e| e.server == server) {
+            tools.extend([&environment.repair, &environment.configure].into_iter().flatten().map(String::as_str));
+        }
+        tools
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -492,5 +862,11 @@ mod tests {
         assert!(prompt.contains("SKILL.md") && prompt.ends_with("QA"));
         assert!(slash_entries(data.path(), other.path(), &grants).is_empty());
         assert!(resolve_slash(data.path(), other.path(), &grants, &names[0].name, "QA").is_err());
+    }
+}
+
+impl TestReports {
+    pub(crate) fn is_project_control(&self, name: &str) -> bool {
+        [&self.projects, &self.forget, &self.bind].into_iter().any(|field|field.as_deref() == Some(name))
     }
 }

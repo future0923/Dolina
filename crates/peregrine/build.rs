@@ -1,4 +1,16 @@
 fn main() {
+    // Optional test-only source module. Never link a plugin into production via the environment.
+    println!("cargo:rustc-check-cfg=cfg(native_fixture)");
+    println!("cargo:rerun-if-env-changed=PEREGRINE_NATIVE_TEST_SOURCE");
+    if std::env::var_os("CARGO_FEATURE_UI_TEST").is_some()
+        && let Some(source) = std::env::var_os("PEREGRINE_NATIVE_TEST_SOURCE")
+    {
+        let source = std::path::PathBuf::from(source).canonicalize().expect("native UI test source");
+        println!("cargo:rerun-if-changed={}", source.display());
+        let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        std::fs::write(out.join("native_fixture.rs"), format!("#[path = {source:?}] mod fixture_plugin;")).unwrap();
+        println!("cargo:rustc-cfg=native_fixture");
+    }
     println!("cargo:rerun-if-changed=src/attachment_media.m");
     println!("cargo:rerun-if-changed=src/voice_native.m");
     println!("cargo:rerun-if-changed=src/computer_access.m");

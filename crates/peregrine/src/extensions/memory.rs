@@ -1942,7 +1942,7 @@ mod tests {
         let skill = Library::load(root).unwrap().skills.into_iter().find(|skill| skill.name == name).unwrap();
         assert_eq!(skill.agents, Some(BTreeSet::from(["pi".to_owned()])));
         let staged = |agent: &str| {
-            let (set, _stage) = super::super::resolve(root, &project, agent, false, false, &super::super::Overrides::default(), agent).unwrap();
+            let (set, _stage) = super::super::resolve(root, &project, agent, false, false, &super::super::Overrides::default(), agent, &[]).unwrap();
             set.skill_instructions.is_some_and(|text| text.contains(&name))
         };
         assert!(staged("pi"));

@@ -203,7 +203,7 @@ pub(super) fn render(
         });
     let panel = match active {
         0 if state.plugins.is_empty() => list([empty(
-            "还没有安装插件。去「市场」挑一个，或者从文件夹、git 安装。",
+            "还没有安装插件。去「市场」挑一个，或者从插件包、文件夹或 Git 安装。",
         )]),
         0 => v_flex()
             .gap(px(10.))
@@ -212,7 +212,7 @@ pub(super) fn render(
                     .and_then(|item| update_version(plugin, item))
                     .map(str::to_owned)
                     .or_else(|| plugin.worker.as_ref().and_then(|_| crate::plugins::worker::local_update_version(plugin)));
-                let card = installed_card(plugin, state, version.as_deref(), viewport, workspace, cx);
+                let card = installed_card(plugin, state, version.as_deref(), viewport, workspace, window, cx);
                 navigation::target(workspace, SettingsTab::Plugins, &plugin.id, card, window, cx)
             })),
         1 => plugin_cards::section(state, viewport, workspace, window, cx),
@@ -232,7 +232,7 @@ pub(super) fn render(
             vec![developer, command(
                 "add-plugin",
                 IconName::Folder,
-                "从文件夹或 git 安装",
+                "安装插件",
                 false,
                 FormKind::Plugin,
                 cx,
@@ -259,7 +259,7 @@ pub(super) fn render(
         )
 }
 
-fn meta(text: impl Into<SharedString>) -> Div {
+pub(super) fn meta(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(11.5))
         .text_color(color(theme::FAINT))
@@ -275,6 +275,12 @@ fn market_entry<'a>(plugin: &Plugin, page: &'a Page) -> Option<&'a catalog::Mark
 }
 
 fn update_version<'a>(plugin: &Plugin, item: &'a catalog::MarketItem) -> Option<&'a str> {
+    if plugin.desktop.is_some() {
+        let candidate = item.version.as_deref()?;
+        let current = semver::Version::parse(&plugin.version).ok()?;
+        return semver::Version::parse(candidate).ok()?
+            .cmp_precedence(&current).is_gt().then_some(candidate);
+    }
     item.version
         .as_deref()
         .filter(|version| !version.is_empty() && *version != plugin.version)
@@ -316,12 +322,16 @@ fn installed_card(
     version: Option<&str>,
     viewport: f32,
     workspace: &Workspace,
+    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let id = plugin.id.clone();
+    let desktop = plugin.desktop.is_some();
     let worker_status = plugin.worker.as_ref().map(|_| crate::plugins::worker::status(&root(), plugin));
     let source = match &plugin.source {
         Some(PluginSource::Market { market, .. }) => market.name.as_str(),
+        Some(PluginSource::Direct { location }) if Path::new(location).is_absolute()
+            && matches!(Path::new(location).extension().and_then(|s| s.to_str()), Some("peregrine" | "tar")) => "插件包",
         Some(PluginSource::Direct { location }) if Path::new(location).is_absolute() => if worker_status.is_some() { "本地文件夹" } else { "文件夹" },
         Some(PluginSource::Direct { .. }) => "Git",
         None => "本机",
@@ -387,7 +397,15 @@ fn installed_card(
                 }),
             )
         });
+    let tool_count = plugin.declarations.tool_categories().len();
+    let page_icon = plugin.declarations.icon.as_deref().and_then(crate::assets::plugin_icon).unwrap_or(IconName::Grid2x2);
     let project = workspace.plugin_project(cx);
+    let environment = project.as_deref().filter(|p| plugin.on && plugin.active(p, &Default::default())
+        && plugin.declarations.environment().is_some())
+        .map(|p| (p, super::service_environment::panel(plugin, p, window, cx)));
+    let panels = project.as_deref().filter(|p| plugin.active(p, &Default::default()))
+        .map(|p| crate::workspace::plugin_surface::settings_panels(plugin, p, window, cx))
+        .unwrap_or_default();
     let task_source = crate::plugins::worker::pages::available(&root(), project.as_deref()).into_iter()
         .find(|target| target.plugin == plugin.id && crate::task_sources::shared(&target.view));
     let connection = task_source.as_ref().and_then(|target| crate::task_sources::config(target, project.as_deref().unwrap_or(Path::new(""))));
@@ -512,7 +530,8 @@ fn installed_card(
                         .rounded(px(9.))
                         .bg(theme::alpha(theme::ACCENT, 0.12))
                         .text_color(color(theme::ACCENT_TEXT))
-                        .child(Icon::new(if task_source.is_some() { IconName::Target } else { IconName::Grid2x2 }).size(px(16.))),
+                        .child(Icon::new(plugin.declarations.icon.as_deref().and_then(crate::assets::plugin_icon)
+                            .unwrap_or(if task_source.is_some() { IconName::Target } else { IconName::Grid2x2 })).size(px(16.))),
                 )
                 .child(
                     v_flex()
@@ -528,17 +547,24 @@ fn installed_card(
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(plugin.name.clone())
                                 .child(meta(format!("{} · {source}", plugin.version)))
-                                .when(worker_status.is_none() && local_commands, |row| row.child(badge("本地代码插件")))
-                                .when(worker_status.is_some(), |row| row.child(
+                                .when(!desktop && worker_status.is_none() && local_commands, |row| row.child(badge("本地代码插件")))
+                                .when(desktop || worker_status.is_some(), |row| row.child(
                                     h_flex().id(format!("plugin-sandbox-{}", plugin.id)).gap(px(4.)).px(px(6.)).py(px(2.)).rounded(px(5.))
                                         .bg(color(theme::RAISED)).text_color(color(theme::MUTED)).text_size(px(11.))
                                         .child(Icon::new(IconName::Shield).size(px(11.)).text_color(color(theme::MUTED)))
-                                        .child(crate::plugins::sandbox::label())
-                                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(if crate::plugins::sandbox::supported() {
+                                        .child(if desktop { "本地原生插件" } else { crate::plugins::sandbox::label() })
+                                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(if desktop {
+                                            "在应用进程内运行，拥有 Peregrine 的权限。"
+                                        } else if crate::plugins::sandbox::supported() {
                                             "只能读写自己的数据；联网和运行本机程序按安装时确认的权限"
                                         } else { "这个平台暂不支持系统沙箱，插件代码不受隔离；只安装你信任的来源" }).build(window, cx))))
                                 .child(if !plugin.on {
                                     cards::status("已停用", Pill::Off)
+                                } else if crate::plugins::desktop::quarantined(plugin) {
+                                    cards::status("加载失败", Pill::Warn)
+                                } else if let Some((_, panel)) = &environment {
+                                    let (label, tone) = panel.read(cx).badge();
+                                    cards::status(label, tone)
                                 } else if task_source.is_some() {
                                     if let Some(config) = &connection { cards::status(format!("已连接 · {}", config.account), Pill::Ok) }
                                     else { cards::status("未连接", Pill::Warn) }
@@ -552,7 +578,9 @@ fn installed_card(
                                     }
                                 }),
                         )
-                        .child(paragraph(if worker_status == Some(crate::plugins::worker::Status::Failed) {
+                        .child(paragraph(if crate::plugins::desktop::quarantined(plugin) {
+                            "原生扩展未通过校验或与当前客户端不兼容，请安装匹配的插件包。".into()
+                        } else if worker_status == Some(crate::plugins::worker::Status::Failed) {
                             "插件进程连续 3 次异常，已停止。其他插件和对话不受影响。".into()
                         } else if worker_status == Some(crate::plugins::worker::Status::NoSandbox) {
                             "系统沙箱没有启动，插件不会在沙箱外运行。其他插件和对话不受影响。".into()
@@ -580,6 +608,10 @@ fn installed_card(
                         )
                         .child(name).into_any_element()
                 }))
+                .when(tool_count > 0, |row| row.child(h_flex().gap(px(5.)).text_size(px(12.5))
+                    .child(Icon::new(IconName::Wrench).size(px(12.))).child(format!("{tool_count} 个工具"))))
+                .children(crate::workspace::plugin_surface::page_reviews(plugin).into_iter().map(|page| h_flex().gap(px(5.)).text_size(px(12.5))
+                    .child(Icon::new(page_icon).size(px(12.))).child(format!("侧栏页面 · {}", page.title))))
                 .when(task_source.is_some(), |row| row.children(plugin.worker.iter().flat_map(|review| &review.manifest.contributes.views)
                     .filter(|view| crate::task_sources::shared(view) || view.task_source.is_some())
                     .map(|view| h_flex().gap(px(5.)).px(px(6.)).py(px(3.)).rounded(px(5.))
@@ -609,6 +641,15 @@ fn installed_card(
                 .child(div().flex_1())
                 .child(scope_menu(plugin, workspace)),
         )
+        .when_some(environment.as_ref(), |card, (_, panel)| card.child(panel.clone()))
+        .children(panels)
+        .when_some(environment, |card,(project, _)| {
+            let grants=state.mcp_write_rules.iter().filter(|r|r.project==project && r.category.as_ref().is_some_and(|c|c.plugin==plugin.id && c.snapshot==plugin.dir)).collect::<Vec<_>>();
+            let mut rows=v_flex().rounded(px(12.)).border_1().border_color(color(theme::LINE)).overflow_hidden();
+            if grants.is_empty(){rows=rows.child(meta("还没有项目授权。Agent 第一次用到设备、执行或外部类工具时会问你。").p(px(14.)));}
+            for (index,rule) in grants.into_iter().enumerate(){rows=rows.child(super::rule_row(index,rule,cx));}
+            card.child(v_flex().w_full().gap(px(8.)).child(h_flex().gap(px(8.)).flex_wrap().child(meta("项目授权")).child(meta("插件版本或工具变化时重新询问"))).child(rows))
+        })
         .when(!plugin.claude.agents.is_empty() || !plugin.claude.hooks.is_empty(), |card| {
             card.child(super::claude_ui::controls(plugin, viewport, cx))
         })
@@ -917,7 +958,7 @@ fn market_panel(
             v_flex().w_full().rounded(px(13.)).border_1().border_color(color(theme::LINE)).bg(color(cards::CARD))
                 .child(v_flex().px(px(16.)).py(px(2.)).when(items.is_empty(), |body| {
                     body.child(paragraph(if query.is_empty() { "这个市场暂无插件。".to_owned() }
-                        else { format!("这个市场里没有「{query}」。换个市场试试，或者从文件夹、git 安装。") }).py(px(20.)))
+                        else { format!("这个市场里没有「{query}」。换个市场试试，或者从插件包、文件夹或 Git 安装。") }).py(px(20.)))
                 }).children(items.into_iter().enumerate().map(|(index, item)| div()
                     .when(index > 0, |row| row.border_t_1().border_color(color(theme::LINE_SOFT))).child(item))))
                 .when(more, |body| body.child(div().p(px(12.)).child(action("market-more", None, "显示更多", false)

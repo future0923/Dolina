@@ -6181,14 +6181,18 @@ dependencies = [
  "hf-hub",
  "ignore",
  "image",
+ "libloading",
  "log",
  "lopdf",
+ "peregrine_gpui",
  "peregrine_plugin_api",
+ "peregrine_plugin_sdk",
  "peregrine_sandbox",
  "peregrine_update",
  "quick-xml",
  "regex",
  "reqwest",
+ "ring",
  "rquickjs",
  "rusqlite",
  "rustix",
@@ -6200,6 +6204,7 @@ dependencies = [
  "sha2 0.10.9",
  "shell-words",
  "smallvec",
+ "smol",
  "tar",
  "tempfile",
  "tokio",
@@ -6209,10 +6214,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "peregrine_gpui"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "peregrine_plugin_sdk",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "peregrine_plugin_api"
 version = "0.1.0"
 dependencies = [
+ "semver",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "peregrine_plugin_sdk"
+version = "0.1.0"
+dependencies = [
+ "semver",
  "serde_json",
 ]
 

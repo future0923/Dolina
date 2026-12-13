@@ -1,0 +1,20 @@
+{
+  "manifestVersion": 1,
+  "name": "项目概览",
+  "description": "用 Rust 和原生界面展示当前项目的目录与 Git 标记，仅检查 .git 是否存在。",
+  "id": "example.project-lens",
+  "api": "^1.5",
+  "version": "0.1.0",
+  "execution": "declarative",
+  "files": ["project-lens"],
+  "contributes": {
+    "context": ["project"],
+    "mcpServers": {"project-lens":{"command":"${PLUGIN_ROOT}/project-lens","args":[]}},
+    "ui": {
+      "protocol": 2,
+      "provider": {"kind":"service","server":"project-lens"},
+      "requires": ["layout.split@1","data.tree@1","data.table@1"],
+      "views": [{"id":"overview","title":"项目概览","surface":"sidebarPage"}]
+    }
+  }
+}

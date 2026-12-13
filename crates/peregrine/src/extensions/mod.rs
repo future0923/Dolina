@@ -1,5 +1,10 @@
 pub(crate) mod approval;
 mod bridge;
+pub(crate) mod jobs;
+pub(crate) mod native_commands;
+#[cfg(test)]
+mod schedule_fixture;
+pub(crate) mod service_ui;
 pub(crate) mod catalog;
 pub(crate) mod claude_commands;
 pub(crate) mod claude_plugin;
@@ -215,7 +220,10 @@ pub(crate) struct ReadMcp(approval::Gate);
 impl ReadMcp {
     pub(crate) fn open(root: &Path, project: &Path, server: Mcp) -> Result<Self> {
         let session = PathBuf::from(agent_core::ConversationId::new_v4().to_string());
-        let broker = bridge::Broker::new(root, project, &session, &session.to_string_lossy(), vec![server], true);
+        let broker = bridge::Broker::new(
+            root, project, &session, &session.to_string_lossy(), vec![server], true,
+        )
+        .host_read();
         let gate = approval::Gate::with_broker(Some(broker))?;
         gate.begin_with_project_rules(false, false);
         Ok(Self(gate))
@@ -236,6 +244,66 @@ impl ReadMcp {
         }
         Ok(result)
     }
+}
+
+/// A declarative service cannot grant itself a gesture. Only an actual
+/// control in the paired, linked surface can opt in to a single invocation.
+pub(crate) fn service_action(root: &Path, project: &Path, plugin: &Plugin, server: Mcp, tool: &str,
+    args: serde_json::Value, linked_buttons: &'static [&'static str]) -> Result<serde_json::Value> {
+    if server.owner.as_deref() != Some(&plugin.id) { return Err("插件服务已变化".into()); }
+    if !plugin.active(project, &Default::default())
+        || !server.on || server.options.manual || !server.scope.includes(project)
+        || server.blocked.contains(tool)
+        || server.allowed.as_ref().is_some_and(|names| !names.iter().any(|name| name == tool))
+    {
+        return Err("插件操作不可用".into());
+    }
+    if !server.ask_writes { return Err(format!("请在设置 → MCP 服务 → {} 启用写操作后再运行", server.name)); }
+    let explicit = plugin.declarations.tool(&server.name, tool).filter(|spec| spec.user_action);
+    let button = if let Some(spec) = explicit {
+        use crate::plugins::declarative::ToolCategory;
+        if !linked_buttons.contains(&tool) || !matches!(&server.transport, Transport::Stdio { .. })
+            || !matches!(spec.category, Some(ToolCategory::Execute | ToolCategory::Device | ToolCategory::Destructive)) {
+            return Err("此操作未绑定到当前插件的界面按钮".into());
+        }
+        true
+    } else {
+        plugin.declarations.user_actions(&server.name).contains(&tool)
+    };
+    if !button {
+        let job = plugin.declarations.surface_job(&server.name, tool).ok_or("此工具不是可执行的页面任务")?;
+        if !matches!(&server.transport, Transport::Stdio { .. })
+            || !peregrine_plugin_api::jobs::accepts(&job.input, &args)
+            || args.to_string().len() > 8192
+        {
+            return Err("页面任务的服务或输入不符合声明".into());
+        }
+    }
+    let name = server.name.clone();
+    let id = agent_core::ConversationId::new_v4().to_string();
+    let broker = bridge::Broker::new(root, project, Path::new(&id), &id, vec![server], false);
+    let broker = if button { broker.user_gesture() } else { broker.host_job() };
+    let gate = approval::Gate::with_broker(Some(broker))?;
+    gate.begin_with_project_rules(true, !button);
+    let client = gate.client();
+    let result = std::thread::scope(|scope| {
+        let task = scope.spawn(|| client.call(&name, tool, &args));
+        let mut denied = false;
+        while !task.is_finished() {
+            if let Some(prompt) = gate.pending() {
+                denied |= !button;
+                gate.decide(prompt.id, button && prompt.server == name && prompt.tool == tool && prompt.app.is_none());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let response = task.join().map_err(|_| "运行服务已退出")?;
+        if denied {
+            return Err("此任务没有可用的项目授权，请在当前项目的对话中审核后再试".to_owned());
+        }
+        response
+    })?;
+    if result["isError"] == true { return Err(result["content"][0]["text"].as_str().unwrap_or("启动失败").into()); }
+    Ok(result)
 }
 
 pub(crate) const fn default_mcp_idle() -> u16 {
@@ -311,6 +379,8 @@ pub(crate) enum FileChange {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Plugin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<String>,
     pub id: String,
     pub name: String,
     pub description: String,
@@ -353,7 +423,7 @@ impl PluginScope {
 
 impl Plugin {
     pub(crate) fn active(&self, project: &Path, grants: &PluginGrants) -> bool {
-        self.on && match &self.scope {
+        self.on && !crate::plugins::desktop::quarantined(self) && match &self.scope {
             PluginScope::All => true,
             PluginScope::Project { root } => root == project,
             PluginScope::Manual => grants.get(&self.id) == Some(&self.dir),
@@ -395,6 +465,9 @@ pub(crate) struct Library {
     pub skills: Vec<Skill>,
     pub plugins: Vec<Plugin>,
     pub plugin_previous: std::collections::BTreeMap<String, Plugin>,
+    // Keep malformed proof material intact and disable only affected Workers.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub market_reviews: BTreeMap<String, serde_json::Value>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_settings: BTreeMap<String, crate::plugins::declarative::Values>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -435,6 +508,7 @@ impl Default for Library {
             skills: vec![],
             plugins: vec![],
             plugin_previous: Default::default(),
+            market_reviews: Default::default(),
             plugin_settings: Default::default(),
             project_reviews: vec![],
             knowledge: vec![],
@@ -468,7 +542,7 @@ impl Default for Library {
 
 impl Library {
     pub(crate) fn load(root: &Path) -> Result<Self> {
-        let state = read_json::<Self>(&root.join("library.json"))?.unwrap_or_default();
+        let mut state = read_json::<Self>(&root.join("library.json"))?.unwrap_or_default();
         if state.v != VERSION {
             return Err(format!("不支持的扩展库版本：{}", state.v));
         }
@@ -484,6 +558,7 @@ impl Library {
         {
             return Err("扩展库含有不合法的标识符".into());
         }
+        catalog::market_worker::apply_policy(root, &mut state);
         Ok(state)
     }
 
@@ -497,6 +572,7 @@ impl Library {
         let http_before: Vec<_> = state.mcp.iter()
             .filter(|server| matches!(server.transport, Transport::Http { .. })).cloned().collect();
         let value = action(&mut state)?;
+        catalog::market_worker::apply_policy(root, &mut state);
         mcp_rules::prune(&mut state);
         state.revision = state.revision.checked_add(1).ok_or("扩展库版本溢出")?;
         for plugin in &mut state.plugins {
@@ -507,11 +583,13 @@ impl Library {
                 for epoch in worker.view_epochs.values_mut() { *epoch = state.revision; }
             }
         }
+        let desktop = crate::plugins::desktop::prepare(root, &state, false)?;
         let path = root.join("library.json");
         if path.exists() {
             fs::copy(&path, root.join("library.json.bak")).map_err(err)?;
         }
         write_json(&path, &state)?;
+        crate::plugins::desktop::publish(desktop);
         LIBRARY_CHANGE.fetch_add(1, std::sync::atomic::Ordering::Release);
         if root == self::root() && crate::agents::sync_plugins(&state) {
             crate::agents::mark_changed();
@@ -574,6 +652,36 @@ pub(crate) fn library_change() -> u64 {
     LIBRARY_CHANGE.load(std::sync::atomic::Ordering::Acquire)
 }
 
+/// An MCP service installed by a plugin, as seen by conversation views.
+#[derive(Clone)]
+pub(crate) struct PluginService {
+    pub server: String,
+    pub name: String,
+    pub declarations: crate::plugins::declarative::Contributions,
+}
+
+/// Plugin-owned services, reread only after the library changes.
+pub(crate) fn plugin_services() -> std::sync::Arc<Vec<PluginService>> {
+    static CACHE: std::sync::Mutex<Option<(u64, std::sync::Arc<Vec<PluginService>>)>> = std::sync::Mutex::new(None);
+    let change = library_change();
+    let Ok(mut cache) = CACHE.lock() else { return Default::default() };
+    if let Some((at, services)) = cache.as_ref() && *at == change {
+        return services.clone();
+    }
+    let services: Vec<PluginService> = Library::load(&root()).map(|library| library.mcp.iter().filter_map(|server| {
+        let plugin = library.plugins.iter().find(|p| server.owner.as_ref() == Some(&p.id))?;
+        Some(PluginService { server: server.name.clone(), name: plugin.name.clone(),
+            declarations: plugin.declarations.clone() })
+    }).collect()).unwrap_or_default();
+    let services = std::sync::Arc::new(services);
+    *cache = Some((change, services.clone()));
+    services
+}
+
+pub(crate) fn plugin_service(server: &str) -> Option<PluginService> {
+    plugin_services().iter().find(|service| same_server(&service.server, server)).cloned()
+}
+
 pub(crate) fn root() -> PathBuf {
     agent_core::data_dir()
 }
@@ -621,7 +729,7 @@ pub(crate) fn validate_server_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn same_server(first: &str, second: &str) -> bool {
+pub(crate) fn same_server(first: &str, second: &str) -> bool {
     first
         .replace('_', "-")
         .eq_ignore_ascii_case(&second.replace('_', "-"))
@@ -724,6 +832,7 @@ pub(crate) fn resolve(
     group: bool,
     overrides: &Overrides,
     conversation: &str,
+    extra_dirs: &[PathBuf],
 ) -> Result<(ExtensionSet, Option<Stage>)> {
     let read_only = read_only || group;
     let library = Library::load(root)?;
@@ -827,6 +936,7 @@ pub(crate) fn resolve(
     } else {
         Some(approval::Gate::with_broker((!services.is_empty()).then(|| {
             bridge::Broker::new(root, &project, stage.path(), conversation, services.clone(), read_only)
+                .with_extra_dirs(extra_dirs)
                 .with_plugin_grants(overrides.plugin_on.clone())
                 .with_project_reviews(project_reviews)
         }))?)
@@ -850,6 +960,17 @@ pub(crate) fn resolve(
     if !group {
         expose(images::SERVER.into(), bridge::Target::Images { root: root.to_owned(), project: project.clone() })?;
         approved.push(images::SERVER.into());
+    }
+    let schedules = "peregrine-automation";
+    if !read_only && !overrides.mcp_off.contains(schedules)
+        && !services.iter().any(|s|same_server(&s.name,schedules))
+        && !contributed.servers.iter().any(|s|same_server(&s.name,schedules))
+        && crate::plugins::is_active(root,crate::plugins::worker::points::AUTOMATION) {
+        let providers=library.plugins.iter().filter(|plugin| plugin.active(&project,&overrides.plugin_on)
+            && jobs::schedulable(plugin,&services)).map(|plugin|plugin.id.clone()).collect::<Vec<_>>();
+        if !providers.is_empty(){
+            expose(schedules.into(),bridge::Target::Schedules{root:root.to_owned(),project:project.clone(),providers})?;
+        }
     }
     for server in contributed.servers {
         if same_server(&server.name, images::SERVER) { continue; }

@@ -315,7 +315,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         let (extensions, _) = super::super::resolve(root.path(), project.path(), "pi", true, false,
-            &super::super::Overrides::default(), "image-test").unwrap();
+            &super::super::Overrides::default(), "image-test", &[]).unwrap();
         assert!(extensions.mcp.iter().any(|server| server.name == SERVER));
         assert_eq!(extensions.approved_mcp, [SERVER]);
         assert!(!extensions.mcp.iter().any(|server| server.name == "peregrine-computer"));

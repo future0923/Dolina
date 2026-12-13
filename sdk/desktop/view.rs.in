@@ -1,0 +1,70 @@
+use gpui_kit::{
+    AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled, Window, px,
+    component::{button::Button, v_flex},
+};
+use peregrine_gpui::surface::{Contribution, Provider};
+use serde_json::json;
+
+const TITLE: &str = "Revision one";
+struct Screen {
+    provider: Provider,
+    status: String,
+    busy: bool,
+}
+
+impl Screen {
+    fn check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.status = "检查中…".into();
+        cx.notify();
+        let backend = self.provider.backend.clone();
+        cx.spawn_in(window, async move |screen, cx| {
+            let result = cx.background_spawn(async move {
+                backend.read("ping", &json!({}))
+            }).await;
+            let _ = screen.update_in(cx, |screen, _, cx| {
+                screen.busy = false;
+                screen.status = match result {
+                    Ok(data) if data["reply"] == "pong" => "服务已响应 · pong".into(),
+                    Ok(_) => "响应格式不匹配".into(),
+                    Err(error) => error,
+                };
+                cx.notify();
+            });
+        }).detach();
+    }
+}
+
+impl Render for Screen {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full().items_start().pt(px(60.)).px(px(36.)).gap(px(12.))
+            .child(TITLE)
+            .child(self.status.clone())
+            .child(Button::new("ping").outline().label("检查连接")
+                .on_click(cx.listener(|screen, _, window, cx| screen.check(window, cx))))
+    }
+}
+
+pub const PAGE: Contribution = Contribution {
+    plugin: "sample.build",
+    server: "sample",
+    page: "screen",
+    title: TITLE,
+    accepts: |value| value["tools"]["ping"]["category"] == "read",
+    mount: |m, _, cx| cx.new(|_| Screen {
+        provider: m.service.provider,
+        status: "尚未检查".into(),
+        busy: false,
+    }).into(),
+    user_actions: &[],
+    progress: None,
+    review: None,
+    card: None,
+    card_policy: None,
+    settings: None,
+    indicator: None,
+};

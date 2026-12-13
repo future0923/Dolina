@@ -1,6 +1,40 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Bounded, copyable wire identifier. No leaked strings or plugin-controlled paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Identifier([u8; 32]);
+impl Identifier {
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0)
+            .expect("ASCII identifier")
+            .trim_end_matches('\0')
+    }
+}
+impl TryFrom<String> for Identifier {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        if s.len() > 32
+            || !s.starts_with(|c: char| c.is_ascii_lowercase())
+            || !s
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            || matches!(s.as_str(), "constructor" | "prototype")
+        {
+            return Err("无效事项标识".into());
+        }
+        let mut bytes = [0; 32];
+        bytes[..s.len()].copy_from_slice(s.as_bytes());
+        Ok(Self(bytes))
+    }
+}
+impl From<Identifier> for String {
+    fn from(id: Identifier) -> Self {
+        id.as_str().to_owned()
+    }
+}
+
 pub const API: &str = "1.5";
 pub const MAX_IMAGES: usize = 4;
 pub const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
@@ -11,11 +45,13 @@ pub enum Kind {
     Bug,
     Task,
     Story,
+    #[serde(untagged)]
+    Custom(Identifier),
 }
 
 impl Kind {
     pub fn label(self) -> &'static str {
-        match self { Self::Bug => "Bug", Self::Task => "任务", Self::Story => "需求" }
+        match self { Self::Bug => "Bug", Self::Task => "任务", Self::Story => "需求", Self::Custom(_) => "事项" }
     }
 }
 
@@ -35,6 +71,8 @@ pub struct Resolve {
 pub struct Task {
     pub id: String,
     pub kind: Kind,
+    #[serde(default,rename="kindLabel",skip_serializing_if="String::is_empty")]
+    pub kind_label: String,
     pub title: String,
     pub status: String,
     #[serde(default)]
@@ -63,11 +101,11 @@ pub struct Screenshot {
 
 impl Task {
     pub fn label(&self) -> String {
-        format!("{} {}", self.kind.label(), self.id)
+        format!("{} {}", if self.kind_label.is_empty() { self.kind.label() } else { &self.kind_label }, self.id)
     }
 
     fn valid(&self) -> bool {
-        super::ui::valid_id(&self.id) && !self.title.trim().is_empty()
+        self.kind_label.is_empty() && super::ui::valid_id(&self.id) && !self.title.trim().is_empty()
             && self.title.len() <= 512 && self.status.len() <= 96
             && self.updated.len() <= 96 && self.severity.len() <= 96 && self.path.len() <= 2048
             && self.fields.len() <= 12 && self.sections.len() <= 12 && self.history.len() <= 30
