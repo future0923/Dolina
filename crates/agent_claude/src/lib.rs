@@ -456,6 +456,22 @@ mod tests {
     }
 
     #[test]
+    fn appends_instructions_without_replacing_claude_defaults() {
+        let drive = |extensions: ExtensionSet| Launch {
+            extra_dirs: Vec::new(),
+            cwd: "/project".into(),
+            resume: None,
+            mode: PermissionMode::Ask,
+            extensions,
+        };
+        let instructions = ExtensionSet { instructions: Some("PEREGRINE BASE".into()), ..Default::default() };
+        let args = CLAUDE.command(Path::new("/bin/claude"), &drive(instructions)).args;
+        let at = args.iter().position(|arg| arg == "--append-system-prompt").expect("no prompt flag");
+        assert_eq!(args[at + 1], "PEREGRINE BASE");
+
+    }
+
+    #[test]
     fn disabled_mcp_denies_every_tool_of_the_server() {
         let launch = |disabled: Vec<String>| Launch {
             extra_dirs: Vec::new(),

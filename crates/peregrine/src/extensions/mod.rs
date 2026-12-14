@@ -1,4 +1,5 @@
 pub(crate) mod approval;
+pub(crate) mod base_prompt;
 mod bridge;
 pub(crate) mod jobs;
 pub(crate) mod native_commands;
@@ -834,6 +835,25 @@ pub(crate) fn resolve(
     conversation: &str,
     extra_dirs: &[PathBuf],
 ) -> Result<(ExtensionSet, Option<Stage>)> {
+    resolve_inner(root, project, agent, read_only, group, overrides, conversation, extra_dirs, false)
+}
+
+pub(crate) fn preview_instructions(root: &Path, project: &Path, agent: &str, read_only: bool) -> Result<ExtensionSet> {
+    resolve_inner(root, project, agent, read_only, false, &Overrides::default(), "", &[], true).map(|(set, _)| set)
+}
+
+fn skill_line(skill: &Skill) -> String {
+    format!("- {}: {}\n  Path: {}", skill.name, skill.description.replace(['\r', '\n'], " "), skill.dir.join("SKILL.md").display())
+}
+
+fn skill_prompt(lines: &[String]) -> String {
+    format!("Read the corresponding SKILL.md before using a listed skill.\n\n{}", lines.join("\n"))
+}
+
+fn resolve_inner(
+    root: &Path, project: &Path, agent: &str, read_only: bool, group: bool, overrides: &Overrides,
+    conversation: &str, extra_dirs: &[PathBuf], preview: bool,
+) -> Result<(ExtensionSet, Option<Stage>)> {
     let read_only = read_only || group;
     let library = Library::load(root)?;
     let project = canonical(project);
@@ -916,6 +936,12 @@ pub(crate) fn resolve(
         disabled_mcp,
         ..Default::default()
     };
+    // Preview must not create a stage, start approval services or copy skill trees.
+    if preview {
+        let lines = skills.map(skill_line).collect::<Vec<_>>();
+        set.skill_instructions = (!lines.is_empty()).then(|| skill_prompt(&lines));
+        return Ok((set, None));
+    }
     if group && services.is_empty() && contributed.servers.is_empty() && skills.peek().is_none() {
         return Ok((set, None));
     }
@@ -1031,12 +1057,7 @@ pub(crate) fn resolve(
     let skills_root = directory.join("skills");
     for skill in skills {
         names.push(skill.name.as_str());
-        lines.push(format!(
-            "- {}: {}\n  Path: {}",
-            skill.name,
-            skill.description.replace(['\r', '\n'], " "),
-            skill.dir.join("SKILL.md").display()
-        ));
+        lines.push(skill_line(skill));
         if !library.skill_index {
             let path = skills_root.join(&skill.id);
             catalog::copy_tree(&skill.dir, &path)?;
@@ -1044,10 +1065,7 @@ pub(crate) fn resolve(
         }
     }
     if !lines.is_empty() {
-        let instructions = format!(
-            "Read the corresponding SKILL.md before using a listed skill.\n\n{}",
-            lines.join("\n")
-        );
+        let instructions = skill_prompt(&lines);
         set.skill_instructions = Some(instructions.clone());
         if library.skill_index {
             let index = skills_root.join("peregrine-skills");

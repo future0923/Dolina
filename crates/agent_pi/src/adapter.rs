@@ -184,6 +184,13 @@ impl AgentAdapter for PiAdapter {
             args.push(session.clone());
         }
         let mut env = vec![("PEREGRINE_APPROVAL".to_string(), mode_arg(launch.mode).to_string())];
+        if self.extension().is_some() {
+            env.push(("PEREGRINE_COMMAND_CONTROL".into(), "1".into()));
+            env.push(("PEREGRINE_RUNTIME_SEARCH".into(), if launch.extensions.runtime_search { "1" } else { "0" }.into()));
+        }
+        if let Some(text) = &launch.extensions.user_preferences && self.extension().is_some() {
+            env.push(("PEREGRINE_USER_PREFERENCES".into(), text.clone()));
+        }
         if !launch.extensions.mcp.is_empty() {
             env.push(("PEREGRINE_SESSION_MCP".into(), agent_core::McpLaunch::as_map_with_timeout(&launch.extensions.mcp, "timeout").to_string()));
         }
@@ -255,6 +262,23 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::PI;
+
+    #[test]
+    fn appends_instructions_without_replacing_pi_defaults() {
+        use agent_core::{AgentAdapter as _, ExtensionSet, Launch, PermissionMode};
+
+        let launch = Launch {
+            extra_dirs: Vec::new(),
+            cwd: "/project".into(),
+            resume: None,
+            mode: PermissionMode::Ask,
+            extensions: ExtensionSet { instructions: Some("PEREGRINE BASE".into()), ..Default::default() },
+        };
+        let spawn = super::PI.command(std::path::Path::new("/bin/pi"), &launch);
+        let at = spawn.args.iter().position(|arg| arg == "--append-system-prompt").expect("no prompt flag");
+        assert_eq!(spawn.args[at + 1], "PEREGRINE BASE", "{:?}", spawn.args);
+
+    }
 
     #[test]
     fn disabled_mcp_excludes_every_tool_of_the_server() {

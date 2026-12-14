@@ -51,7 +51,7 @@ impl Process {
         Self::spawn_child(spawn, false, Some(max_frame))
     }
 
-    fn spawn_child(spawn: &Spawn, inherit_env: bool, frame_limit: Option<usize>) -> std::io::Result<(Process, async_channel::Receiver<Output>)> {
+    fn launch_command(spawn: &Spawn, inherit_env: bool) -> Command {
         let mut command = Command::new(&spawn.program);
         if inherit_env {
             command.env("PATH", crate::agent_path());
@@ -67,7 +67,22 @@ impl Process {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = spawn_with_child_signal_delivery(&mut command)?;
+        command
+    }
+
+    pub(crate) fn spawn_stage(spawn: &Spawn, search: bool) -> std::io::Result<(Process, async_channel::Receiver<Output>, crate::runtime::SearchProbe)> {
+        let mut command = Self::launch_command(spawn, true);
+        let bundled = if search { crate::bundled_rg::attach(&mut command, spawn) } else { None };
+        let (process, output) = Self::start(&mut command, None)?;
+        Ok((process, output, crate::runtime::SearchProbe::with_bundle(&command, bundled)))
+    }
+
+    fn spawn_child(spawn: &Spawn, inherit_env: bool, frame_limit: Option<usize>) -> std::io::Result<(Process, async_channel::Receiver<Output>)> {
+        Self::start(&mut Self::launch_command(spawn, inherit_env), frame_limit)
+    }
+
+    fn start(command: &mut Command, frame_limit: Option<usize>) -> std::io::Result<(Process, async_channel::Receiver<Output>)> {
+        let mut child = spawn_with_child_signal_delivery(command)?;
 
         let closed = || std::io::Error::new(std::io::ErrorKind::BrokenPipe, "missing pipe");
         let stdin = child.stdin.take().ok_or_else(closed)?;

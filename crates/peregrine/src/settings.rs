@@ -37,6 +37,7 @@ pub enum SettingsTab {
     Knowledge,
     Memory,
     Computer,
+    Instructions,
 }
 
 pub fn fade(since: Option<Instant>, window: &mut Window, cx: &gpui_kit::App) -> f32 {
@@ -60,8 +61,8 @@ pub fn render(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let models_narrow = tab == SettingsTab::Models && viewport < 720.;
-    let nav_width = if models_narrow { 126. } else if available < 810. && tab != SettingsTab::Memory { 228. } else { 288. };
+    let models_narrow = matches!(tab, SettingsTab::Models | SettingsTab::Instructions) && viewport < 720.;
+    let nav_width = if models_narrow { 126. } else if available < 810. && !matches!(tab, SettingsTab::Memory | SettingsTab::Instructions) { 228. } else { 288. };
     let compact = available - nav_width < 670.;
     let nav = v_flex()
         .w(px(nav_width))
@@ -93,6 +94,7 @@ pub fn render(
                 ),
                 ("智能体", Lucide::Bot, Some(SettingsTab::Agents)),
                 ("模型", Lucide::Sparkles, Some(SettingsTab::Models)),
+                ("系统指令", Lucide::MessageSquareText, Some(SettingsTab::Instructions)),
                 ("插件", Lucide::Grid2x2, Some(SettingsTab::Plugins)),
                 ("MCP 服务", Lucide::Server, Some(SettingsTab::Mcp)),
                 ("技能", Lucide::WandSparkles, Some(SettingsTab::Skills)),
@@ -134,6 +136,7 @@ pub fn render(
         SettingsTab::Shortcuts => shortcuts_page(cx),
         SettingsTab::About => about.unwrap_or_else(|| div().into_any_element()),
         SettingsTab::Models => models.map_or_else(|| div().into_any_element(), |page| page.into_any_element()),
+        SettingsTab::Instructions => workspace.instructions_page.clone().map_or_else(|| div().into_any_element(), |page| page.into_any_element()),
         _ => crate::plugins::settings_pages::render(tab, viewport, workspace, window, cx),
     };
     h_flex()
@@ -167,7 +170,7 @@ pub fn render(
                         .w_full()
                         .max_w(px(1040.))
                         .mx_auto()
-                        .px(px(if models_narrow { 16. } else if compact && !matches!(tab, SettingsTab::Shortcuts | SettingsTab::Models | SettingsTab::Memory) { 24. } else { 40. }))
+                        .px(px(if models_narrow { 16. } else if compact && !matches!(tab, SettingsTab::Shortcuts | SettingsTab::Models | SettingsTab::Memory | SettingsTab::Instructions) { 24. } else { 40. }))
                         .pt(px(60.))
                         .pb(px(64.))
                         .child(body),

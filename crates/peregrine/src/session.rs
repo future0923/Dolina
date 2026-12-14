@@ -29,6 +29,7 @@ use crate::host::{AgentFix, AgentHost, stage_dir};
 use crate::{queue_journal, store};
 
 mod handoff_context;
+pub(crate) mod command_watch;
 mod message_edit;
 mod turn_detail;
 
@@ -130,6 +131,7 @@ pub struct Item {
     pub expanded: bool,
     /// How many trailing output lines arrived in the latest live update, and when.
     pub fresh_lines: Option<(usize, Instant)>,
+    pub(crate) watch: Option<Box<command_watch::Watch>>,
     /// When a question answers itself.
     pub deadline: Option<Instant>,
     /// When the current command approval appeared, not when its tool row first appeared.
@@ -245,6 +247,7 @@ pub struct Session {
     awaiting_fork: bool,
     runner: StageRunner,
     extension_stage: Option<crate::extensions::Stage>,
+    pending_instructions: Option<crate::extensions::base_prompt::Snapshot>,
     extension_approval: Option<crate::extensions::approval::Prompt>,
     /// When the current Peregrine prompt appeared.
     extension_since: Option<Instant>,
@@ -284,6 +287,7 @@ pub struct Session {
     handoff_timeout: Option<Task<()>>,
     handoff_rows: HashMap<u64, usize>,
     launch_timeout: Option<Task<()>>,
+    search_wait: Option<Task<()>>,
     /// Ends the process when a stopped turn outlasts the agent's grace.
     stop_deadline: Option<Task<()>>,
     changed_rows: BTreeSet<usize>,
@@ -379,6 +383,7 @@ impl Session {
             awaiting_fork: false,
             runner: StageRunner::new(agent.adapter().create_driver(options), stage_dir()),
             extension_stage: None,
+            pending_instructions: None,
             extension_approval: None,
             extension_since: None,
             mcp_calls: HashMap::new(),
@@ -417,6 +422,7 @@ impl Session {
             handoff_timeout: None,
             handoff_rows: HashMap::new(),
             launch_timeout: None,
+            search_wait: None,
             stop_deadline: None,
             changed_rows: BTreeSet::new(),
             turn_details: BTreeSet::new(),
@@ -1056,7 +1062,7 @@ impl Session {
         let id = base + ARCHIVE_BASE - 1;
         self.handoff_rows.insert(id, phase);
         self.append_row(Item { id, sent_at: None, kind: ItemKind::Notice { level: Level::Info, text: String::new() },
-            attachments: Vec::new(), markdown: None, expanded: born.is_some(), fresh_lines: None, deadline: None,
+            attachments: Vec::new(), markdown: None, expanded: born.is_some(), fresh_lines: None, watch: None, deadline: None,
             approval_since: None, born, toggled: None, images_panel: None });
     }
 
@@ -1578,9 +1584,67 @@ impl Session {
                 self.pending_launch = Some((message, project));
                 return Ok(());
             }
-            self.commit_submission(message, project)
+            self.prepare_submission(message, project, false, cx)
         });
         result
+    }
+
+    fn prepare_submission(&mut self, message: UserMessage, project: PathBuf, prepared: bool, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.pending_launch.is_some() { return Err("智能体正在连接，请稍候".into()); }
+        if !prepared && self.runner.driver().activity() == Activity::Idle
+            && let Some(probe) = self.runner.search_probe().cloned()
+        {
+            let mode = self.state().mode;
+            let publish = self.search_publication();
+            if publish.is_some() || probe.snapshot(mode).1.is_zero() {
+                // OpenCode can issue a request immediately on session/resume.
+                // Publish before writing the ACP prompt, with a bounded fallback.
+                self.pending_launch = Some((message, project));
+                let work = cx.background_spawn(async move {
+                    if let Some(publish) = publish { let _ = publish(); }
+                    else { probe.wait_for_snapshot(mode); }
+                });
+                self.search_wait = Some(cx.spawn(async move |this, cx| {
+                    let timer = cx.background_executor().timer(Duration::from_millis(80));
+                    smol::future::race(work, async move { timer.await; }).await;
+                    this.update(cx, |this, cx| {
+                        this.search_wait = None;
+                        this.advance_launch(true, cx);
+                        this.sync(cx);
+                    }).ok();
+                }));
+                return Ok(());
+            }
+        }
+        match self.runner.prepare_runtime() {
+            Err(error) => {
+                self.cancel_launch(cx);
+                return Err(error.0);
+            }
+            Ok(true) => {
+                // No user message has been written. Reuse launch cancellation
+                // and draft restoration if the private acknowledgement is lost.
+                self.pending_launch = Some((message, project));
+                self.launch_timeout = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    this.update(cx, |this, cx| {
+                        if this.runner.driver().runtime_pending() && this.pending_launch.is_some() {
+                            this.runner.note(Level::Error, "Codex 未确认运行环境更新，本轮消息未发送".into());
+                            this.cancel_launch(cx);
+                            this.sync(cx);
+                        }
+                    }).ok();
+                }));
+                return Ok(());
+            }
+            Ok(false) => {}
+        }
+        self.commit_submission(message, project)
+    }
+
+    fn search_publication(&self) -> Option<impl FnOnce() -> std::io::Result<()> + Send + 'static> {
+        self.open_code_stream.as_ref()?.publication(self.state().provider_session_id.clone()?,
+            self.runner.search_probe()?.clone(), self.state().mode)
     }
 
     pub fn start_scheduled(&mut self, cx: &mut Context<Self>) {
@@ -1686,6 +1750,7 @@ impl Session {
                 else { store::first_line(body) }
             };
             let mut record = ConversationMeta::new(title, project, self.cwd.clone(), self.descriptor().id.to_string(), agent_core::now_ms());
+            record.opencode_runtime = self.open_code_stream.as_ref().is_some_and(agent_acp::OpenCodeStream::runtime_enabled);
             record.resume.clone_from(&self.resume);
             record.group.clone_from(&self.link);
             record.from_group.clone_from(&self.origin_group);
@@ -1708,11 +1773,31 @@ impl Session {
             let ordinary_chat = self.origin_group.is_none() && record.from_group.is_none() && record.handoffs.is_empty();
             gate.begin_turn(allow_writes, ordinary_chat, Some(record.id));
         }
+        let mut instructions = self.pending_instructions.take();
+        if let Some(snapshot) = &mut instructions {
+            if !self.runner.driver().instructions_available() {
+                for slot in [0, 1, 2, 3, 6] { snapshot.parts[slot].clear(); }
+            }
+            if let Err(error) = snapshot.store(&crate::extensions::root(), record.id, crate::extensions::base_prompt::Delivery::Pending) {
+                self.runner.note(Level::Warning, format!("保存指令快照失败：{error}"));
+            }
+        }
         let sent = self.runner.send_recorded(&message, index.active_stages(record));
+        if let Some(mut snapshot) = instructions {
+            use crate::extensions::base_prompt::Delivery;
+            let delivery = if sent.is_ok() { Delivery::Sent } else { Delivery::Failed };
+            if let Err(error) = snapshot.store(&crate::extensions::root(), record.id, delivery) {
+                self.runner.note(Level::Warning, format!("更新指令记录失败：{error}"));
+            }
+            if sent.is_err() { self.pending_instructions = Some(snapshot); }
+        }
         if begin && sent.is_err() && let Some(gate) = gate { gate.stop(); }
         if sent.is_err() && first {
             match index.discard_unsubmitted(record) {
-                Ok(()) => self.record = None,
+                Ok(()) => {
+                    crate::extensions::base_prompt::discard_unsent(&crate::extensions::root(), record.id);
+                    self.record = None;
+                }
                 Err(error) => log::warn!("cannot roll back unsent conversation {}: {error}", record.id),
             }
         }
@@ -1725,18 +1810,19 @@ impl Session {
     }
 
     fn waiting_for_runtime(&self) -> bool {
-        (self.runner.driver().needs_handshake() && !self.runner.driver().ready())
+        self.search_wait.is_some() || self.runner.driver().runtime_pending()
+            || (self.runner.driver().needs_handshake() && !self.runner.driver().ready())
             || (self.resume.is_some() && self.native_observed && !self.state().native_confirmed)
     }
 
-    fn advance_launch(&mut self, cx: &mut Context<Self>) {
+    fn advance_launch(&mut self, prepared: bool, cx: &mut Context<Self>) {
         let err = self.runner.driver().startup_error().map(str::to_owned)
             .or_else(|| (!self.runner.has_process()).then(|| "智能体在连接时退出".into()));
         let ready = !self.waiting_for_runtime() && self.runner.has_process();
         if (ready || err.is_some()) && let Some((message, project)) = self.pending_launch.take() {
             self.launch_timeout = None;
             let draft = message.text.clone();
-            if let Err(error) = match err { Some(error) => Err(error), None => self.commit_submission(message, project) } {
+            if let Err(error) = match err { Some(error) => Err(error), None => self.prepare_submission(message, project, prepared, cx) } {
                 if matches!(self.agent, AgentKind::OpenCode | AgentKind::Gemini) && self.runner.driver().startup_needs_login() {
                     cx.global_mut::<AgentHost>().mark_login_needed(self.agent);
                     self.show_gate(cx);
@@ -1750,6 +1836,7 @@ impl Session {
     }
 
     fn cancel_launch(&mut self, cx: &mut Context<Self>) {
+        self.search_wait = None;
         self.pending_claude_warnings.clear();
         if let Some((message, _)) = self.pending_launch.take() {
             cx.emit(SessionEvent::RestoreDraft(message.text));
@@ -1782,6 +1869,12 @@ impl Session {
         }
         if !self.runner.has_process() {
             return;
+        }
+        for item in &mut self.items {
+            if let Some(watch) = item.watch.as_deref_mut() && watch.elapsed.is_none() {
+                watch.phase = command_watch::Phase::Ending;
+                watch.changed = Instant::now();
+            }
         }
         self.runner.interrupt();
         if let Some(grace) = self.agent.adapter().stop_grace() && self.status() != Status::Idle {
@@ -2062,13 +2155,45 @@ impl Session {
         let binary = cx.global::<AgentHost>().get(self.agent).binary.clone().ok_or(self.agent.missing_hint())?;
         let state = self.state();
         let conversation = format!("{:?}", cx.entity_id());
-        let (extensions, stage) = crate::extensions::resolve(&root, &project, self.descriptor().id, read_only, group, &self.extension_overrides, &conversation, &self.extra_dirs)
+        let (mut extensions, stage) = crate::extensions::resolve(&root, &project, self.descriptor().id, read_only, group, &self.extension_overrides, &conversation, &self.extra_dirs)
             .map_err(|error| format!("无法准备会话扩展：{error}"))?;
+        use crate::extensions::base_prompt::{self, Delivery, Snapshot};
+        let agent = self.descriptor().id;
+        let linked = group || self.group.is_some() || self.origin_group.is_some();
+        let mut pending = None;
+        let fresh = resume.is_none() && self.record.as_ref().is_none_or(|r| r.awaiting_first_prompt && r.fork_origin.is_none());
+        if base_prompt::eligible(agent, linked, self.record.as_ref()) {
+            if fresh {
+                let scope = (!store::is_chat_dir(&self.cwd)).then_some(project.as_path());
+                let snapshot = Snapshot::build(&root, agent, scope, state.mode, &extensions)
+                    .map_err(|error| format!("无法准备系统指令：{error}"))?;
+                snapshot.apply(&mut extensions, true);
+                pending = Some(snapshot);
+            } else if let Some(id) = self.conversation_id()
+                && let Some(snapshot) = base_prompt::load(&root, id)?
+                && snapshot.delivery == Delivery::Sent && snapshot.agent == agent
+            {
+                snapshot.apply(&mut extensions, false);
+            }
+        }
+        if self.agent == AgentKind::OpenCode {
+            extensions.runtime_search = base_prompt::ordinary_chat(linked, self.record.as_ref())
+                && (fresh || self.record.as_ref().is_some_and(|r| r.opencode_runtime));
+        }
         let launch = Launch { cwd: self.cwd.clone(), resume, mode: state.mode, extra_dirs: self.extra_dirs.clone(), extensions };
         let mut spawn = self.agent.adapter().command(&binary, &launch);
+        if self.agent == AgentKind::Pi && launch.extensions.user_preferences.is_some()
+            && !spawn.env.iter().any(|(name, _)| name == "PEREGRINE_USER_PREFERENCES")
+        {
+            if let Some(snapshot) = pending.as_mut() {
+                snapshot.parts[4].clear();
+                snapshot.parts[5].clear();
+            }
+            self.runner.note(Level::Warning, "Pi 扩展不可用，已跳过自定义指令".into());
+        }
         let stream = if self.agent == AgentKind::OpenCode {
             let version = cx.global::<AgentHost>().get(self.agent).version.as_deref().unwrap_or_default();
-            agent_acp::OpenCodeStream::install(&mut spawn, version).unwrap_or_else(|error| {
+            agent_acp::OpenCodeStream::install_with_runtime(&mut spawn, version, launch.extensions.runtime_search).unwrap_or_else(|error| {
                 log::debug!("OpenCode live command feed unavailable: {error}");
                 None
             })
@@ -2079,6 +2204,7 @@ impl Session {
             self.runner.start(&spawn)
         }.map_err(|error| format!("启动 {} 失败：{error}", self.descriptor().label))?;
         self.extension_stage = stage;
+        self.pending_instructions = pending;
         self.extension_stamp = Some(stamp);
         self.watch_extensions(cx);
         self.open_code_stream = stream;
@@ -2119,7 +2245,13 @@ impl Session {
         let active = self.runner.driver().activity() != Activity::Idle;
         let expected_stop = self.stop_deadline.is_some() || self.pending_handoff.is_some();
         let mut exit = None;
+        let mut refresh_search = false;
         for output in batch {
+            if self.open_code_stream.is_some() && let agent_core::Output::Frame { frame, .. } = &output {
+                let update = &frame["params"]["update"];
+                refresh_search |= update["sessionUpdate"] == "tool_call_update"
+                    && matches!(update["status"].as_str(), Some("completed" | "failed"));
+            }
             let unexpected_exit = if let agent_core::Output::Exit(code) = &output
                 && self.runner.driver().activity() != Activity::Idle && !expected_stop
             {
@@ -2133,7 +2265,10 @@ impl Session {
                 exit = Some((code, row));
             }
         }
-        self.advance_launch(cx);
+        if refresh_search && let Some(publish) = self.search_publication() {
+            cx.background_spawn(async move { let _ = publish(); }).detach();
+        }
+        self.advance_launch(false, cx);
         if !self.runner.has_process() { self.stop_extensions(); self.extension_poll = None; self.extension_stage.take(); }
         let reported = if let Some((code, row)) = exit {
             let detail = code.map_or_else(|| "进程在回复过程中中断。".to_owned(),
@@ -2705,6 +2840,7 @@ impl Session {
                 let mut fork = ConversationMeta::new(self.title().to_string(), self.project().to_path_buf(),
                     self.cwd.clone(), self.descriptor().id.into(), store::unix_ms(at));
                 fork.resume = Some(incoming.clone());
+                fork.opencode_runtime = self.record.as_ref().is_some_and(|r| r.opencode_runtime);
                 fork.fork_origin = Some(agent_core::ForkOrigin {
                     source: source.as_ref().and_then(store::SessionSummary::id),
                     title: source.as_ref().map_or_else(|| self.title().to_string(), |summary| summary.title.clone()),
@@ -2713,6 +2849,9 @@ impl Session {
                 });
                 match store::conversation_store().create(&fork) {
                     Ok(()) => {
+                        if let Err(error) = crate::extensions::base_prompt::inherit(&crate::extensions::root(), &fork) {
+                            cx.emit(SessionEvent::Notify(format!("未能继承指令快照：{error}").into()));
+                        }
                         self.record = Some(fork);
                         if let Err(error) = self.save_extension_overrides() {
                             cx.emit(SessionEvent::Notify(error.into()));
@@ -2755,6 +2894,9 @@ impl Session {
         let Some(old) = &self.record else { return };
         let mut updated = old.clone();
         updated.resume.clone_from(&self.resume);
+        if updated.awaiting_first_prompt && self.open_code_stream.as_ref().is_some_and(agent_acp::OpenCodeStream::runtime_enabled) {
+            updated.opencode_runtime = true;
+        }
         if updated.resume.is_some() { updated.awaiting_first_prompt = false; }
         updated.title = self.title().to_string();
         if let Some(modified) = self.modified {
@@ -2793,7 +2935,7 @@ impl Session {
         for change in self.runner.driver_mut().take_changes() {
             match change {
                 ItemChange::Added(id) => self.add_row(id, born, cx),
-                ItemChange::Updated(id) => self.update_row(id, cx),
+                ItemChange::Updated(id) => self.update_row(id, born.is_some(), cx),
             }
         }
         if !self.is_running() {
@@ -2825,7 +2967,7 @@ impl Session {
                 if todo.status == TodoStatus::InProgress { todo.status = TodoStatus::Pending; }
             }
             self.append_row(Item { id, sent_at: None, kind: ItemKind::Todos(todos), attachments: Vec::new(), markdown: None, expanded: false,
-                fresh_lines: None, deadline: None, approval_since: None, born, toggled: None, images_panel: None });
+                fresh_lines: None, watch: None, deadline: None, approval_since: None, born, toggled: None, images_panel: None });
         }
         if let Some(plan) = &mut self.plan && plan.leaving.is_none() {
             plan.leaving = born;
@@ -2894,13 +3036,14 @@ impl Session {
         let is_tool = matches!(kind, ItemKind::Tool(_));
         let approval_since = is_awaiting_approval(&kind).then(Instant::now);
         let attachments = extract_attachments(&mut kind);
-        self.append_row(Item { id, sent_at, kind, attachments, markdown, expanded: false, fresh_lines: None, deadline, approval_since, born, toggled: None, images_panel: None });
+        self.append_row(Item { id, sent_at, kind, attachments, markdown, expanded: false, fresh_lines: None, watch: None, deadline, approval_since, born, toggled: None, images_panel: None });
         if is_tool {
+            self.sync_command(self.items.len() - 1, born.is_some(), true, cx);
             self.mark_group_head(self.items.len() - 1);
         }
     }
 
-    fn update_row(&mut self, id: u64, cx: &mut Context<Self>) {
+    fn update_row(&mut self, id: u64, live: bool, cx: &mut Context<Self>) {
         if self.pending_plan == Some(id) && let Some(chat) = self.runner.driver().item(id)
             && let ItemKind::Todos(todos) = &chat.kind
         {
@@ -2911,6 +3054,7 @@ impl Session {
             return;
         };
         let item = &mut self.items[index];
+        let output_changed = matches!((&item.kind, &chat.kind), (ItemKind::Tool(a), ItemKind::Tool(b)) if a.output != b.output);
         match (&item.kind, &chat.kind) {
             (_, ItemKind::Assistant { text, .. }) => {
                 if let Some(state) = &item.markdown {
@@ -2937,6 +3081,7 @@ impl Session {
         }
         self.changed_rows.insert(index);
         if matches!(item.kind, ItemKind::Tool(_)) {
+            self.sync_command(index, live, output_changed, cx);
             self.mark_group_head(index);
         }
     }

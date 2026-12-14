@@ -53,6 +53,16 @@ out="$(cd "$1" && pwd -P)"
 work="$(mktemp -d /private/tmp/peregrine-desktop.XXXXXXXX)"
 mkdir -p "$work/client/src" "$work/empty" "$work/frameworks" "$work/disk"
 cd "$root"
+unset PEREGRINE_SIGNED_RG_BIN PEREGRINE_SIGNED_RG_SHA256 PEREGRINE_SIGNED_RG_SIZE
+if [[ "${PEREGRINE_CODESIGN_IDENTITY:--}" != "-" ]]; then
+    host="$(rustc -vV | awk '/^host:/ {print $2}')"
+    PEREGRINE_SIGNED_RG_BIN="$(python3 script/package-rg.py "$host" "$work/rg")"
+    codesign --force --options runtime --timestamp --identifier com.peregrine.desktop.rg \
+        --sign "$PEREGRINE_CODESIGN_IDENTITY" "$PEREGRINE_SIGNED_RG_BIN"
+    PEREGRINE_SIGNED_RG_SHA256="$(shasum -a 256 < "$PEREGRINE_SIGNED_RG_BIN" | awk '{print $1}')"
+    PEREGRINE_SIGNED_RG_SIZE="$(stat -f %z "$PEREGRINE_SIGNED_RG_BIN")"
+    export PEREGRINE_SIGNED_RG_BIN PEREGRINE_SIGNED_RG_SHA256 PEREGRINE_SIGNED_RG_SIZE
+fi
 
 # Keep the publisher entry point outside the host workspace. Seed its own
 # resolution with the host lock, then freeze it for the ABI-bound second pass.

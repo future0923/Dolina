@@ -45,6 +45,20 @@ trap cleanup EXIT
 bundle="$staging/Peregrine.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 install -m 755 "$binary" "$bundle/Contents/MacOS/$executable"
+# Match the client binary, even when the build host has a different CPU.
+case "$(lipo -archs "$binary")" in
+    arm64) rg_target=aarch64-apple-darwin ;;
+    x86_64) rg_target=x86_64-apple-darwin ;;
+    *) echo "Expected a thin ARM64 or x86_64 client" >&2; exit 2 ;;
+esac
+rg_file="$(python3 "$root/script/package-rg.py" "$rg_target" "$bundle")"
+if [[ "${PEREGRINE_CODESIGN_IDENTITY:--}" != "-" ]]; then
+    # The publisher signs before cargo builds so the final digest is embedded.
+    : "${PEREGRINE_SIGNED_RG_BIN:?Use build-desktop-macos.sh for a Developer ID build}"
+    [[ "$(shasum -a 256 < "$PEREGRINE_SIGNED_RG_BIN" | awk '{print $1}')" == "$PEREGRINE_SIGNED_RG_SHA256" ]]
+    install -m 755 "$PEREGRINE_SIGNED_RG_BIN" "$rg_file"
+    codesign --verify --strict "$rg_file"
+fi
 if [[ -n "${PEREGRINE_DESKTOP_RUNTIME:-}" ]]; then
     frameworks="$bundle/Contents/Frameworks"
     mkdir -p "$frameworks"

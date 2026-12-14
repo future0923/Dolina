@@ -16,6 +16,7 @@ mod git;
 mod group;
 mod handoff;
 mod host;
+mod instructions;
 mod mention;
 mod message_refs;
 mod model_config;

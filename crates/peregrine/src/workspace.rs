@@ -209,6 +209,7 @@ pub struct Workspace {
     pub(crate) settings_scroll: gpui_kit::ScrollHandle,
     settings_entered: Option<Instant>,
     models_page: Option<Entity<crate::model_settings::ModelsPage>>,
+    pub(crate) instructions_page: Option<Entity<crate::instructions::Page>>,
     overview: overview::Overview,
     automation: automation::Automation,
     crew: crew::Crew,
@@ -293,6 +294,7 @@ impl Workspace {
             settings_scroll: Default::default(),
             settings_entered: None,
             models_page: None,
+            instructions_page: None,
             overview: overview::Overview::new(cx.focus_handle()),
             automation: automation::Automation::new(cx.focus_handle(), use_disk, window, cx),
             crew: crew::Crew::new(use_disk, window, cx),
@@ -479,6 +481,11 @@ impl Workspace {
         self.overview.hide();
         if self.settings.is_none() { self.settings_entered = Some(Instant::now()); }
         self.settings = Some(tab);
+        if tab == SettingsTab::Instructions {
+            let session = self.focused_session(cx);
+            let page = self.instructions_page.get_or_insert_with(|| cx.new(crate::instructions::Page::new));
+            page.update(cx, |page, cx| page.open(&self.projects, session, self.settings_scroll.clone(), window, cx));
+        }
         if tab == SettingsTab::Models {
             match &self.models_page {
                 Some(page) => page.update(cx, |page, cx| page.refresh(window, cx)),
@@ -798,6 +805,7 @@ impl Workspace {
             source: state.summary().and_then(|summary| summary.id()), title,
             inherited_turns: prompts.len() - 1, from_message: true,
         });
+        record.opencode_runtime = state.summary().and_then(|s| s.record).is_some_and(|r| r.opencode_runtime);
         record.fork_mode = Some(mode);
         let draft = prompts.last().cloned().unwrap_or_default();
         let extra_dirs = state.extra_dirs.clone();
@@ -815,6 +823,7 @@ impl Workspace {
                     record.resume = Some(agent_core::NativeResume::Provider { id, path: Some(path.clone()) });
                     if let Err(error) = store.create(&record) { std::fs::remove_file(path).ok(); return Err(error); }
                 }
+                crate::extensions::base_prompt::inherit(&crate::extensions::root(), &record).map_err(std::io::Error::other)?;
                 Ok::<_, std::io::Error>(SessionSummary::from_record(record))
             }).await;
             this.update_in(cx, |this, window, cx| match result {

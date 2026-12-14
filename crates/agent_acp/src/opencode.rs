@@ -70,13 +70,22 @@ pub static OPENCODE: OpenCodeAdapter = OpenCodeAdapter;
 
 const STREAM_DIR_ENV: &str = "PEREGRINE_OPENCODE_STREAM_DIR";
 
-/// Private, per-process bridge for the OpenCode live event feed. It subscribes
-/// to events only: ACP still owns all submissions, permissions and tools.
+/// Private, per-process bridge. ACP owns submissions, permissions and tools.
 #[derive(Clone)]
-pub struct OpenCodeStream(Arc<tempfile::TempDir>);
+pub struct OpenCodeStream(Arc<tempfile::TempDir>, Option<Arc<Publications>>);
+
+#[derive(Default)]
+struct Publications {
+    issued: std::sync::atomic::AtomicU64,
+    commit: std::sync::Mutex<()>,
+}
 
 impl OpenCodeStream {
     pub fn install(spawn: &mut Spawn, version: &str) -> io::Result<Option<Self>> {
+        Self::install_with_runtime(spawn, version, false)
+    }
+
+    pub fn install_with_runtime(spawn: &mut Spawn, version: &str, runtime: bool) -> io::Result<Option<Self>> {
         let mut numbers = version.trim_start_matches('v').split(['.', '-'])
             .take(3).map(|part| part.parse::<u64>().unwrap_or(0));
         let version = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
@@ -91,7 +100,33 @@ impl OpenCodeStream {
         plugins.push(json!(directory.path()));
         config.1 = value.to_string();
         spawn.env.push((STREAM_DIR_ENV.into(), directory.path().to_string_lossy().into_owned()));
-        Ok(Some(Self(Arc::new(directory))))
+        spawn.env.push(("PEREGRINE_OPENCODE_RUNTIME".into(), if runtime { "1" } else { "0" }.into()));
+        Ok(Some(Self(Arc::new(directory), runtime.then(Default::default))))
+    }
+
+    pub fn runtime_enabled(&self) -> bool { self.1.is_some() }
+
+    /// Allocate a sequence before dispatch, then read metadata and atomically
+    /// publish off the UI thread. A late writer cannot replace a newer snapshot.
+    pub fn publication(&self, session: String, probe: agent_core::runtime::SearchProbe, mode: PermissionMode)
+        -> Option<impl FnOnce() -> io::Result<()> + Send + 'static> {
+        use std::sync::atomic::Ordering;
+        let queue = self.1.clone()?;
+        let generation = queue.issued.fetch_add(1, Ordering::Relaxed) + 1;
+        let dir = self.0.clone();
+        Some(move || {
+            let (snapshot, valid) = probe.wait_for_snapshot(mode);
+            let data = json!({"session": session, "generation":generation, "os":std::env::consts::OS,
+                "expires":agent_core::now_ms() + valid.as_millis() as u64,"tools":snapshot,
+                "bundled_rg":snapshot.advise_bundled_rg()});
+            let mut file = tempfile::NamedTempFile::new_in(dir.path())?;
+            serde_json::to_writer(&mut file, &data)?;
+            let _writer = queue.commit.lock().unwrap();
+            if queue.issued.load(Ordering::Relaxed) == generation {
+                file.persist(dir.path().join("runtime.json")).map_err(|e| e.error)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn watch(&self, id: u64, session: &str, sent_at: u64) -> io::Result<()> {
@@ -374,6 +409,25 @@ impl OpenCodeAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_publications_are_opt_in_and_late_writers_cannot_replace_new_data() {
+        let mut spec = Spawn { program: "opencode".into(), cwd: "/tmp".into(), args: vec![],
+            env: vec![(CONFIG_ENV.into(), "{}".into())] };
+        let legacy = OpenCodeStream::install(&mut spec.clone(), "2.4.5").unwrap().unwrap();
+        assert!(!legacy.runtime_enabled());
+        let feed = OpenCodeStream::install_with_runtime(&mut spec, "2.4.5", true).unwrap().unwrap();
+        let probe = agent_core::runtime::SearchProbe::new(&std::process::Command::new("unused"));
+        let first = feed.publication("first".into(), probe.clone(), PermissionMode::Ask).unwrap();
+        let second = feed.publication("second".into(), probe, PermissionMode::ReadOnly).unwrap();
+        second().unwrap();
+        first().unwrap();
+        let path = feed.0.path().join("runtime.json");
+        let value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(value["session"], "second");
+        assert_eq!(value["generation"], 2);
+        assert!(value.get("fingerprint").is_none());
+    }
 
     #[test]
     fn private_stream_preserves_user_plugins_and_rejects_stale_snapshots() {

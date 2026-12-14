@@ -117,6 +117,9 @@ pub struct ConversationMeta {
     pub automation: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_first_prompt: bool,
+    /// OpenCode has no persistent instruction snapshot. Missing on legacy chats.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opencode_runtime: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handoffs: Vec<Handoff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,6 +154,7 @@ impl ConversationMeta {
             history_revision: None,
             automation: None,
             awaiting_first_prompt: false,
+            opencode_runtime: false,
             handoffs: Vec::new(),
             group: None,
             from_group: None,

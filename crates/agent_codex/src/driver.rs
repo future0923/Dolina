@@ -64,6 +64,22 @@ fn text_input(text: &str) -> Value {
     json!([{"type":"text","text":text,"text_elements":[]}])
 }
 
+fn strip_preferences(items: &mut Vec<Value>) {
+    if items.len() > 1 && items.last().and_then(|item| item["text"].as_str())
+        .is_some_and(|text| text.starts_with(agent_core::PREFERENCE_HEADER)) {
+        items.pop();
+    }
+}
+
+fn configured_text(frame: &Value) -> Result<String, ()> {
+    let config = &frame["result"]["config"];
+    match config.get("developer_instructions") {
+        Some(Value::String(text)) => Ok(text.clone()),
+        None | Some(Value::Null) if config.is_object() => Ok(String::new()),
+        _ => Err(()),
+    }
+}
+
 fn input_text(input: &Value) -> String {
     input
         .as_array()
@@ -148,6 +164,10 @@ pub(crate) struct CodexDriver {
     cwd: PathBuf,
     extra_dirs: Vec<PathBuf>,
     extensions: agent_core::ExtensionSet,
+    runtime_request: Option<(String, agent_core::runtime::SearchSnapshot)>,
+    runtime_sent: Option<agent_core::runtime::SearchSnapshot>,
+    runtime_unsupported: bool,
+    configured_instructions: Option<Result<String, ()>>,
     resume: Option<String>,
     thread: Option<String>,
     turn: Option<String>,
@@ -200,6 +220,10 @@ impl CodexDriver {
             cwd: PathBuf::new(),
             extra_dirs: vec![],
             extensions: Default::default(),
+            runtime_request: None,
+            runtime_sent: None,
+            runtime_unsupported: false,
+            configured_instructions: None,
             resume: options.resume,
             thread: None,
             turn: None,
@@ -400,12 +424,15 @@ impl CodexDriver {
                     && !compaction.completed
                 {
                     compaction.completed = true;
+                    self.runtime_sent = None;
                     self.state.compacting = compaction.manual;
                     self.state.compacted(compaction.post_tokens);
                 }
             }
             "userMessage" => {
-                let text = input_text(&item["content"]);
+                let mut content = item["content"].clone();
+                if let Some(items) = content.as_array_mut() { strip_preferences(items); }
+                let text = input_text(&content);
                 if text.is_empty() {
                     return;
                 }
@@ -876,6 +903,14 @@ impl CodexDriver {
         let Some(method) = self.calls.remove(&id) else {
             return;
         };
+        if method == "config/read" {
+            self.configured_instructions = Some(configured_text(frame));
+            if !self.instructions_available() {
+                self.notice(Level::Warning, "未能读取 Codex 原有指令，已跳过追加系统指令");
+            }
+            self.bootstrap = Bootstrap::Open;
+            return;
+        }
         if method == "thread/read" {
             let thread = &frame["result"]["thread"];
             if let Some(child) = thread["id"].as_str().and_then(|id| self.children.get(id)) {
@@ -1133,9 +1168,10 @@ impl CodexDriver {
             "thread/read" => {
                 if let Some(child) = params["threadId"].as_str().and_then(|id| self.children.get_mut(id)) { child.read_role = false; }
             }
-            "initialize" | "skills/extraRoots/set" | "thread/start" | "thread/resume" => self.bootstrap = Bootstrap::Waiting,
+            "initialize" | "skills/extraRoots/set" | "config/read" | "thread/start" | "thread/resume" => self.bootstrap = Bootstrap::Waiting,
             "initialized" => self.bootstrap = if self.extensions.skill_root.is_some() { Bootstrap::Skills } else { Bootstrap::Open },
             "turn/start" => {
+                self.extensions.user_preferences = None;
                 self.started_settings_revision = self.settings_revision;
                 self.thread = params["threadId"].as_str().map(str::to_owned);
                 let text = input_text(&params["input"]);
@@ -1181,6 +1217,15 @@ impl CodexDriver {
         }
     }
 
+    fn prepare_thread(&self) -> Value {
+        if self.configured_instructions.is_none()
+            && (self.extensions.instructions.is_some() || self.extensions.skill_instructions.is_some())
+        {
+            return request(self.next, "config/read", json!({"cwd":self.cwd,"includeLayers":false}));
+        }
+        self.open_thread()
+    }
+
     fn open_thread(&self) -> Value {
         let mut params = json!({
             "cwd":self.cwd, "sandbox":sandbox_mode(self.state.mode),
@@ -1209,9 +1254,6 @@ impl CodexDriver {
         if !self.extensions.codex_agents.is_empty() {
             params["config"]["agents"] = json!(self.extensions.codex_agents);
         }
-        let instructions = [self.extensions.instructions.as_deref(), self.extensions.skill_instructions.as_deref()]
-            .into_iter().flatten().collect::<Vec<_>>().join("\n\n");
-        if !instructions.is_empty() { params["developerInstructions"] = json!(instructions); }
         if let Some(resume) = &self.resume {
             params["threadId"] = json!(resume);
             params["excludeTurns"] = json!(true);
@@ -1270,6 +1312,81 @@ fn runtime_model(model: &str) -> agent_core::ModelInfo {
 }
 
 impl ChatDriver for CodexDriver {
+    fn runtime_reply(&mut self, frame: &Value, probe: &mut agent_core::runtime::SearchProbe) -> Option<Value> {
+        let p = &frame["params"];
+        if self.extensions.runtime_search && frame["method"] == "item/completed"
+            && self.thread.as_ref().is_some_and(|id| p["threadId"] == *id)
+            && self.turn.as_ref().is_some_and(|id| p["turnId"] == *id)
+            && p["item"]["type"] == "commandExecution"
+            && matches!(p["item"]["exitCode"].as_i64(), Some(126 | 127))
+        {
+            // Only request a fresh lookup. A shell exit code alone cannot tell
+            // us which executable failed. Never inject during a running turn.
+            probe.invalidate();
+        }
+        None
+    }
+
+    fn prepare_runtime(&mut self, probe: &agent_core::runtime::SearchProbe) -> Option<Value> {
+        if !self.extensions.runtime_search || self.runtime_unsupported || !self.instructions_available()
+            || !self.ready() || self.state.running || self.stopping || self.stop_requested
+            || self.turn.is_some() || self.compaction.is_some() || self.runtime_pending()
+        {
+            return None;
+        }
+        let thread = self.thread.as_ref()?;
+        let (snapshot, _) = probe.snapshot(self.state.mode);
+        if self.runtime_sent == Some(snapshot) { return None; }
+        // Separate string IDs cannot collide with normal, replayable numeric calls.
+        let id = format!("pg-search-{}", uuid::Uuid::new_v4());
+        self.runtime_request = Some((id.clone(), snapshot));
+        Some(json!({"id":id,"method":"thread/inject_items","params":{
+            "threadId":thread,"items":[{"type":"message","role":"developer",
+                "content":[{"type":"input_text","text":snapshot.text()}]}]
+        }}))
+    }
+
+    fn runtime_pending(&self) -> bool { self.runtime_request.is_some() }
+
+    fn runtime_ack(&mut self, frame: &Value) -> bool {
+        let Some((id, snapshot)) = &self.runtime_request else { return false; };
+        if frame["id"] != *id || frame.get("method").is_some() { return false; }
+        if frame["result"].is_object() && frame.get("error").is_none() {
+            self.runtime_sent = Some(*snapshot);
+        } else if frame["error"].is_object() {
+            // Older servers continue with static instructions for this process.
+            self.runtime_unsupported = true;
+        } else {
+            return false;
+        }
+        self.runtime_request = None;
+        true
+    }
+
+    fn instructions_available(&self) -> bool {
+        !matches!(self.configured_instructions, Some(Err(())))
+    }
+
+    fn wire_frame(&self, frame: &Value) -> Option<Value> {
+        match frame["method"].as_str()? {
+            "thread/start" | "thread/resume" => {
+                let original = self.configured_instructions.as_ref()?.as_ref().ok()?;
+                let parts = [Some(original.as_str()), self.extensions.instructions.as_deref(), self.extensions.skill_instructions.as_deref()];
+                let mut wire = frame.clone();
+                wire["params"]["developerInstructions"] = json!(parts.into_iter().flatten()
+                    .filter(|text| !text.trim().is_empty()).collect::<Vec<_>>().join("\n\n"));
+                Some(wire)
+            }
+            "turn/start" => {
+                let text = self.extensions.user_preferences.as_ref()?;
+                let mut wire = frame.clone();
+                wire["params"]["input"].as_array_mut()?.push(json!({"type":"text","text":text,"text_elements":[]}));
+                Some(wire)
+            }
+            _ => None,
+        }
+    }
+
     fn configure_extensions(&mut self, extensions: &agent_core::ExtensionSet) {
         self.extensions.clone_from(extensions);
     }
@@ -1289,6 +1406,10 @@ impl ChatDriver for CodexDriver {
             }
             Record::Start { .. } => {
                 self.bootstrap = Bootstrap::Initialize;
+                self.runtime_request = None;
+                self.runtime_sent = None;
+                self.runtime_unsupported = false;
+                self.configured_instructions = None;
                 self.calls.clear();
                 self.request_errors.clear();
                 self.children.clear();
@@ -1339,6 +1460,7 @@ impl ChatDriver for CodexDriver {
                 }
             }
             Record::Exit { at, code, .. } => {
+                self.runtime_request = None;
                 if self.state.running {
                     if let Some(text) = self.starting_text.take() {
                         self.signals.push(Signal::RestoreDraft(text));
@@ -1402,10 +1524,10 @@ impl ChatDriver for CodexDriver {
             Bootstrap::Initialize => vec![initialize(self.next)],
             Bootstrap::Notify => {
                 let notice = json!({"method":"initialized"});
-                if self.extensions.skill_root.is_some() { vec![notice] } else { vec![notice, self.open_thread()] }
+                if self.extensions.skill_root.is_some() { vec![notice] } else { vec![notice, self.prepare_thread()] }
             }
             Bootstrap::Skills => vec![request(self.next, "skills/extraRoots/set", json!({"extraRoots":[self.extensions.skill_root]}))],
-            Bootstrap::Open => vec![self.open_thread()],
+            Bootstrap::Open => vec![self.prepare_thread()],
             Bootstrap::Ready if !self.stop_requested => self.children.iter().filter(|(_, child)| child.read_role)
                 .enumerate().map(|(i, (id, _))| request(self.next + i as u64, "thread/read", json!({"threadId":id}))).collect(),
             _ => self.interrupt(),
@@ -1452,6 +1574,7 @@ impl ChatDriver for CodexDriver {
     }
 
     fn send(&self, message: &UserMessage) -> Result<Vec<Value>, Rejection> {
+        if self.runtime_pending() { return Err(Rejection("Codex 正在准备本轮上下文".into())); }
         let thread = self
             .thread
             .as_deref()
@@ -1558,6 +1681,29 @@ impl ChatDriver for CodexDriver {
     }
 
     fn logged(&self, frame: &Value) -> Option<Value> {
+        if frame["id"].as_u64().and_then(|id| self.calls.get(&id)).is_some_and(|method| method == "config/read") {
+            // Replay must reproduce the warning on failure, without persisting any config or errors.
+            let config = configured_text(frame).ok().map(|_| json!({}));
+            return Some(json!({"id":frame["id"],"result":{"config":config}}));
+        }
+        if matches!(frame["method"].as_str(), Some("turn/started" | "turn/completed"))
+            && frame["params"]["turn"]["items"].is_array()
+        {
+            let mut kept = frame.clone();
+            if let Some(items) = kept["params"]["turn"]["items"].as_array_mut() {
+                for item in items.iter_mut().filter(|item| item["type"] == "userMessage") {
+                    if let Some(content) = item["content"].as_array_mut() { strip_preferences(content); }
+                }
+            }
+            return Some(kept);
+        }
+        if frame["params"]["item"]["type"] == "userMessage" {
+            let mut kept = frame.clone();
+            if let Some(items) = kept["params"]["item"]["content"].as_array_mut() {
+                strip_preferences(items);
+            }
+            return Some(kept);
+        }
         // Only persist frames the driver uses. In particular, do not copy
         // unrelated account/credential, MCP, or raw model transport payloads.
         if let Some(method) = frame["method"].as_str() {
@@ -1610,6 +1756,49 @@ mod tests {
     use super::*;
     const THREAD: &str = "3a5fd58a-1e5a-41de-9c32-e1a73072c961";
     const OTHER: &str = "55b57d27-522e-48c4-81b9-b4cc4323abdb";
+
+    #[test]
+    fn instructions_merge_on_the_wire_and_config_values_never_enter_the_log() {
+        for resume in [None, Some(THREAD)] {
+            let mut d = driver(resume);
+            d.configure_extensions(&agent_core::ExtensionSet {
+                instructions: Some("HOST".into()),
+                skill_instructions: Some("SKILLS".into()),
+                user_preferences: Some(format!("{}PREF", agent_core::PREFERENCE_HEADER)),
+                ..Default::default()
+            });
+            let read = d.prepare_thread();
+            assert_eq!(read["method"], "config/read");
+            out(&mut d, read.clone());
+            let reply = json!({"id": read["id"], "result":{"config":{"developer_instructions":"ORIGINAL","secret":"PRIVATE"}}});
+            let kept = d.logged(&reply).unwrap().to_string();
+            assert!(!kept.contains("PRIVATE") && !kept.contains("ORIGINAL"));
+            input(&mut d, reply);
+            let open = d.prepare_thread();
+            assert!(open["params"]["developerInstructions"].is_null());
+            let wire = d.wire_frame(&open).unwrap();
+            assert_eq!(wire["params"]["developerInstructions"], "ORIGINAL\n\nHOST\n\nSKILLS");
+            let turn = d.turn_start(THREAD, text_input("hello"));
+            let sent = d.wire_frame(&turn).unwrap();
+            let echo = json!({"method":"item/completed","params":{"item":{"type":"userMessage","content":sent["params"]["input"]}}});
+            assert_eq!(d.logged(&echo).unwrap()["params"]["item"]["content"], text_input("hello"));
+            out(&mut d, turn.clone());
+            assert!(d.wire_frame(&turn).is_none());
+        }
+    }
+
+    #[test]
+    fn config_failure_keeps_native_defaults_without_an_override() {
+        let mut d = driver(None);
+        d.configure_extensions(&agent_core::ExtensionSet {instructions:Some("HOST".into()),..Default::default()});
+        let read = d.prepare_thread();
+        out(&mut d, read.clone());
+        input(&mut d,json!({"id":read["id"],"error":{"message":"not available"}}));
+        assert!(!d.instructions_available());
+        let frame = d.prepare_thread();
+        assert_eq!(frame["method"],"thread/start");
+        assert!(frame["params"]["developerInstructions"].is_null() && d.wire_frame(&frame).is_none());
+    }
 
     #[test]
     fn stage_extensions_are_scoped_to_the_thread_and_skill_roots_set_first() {
@@ -1724,6 +1913,77 @@ mod tests {
             json!({"thread":{"id":thread,"path":null}, "model":"native-model","reasoningEffort":"high"}),
         );
         open.clone()
+    }
+
+    #[test]
+    fn search_updates_require_an_idle_thread_and_matching_ack() {
+        let mut driver = driver(None);
+        start(&mut driver, THREAD);
+        let dir = tempfile::tempdir().unwrap();
+        let probe = agent_core::runtime::SearchProbe::new(
+            std::process::Command::new("unused").current_dir(dir.path()).env("PATH", dir.path()));
+        assert!(driver.prepare_runtime(&probe).is_none());
+        driver.extensions.runtime_search = true;
+        let msg = UserMessage { text: "question".into(), references: vec![], images: vec![], follow_up: false };
+        let req = driver.prepare_runtime(&probe).unwrap();
+        assert_eq!(req["method"], "thread/inject_items");
+        assert_eq!(req["params"]["threadId"], THREAD);
+        assert_eq!(req["params"]["items"][0]["role"], "developer");
+        assert!(!req.to_string().contains(dir.path().to_str().unwrap()));
+        assert!(driver.send(&msg).is_err());
+        assert!(!driver.runtime_ack(&json!({"id":7,"result":{}})));
+        assert!(!driver.runtime_ack(&json!({"id":req["id"],"method":"server/event"})));
+        assert!(driver.runtime_pending());
+        assert!(driver.runtime_ack(&json!({"id":req["id"],"result":{}})));
+        assert!(!driver.runtime_ack(&json!({"id":req["id"],"result":{}})));
+        let turn = driver.send(&msg).unwrap().remove(0);
+        assert_eq!(turn["method"], "turn/start");
+        assert_eq!(turn["params"]["input"], text_input("question"));
+        out(&mut driver, turn);
+        driver.runtime_sent = None;
+        assert!(driver.prepare_runtime(&probe).is_none());
+        driver.apply(&Record::Exit { at: 90, code: None, stderr: String::new() });
+        assert!(!driver.runtime_pending());
+    }
+
+    #[test]
+    fn closing_an_unacknowledged_update_cannot_start_or_ack_a_new_turn() {
+        let mut d = driver(None);
+        start(&mut d, THREAD);
+        d.extensions.runtime_search = true;
+        let probe = agent_core::runtime::SearchProbe::new(&std::process::Command::new("unused"));
+        let old = d.prepare_runtime(&probe).unwrap();
+        d.apply(&Record::Exit { at: at(), code: None, stderr: String::new() });
+        assert!(!d.runtime_pending());
+        assert!(d.items().iter().all(|row| !matches!(row.kind, ItemKind::User { .. })));
+        start(&mut d, THREAD);
+        let new = d.prepare_runtime(&probe).unwrap();
+        assert_ne!(old["id"], new["id"]);
+        assert!(!d.runtime_ack(&json!({"id":old["id"],"result":{}})));
+        assert!(d.runtime_pending());
+        assert!(d.runtime_ack(&json!({"id":new["id"],"result":{}})));
+        assert!(d.due().is_empty());
+    }
+
+    #[test]
+    fn unsupported_injection_degrades_once_and_duplicates_are_skipped() {
+        let mut d = driver(None);
+        start(&mut d, THREAD);
+        d.extensions.runtime_search = true;
+        let probe = agent_core::runtime::SearchProbe::new(&std::process::Command::new("unused"));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while probe.snapshot(d.state.mode).1.is_zero() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let first = d.prepare_runtime(&probe).unwrap();
+        assert!(d.runtime_ack(&json!({"id": first["id"],"result":{}})));
+        assert!(d.prepare_runtime(&probe).is_none());
+        d.state.mode = PermissionMode::ReadOnly;
+        let second = d.prepare_runtime(&probe).unwrap();
+        assert!(d.runtime_ack(&json!({"id": second["id"],"error":{"code":-32601}})));
+        assert!(d.prepare_runtime(&probe).is_none());
+        assert!(!d.runtime_pending());
     }
 
     #[test]

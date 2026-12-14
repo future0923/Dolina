@@ -3,6 +3,12 @@ use crate::host::AgentStatus;
 use agent_core::{Effort, ModelInfo, PermissionMode};
 use gpui_kit::{TestAppContext, VisualTestContext, test::TestWindowExt as _};
 
+#[path = "instruction_tests.rs"]
+mod instructions;
+
+#[path = "command_tests.rs"]
+mod commands;
+
 #[gpui_kit::test]
 fn settings_return_and_agent_menu_preserve_the_draft_without_implicit_selection(
     cx: &mut TestAppContext,
@@ -419,8 +425,12 @@ fn automation_form_saves_paused_and_history_does_not_activate_on_enter(cx: &mut 
     });
 }
 
-pub(super) fn wait_loopback(window: &mut VisualTestContext, name: &str, mut ready: impl FnMut(&mut VisualTestContext) -> bool) {
-    let until = Instant::now() + Duration::from_secs(90);
+pub(super) fn wait_loopback(window: &mut VisualTestContext, name: &str, ready: impl FnMut(&mut VisualTestContext) -> bool) {
+    wait_for(window, name, Duration::from_secs(90), ready)
+}
+
+fn wait_for(window: &mut VisualTestContext, name: &str, limit: Duration, mut ready: impl FnMut(&mut VisualTestContext) -> bool) {
+    let until = Instant::now() + limit;
     loop {
         window.executor().advance_clock(Duration::from_millis(25));
         window.run_until_parked();

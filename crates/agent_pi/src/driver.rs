@@ -12,7 +12,7 @@ use agent_core::text::{MAX_TOOL_OUTPUT, first_line, tail};
 use agent_core::{
     Activity, Answer, ApprovalChoice, ApprovalOutcome, ChatDriver, ChatItem, ChatOption, ChatState, DriverOptions, ItemChange,
     ItemKind, Level, LiveTurn, PermissionMode, Question, QuestionAnswer, QuestionKind, Record, Rejection, ReplyUsage,
-    SessionCommand, Signal, Tool, ToolStatus, TurnSummary, UserMessage,
+    CommandEnd, SessionCommand, Signal, Tool, ToolStatus, TurnSummary, UserMessage,
 };
 use serde::Deserialize as _;
 use serde_json::{Value, json};
@@ -23,6 +23,8 @@ use crate::protocol::{
 };
 
 const APPROVAL_PREFIX: &str = "peregrine-approval:";
+const CONTROL_PREFIX: &str = "peregrine-command:";
+const RESULT_PREFIX: &str = "peregrine-result:";
 /// The extension command that switches the permission mode of a running pi.
 const MODE_COMMAND: &str = "/peregrine-approval ";
 
@@ -77,6 +79,8 @@ pub struct PiDriver {
     /// Content index of the streaming assistant message -> item index.
     streaming_blocks: HashMap<usize, usize>,
     tool_items: HashMap<String, usize>,
+    command_handles: HashMap<u64, String>,
+    command_ends: HashMap<u64, CommandEnd>,
     user_times: HashMap<usize, u64>,
 }
 
@@ -106,6 +110,8 @@ impl PiDriver {
             compaction_finished: None,
             streaming_blocks: HashMap::new(),
             tool_items: HashMap::new(),
+            command_handles: HashMap::new(),
+            command_ends: HashMap::new(),
             user_times: HashMap::new(),
         }
     }
@@ -229,6 +235,16 @@ impl PiDriver {
         index
     }
 
+    fn begin_tool(&mut self, call_id: &str, name: &str) -> usize {
+        if let Some(&index) = self.tool_items.get(call_id)
+            && matches!(&self.items[index].kind, ItemKind::Tool(t) if matches!(t.status,
+                ToolStatus::Failed | ToolStatus::Done | ToolStatus::Stopped | ToolStatus::Denied))
+        {
+            self.tool_items.remove(call_id);
+        }
+        self.tool_item(call_id, name)
+    }
+
     fn approval_index(&self, request_id: &str) -> Option<usize> {
         self.items.iter().position(|item| {
             matches!(&item.kind, ItemKind::Tool(tool) if tool.approval_request.as_deref() == Some(request_id))
@@ -242,6 +258,7 @@ impl PiDriver {
     }
 
     fn settle_open_tools(&mut self) {
+        self.command_handles.clear();
         for index in 0..self.items.len() {
             if let Some(tool) = self.tool_mut(index)
                 && matches!(tool.status, ToolStatus::Pending | ToolStatus::Running | ToolStatus::AwaitingApproval)
@@ -512,7 +529,7 @@ impl PiDriver {
                 self.streaming_blocks.clear();
             }
             Event::ToolExecutionStart { tool_call_id, tool_name, args } => {
-                let index = self.tool_item(&tool_call_id, &tool_name);
+                let index = self.begin_tool(&tool_call_id, &tool_name);
                 if let Some(tool) = self.tool_mut(index) {
                     tool.input = args;
                     if tool.status == ToolStatus::Pending {
@@ -531,14 +548,19 @@ impl PiDriver {
             }
             Event::ToolExecutionEnd { tool_call_id, tool_name, result, is_error, duration_ms } => {
                 let index = self.tool_item(&tool_call_id, &tool_name);
+                let id = self.items[index].id;
+                self.command_handles.remove(&id);
+                if !is_error { self.command_ends.remove(&id); }
+                let end = self.command_ends.get(&id).copied();
                 if let Some(tool) = self.tool_mut(index) {
-                    if let Some(result) = result {
+                    if let Some(result) = result && end.is_none() {
                         tool.output = tail(result.content.plain_text());
                     }
                     tool.duration_ms = duration_ms;
                     tool.approval_request = None;
                     tool.status = match (tool.status, is_error) {
                         (ToolStatus::Denied, _) => ToolStatus::Denied,
+                        (_, true) if end == Some(CommandEnd::Stopped) => ToolStatus::Stopped,
                         (_, true) => ToolStatus::Failed,
                         (_, false) => ToolStatus::Done,
                     };
@@ -618,7 +640,7 @@ impl PiDriver {
                 self.touch(index);
             }
             AssistantMessageEvent::ToolCallStart { content_index, id, tool_name } => {
-                let index = self.tool_item(&id, &tool_name);
+                let index = self.begin_tool(&id, &tool_name);
                 self.streaming_blocks.insert(content_index, index);
             }
             _ => {}
@@ -626,6 +648,35 @@ impl PiDriver {
     }
 
     fn ui_request(&mut self, request: ExtensionUiRequest) {
+        if request.method == "select"
+            && let Some(call) = request.title.as_deref().and_then(|s| s.strip_prefix(CONTROL_PREFIX))
+        {
+            if self.connected && request.options == ["stop"] && !request.id.is_empty()
+                && let Some(&index) = self.tool_items.get(call)
+                && matches!(&self.items[index].kind, ItemKind::Tool(t) if t.name == "bash" && t.status == ToolStatus::Running)
+            {
+                self.command_handles.entry(self.items[index].id).or_insert(request.id);
+                self.touch(index);
+            }
+            return;
+        }
+        if request.method == "setStatus"
+            && let Some(call) = request.status_key.as_deref().and_then(|s| s.strip_prefix(RESULT_PREFIX))
+        {
+            if let Some(&index) = self.tool_items.get(call)
+                && matches!(&self.items[index].kind, ItemKind::Tool(t) if t.name == "bash" && t.status == ToolStatus::Running)
+            {
+                let end = match request.status_text.as_deref() {
+                    Some("stopped") => CommandEnd::Stopped,
+                    Some("timeout") => CommandEnd::TimedOut,
+                    _ => return,
+                };
+                let id = self.items[index].id;
+                self.command_handles.remove(&id);
+                self.command_ends.insert(id, end);
+            }
+            return;
+        }
         let approval_call = request.title.as_deref().and_then(|title| title.strip_prefix(APPROVAL_PREFIX));
         if let Some(call_id) = approval_call {
             let index = self.tool_item(call_id, "");
@@ -681,7 +732,7 @@ impl PiDriver {
                     self.touch(index);
                 }
                 ContentBlock::ToolCall { id, name, arguments } => {
-                    let index = self.tool_item(id, name);
+                    let index = self.begin_tool(id, name);
                     if let Some(tool) = self.tool_mut(index) {
                         tool.input = arguments.clone();
                     }
@@ -972,6 +1023,11 @@ impl ChatDriver for PiDriver {
                         tool.output.clone_from(&saved.output);
                     }
                     tool.duration_ms = tool.duration_ms.or(saved.duration_ms);
+                    if let Some(&end) = recorded.command_ends.get(&item.id) {
+                        tool.status = saved.status;
+                        tool.output.clone_from(&saved.output);
+                        self.command_ends.insert(self.items[index].id, end);
+                    }
                     self.touch(index);
                 }
             }
@@ -992,6 +1048,9 @@ impl ChatDriver for PiDriver {
                         && !matches!(&item.kind, ItemKind::Notice { level: Level::Info, text } if agent_core::text::is_context_feedback(text))
                     {
                         self.push_recovered(item.kind);
+                        if let Some(&end) = recorded.command_ends.get(&item.id) {
+                            self.command_ends.insert(self.items.last().unwrap().id, end);
+                        }
                     }
                 }
                 if let Some(summary) = recorded.state.last_turn { self.state.finish_turn(&self.items, summary); }
@@ -1001,6 +1060,9 @@ impl ChatDriver for PiDriver {
             // host must not restart the conversation from these frames.
             for item in recorded.items {
                 self.push_recovered(item.kind);
+                if let Some(&end) = recorded.command_ends.get(&item.id) {
+                    self.command_ends.insert(self.items.last().unwrap().id, end);
+                }
                 if let Some(row) = self.items.last_mut() { row.sent_at = item.sent_at; }
             }
             if let Some(summary) = recorded.state.last_turn { self.state.finish_turn(&self.items, summary); }
@@ -1014,6 +1076,7 @@ impl ChatDriver for PiDriver {
         match record {
             Record::Launch { .. } | Record::Interrupt { .. } | Record::Queue { .. } | Record::CancelQueued { .. } => {}
             Record::Start { .. } => {
+                self.command_handles.clear();
                 self.connected = true;
                 self.commands_requested = false;
                 self.state.native_confirmed = false;
@@ -1178,9 +1241,38 @@ impl ChatDriver for PiDriver {
         Ok(self.frames(vec![command]))
     }
 
+    fn command_handle(&self, item: u64) -> Option<&str> {
+        self.command_handles.get(&item).map(String::as_str)
+    }
+
+    fn take_command_stop(&mut self, item: u64, handle: &str) -> Option<Value> {
+        if self.command_handle(item)? != handle { return None; }
+        self.command_handles.remove(&item);
+        Some(Self::ui_response(handle, UiAnswer::Value { value: "stop".into() }))
+    }
+
+    fn command_end(&self, item: u64) -> Option<CommandEnd> {
+        self.command_ends.get(&item).copied()
+    }
+
+    fn runtime_reply(&mut self, frame: &Value, probe: &mut agent_core::runtime::SearchProbe) -> Option<Value> {
+        if frame["type"] != "extension_ui_request" || frame["method"] != "select"
+            || frame["title"] != "peregrine-runtime:v1"
+        {
+            return None;
+        }
+        let refresh = match frame["options"].as_array()?.as_slice() {
+            [option] if option == "refresh" => true,
+            [option] if option == "search" => false,
+            _ => return None,
+        };
+        Some(Self::ui_response(frame["id"].as_str()?, UiAnswer::Value { value: probe.local_search(refresh).to_string() }))
+    }
+
     fn logged(&self, frame: &Value) -> Option<Value> {
         let role = || frame.get("message").and_then(|message| message.get("role")).and_then(Value::as_str);
         match frame.get("type").and_then(Value::as_str) {
+            Some("extension_ui_request") if frame["title"].as_str().is_some_and(|s| s.starts_with(CONTROL_PREFIX)) => None,
             Some("message_update" | "tool_execution_update") => logged_stream_update(frame),
             // Repeats of messages already logged one by one.
             Some("agent_end" | "turn_end") => None,
@@ -1364,6 +1456,47 @@ mod tests {
             "thinkingLevel": "high", "isStreaming": false, "sessionFile": "/sessions/a.jsonl",
             "sessionId": "a", "autoCompactionEnabled": false
         })
+    }
+
+    #[test]
+    fn command_stop_is_per_invocation_and_only_the_outcome_replays() {
+        let mut stage = Stage::new(options(None));
+        stage.start();
+        let start = |id: &str| json!({"type":"tool_execution_start","toolName":"bash","toolCallId":id,"args":{"command":"sleep 5"}});
+        let bind = |id: &str, nonce: &str| json!({"type":"extension_ui_request","method":"select","id":nonce,
+            "title":format!("peregrine-command:{id}"),"options":["stop"]});
+        for id in ["a", "b"] {
+            stage.input(start(id));
+            stage.input(bind(id, &format!("nonce-{id}")));
+        }
+        let a = stage.live.items[0].id;
+        let b = stage.live.items[1].id;
+        assert!(stage.live.take_command_stop(a, "nonce-b").is_none());
+        assert_eq!(stage.live.take_command_stop(a, "nonce-a").unwrap(), json!({"type":"extension_ui_response","id":"nonce-a","value":"stop"}));
+        assert!(stage.live.take_command_stop(a, "nonce-a").is_none());
+        assert_eq!(stage.live.command_handle(b), Some("nonce-b"));
+        for (call, result) in [("a","stopped"), ("b","timeout")] {
+            stage.input(json!({"type":"tool_execution_update","toolCallId":call,"partialResult":{"content":"START"}}));
+            stage.input(json!({"type":"extension_ui_request","method":"setStatus","id":"status",
+                "statusKey":format!("peregrine-result:{call}"),"statusText":result}));
+            stage.input(json!({"type":"tool_execution_end","toolName":"bash","toolCallId":call,"isError":true,"result":{"content":"error"}}));
+        }
+        assert!(!serde_json::to_string(&stage.log).unwrap().contains("nonce-"));
+        let mut restored = PiDriver::new(options(None));
+        restored.restore(None, &[stage.log.clone()]);
+        assert_eq!(restored.command_end(a), Some(CommandEnd::Stopped));
+        assert_eq!(restored.command_end(b), Some(CommandEnd::TimedOut));
+        assert_eq!(tool(&restored, 0).output, "START");
+        assert!(restored.command_handle(b).is_none());
+        stage.input(start("a"));
+        stage.input(bind("a","new"));
+        assert!(stage.live.take_command_stop(a, "new").is_none());
+        let new = stage.live.items.last().unwrap().id;
+        assert_ne!(a, new);
+        assert!(stage.live.take_command_stop(new, "new").is_some());
+        stage.input(json!({"type":"tool_execution_end","toolName":"bash","toolCallId":"a","isError":false,"result":{"content":"done"}}));
+        assert_eq!(stage.live.command_end(new), None);
+        stage.assert_replays();
     }
 
     #[test]

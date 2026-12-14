@@ -44,6 +44,8 @@ struct Streamed {
 }
 
 pub struct ClaudeDriver {
+    preferences: Option<String>,
+    runtime: Option<SearchHooks>,
     phase: Phase,
     state: ChatState,
     start_error: Option<String>,
@@ -80,6 +82,8 @@ impl ClaudeDriver {
             phase: Phase::Offline,
             state,
             start_error: None,
+            preferences: None,
+            runtime: None,
             resume: options.resume,
             want_mode: None,
             want_model: None,
@@ -658,6 +662,7 @@ impl ClaudeDriver {
             Some("system") => match frame["subtype"].as_str() {
                 Some("task_started" | "task_notification") => self.subagent_event(at, frame),
                 Some("compact_boundary") => {
+                    if let Some(hooks) = &mut self.runtime { hooks.last = None; }
                     let metadata = &frame["compact_metadata"];
                     if !self.compact_boundary_seen {
                         self.compact_boundary_seen = true;
@@ -792,6 +797,7 @@ impl ClaudeDriver {
                 self.tools.clear();
                 self.subagent_started.clear();
                 self.answered = false;
+                self.preferences = None;
                 let text = content_text(&frame["message"]["content"]);
                 if self
                     .queue
@@ -877,7 +883,84 @@ fn content_text(value: &Value) -> String {
     })
 }
 
+struct SearchHooks {
+    key: String,
+    session: Option<String>,
+    last: Option<agent_core::runtime::SearchSnapshot>,
+}
+
+const SEARCH_EVENTS: [&str; 3] = ["UserPromptSubmit", "PostToolUse", "PostToolUseFailure"];
+
 impl ChatDriver for ClaudeDriver {
+    fn configure_extensions(&mut self, extensions: &ExtensionSet) {
+        self.preferences.clone_from(&extensions.user_preferences);
+        self.runtime = extensions.runtime_search.then(|| SearchHooks {
+            key: ConversationId::new_v4().to_string(),
+            session: self.resume.clone(),
+            last: None,
+        });
+    }
+
+    fn wire_frame(&self, frame: &Value) -> Option<Value> {
+        if frame["type"] == "control_request" && frame["request"]["subtype"] == "initialize" {
+            let hooks = self.runtime.as_ref()?;
+            let mut wire = frame.clone();
+            for event in SEARCH_EVENTS {
+                wire["request"]["hooks"][event] = json!([{
+                    "hookCallbackIds":[format!("{}-{event}", hooks.key)],"timeout":2
+                }]);
+            }
+            return Some(wire);
+        }
+        let text = self.preferences.as_ref()?;
+        if frame["type"] != "user" { return None; }
+        let mut wire = frame.clone();
+        let content = &mut wire["message"]["content"];
+        if let Some(original) = content.as_str() {
+            *content = json!([{"type":"text","text":original}]);
+        }
+        content.as_array_mut()?.push(json!({"type":"text","text":text}));
+        Some(wire)
+    }
+
+    fn runtime_reply(&mut self, frame: &Value, probe: &mut agent_core::runtime::SearchProbe) -> Option<Value> {
+        let req = &frame["request"];
+        if frame["type"] != "control_request" || req["subtype"] != "hook_callback" { return None; }
+        let id = frame["request_id"].as_str()?;
+        let empty = || permission(id, json!({}));
+        let Some(hooks) = &mut self.runtime else { return Some(empty()); };
+        let input = &req["input"];
+        let event = input["hook_event_name"].as_str().unwrap_or("");
+        let session = input["session_id"].as_str().unwrap_or("");
+        // The first submit callback can precede the system/init frame.
+        if !SEARCH_EVENTS.contains(&event) || req["callback_id"] != format!("{}-{event}", hooks.key)
+            || !self.state.running || self.stopping || self.state.compacting || !valid_session(session)
+            || !input["agent_id"].is_null() || !input["agent_type"].is_null()
+            || input["is_interrupt"] == true || !frame["parent_tool_use_id"].is_null()
+            || hooks.session.as_deref().is_some_and(|s| s != session)
+            || self.state.provider_session_id.as_deref().is_some_and(|s| s != session)
+        {
+            return Some(empty());
+        }
+        if event == "UserPromptSubmit" {
+            hooks.session = Some(session.into());
+        } else if hooks.session.is_none() || !input["tool_use_id"].as_str().is_some_and(|id| self.tools.contains_key(id)) {
+            return Some(empty());
+        }
+        // A string diagnostic can trigger a metadata recheck, never establish
+        // tool availability or a lasting restriction on its own.
+        if event == "PostToolUseFailure" && input["tool_name"] == "Bash"
+            && input["error"].as_str().is_some_and(|s| s.starts_with("Exit code 127\n") || s.starts_with("Exit code 126\n"))
+            && matches!(input["tool_input"]["command"].as_str().and_then(|s| s.split_whitespace().next()), Some("rg" | "grep" | "git"))
+        {
+            probe.invalidate();
+        }
+        let (snapshot, _) = probe.snapshot(self.state.mode);
+        if hooks.last == Some(snapshot) { return Some(empty()); }
+        hooks.last = Some(snapshot);
+        Some(permission(id, json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":snapshot.text()}})))
+    }
+
     fn apply(&mut self, record: &Record) {
         match record {
             Record::Launch { resume, subagent_display, .. } => {
@@ -1157,6 +1240,15 @@ impl ChatDriver for ClaudeDriver {
         self.send(&UserMessage { text, references: vec![], images: vec![], follow_up: false })
     }
     fn logged(&self, frame: &Value) -> Option<Value> {
+        if frame["type"] == "control_request" && frame["request"]["subtype"] == "hook_callback" { return None; }
+        if frame["type"] == "user" && let Some(content) = frame["message"]["content"].as_array()
+            && content.len() > 1 && content.last().and_then(|b| b["text"].as_str())
+                .is_some_and(|s| s.starts_with(agent_core::PREFERENCE_HEADER))
+        {
+            let mut kept = frame.clone();
+            kept["message"]["content"] = json!(&content[..content.len()-1]);
+            return Some(kept);
+        }
         if frame["type"] == "control_response"
             && frame["response"]["request_id"] == "initialize"
             && frame["response"]["subtype"] == "success"
@@ -1178,6 +1270,18 @@ mod tests {
     use super::*;
 
     const SESSION: &str = "15d1b5f6-9edb-47c3-a35d-10de2b0a66ac";
+
+    #[test]
+    fn user_preferences_are_a_wire_only_first_turn_block() {
+        let mut d = driver(None);
+        d.configure_extensions(&ExtensionSet { user_preferences: Some("PREF".into()), ..Default::default() });
+        let frame = json!({"type":"user","message":{"role":"user","content":"hello"}});
+        let wire = d.wire_frame(&frame).unwrap();
+        assert_eq!(wire["message"]["content"][1]["text"], "PREF");
+        send(&mut d, frame.clone());
+        assert!(d.wire_frame(&frame).is_none());
+        assert!(matches!(&d.items()[0].kind, ItemKind::User { text } if text == "hello"));
+    }
 
     fn driver(resume: Option<&str>) -> ClaudeDriver {
         ClaudeDriver::new(DriverOptions {
@@ -1203,6 +1307,64 @@ mod tests {
             json!({"type":"control_response","response":{"subtype":"success","request_id":"initialize",
             "response":{"account":{"email":"private"},"models":[{"value":"default"}],"commands":[]}}}),
         );
+    }
+
+    #[test]
+    fn search_hooks_are_private_scoped_and_separate_from_tool_approval() {
+        let mut d = driver(None);
+        let init = control("initialize", json!({"subtype":"initialize"}));
+        assert!(d.wire_frame(&init).is_none());
+        d.configure_extensions(&ExtensionSet { runtime_search: true, ..Default::default() });
+        let wire = d.wire_frame(&init).unwrap();
+        let hooks = &wire["request"]["hooks"];
+        assert_eq!(hooks.as_object().unwrap().len(), 3);
+        assert!(init["request"]["hooks"].is_null());
+        handshake(&mut d);
+        send(&mut d, json!({"type":"user","message":{"role":"user","content":"test"}}));
+        let mut probe = agent_core::runtime::SearchProbe::new(&std::process::Command::new("unused"));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while probe.snapshot(d.state.mode).1.is_zero() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let mut call = json!({"type":"control_request","request_id":"private",
+            "request":{"subtype":"hook_callback","callback_id":hooks["UserPromptSubmit"][0]["hookCallbackIds"][0],
+              "input":{"session_id":SESSION,"hook_event_name":"UserPromptSubmit","prompt":"SECRET"}}});
+        assert!(d.logged(&call).is_none());
+        let reply = d.runtime_reply(&call, &mut probe).unwrap();
+        let result = &reply["response"]["response"];
+        assert!(result["hookSpecificOutput"]["additionalContext"].is_string());
+        assert!(result["behavior"].is_null() && !reply.to_string().contains("SECRET"));
+        let empty = |d: &mut ClaudeDriver, call: &Value, probe: &mut agent_core::runtime::SearchProbe| {
+            assert_eq!(d.runtime_reply(call, probe).unwrap()["response"]["response"], json!({}));
+        };
+        empty(&mut d, &call, &mut probe);
+        let mut failure = call.clone();
+        failure["request"]["callback_id"] = hooks["PostToolUseFailure"][0]["hookCallbackIds"][0].clone();
+        failure["request"]["input"] = json!({"session_id":SESSION, "hook_event_name":"PostToolUseFailure",
+            "tool_use_id":"tool-1", "tool_name":"Bash", "tool_input":{"command":"grep token file"},
+            "error":"Exit code 1\nSECRET"});
+        d.tools.insert("tool-1".into(), 1);
+        empty(&mut d, &failure, &mut probe);
+        failure["request"]["input"]["error"] = json!("Exit code 127\nSECRET");
+        failure["request"]["input"]["is_interrupt"] = json!(true);
+        empty(&mut d, &failure, &mut probe);
+        failure["request"]["input"]["is_interrupt"] = json!(false);
+        d.runtime.as_mut().unwrap().last = None;
+        let refresh = d.runtime_reply(&failure, &mut probe).unwrap();
+        assert!(!refresh.to_string().contains("SECRET"));
+        assert_eq!(refresh["response"]["response"]["hookSpecificOutput"]["hookEventName"], "PostToolUseFailure");
+        d.runtime.as_mut().unwrap().last = None;
+        call["request"]["input"]["agent_id"] = json!("child");
+        empty(&mut d, &call, &mut probe);
+        call["request"]["input"]["agent_id"] = Value::Null;
+        call["request"]["input"]["session_id"] = json!("21ccc336-7aee-4026-84ca-565365f70e74");
+        empty(&mut d, &call, &mut probe);
+        call["request"]["input"]["session_id"] = json!(SESSION);
+        call["request"]["callback_id"] = json!("unregistered");
+        empty(&mut d, &call, &mut probe);
+        call["request"]["subtype"] = json!("can_use_tool");
+        assert!(d.runtime_reply(&call, &mut probe).is_none());
     }
 
     #[test]

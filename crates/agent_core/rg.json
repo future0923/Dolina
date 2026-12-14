@@ -1,0 +1,41 @@
+{
+  "version": "16.0.0",
+  "targets": {
+    "aarch64-apple-darwin": {
+      "archive_sha256": "5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1",
+      "archive_size": 1750703,
+      "sha256": "de3a7aa933fb5f2ddfcbf6043b4276fe59d0df08bc91d9003e64050e834e4b24",
+      "size": 3833536
+    },
+    "aarch64-pc-windows-msvc": {
+      "archive_sha256": "3302ede09745d33ca2b287bf3c6434c54cb35c3b408a7d3a265939961add5a1a",
+      "archive_size": 1672586,
+      "sha256": "ce4647f65e8b7470eff4915df928d4a1760b5f6ed0a35e24d3b1e28b5db61eb9",
+      "size": 3816448
+    },
+    "aarch64-unknown-linux-musl": {
+      "archive_sha256": "374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110",
+      "archive_size": 1988157,
+      "sha256": "f2d163ba909715818890c754b4faef6cff0d67025b503577a4700f8177b8dc12",
+      "size": 4371944
+    },
+    "x86_64-apple-darwin": {
+      "archive_sha256": "aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa",
+      "archive_size": 1855282,
+      "sha256": "dabb6baa856f1c84690d87485618f536d13412fab097057390cce46988832cb4",
+      "size": 4223912
+    },
+    "x86_64-pc-windows-msvc": {
+      "archive_sha256": "f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931",
+      "archive_size": 1782487,
+      "sha256": "a140ac0ec5346e6aa59e13bdb09f001237632bafcede54c13b885e08efcecf64",
+      "size": 4074496
+    },
+    "x86_64-unknown-linux-musl": {
+      "archive_sha256": "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0",
+      "archive_size": 2230229,
+      "sha256": "a60f4ad2206cb0234c077d9789231fd8a0f9895ff2e2dbbb3d2c944dc14b2613",
+      "size": 5220648
+    }
+  }
+}

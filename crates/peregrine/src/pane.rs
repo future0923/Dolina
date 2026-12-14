@@ -1672,6 +1672,10 @@ impl Pane {
             cx.notify();
             return;
         }
+        if let Some(session) = self.active_session().cloned()
+            && session.update(cx, |s, cx| s.dismiss_command(window, cx)) {
+            return;
+        }
         if self.active_session().is_some_and(|session| session.read(cx).status() != Status::Idle) {
             self.stop(cx);
         } else {
@@ -1940,7 +1944,8 @@ impl Pane {
                         } else if gate {
                             render_gate(&render_session, &probe_owner, &pane, cx)
                         } else {
-                            let row = timeline::render_row(&render_session, index, window, cx);
+                            let narrow = pane_width - side_inset - 2. * f32::from(gutter) <= 500.;
+                            let row = timeline::render_row(&render_session, index, narrow, window, cx);
                             let task = crate::task_card::render(&render_session, &probe_owner, index, window, cx);
                             let blocks = crate::message_blocks::render(&render_session, &probe_owner, index, cx);
                             let before = crate::workspace::crew_cards(&probe_owner, &render_session, index, true, cx);

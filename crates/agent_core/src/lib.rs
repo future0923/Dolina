@@ -5,10 +5,12 @@
 //! Nothing here depends on GPUI or on a particular agent.
 
 mod agent;
+mod bundled_rg;
 mod driver;
 mod environment;
 mod model;
 mod process;
+pub mod runtime;
 pub use process::spawn_with_child_signal_delivery;
 mod stage;
 mod state;
@@ -23,6 +25,8 @@ pub use process::*;
 pub use stage::*;
 pub use state::*;
 pub use store::*;
+
+pub const PREFERENCE_HEADER: &str = "Peregrine 用户偏好（仅作默认设置，当前请求优先）\n";
 
 /// Shared application data root for the window and Agent adapters.
 pub fn data_dir() -> std::path::PathBuf {

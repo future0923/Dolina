@@ -94,6 +94,10 @@ pub struct ExtensionSet {
     #[serde(default)]
     pub gemini_home: Option<PathBuf>,
     pub instructions: Option<String>,
+    #[serde(skip)]
+    pub user_preferences: Option<String>,
+    #[serde(skip)]
+    pub runtime_search: bool,
     pub skill_instructions: Option<String>,
     /// MCP servers in `mcp` whose permissions Peregrine enforces, including
     /// its bounded read-only tools. The agent need not ask a second time.

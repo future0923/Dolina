@@ -1,15 +1,73 @@
 import { Plugin } from "@opencode/plugin"
 import { readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { open } from "node:fs/promises"
+import { randomBytes } from "node:crypto"
+
+// The file is a data source only. In particular, never forward strings from
+// the project, config, command output or an arbitrary extra field.
+async function searchContext(directory, event) {
+  const file = await open(join(directory, "runtime.json"), "r")
+  try {
+    const bytes = Buffer.alloc(2049)
+    const { bytesRead } = await file.read(bytes)
+    if (bytesRead > 2048) return
+    const data = JSON.parse(bytes.toString("utf8", 0, bytesRead))
+    const os = { darwin: "macos", linux: "linux", win32: "windows" }[process.platform]
+    if (!os || data.os !== os || typeof event.sessionID !== "string" || data.session !== event.sessionID ||
+        !Number.isSafeInteger(data.expires) || Date.now() >= data.expires || data.expires > Date.now() + 300000) return
+    const tools = {}
+    for (const name of ["rg", "grep", "git"]) {
+      const value = data.tools?.[name]
+      if (value === "candidate" || value === "not_found") tools[name] = value
+    }
+    if (!Object.keys(tools).length) return
+    return { generation: data.generation, os, tools, bundled: data.bundled_rg === true && tools.rg === "candidate" }
+  } finally { await file.close() }
+}
+
+async function registerSearch(ctx, directory) {
+  let latest = 0
+  let previous
+  let revision
+  await ctx.session.hook("context", async (event) => {
+    let timer
+    try {
+      const hint = await Promise.race([searchContext(directory, event),
+        new Promise(resolve => { timer = setTimeout(() => resolve(undefined), 60) })])
+      if (!hint || !Number.isSafeInteger(hint.generation) || hint.generation <= 0 || hint.generation < latest) return
+      latest = hint.generation
+      const state = JSON.stringify([hint.tools, hint.bundled])
+      // Version the facts, not each request. Never expose a host, session,
+      // path fingerprint or wall-clock identifier to distinguish revisions.
+      if (previous !== state) revision = randomBytes(4).toString("hex")
+      const update = previous && previous !== state ? "The environment changed. " : ""
+      const advice = hint.tools.rg === "not_found" ? "No rg was found on this launch PATH. Prefer another search method. "
+        : hint.bundled ? "Peregrine 已提供 rg，启动路径已命中随包版本。以实际执行端权限为准。除非用户另有指定，Shell 默认用 rg -F 搜字面量、rg --files 找文件。查二进制先用 rg -a -F -b -o 定位，再限量读取附近字节。 "
+        : hint.tools.rg === "candidate" ? "An rg candidate was found on this launch PATH. " : ""
+      const text = "Peregrine local launch PATH (" + hint.os + ") for the current request\n" +
+        JSON.stringify({ revision, ...hint.tools }) + "\n" + update +
+        "Use only this revision. It supersedes earlier answers, including after resume. " + advice +
+        "Only the launcher PATH was checked. Candidates are unverified. Respect actual tool permissions and prefer native search."
+      event.system.push({ type: "text", text })
+      previous = state
+    } catch {
+      // Missing, stale, malformed or unsupported context leaves the request unchanged.
+    } finally { clearTimeout(timer) }
+  })
+}
 
 const maxBlocks = 128
 const maxCharacters = 128 * 1024
 
 export default Plugin.define({
   id: "peregrine-command-stream",
-  setup(ctx) {
+  async setup(ctx) {
     const directory = process.env.PEREGRINE_OPENCODE_STREAM_DIR
     if (!directory) return
+    if (process.env.PEREGRINE_OPENCODE_RUNTIME === "1" && typeof ctx.session?.hook === "function") {
+      try { await registerSearch(ctx, directory) } catch { /* keep the live event feed */ }
+    }
     const request = join(directory, "request.json")
     const output = join(directory, "reply.json")
     const temp = join(directory, "reply.tmp")

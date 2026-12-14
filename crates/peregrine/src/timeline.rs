@@ -4,6 +4,7 @@
 //! expand on click. Consecutive reads, and consecutive edits, share one step:
 //! the first row of the run draws the whole group and the others draw nothing.
 
+mod command_watch;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -392,7 +393,7 @@ pub(crate) fn compaction_progress_row() -> AnyElement {
 }
 
 /// One row of the virtual list.
-pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, cx: &mut App) -> AnyElement {
+pub fn render_row(session: &Entity<Session>, index: usize, narrow: bool, window: &mut Window, cx: &mut App) -> AnyElement {
     let (hidden, display, fork_note, note_first) = {
         let conversation = session.read(cx);
         let items = &conversation.items;
@@ -442,14 +443,15 @@ pub fn render_row(session: &Entity<Session>, index: usize, window: &mut Window, 
         None
     } else { note };
     let recall = render_recall(session, index, cx);
-    row.when(!hidden, |row| row.child(render_item(session, index, display, window, cx)))
+    row.when(!hidden, |row| row.child(render_item(session, index, display, narrow, window, cx)))
+        .when(!hidden, |row| row.children(command_watch::cue(session, index, narrow, window, cx)))
         .when_some(recall, |row, recall| row.child(div().mt(px(10.)).child(recall)))
         .when_some(tail, |row, tail| row.child(div().when(!hidden, |this| this.mt(px(10.))).child(tail)))
         .when_some(note, |row, note| row.child(note.mt(px(if hidden { 0. } else { 10. }))))
         .into_any_element()
 }
 
-fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, window: &mut Window, cx: &mut App) -> AnyElement {
+fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, narrow: bool, window: &mut Window, cx: &mut App) -> AnyElement {
     let session_ref = session.read(cx);
     let Some(item) = session_ref.items.get(index) else {
         return div().into_any_element();
@@ -496,13 +498,13 @@ fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, wi
         },
         ItemKind::Reasoning { text, .. } => thinking(session, id, text, item.expanded, fold, is_last && running),
         ItemKind::Tool(tool) => {
+            let expand = StepLayout { expanded: item.expanded, fresh_lines: item.fresh_lines, narrow };
             if matches!(display, CardDisplay::Append | CardDisplay::Replace)
                 && tool.status == ToolStatus::Done
                 && let Some((server, method, _)) = mcp_identity(tool)
             {
                 let (server, method, output) = (server.to_owned(), method.to_owned(), tool.output.clone());
                 let project = session_ref.project().to_owned();
-                let expand = (item.expanded, item.fresh_lines);
                 let tool = tool.clone();
                 if let Some(card) = crate::workspace::plugin_surface::conversation_card(format!("plugin-card-{:?}-{id}", session.entity_id()), &project, &server, &method, &output, window, cx) {
                     if display == CardDisplay::Append {
@@ -530,17 +532,17 @@ fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, wi
                     {
                         return images;
                     }
-                    let step = tool_row(session, id, &tool, (item.expanded, item.fresh_lines), step_kind(&tool.name), &[&tool], fold, window, cx);
+                    let step = tool_row(session, id, &tool, expand, step_kind(&tool.name), &[&tool], fold, window, cx);
                     return v_flex().w_full().gap(px(8.)).child(step).child(images).into_any_element();
                 }
-                return tool_row(session, id, &tool, (item.expanded, item.fresh_lines), step_kind(&tool.name), &[&tool], fold, window, cx);
+                return tool_row(session, id, &tool, expand, step_kind(&tool.name), &[&tool], fold, window, cx);
             }
-            let kind = step_kind(&tool.name);
+            let kind = if item.watch.is_some() { StepKind::Run } else { step_kind(&tool.name) };
             let members = match kind {
                 StepKind::Browse | StepKind::Edit if groupable(item).is_some() => group_members(&session_ref.items, index, kind),
                 _ => vec![tool],
             };
-            tool_row(session, id, tool, (item.expanded, item.fresh_lines), kind, &members, fold, window, cx)
+            tool_row(session, id, tool, expand, kind, &members, fold, window, cx)
         }
         ItemKind::Notice { text, level } => notice(text.clone().into(), *level),
         ItemKind::Question(question) => dialog_line(question.title.clone(), question.kind, question.answer.as_ref()),
@@ -1028,11 +1030,18 @@ fn step_body(children: Vec<AnyElement>) -> AnyElement {
         .into_any_element()
 }
 
+#[derive(Clone, Copy)]
+struct StepLayout {
+    expanded: bool,
+    fresh_lines: Option<(usize, Instant)>,
+    narrow: bool,
+}
+
 fn tool_row(
     session: &Entity<Session>,
     id: u64,
     tool: &Tool,
-    (expanded, fresh_lines): (bool, Option<(usize, Instant)>),
+    layout: StepLayout,
     kind: StepKind,
     members: &[&Tool],
     fold: Fold,
@@ -1040,6 +1049,7 @@ fn tool_row(
     cx: &App,
 ) -> AnyElement {
     let command = command_of(tool);
+    let expanded = layout.expanded;
     let target = match kind {
         StepKind::Run => command.clone(),
         _ => tool_activity(tool),
@@ -1078,7 +1088,7 @@ fn tool_row(
     let step = match kind {
         StepKind::Browse => browse_step(session, id, expanded, fold, members, cx),
         StepKind::Edit => edit_step(session, id, expanded, fold, members, cx),
-        StepKind::Run => run_step(session, id, tool, (expanded, fresh_lines), fold, window, cx),
+        StepKind::Run => run_step(session, id, tool, layout, fold, window, cx),
         StepKind::Other => other_step(session, id, tool, expanded, fold, cx),
     };
     match approval_line {
@@ -1331,17 +1341,18 @@ fn run_step(
     session: &Entity<Session>,
     id: u64,
     tool: &Tool,
-    (expanded, fresh_lines): (bool, Option<(usize, Instant)>),
+    StepLayout { expanded, fresh_lines, narrow }: StepLayout,
     fold: Fold,
     window: &mut Window,
     cx: &App,
 ) -> AnyElement {
     let running = tool.status == ToolStatus::Running;
-    let open = expanded || running;
-    let fold = if running { Fold::OPEN } else { fold };
+    let watch = session.read(cx).watch(id);
+    let open = expanded || (running && watch.is_none());
+    let fold = if running && watch.is_none() { Fold::OPEN } else { fold };
     let command = command_of(tool);
     let font = mono(cx);
-    let label = if running { "正在运行" } else if tool.status == ToolStatus::Pending { "等待运行" } else { "运行了" };
+    let label = if let Some(watch) = watch { watch.label() } else if running { "正在运行" } else if tool.status == ToolStatus::Pending { "等待运行" } else { "运行了" };
     let contents = move |lit| step_contents(lit)
         .child(icon(Lucide::SquareTerminal).size(px(16.)).text_color(step_tint(lit, theme::FAINT)))
         .child(div().flex_none().child(label))
@@ -1350,7 +1361,24 @@ fn run_step(
                 .font_family(font.clone()).text_size(px(13.))
                 .text_color(step_tint(lit, theme::TEXT_2)).child(command.clone()),
         );
-    let head = if running {
+    let head = if let Some(watch) = watch {
+        let keyboard = session.clone();
+        let gap = px(if narrow { 6. } else { 8. });
+        let row = if running {
+            h_flex().min_w_0().child(running_line(("tool-sweep", id), move |lit| {
+                contents(lit).gap(gap).into_any_element()
+            }))
+        } else {
+            contents(false)
+        };
+        step_head(("step", id)).aria_expanded(open).on_click(toggle(session, id))
+            .on_key_down(move |event, _, cx| if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                keyboard.update(cx, |s, cx| s.toggle_expanded(id, cx));
+            })
+            .child(row.w_full().gap(gap).child(watch.timing(narrow)).child(chevron(true, fold.angle)))
+            .into_any_element()
+    } else if running {
         tool_header(id, true, open, session, move |lit| contents(lit)
             .child(chevron(true, fold.angle).text_color(step_tint(lit, theme::FAINT))).into_any_element())
     } else {
@@ -1358,25 +1386,30 @@ fn run_step(
             .child(contents(false).children(step_meta(tool)).child(chevron(true, fold.angle)))
             .into_any_element()
     };
-    let body = (fold.height > 0. && !tool.output.trim().is_empty()).then(|| {
+    let body = (fold.height > 0. && (watch.is_some() || !tool.output.trim().is_empty())).then(|| {
         let lines: Vec<&str> = tool.output.lines().collect();
         let skip = lines.len().saturating_sub(OUTPUT_LINES);
         // Lines from the latest live update fade in.
         let (fresh_count, fresh_started) = fresh_lines.map_or((0, None), |(count, started)| (count, Some(started)));
         let fresh_opacity = entrance(fresh_started, LINE_FADE, window, cx);
         let first_fresh = lines.len().saturating_sub(fresh_count);
-        let contents = lines.iter().skip(skip).copied().collect::<Vec<_>>().join("\n");
+        let full = watch.map(|_| format!("$ {}", arg(tool, "command")));
+        let mut contents = lines.iter().skip(skip).copied().collect::<Vec<_>>().join("\n");
+        if let Some(full) = &full { contents = format!("{full}\n{contents}"); }
+        let output = lines.into_iter().enumerate().skip(skip).map(|(number, line)| {
+            div().when(number >= first_fresh, |this| this.opacity(fresh_opacity))
+                .child(if line.is_empty() { "\u{00a0}".to_string() } else { line.to_string() })
+        });
         let body = step_body(vec![
             v_flex()
                 .font_family(mono(cx))
                 .text_size(px(12.5))
                 .line_height(relative(1.75))
                 .text_color(color(theme::MUTED))
-                .children(lines.into_iter().enumerate().skip(skip).map(|(number, line)| {
-                    div()
-                        .when(number >= first_fresh, |this| this.opacity(fresh_opacity))
-                        .child(if line.is_empty() { "\u{00a0}".to_string() } else { line.to_string() })
-                }))
+                .when_some(full, |v, text| v.child(div().text_color(color(theme::TEXT_2))
+                    .when(!tool.output.is_empty(), |d| d.mb(px(6.))).child(text)))
+                .child(v_flex().id(("command-output",id))
+                    .when(watch.is_some(), |v| v.max_h(px(180.)).overflow_y_scroll()).children(output))
                 .into_any_element(),
         ]);
         fold.text(body, contents.into(), 12.5, 12.5 * 1.75, Some(mono(cx)))

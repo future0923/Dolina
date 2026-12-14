@@ -125,12 +125,14 @@ pub struct StageRunner {
     log_attempted: bool,
     launch_record: Option<Record>,
     process: Option<Process>,
+    runtime: Option<crate::runtime::SearchProbe>,
+    runtime_enabled: bool,
     stderr: VecDeque<String>,
 }
 
 impl StageRunner {
     pub fn new(driver: Box<dyn ChatDriver>, log_dir: Option<PathBuf>) -> Self {
-        StageRunner { driver, log_dir, log: None, log_attempted: false, launch_record: None, process: None, stderr: VecDeque::new() }
+        StageRunner { driver, log_dir, log: None, log_attempted: false, launch_record: None, process: None, runtime: None, runtime_enabled: false, stderr: VecDeque::new() }
     }
 
     /// If browsing already started a process, start a replayable log for
@@ -162,6 +164,24 @@ impl StageRunner {
         self.process.is_some()
     }
 
+    pub fn search_probe(&self) -> Option<&crate::runtime::SearchProbe> {
+        self.runtime.as_ref().filter(|_| self.runtime_enabled)
+    }
+
+    /// Called only once a user submission has a live, idle target. The caller
+    /// keeps the draft pending until the private RPC completes or is cancelled.
+    pub fn prepare_runtime(&mut self) -> Result<bool, Rejection> {
+        if self.driver.runtime_pending() { return Ok(true); }
+        if self.driver.activity() != crate::Activity::Idle || !self.driver.ready() { return Ok(false); }
+        if let (Some(process), Some(probe)) = (&self.process, &self.runtime)
+            && let Some(frame) = self.driver.prepare_runtime(probe)
+        {
+            process.write(&frame).map_err(|error| Rejection(error.to_string()))?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Start the process. Its output arrives on the receiver, for `receive`.
     pub fn start(&mut self, spawn: &Spawn) -> std::io::Result<async_channel::Receiver<Output>> {
         self.start_inner(spawn, None)
@@ -172,7 +192,12 @@ impl StageRunner {
     }
 
     fn start_inner(&mut self, spawn: &Spawn, launch: Option<&Launch>) -> std::io::Result<async_channel::Receiver<Output>> {
-        let (process, output) = Process::spawn(spawn)?;
+        // Pi uses the non-handshake entry point and opts in via its RPC extension.
+        let search = launch.is_some_and(|l| l.extensions.runtime_search)
+            || spawn.env.iter().any(|(k, v)| k == "PEREGRINE_RUNTIME_SEARCH" && v == "1");
+        let (process, output, runtime) = Process::spawn_stage(spawn, search)?;
+        self.runtime_enabled = launch.is_some_and(|l| l.extensions.runtime_search);
+        self.runtime = Some(runtime);
         self.process = Some(process);
         self.stderr.clear();
         self.launch_record = None;
@@ -191,6 +216,13 @@ impl StageRunner {
     pub fn receive(&mut self, output: Output) {
         match output {
             Output::Frame { at, frame } => {
+                if self.driver.runtime_ack(&frame) { return; }
+                if let (Some(process), Some(runtime)) = (&self.process, &mut self.runtime)
+                    && let Some(reply) = self.driver.runtime_reply(&frame, runtime)
+                {
+                    let _ = process.write(&reply);
+                    return;
+                }
                 let kept = self.driver.logged(&frame);
                 // The driver sees every frame, the log only what replays the same.
                 self.driver.apply(&Record::In { at, frame });
@@ -207,6 +239,7 @@ impl StageRunner {
                 self.stderr.push_back(line);
             }
             Output::Exit(code) => {
+                self.runtime = None;
                 self.process = None;
                 let stderr = self.stderr.drain(..).collect::<Vec<_>>().join("\n");
                 self.record(Record::Exit { at: now_ms(), code, stderr });
@@ -218,6 +251,7 @@ impl StageRunner {
     /// Let go of an idle process. The caller shuts it down off the main thread.
     pub fn release(&mut self) -> Option<Process> {
         let process = self.process.take()?;
+        self.runtime = None;
         self.record(Record::Exit { at: now_ms(), code: None, stderr: String::new() });
         self.close_log();
         Some(process)
@@ -270,8 +304,22 @@ impl StageRunner {
         let _ = self.write(frames);
     }
 
+    /// A private RPC reply, valid only on this process's pipe. The executor's
+    /// eventual result is replayable, the live capability and request are not.
+    pub fn stop_command(&mut self, item: u64, handle: &str) -> Result<(), Rejection> {
+        let process = self.process.as_ref().ok_or_else(|| Rejection("智能体未运行".into()))?;
+        let frame = self.driver.take_command_stop(item, handle)
+            .ok_or_else(|| Rejection("命令已结束或控制请求已失效".into()))?;
+        process.write(&frame).map_err(|error| Rejection(error.to_string()))
+    }
+
     pub fn set_option(&mut self, option: ChatOption) -> Result<(), Rejection> {
         let frames = self.driver.set_option(&option)?;
+        if let ChatOption::Mode(mode) = &option && *mode != self.driver.state().mode
+            && let Some(runtime) = &mut self.runtime
+        {
+            runtime.invalidate();
+        }
         self.record(Record::Setting { at: now_ms(), option });
         self.write(frames)
     }
@@ -303,7 +351,8 @@ impl StageRunner {
             };
             // On a broken pipe the driver must not pretend the prompt started.
             let at = now_ms();
-            process.write(&frame).map_err(|error| Rejection(error.to_string()))?;
+            let wire = self.driver.wire_frame(&frame);
+            process.write(wire.as_ref().unwrap_or(&frame)).map_err(|error| Rejection(error.to_string()))?;
             if let Some(dir) = dir.take() {
                 self.use_log_directory(dir);
             }
