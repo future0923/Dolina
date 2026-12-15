@@ -176,6 +176,7 @@ pub enum SessionEvent {
     Updated,
     /// A run ended on its own (not stopped by the user).
     Finished,
+    RunFailed(u64),
     AutomationAcknowledged(agent_core::ConversationId),
     Cloned { source: store::SessionSummary },
     HandedOff { target: AgentKind, stage: usize },
@@ -1125,6 +1126,12 @@ impl Session {
         } else if self.loading {
             self.pending_jump = Some(id);
         }
+    }
+
+    pub(crate) fn last_turn_failed(&self) -> bool {
+        let Some(last) = self.failures.last() else { return false };
+        self.items.iter().rev().take_while(|item| !matches!(item.kind, ItemKind::User { .. }))
+            .any(|item| item.id == last.row)
     }
 
     pub(crate) fn failure(&self) -> Option<(u64, &'static str, &str)> {
@@ -2379,6 +2386,7 @@ impl Session {
             self.recover_dispatched();
             let _ = self.persist_queue(cx);
             self.failures.push(RunFailure { row, title, detail, handled: false });
+            cx.emit(SessionEvent::RunFailed(row));
         }
         self.sync(cx);
     }

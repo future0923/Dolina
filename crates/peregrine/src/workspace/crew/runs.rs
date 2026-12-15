@@ -17,6 +17,7 @@ pub(super) const LEAD: usize = usize::MAX;
 
 pub(in crate::workspace) struct Runs {
     pub(super) journal: Journal,
+    notified: HashMap<String, (RunStatus, usize, u8)>,
     members: Vec<Member>,
     /// The conversation each run started from, while it is open in this window.
     origins: HashMap<String, WeakEntity<Session>>,
@@ -68,7 +69,9 @@ impl Runs {
             },
             None => (Journal::memory(), None),
         };
-        Self { journal, members: vec![], origins: HashMap::new(), open: HashSet::new(), expanded: None, drafts: HashMap::new(), problem, asks: vec![],
+        // Seed from disk so restoring history never reposts an old result.
+        let notified = journal.runs.iter().map(|r| (r.id.clone(), (r.status(), r.step, r.round))).collect();
+        Self { notified, journal, members: vec![], origins: HashMap::new(), open: HashSet::new(), expanded: None, drafts: HashMap::new(), problem, asks: vec![],
             handed: HashMap::new() }
     }
 
@@ -173,8 +176,34 @@ impl Workspace {
         self.crew_pump(cx);
         self.crew_deliver(cx);
         self.crew_save();
+        self.notify_run_changes(cx);
         if self.crew.runs.live() { self.ensure_ticking(cx); }
         cx.notify();
+    }
+
+    fn notify_run_changes(&mut self, cx: &mut Context<Self>) {
+        use crate::notifications::Key;
+        let runs = &mut self.crew.runs;
+        for run in &runs.journal.runs {
+            let state = (run.status(), run.step, run.round);
+            let previous = runs.notified.insert(run.id.clone(), state);
+            if previous == Some(state) { continue; }
+            let key = match state.0 {
+                RunStatus::Wait => Some(Key::Approval),
+                RunStatus::Error | RunStatus::Partial => Some(Key::Failure),
+                RunStatus::Done if run.plan.mode == Mode::Direct => Some(Key::Reply),
+                RunStatus::Done => Some(Key::Team),
+                _ => None,
+            };
+            if key.is_none() && previous.is_none() { continue; }
+            let origin = runs.origins.get(&run.id).and_then(WeakEntity::upgrade).or_else(|| {
+                let id = run.conversation?;
+                self.open_sessions.iter().find(|s| s.read(cx).conversation_id() == Some(id)).cloned()
+            });
+            cx.emit(crate::workspace::alerts::RunEvent {
+                id: run.id.clone(), key, project: run.project.clone(), origin,
+            });
+        }
     }
 
     fn crew_save(&mut self) {
@@ -677,6 +706,19 @@ impl Workspace {
     }
 
     /// 回到对话: shows the conversation the run came from, scrolled to its card.
+    pub(in crate::workspace) fn open_run_alert(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(run) = self.crew.runs.journal.run(id) else { return self.unavailable_alert(window, cx); };
+        let anchor = run.anchor;
+        let saved = run.conversation;
+        let live = self.crew_origin(id, cx);
+        let row = live.as_ref().and_then(|session| {
+            let items = &session.read(cx).items;
+            items.get(anchor).or_else(|| items.last()).map(|item| item.id)
+        });
+        let live = live.map(|session| session.downgrade());
+        self.open_alert(crate::workspace::alerts::Target::Chat { live, saved, row }, window, cx);
+    }
+
     fn crew_reveal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(run) = self.crew.runs.journal.run(id) else { return };
         let conversation = run.conversation;

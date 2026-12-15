@@ -21,6 +21,7 @@ mod mention;
 mod message_refs;
 mod model_config;
 mod model_settings;
+mod notifications;
 mod pane;
 mod plugins;
 #[cfg(feature = "ui-test")]
@@ -167,6 +168,8 @@ pub fn run_with_commands(
     disable_font_smoothing();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("peregrine=info,agent_core=info,agent_pi=info,agent_codex=info,agent_acp=info")).init();
 
+    #[cfg(target_os = "macos")]
+    notifications::prepare();
     gpui_kit::application().with_assets(assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         theme::load_fonts(cx);

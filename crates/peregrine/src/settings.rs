@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 
 mod agent_page;
+mod notifications;
 mod cli;
 pub(crate) use agent_page::AgentPage;
 use crate::agents::{self, AgentKind};
@@ -29,6 +30,7 @@ pub(crate) const HEADING_DESCRIPTION_MAX_WIDTH: f32 = 640.;
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SettingsTab {
     General,
+    Notifications,
     Agents,
     Models,
     Shortcuts,
@@ -65,12 +67,15 @@ pub fn render(
 ) -> AnyElement {
     let models_narrow = matches!(tab, SettingsTab::Models | SettingsTab::Instructions) && viewport < 720.;
     let agents = tab == SettingsTab::Agents;
-    let nav_width = if agents {
+    let notices = tab == SettingsTab::Notifications;
+    let nav_width = if notices {
+        if viewport <= 720. { 126. } else if viewport <= 1100. { 174. } else { 288. }
+    } else if agents {
         if viewport <= 650. { 126. } else if viewport <= 900. { 174. } else { 288. }
     } else if models_narrow { 126. } else if available < 810. && !matches!(tab, SettingsTab::Memory | SettingsTab::Instructions) { 228. } else { 288. };
     let compact = available - nav_width < 670.;
     let pad = if agents && viewport <= 650. { 14. } else if agents && viewport <= 900. { 22. } else { 40. };
-    let nav = v_flex()
+    let nav = v_flex().id("settings-nav").overflow_y_scroll()
         .w(px(nav_width))
         .h_full()
         .flex_none()
@@ -98,6 +103,7 @@ pub fn render(
                     Lucide::SlidersHorizontal,
                     Some(SettingsTab::General),
                 ),
+                ("通知", Lucide::Bell, Some(SettingsTab::Notifications)),
                 ("智能体", Lucide::Bot, Some(SettingsTab::Agents)),
                 ("模型", Lucide::Sparkles, Some(SettingsTab::Models)),
                 ("系统指令", Lucide::MessageSquareText, Some(SettingsTab::Instructions)),
@@ -111,7 +117,7 @@ pub fn render(
             .into_iter()
             .map(|(label, glyph, target)| {
                 let current = target == Some(tab);
-                nav_row(label, glyph, current).on_click(cx.listener(
+                nav_row(label, glyph, current).test_support().on_click(cx.listener(
                     move |workspace, _, window, cx| {
                         if let Some(target) = target {
                             workspace.show_settings(target, window, cx);
@@ -125,7 +131,7 @@ pub fn render(
         .child(div().flex_1())
         .child(
             nav_row("返回对话", Lucide::ChevronLeft, false)
-                .when(!models_narrow && !(agents && viewport <= 900.), |row| row.child(
+                .when(!models_narrow && !(agents && viewport <= 900.) && !(notices && viewport <= 720.), |row| row.child(
                     div()
                         .text_size(px(11.))
                         .text_color(color(theme::FAINT))
@@ -139,6 +145,7 @@ pub fn render(
     let body = match tab {
         SettingsTab::Agents => agent_page::render(&workspace.agent_page, (available - nav_width).min(908.) - pad*2., window, cx),
         SettingsTab::General => general_page(cx),
+        SettingsTab::Notifications => notifications::page(workspace, viewport, window, cx),
         SettingsTab::Shortcuts => shortcuts_page(cx),
         SettingsTab::About => about.unwrap_or_else(|| div().into_any_element()),
         SettingsTab::Models => models.map_or_else(|| div().into_any_element(), |page| page.into_any_element()),
@@ -174,11 +181,11 @@ pub fn render(
                 .child(
                     v_flex()
                         .w_full()
-                        .max_w(px(if agents { 908. } else { 1040. }))
+                        .max_w(px(if notices { 840. } else if agents { 908. } else { 1040. }))
                         .mx_auto()
-                        .px(px(if agents { pad } else if models_narrow { 16. } else if compact && !matches!(tab, SettingsTab::Shortcuts | SettingsTab::Models | SettingsTab::Memory | SettingsTab::Instructions) { 24. } else { 40. }))
-                        .pt(px(if agents && viewport <= 900. { 42. } else { 60. }))
-                        .pb(px(if agents && viewport <= 900. { 42. } else { 64. }))
+                        .px(px(if notices && viewport<=1100. { if viewport<=720. {14.} else {22.} } else if agents { pad } else if models_narrow { 16. } else if compact && !matches!(tab, SettingsTab::Shortcuts | SettingsTab::Models | SettingsTab::Memory | SettingsTab::Instructions) { 24. } else { 40. }))
+                        .pt(px(if notices && viewport <= 720. {32.} else if notices && viewport <= 1100. {42.} else if agents && viewport <= 900. { 42. } else { 60. }))
+                        .pb(px(if notices && viewport <= 720. {32.} else if notices && viewport <= 1100. {42.} else if agents && viewport <= 900. { 42. } else { 64. }))
                         .child(body),
                 ),
         )
@@ -243,7 +250,7 @@ fn nav_row(
         .id(gpui_kit::SharedString::from(format!(
             "settings-nav-{label}"
         )))
-        .role(Role::Button)
+        .flex_none().role(Role::Button)
         .aria_label(label)
         .tab_index(0)
         .focus_visible(|s| s.bg(color(theme::MENU_HOVER)))

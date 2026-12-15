@@ -2683,6 +2683,62 @@
   .cmdline span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .cmdline .icon-btn { width: 22px; height: 22px; flex: none; }
   .empty-note { padding: 14px 16px; color: var(--faint); font-size: 13px; line-height: 1.6; }
+  /* 设置 → 通知。右侧演示区只随审核链接显示。 */
+  .settings-view .pg-nav { overflow-y:auto }
+  .settings-view .pg-nav > button { flex-shrink:0 }
+  .settings-view .pg-col.nt-col { max-width:840px; container-type:inline-size }
+  .settings-view .nt-col.pg-col.nt-review { max-width:1160px; padding-inline:32px }
+  .nt-col h1 { outline:none }
+  .nt-col :is(button,select):focus-visible { outline:2px solid var(--accent-text); outline-offset:2px }
+  .nt-layout { display:grid; gap:28px; align-items:start }
+  .nt-review .nt-layout { grid-template-columns:minmax(0,1fr) 326px }
+  #nt-settings .pg-head { align-items:center; margin-bottom:22px; flex-wrap:wrap }
+  #nt-settings .grp-h { margin-top:22px }
+  #nt-settings .d { line-height:1.55 }
+  #nt-settings .nt-state { flex-wrap:wrap; gap:8px; background:var(--well); color:var(--muted); font-size:12.5px }
+  .nt-state > .i { color:var(--orange) }
+  .nt-state span { flex:1 1 152px; line-height:1.55 }
+  .nt-state .b { margin-left:auto }
+  .nt-demo { position:sticky; top:24px; padding:17px; border:1px dashed var(--bd-hover); border-radius:14px; display:grid; gap:13px; font-size:13px }
+  .nt-demo h2 { font-size:14px; font-weight:550 }
+  .nt-demo .seg-pick button { flex:1; justify-content:center; padding:0 6px }
+  .nt-demo label { display:flex; align-items:center; gap:12px; color:var(--muted) }
+  .nt-demo select { flex:1; min-width:0; font:inherit; border-radius:7px; border:1px solid var(--line); background:var(--raised); color:var(--text); height:30px; padding:0 6px; cursor:pointer }
+  .nt-demo p { line-height:1.6; color:var(--muted); font-size:12.5px }
+  .nt-demo-output { display:grid; gap:11px; border-top:1px solid var(--line); padding-top:14px }
+  .nt-demo-output strong { font-weight:550; color:var(--text-2) }
+  .nt-sample { display:flex; text-align:left; gap:10px; align-items:center; background:var(--raised-2); border:1px solid var(--line); padding:13px; border-radius:15px; box-shadow:0 4px 14px #0001; line-height:1.55; cursor:default }
+  [data-theme="light"] .nt-sample { background:#fff }
+  .nt-sample.nt-win { border-radius:7px; align-items:flex-start }
+  .nt-sample.nt-linux { border-radius:10px; align-items:flex-start }
+  .nt-sample b { display:block; font-weight:600 }
+  .nt-sample small { font-size:11.5px; color:var(--muted); float:right }
+  .nt-sample.nt-win small { float:none; display:block; margin-bottom:5px }
+  .nt-sample .nt-mark { padding:6px; border-radius:9px; background:var(--accent); width:34px; height:34px; color:var(--accent-ink) }
+  .nt-demo button.nt-sample { cursor:pointer; transition:border-color .15s }
+  .nt-demo button.nt-sample:hover { border-color:var(--accent-text) }
+  .nt-sample.nt-inline { border-radius:11px; font-size:13px; padding:9px 14px }
+  .nt-inline .i { color:var(--accent-text) }
+  .nt-inline .i.ok { color:var(--green) }
+  @container (max-width:760px) {
+    .nt-review .nt-layout { grid-template-columns:minmax(0,1fr); gap:18px }
+    .nt-demo { grid-row:1; position:static; gap:10px; padding:14px }
+  }
+  @container (min-width:560px) and (max-width:760px) {
+    .nt-demo { grid-template-columns:1fr 1fr; column-gap:20px }
+    .nt-demo-output { grid-area:1/2/6/3; align-content:center; border:0; padding:0 }
+  }
+  @media (max-width:1100px) {
+    .settings-view:has(.nt-col) .pg-nav { width:174px }
+    .settings-view .pg-col.nt-col { padding:42px 22px }
+  }
+  @media (max-width:720px) {
+    .settings-view:has(.nt-col) .pg-nav { width:126px }
+    .settings-view:has(.nt-col) .pg-nav .key { display:none }
+    .settings-view .pg-col.nt-col { padding:32px 14px }
+    #nt-settings .set-row { padding:10px 12px }
+  }
+
   .set-row { display: flex; align-items: center; gap: 14px; padding: 13px 16px; }
   .set-row + .set-row { border-top: 1px solid var(--line-soft); }
   .set-row .body { flex: 1; min-width: 0; }
@@ -10445,7 +10501,7 @@ function openPage(view) {
   page.classList.add("enter");
   page.innerHTML = "";
   renderPage();
-  if (view === "settings" && ["常规", "系统指令", "智能体"].includes(settingsTab)) page.querySelector("h1").focus({ preventScroll: true });
+  if (view === "settings" && ["常规", "通知", "系统指令", "智能体"].includes(settingsTab)) page.querySelector("h1").focus({ preventScroll: true });
 }
 
 function renderPage() {
@@ -10752,7 +10808,7 @@ function autoMenu(job, anchor) {
   });
 }
 
-const SETTINGS_NAV = [["sliders", "常规"], ["bot", "智能体"], ["sparkle", "模型"], ["message-text", "系统指令"], ["grid", "插件"], ["server", "MCP 服务"], ["wand", "技能"], ["file-text", "知识库"], ["brain", "记忆"], ["keyboard", "快捷键"]];
+const SETTINGS_NAV = [["sliders", "常规"], ["bell", "通知"], ["bot", "智能体"], ["sparkle", "模型"], ["message-text", "系统指令"], ["grid", "插件"], ["server", "MCP 服务"], ["wand", "技能"], ["file-text", "知识库"], ["brain", "记忆"], ["keyboard", "快捷键"]];
 
 // Local CLI management. Versions, detection and update progress are prototype fixtures.
 // Brand marks from Lobe Icons (LobeHub, MIT), via magpie/internal/gui/assets/icons.
@@ -11066,7 +11122,7 @@ $("#page").addEventListener("keydown", event => {
 });
 
 function settingsHtml() {
-  const built = label => ["智能体", "常规", "快捷键", "模型", "系统指令", "插件", "MCP 服务", "技能", "知识库", "记忆"].includes(label);
+  const built = label => ["智能体", "常规", "通知", "快捷键", "模型", "系统指令", "插件", "MCP 服务", "技能", "知识库", "记忆"].includes(label);
   const nav = SETTINGS_NAV.map(([ic, label]) => `<button class="row ${label === settingsTab ? "on" : ""}" ${built(label) ? `data-act="settings-tab" data-tab="${label}"` : `data-act="todo" data-what="${label}设置"`}>${icon(ic, "ic")}<span class="grow">${label}</span></button>`).join("");
   return `<nav class="pg-nav">
       <div class="brand"><span class="name">设置</span></div>
@@ -11074,7 +11130,7 @@ function settingsHtml() {
       <span class="grow"></span>
       <button class="row" data-act="rail-home">${icon("left", "ic")}<span class="grow">返回对话</span><span class="key">Esc</span></button>
     </nav>
-    <div class="pg-body"><div class="pg-col${settingsTab === "智能体" ? " agents-col" : ""}">${settingsTab === "常规" ? generalHtml() : settingsTab === "快捷键" ? shortcutsHtml() : settingsTab === "模型" ? modelSettingsHtml() : settingsTab === "系统指令" ? instructionsHtml() : EX_PAGES[settingsTab] ? exHtml(settingsTab) : settingsTab === "知识库" ? kbHtml() : settingsTab === "记忆" ? memHtml() : cliPage()}
+    <div class="pg-body"><div class="pg-col${settingsTab === "通知" ? (ntShowDemo ? " nt-col nt-review" : " nt-col") : settingsTab === "智能体" ? " agents-col" : ""}">${settingsTab === "常规" ? generalHtml() : settingsTab === "通知" ? `<section id="nt-settings" aria-labelledby="nt-heading">${ntSettings()}</section>` : settingsTab === "快捷键" ? shortcutsHtml() : settingsTab === "模型" ? modelSettingsHtml() : settingsTab === "系统指令" ? instructionsHtml() : EX_PAGES[settingsTab] ? exHtml(settingsTab) : settingsTab === "知识库" ? kbHtml() : settingsTab === "记忆" ? memHtml() : cliPage()}
     </div></div>`;
 }
 
@@ -11665,6 +11721,178 @@ function shortcutsHtml() {
     ${groups.map(([title, entries]) => `<div class="grp-h">${title}</div><div class="list">
       ${entries.map(([label, key]) => `<div class="set-row"><span class="body">${label}</span><kbd class="shortcut-key">${key}</kbd></div>`).join("")}
     </div>`).join("")}`;
+}
+
+/* ---------- 设置 → 通知。仅本页内存模拟，不访问浏览器通知权限。 ---------- */
+const ntReview = /^#notifications(?:-(windows|linux|mac|off|blocked|limited|demo|all|compact|groups))?$/.exec(location.hash);
+window.addEventListener("hashchange", e => {
+  if (location.hash.startsWith("#notifications") && new URL(e.oldURL).hash !== location.hash) location.reload();
+});
+const ntPlatforms = { windows:"Windows", linux:"Linux", mac:"macOS" };
+const ntCases = {
+  approval:["需要审批", "有操作等待你批准", "scroll"],
+  question:["等待回答", "有问题等待你回答", "theme"],
+  failure:["执行失败", "任务已停止，请查看失败原因", "hero"],
+  reply:["回复完成", "智能体已完成回复", "csv"],
+  automation:["自动化完成", "自动化任务已完成", "auto-review-run"],
+  team:["团队任务完成", "团队已完成任务汇总", null]
+};
+const ntStart = ntReview?.[1];
+const ntDemo = {
+  os: ntPlatforms[ntStart] ? ntStart : ntStart === "limited" ? "linux" : ntStart === "blocked" ? "mac" : Object.keys(ntPlatforms).find(k => ntPlatforms[k] === cliHost),
+  access: ntStart === "limited" ? "limited" : ntStart === "blocked" ? "blocked" : "ready",
+  view:"away", event:"approval"
+};
+const ntShowDemo = ["windows","mac","linux","limited","demo"].includes(ntStart);
+const ntPrefs = {
+  enabled:!!ntReview && ntStart !== "off", sound:false, project:true,
+  ...Object.fromEntries(Object.keys(ntCases).map(key => [key,true]))
+};
+if (!ntPrefs.enabled && ntDemo.os === "mac") ntDemo.access = "new";
+
+function ntStatus() {
+  const os = ntPlatforms[ntDemo.os];
+  const options = {ready:"可用"};
+  if (ntDemo.os === "mac") options.new = "尚未授权";
+  if (ntDemo.os === "linux") Object.assign(options, {limited:"仅显示，不能跳转", missing:"无通知服务"});
+  else options.blocked = "系统已关闭";
+  if (ntDemo.os === "windows") options.admin = "以管理员身份运行";
+  const text = {
+    new:"开启时，macOS 会询问是否允许通知。",
+    ready:os + (ntDemo.os === "linux" ? " 桌面通知服务可用" : " 通知可用"),
+    blocked:os + " 已关闭 Peregrine 的通知。请在系统设置中允许通知。",
+    admin:"以管理员身份运行时无法发送通知。请用普通权限重新打开 Peregrine。",
+    limited:"当前桌面不支持点击跳转，请回到 Peregrine 查看。",
+    missing:"未检测到桌面通知服务。请检查桌面环境后重试。"
+  }[ntDemo.access];
+  return {options, text, canSend:["ready","limited"].includes(ntDemo.access)};
+}
+
+function ntSettings() {
+  const {enabled} = ntPrefs;
+  const {text,canSend} = ntStatus();
+  const action = (key,label) => `<button class="b sm" data-act="nt" data-nt="${key}">${label}</button>`;
+  const toggle = (key,title,description) => `<div class="set-row">
+    <div class="body"><div class="t">${title}</div>${description ? `<div id="nt-${key}" class="d">${description}</div>` : ""}</div>
+    <button class="switch ${ntPrefs[key] ? "on" : ""}" role="switch" aria-label="${title}" ${description ? `aria-describedby="nt-${key}"` : ""}
+      aria-checked="${ntPrefs[key]}" data-act="nt" data-nt="${key}" ${!enabled && key !== "enabled" ? "disabled" : ""}></button></div>`;
+  const group = (name,keys) => `<div class="grp-h">${name}</div><div class="list" role="group" aria-label="${name}">${keys.map(key => toggle(key,ntCases[key][0])).join("")}</div>`;
+  const fix = ntDemo.access === "blocked" ? action("system","打开系统设置" + icon("external","xs")) :
+    ntDemo.access === "missing" ? action("retry","重新检测") : "";
+  return `<div class="pg-head"><h1 id="nt-heading" tabindex="-1">通知</h1>
+      ${enabled && canSend ? `<div class="side">${action("test","发送测试通知")}</div>` : ""}
+    </div>
+    <div class="nt-layout"><div>
+      <div class="list">
+        ${toggle("enabled","桌面通知","切到其他应用、最小化或隐藏窗口时，通过系统通知你。")}
+        ${enabled && ntDemo.access !== "ready" ? `<div class="set-row nt-state" role="status">${icon("warn","s")}<span>${text}</span>${fix}</div>` : ""}
+      </div>
+      ${group("需要你处理",["approval","question","failure"])}
+      ${group("完成提醒",["reply","team","automation"])}
+      <div class="grp-h">声音与隐私</div>
+      <div class="list" role="group" aria-label="声音与隐私">
+        ${toggle("sound","播放系统提示音")}
+        ${toggle("project","在通知中显示项目名","通知不会显示对话、命令或文件路径。")}
+      </div>
+    </div>${ntShowDemo ? ntPreview() : ""}</div>`;
+}
+
+function ntPreview() {
+  const {os, access, view, event} = ntDemo;
+  const attention = ["approval","question","failure"].includes(event);
+  const {options, text, canSend} = ntStatus();
+  const [title,body,sid] = ntCases[event];
+  const project = findSession(sid)?.project || (sid ? "Peregrine" : PROJECTS[0].name);
+  const select = (key, label, choices) => `<label>${label}<select data-nt="${key}">${Object.entries(choices).map(([value,name]) => `<option value="${value}" ${ntDemo[key] === value ? "selected" : ""}>${name}</option>`).join("")}</select></label>`;
+  const status = event === "approval" || event === "question" ? "待处理状态" : event === "failure" ? "失败记录" : "未读标记";
+  const link = (cls,html) => `<button class="nt-sample ${cls}" data-act="nt" data-nt="jump">${html}</button>`;
+  let result, note, sample = "";
+  if (view === "here") {
+    result = "不弹出提醒";
+    note = "当前会话已在前台显示，分屏中可见也算。进度和结果直接显示在会话里。";
+  } else if (view === "other") {
+    result = "应用内提醒";
+    sample = link("nt-inline", icon(attention ? "warn" : "check-circle","s ok") + esc(findSession(sid)?.title || (sid ? "晨间改动摘要" : "退款重试逻辑审查")) + " · " + title);
+    note = "点提示条回到原会话。桌面通知开关不影响应用内提醒。";
+  } else if (!ntPrefs.enabled || !ntPrefs[event] || !canSend) {
+    result = "不发系统通知";
+    note = (!ntPrefs.enabled ? "桌面通知未开启。" : !canSend ? text : `「${title}」已关闭。`) + `回到应用仍可查看${status}。`;
+  } else {
+    result = "系统通知" + (ntPrefs.sound ? " · 请求播放提示音" : " · 静音");
+    const mark = `<svg class="nt-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 9.5 12 4l10 5.5-6.2-.6L12 20l-3.8-11.1z" fill="currentColor"/></svg>`;
+    const content = `${mark}<span class="grow"><small>${os === "windows" ? "Peregrine" : "现在"}</small><b>${os === "windows" ? title : "Peregrine"}</b>${ntPrefs.project ? esc(project) + " · " : ""}${os === "windows" ? body : title}</span>`;
+    sample = access === "limited" ? `<div class="nt-sample nt-linux">${content}</div>` : link(os === "windows" ? "nt-win" : "nt-" + os, content);
+    note = access === "limited" ? text : "点击示例可跳到对应会话。" + (["approval","question"].includes(event) ? "只打开待办，仍需你亲自处理。" : "");
+  }
+  return `<aside class="nt-demo" aria-label="通知演示"><h2>原型演示</h2>
+    <div class="seg-pick">${Object.entries(ntPlatforms).map(([k,name]) => `<button data-act="nt" data-nt="${k}" class="${os === k ? "on" : ""}" aria-pressed="${os === k}">${name}</button>`).join("")}</div>
+    ${select("access","系统状态",options)}
+    ${select("view","窗口状态",{away:"切到其他应用",other:"正在看其他会话",here:"正在看当前会话"})}
+    ${select("event","发生事件",Object.fromEntries(Object.entries(ntCases).map(([k,v]) => [k,v[0]])))}
+    <div class="nt-demo-output" aria-live="polite"><strong>${result}</strong>${sample}<p>${note}</p><p>仅模拟效果，不发送真实通知。外观和声音由系统决定。</p></div>
+  </aside>`;
+}
+
+function ntRefresh(key) {
+  const root = $("#nt-settings");
+  root.innerHTML = ntSettings();
+  (root.querySelector(`[data-nt="${key}"]`) || root.querySelector("button")).focus({preventScroll:true});
+}
+
+document.addEventListener("change", e => {
+  if (!e.target.matches(".nt-demo select")) return;
+  const key = e.target.dataset.nt;
+  ntDemo[key] = e.target.value;
+  if (key === "access" && ntDemo.access === "new") ntPrefs.enabled = false;
+  ntRefresh(key);
+});
+
+function ntJump() {
+  if (ntDemo.event === "team") return window.crew.showCompleted();
+  if (ntDemo.event === "automation") autoSeed();
+  const s = findSession(ntCases[ntDemo.event][2]);
+  if (ntDemo.event === "failure" && !s.failure) {
+    s.failure = {id:uid(),type:"failure",text:"进程在回复过程中退出，未自动重试。"};
+    s.items.push(s.failure);
+  }
+  jumpToMessage(s, s.failure || (pendingAsk(s) ? null : s.items.findLast(it => it.type === "say")));
+  if (pendingAsk(s)) inPane(s, ".dock .dk")?.focus({preventScroll:true});
+  else if (["question","approval"].includes(ntDemo.event)) toast("这条请求已处理");
+}
+
+function ntAction({nt:key}, target) {
+  if (key === "jump") return ntJump();
+  if (key === "test") return toast("Peregrine · 这是一条测试通知（模拟）", {icon:"bell"});
+  if (key === "retry") return toast("仍未检测到桌面通知服务（模拟）", {kind:"warn",icon:"warn"});
+  const first = key === "enabled" && ntDemo.access === "new";
+  if (key === "system" || first) {
+    const {panel,finish} = autoDialog(ntPlatforms[ntDemo.os] + " 通知权限（模拟）","bell",
+      `<p class="sub">${first ? "允许 Peregrine 发送通知吗？" : "在系统的通知设置中允许 Peregrine 发送通知，然后返回应用。"}此演示不会更改系统设置。</p>
+      <div class="foot"><button class="b" data-x="cancel">取消</button>
+      ${first ? '<button class="b" data-access="blocked">不允许</button>' : ""}
+      <button class="b" data-access="ready">${first ? "允许" : "已开启，返回应用"}</button></div>`,target);
+    panel.querySelectorAll("[data-access]").forEach(btn => btn.onclick = () => {
+      ntDemo.access = btn.dataset.access;
+      ntPrefs.enabled = true;
+      finish();
+      ntRefresh("enabled");
+    });
+    return;
+  }
+  if (key in ntPlatforms) {
+    if (ntDemo.os === key) return;
+    ntDemo.os = key;
+    ntDemo.access = key === "mac" && !ntPrefs.enabled ? "new" : "ready";
+  } else if (key === "enabled") {
+    ntPrefs.enabled = !ntPrefs.enabled;
+  } else if (key in ntPrefs) {
+    ntPrefs[key] = !ntPrefs[key];
+    target.classList.toggle("on",ntPrefs[key]);
+    target.setAttribute("aria-checked",String(ntPrefs[key]));
+    if (ntShowDemo) $(".nt-demo").outerHTML = ntPreview();
+    return;
+  }
+  ntRefresh(key);
 }
 
 function generalHtml() {
@@ -12701,11 +12929,13 @@ const ACTIONS = {
     localStorage.setItem(MOTION_KEY, value);
     applyMotion(value);
   },
+  "nt": ntAction,
   "settings-tab": d => {
     if (d.tab === "智能体" && settingsTab !== d.tab) cliDemo.os = cliHost;
     settingsTab = d.tab;
     if (d.tab === "系统指令") return insShow(false);
     renderPage();
+    if (["通知","常规"].includes(settingsTab)) { $("#page .pg-body").scrollTop = 0; $("#page h1").focus({preventScroll:true}); }
     if (settingsTab === "智能体") { $(".agents-col").parentElement.scrollTop = 0; $(".agents-col h1").focus({ preventScroll: true }); }
     if (["模型", "插件", "MCP 服务", "技能", "知识库", "记忆"].includes(settingsTab)) $("#page .ms-head h1").focus({ preventScroll: true });
   },
@@ -19105,7 +19335,10 @@ if (location.hash === "#agent-model") setTimeout(() => modelMenu(focusedEl(".mod
 if (location.hash === "#handoff" || location.hash === "#handoff-busy") setTimeout(() => handoffDialog(current()), 300);
 if (location.hash === "#handoff-done") setTimeout(() => scrollDown(current()), 300);
 if (location.hash === "#overview") openPage("overview");
-if (location.hash === "#settings-general") { settingsTab = "常规"; openPage("settings"); }
+if (ntReview || location.hash === "#settings-general") {
+  settingsTab = ntReview ? "通知" : "常规";
+  openPage("settings");
+}
 if (location.hash.startsWith("#settings-instructions")) {
   settingsTab = "系统指令";
   if (location.hash === "#settings-instructions-project") ins.project = current().project || PROJECTS[0].name;
@@ -19357,7 +19590,7 @@ if (["#mention-inline", "#mention-inline-dupe"].includes(location.hash)) setTime
   }
 }, 300);
 if (location.hash === "#sidebar-scroll") setTimeout(() => scrollTitle(document.querySelector('.session[data-id="ime"]')), 300);
-if (!agentsPreview && !["#sidebar-command-full", "#running-feedback", ...commandScenes].includes(location.hash)) continuePool(sessions.find(s => s.id === "pool"));
+if (!ntReview && !agentsPreview && !["#sidebar-command-full", "#running-feedback", ...commandScenes].includes(location.hash)) continuePool(sessions.find(s => s.id === "pool"));
 if (location.hash === "#review") toggleReview();
 if (ISOLATED_SCENES.includes(location.hash) || PARALLEL_SCENES.includes(location.hash)) {
   const parallel = PARALLEL_SCENES.includes(location.hash);

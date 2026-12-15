@@ -31,6 +31,7 @@ use crate::timeline::{self, StepKind, command_of, step_kind};
 use crate::widgets::{Reveal, Trigger, entrance, icon_button, running_mark, window_drag_area};
 use session_menu::{MenuConversation, MenuPlace};
 
+mod alerts;
 mod automation;
 mod crew;
 pub(crate) mod subagents;
@@ -208,6 +209,7 @@ pub struct Workspace {
     focus_handle: FocusHandle,
     settings: Option<SettingsTab>,
     updates: updates::Updates,
+    pub(crate) alerts: alerts::Alerts,
     settings_focus: FocusHandle,
     pub(crate) extension_jump: Option<crate::extensions::settings::Jump>,
     pub(crate) plugin_pages_expanded: std::collections::BTreeSet<String>,
@@ -321,6 +323,7 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             settings: None,
             updates: updates::Updates::new(use_disk),
+            alerts: alerts::Alerts::new(use_disk, window, cx),
             settings_focus: cx.focus_handle(),
             plugin_surface: plugin_surface::Surface::new(cx),
             extension_jump: None,
@@ -373,7 +376,11 @@ impl Workspace {
             dragging_divider: None,
             ticking: false,
             session_subscriptions: HashMap::new(),
-            _subscriptions: vec![review_subscription, appearance_subscription],
+            _subscriptions: vec![review_subscription, appearance_subscription,
+                cx.observe_window_activation(window, Self::window_returned),
+                cx.observe_window_visibility(window, |this, _, window, cx| this.window_returned(window, cx)),
+                cx.subscribe_in(&cx.entity(), window, Self::run_event),
+            ],
         };
         let cwd = argument.clone().unwrap_or_else(store::home_dir);
         if let Some(cwd) = &argument {
@@ -527,6 +534,7 @@ impl Workspace {
         self.overview.hide();
         if self.settings.is_none() { self.settings_entered = Some(Instant::now()); }
         self.settings = Some(tab);
+        if tab == SettingsTab::Notifications { self.alerts.check(false); }
         if tab == SettingsTab::Agents { self.check_cli_updates(false, window, cx); }
         if tab == SettingsTab::Instructions {
             let session = self.focused_session(cx);
@@ -640,6 +648,7 @@ impl Workspace {
         if self.open_sessions.contains(session) {
             return;
         }
+        self.alerts.track(session, cx);
         let subscription = cx.subscribe_in(session, window, Self::on_session_event);
         self.session_subscriptions.insert(session.entity_id(), subscription);
         self.open_sessions.push(session.clone());
@@ -1394,6 +1403,7 @@ impl Workspace {
         self.remember_summary(session, cx);
         self.open_sessions.retain(|open| open != session);
         self.session_subscriptions.remove(&session.entity_id());
+        self.alerts.forget(session);
         self.row_added.remove(&session.entity_id());
     }
 
@@ -1430,7 +1440,11 @@ impl Workspace {
                     self.focus_pane(self.focused, true, window, cx);
                 }
             }
+            SessionEvent::RunFailed(row) => {
+                self.chat_alert(crate::notifications::Key::Failure, session, Some(*row), window, cx);
+            }
             SessionEvent::Updated => {
+                self.request_changed(session, window, cx);
                 self.remember_summary(session, cx);
                 if session.read(cx).status() != Status::Idle {
                     self.ensure_ticking(cx);
@@ -1440,10 +1454,10 @@ impl Workspace {
             }
             SessionEvent::Finished => {
                 self.chat_sync(cx);
-                if self.overview.is_open() || self.settings.is_some() || !self.is_visible(session, cx) {
-                    session.update(cx, |session, _| session.unread = true);
-                    let title = session.read(cx).title();
-                    self.notify_session(session, format!("「{title}」已完成"), Lucide::CircleCheck, window, cx);
+                let state = session.read(cx);
+                if state.status() == Status::Idle && !state.last_turn_failed() {
+                    let row = state.items.last().map(|item| item.id);
+                    self.chat_alert(crate::notifications::Key::Reply, session, row, window, cx);
                 }
                 self.retire(session, cx);
                 cx.notify();
@@ -2599,6 +2613,10 @@ impl Workspace {
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.sync_agent_tabs(cx);
         self.recheck_plugin_page(cx);
+        // A narrow review or plugin page can hide a chat without changing tabs.
+        if self.in_front(window) && self.chats_visible(window) {
+            self.read_visible_sessions(cx);
+        }
         if self.crew.opened.is_some() {
             return self.render_crew(window, cx);
         }

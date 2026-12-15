@@ -1528,7 +1528,7 @@ fn open_code_queue_can_remove_a_middle_message_and_command_log_keeps_scroll_inte
     });
 }
 
-fn open_code_host(cx: &mut TestAppContext, status: AgentStatus) {
+pub(super) fn open_code_host(cx: &mut TestAppContext, status: AgentStatus) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         theme::apply_test(cx);
@@ -4976,4 +4976,45 @@ fn delegation_only_conversation_is_saved_once_and_waits_for_its_first_prompt(cx:
     assert_eq!(saved[0].title, "请审查登录流程的需求和测试覆盖");
     assert!(saved[0].awaiting_first_prompt, "no native session exists before the first prompt");
     assert!(saved[0].resume.is_none());
+}
+
+#[gpui_kit::test]
+fn notification_page_keeps_individual_controls_and_never_selects_actions_on_entry(cx: &mut TestAppContext) {
+    use crate::notifications::Key;
+    let cwd = tempfile::tempdir().unwrap();
+    open_code_host(cx, AgentStatus::Ready);
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.simulate_resize(gpui_kit::size(px(1440.), px(900.)));
+    window.update(|window, cx| {
+        workspace.update(cx, |ws, cx| ws.show_settings(SettingsTab::General,window,cx));
+        window.render_frame(cx);
+        window.click("settings-nav-通知",cx);
+        window.render_frame(cx);
+        window.press("enter",cx);
+        assert!(workspace.read(cx).settings==Some(SettingsTab::Notifications));
+        assert!(!workspace.read(cx).alerts.prefs.enabled);
+        window.click("notification-Enabled",cx);
+        window.render_frame(cx);
+        assert!(window.find("notification-test").visible());
+        for key in [Key::Approval,Key::Question,Key::Failure,Key::Reply,Key::Team,Key::Automation,Key::Sound,Key::Project] {
+            let old=workspace.read(cx).alerts.prefs.clone();
+            window.click(SharedString::from(format!("notification-{key:?}")),cx);
+            window.render_frame(cx);
+            assert_ne!(workspace.read(cx).alerts.prefs.get(key),old.get(key));
+        }
+        let choices=workspace.read(cx).alerts.prefs.clone();
+        window.click("notification-Enabled",cx);
+        window.render_frame(cx);
+        window.click("notification-Approval",cx);
+        assert!(!workspace.read(cx).alerts.prefs.get(Key::Approval));
+        window.click("notification-Enabled",cx);
+        assert_eq!(workspace.read(cx).alerts.prefs,choices);
+    });
+    window.simulate_resize(gpui_kit::size(px(900.),px(560.)));
+    window.update(|window,cx|{
+        window.render_frame(cx);
+        assert!(window.find("notification-Enabled").visible());
+        window.press("escape",cx);
+        assert!(workspace.read(cx).settings.is_none());
+    });
 }

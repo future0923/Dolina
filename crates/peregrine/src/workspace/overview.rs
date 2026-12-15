@@ -68,6 +68,7 @@ struct SessionToast {
 }
 
 enum ToastKind {
+    Alert { target: alerts::Target, icon: Lucide },
     Session { session: Entity<Session>, icon: Lucide, member: Option<String> },
     Handoff,
 }
@@ -427,10 +428,28 @@ impl Workspace {
         self.push_session_toast(ToastKind::Handoff, message, window, cx);
     }
 
+    pub(super) fn alert_toast(&mut self, key: crate::notifications::Key, target: alerts::Target, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::notifications::Key;
+        let icon = match key {
+            Key::Approval => Lucide::Shield,
+            Key::Question => Lucide::MessageCircle,
+            Key::Failure => Lucide::CircleAlert,
+            _ => Lucide::CircleCheck,
+        };
+        self.push_session_toast(ToastKind::Alert { target, icon }, message, window, cx);
+    }
+
+    pub(super) fn clear_request_toast(&mut self, id: EntityId, cx: &mut Context<Self>) {
+        self.overview.toasts.retain(|toast| !matches!(&toast.kind,
+            ToastKind::Alert { target: alerts::Target::Chat { live: Some(live), .. }, icon: Lucide::Shield | Lucide::MessageCircle }
+            if live.entity_id() == id));
+        cx.notify();
+    }
+
     fn push_session_toast(&mut self, kind: ToastKind, message: String, window: &mut Window, cx: &mut Context<Self>) {
         self.overview.toast_sequence += 1;
         let id = self.overview.toast_sequence;
-        let duration = match kind { ToastKind::Session { .. } => TOAST_TIME, ToastKind::Handoff => HANDOFF_TOAST_TIME };
+        let duration = match kind { ToastKind::Session { .. } | ToastKind::Alert { .. } => TOAST_TIME, ToastKind::Handoff => HANDOFF_TOAST_TIME };
         self.overview.toasts.push(SessionToast { id, kind, message, opened: Instant::now(), leaving: None });
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(duration).await;
@@ -467,7 +486,7 @@ impl Workspace {
             });
             let id = toast.id;
             let (id_name, icon, line_height) = match &toast.kind {
-                ToastKind::Session { icon, .. } => ("session-toast", Icon::new(*icon), 18.),
+                ToastKind::Session { icon, .. } | ToastKind::Alert { icon, .. } => ("session-toast", Icon::new(*icon), 18.),
                 ToastKind::Handoff => ("handoff-toast", Icon::default().path(crate::assets::HANDOFF_TOAST), 18.5),
             };
             let scale = 0.97 + 0.03 * enter;
@@ -497,6 +516,16 @@ impl Workspace {
                                 pane.open_member(&session, member.clone(), None, true, window, cx);
                             });
                         }
+                    }).ok();
+                })
+            } else if let ToastKind::Alert { target, .. } = &toast.kind && toast.leaving.is_none() {
+                let target = target.clone();
+                let workspace = cx.entity().downgrade();
+                crate::pane::group_view::on_press(button(item).aria_label(toast.message.clone())
+                    .hover(|style| style.border_color(color(theme::BORDER_HOVER))), move |window, cx| {
+                    workspace.update(cx, |this, cx| {
+                        this.dismiss_session_toast(id, window, cx);
+                        this.open_alert(target.clone(), window, cx);
                     }).ok();
                 })
             } else { item }.test_support())

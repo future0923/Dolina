@@ -335,7 +335,9 @@ impl Workspace {
                 let plan=next.plans.iter().find(|plan|plan.id==job.plan).cloned();
                 if !this.auto_save(next,window,cx) || status==RunStatus::Running {return;}
                 if let Some(plan)=plan {
-                    window.push_notification(format!("「{}」{} · {}",plan.name,status.label(),detail),cx);
+                    if matches!(status, RunStatus::Complete | RunStatus::Failed) {
+                        this.notify_automation_result(status == RunStatus::Complete, plan.id, None, &plan.project, plan.name.clone(), window, cx);
+                    }
                     if status==RunStatus::Failed && job.report.is_some() && job.binding.diagnose.is_some() && automation_on(){
                         this.diagnose_failure(plan.clone(),&job,window,cx);
                     }
@@ -395,11 +397,14 @@ impl Workspace {
     fn finish_automation(&mut self, chat: ConversationId, result: Result<String, String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut next) = self.automation.journal.clone() else { return; };
         let Some(run) = next.runs.iter_mut().find(|run| run.chat == Some(chat)) else { return; };
+        if run.status != RunStatus::Running { return; }
+        let task = run.task;
         let succeeded = result.is_ok();
         let reply = result.unwrap_or_else(|reason| reason);
         run.status = if succeeded { RunStatus::Complete } else { RunStatus::Failed };
         run.detail = if succeeded { tasks::preview(&reply) } else { reply.clone() };
         let plan = next.plans.iter().find(|plan| plan.id == run.task).cloned();
+        let project = plan.as_ref().map(|p| p.project.clone()).unwrap_or_default();
         let title = plan.as_ref().map_or("自动化", |plan| plan.name.as_str()).to_owned();
         if let Some(plan) = plan.filter(|_| automation_on()) && let Some(after) = plan.after.clone() {
             self.after_automation(plan, after, succeeded, reply, window, cx);
@@ -411,9 +416,7 @@ impl Workspace {
             cx.notify();
         }
         let session = exists.then(|| self.track_automation_chat(chat, succeeded, window, cx)).flatten();
-        let (state, glyph) = if succeeded { ("运行完成", Lucide::CircleCheck) } else { ("运行失败", Lucide::CircleAlert) };
-        if let Some(session) = session { self.notify_session(&session, format!("「{title}」{state} · 打开对话"), glyph, window, cx); }
-        else { window.push_notification(format!("「{title}」{state}；详见运行记录"), cx); }
+        self.notify_automation_result(succeeded, task, session, &project, title, window, cx);
     }
 
     /// Asks each plugin trigger whose interval is up, one check per plan at a
@@ -913,6 +916,14 @@ impl Workspace {
                 .vertical_scrollbar(&scroll))
         });
         name.update(cx, |name, cx| name.focus(window, cx));
+    }
+
+    pub(super) fn open_automation_alert(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if !automation_on() || !self.automation.journal.as_ref().is_some_and(|journal| journal.plans.iter().any(|plan| plan.id == id)) {
+            return self.unavailable_alert(window, cx);
+        }
+        self.show_automation(window, cx);
+        self.automation_history(id, window, cx);
     }
 
     pub(super) fn automation_history(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
