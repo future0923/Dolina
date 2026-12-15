@@ -7,7 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
-peregrine_plugin_api = { path = "../../../crates/peregrine_plugin_api" }
+dolina_plugin_api = { path = "../../../crates/dolina_plugin_api" }
 
 [profile.release]
 strip = true

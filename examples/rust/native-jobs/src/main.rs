@@ -1,6 +1,6 @@
 //! Independent MCP entry point for desktop builds without the linked provider.
 use native_jobs::{COMMANDS, Queue, digest};
-use peregrine_plugin_sdk::commands::*;
+use dolina_plugin_sdk::commands::*;
 use serde_json::{Value, json};
 use std::{
     env,
@@ -15,7 +15,7 @@ fn context(params: &Value, plan: bool) -> Result<Context, String> {
     let p = if plan {
         &params["project"]
     } else {
-        &meta["peregrine/project"]
+        &meta["dolina/project"]
     };
     let project = Project {
         root: p["root"].as_str().ok_or("缺少项目")?.into(),
@@ -28,7 +28,7 @@ fn context(params: &Value, plan: bool) -> Result<Context, String> {
         .filter(|p| p.is_absolute())
         .ok_or("缺少 HOME")?;
     let storage = home
-        .join(".peregrine-native-jobs")
+        .join(".dolina-native-jobs")
         .join(digest(project.root.as_os_str().as_encoded_bytes()));
     let (origin, request_id) = if plan {
         if params["job"] != "check" {
@@ -60,7 +60,7 @@ fn context(params: &Value, plan: bool) -> Result<Context, String> {
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         (
-            if meta["peregrine/userGesture"] == true {
+            if meta["dolina/userGesture"] == true {
                 Origin::Button
             } else {
                 Origin::Agent

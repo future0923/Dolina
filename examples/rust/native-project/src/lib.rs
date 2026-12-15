@@ -8,7 +8,7 @@ use gpui::{
     prelude::FluentBuilder as _,
     px,
 };
-use peregrine_gpui::{Host, Page, Plugin, gpui};
+use dolina_gpui::{Host, Page, Plugin, gpui};
 
 pub static PLUGIN: Plugin = Plugin {
     id: "native.project",

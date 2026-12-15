@@ -8,17 +8,17 @@
 
 | 部分 | 当前证据 |
 |---|---|
-| [固定提交](../crates/peregrine/src/extensions/catalog/market_snapshot.rs) | 仅读取本地完整仓库中固定的 40 位提交和原始 Git 对象。验证对象标识、目录、文件类型和限额。工作区改动和替换引用不参与读取 |
-| [离线归档](../crates/peregrine/src/extensions/catalog/market_offline.rs) | 验证同一份原始字节。拒绝链接、脚本、重复、非规范路径、可执行权限、隐藏成员和尾随归档。归档 SHA-256 用作本次离线输入标识 |
-| [签名和审核](../crates/peregrine/src/extensions/catalog/market_signature.rs) | 两种输入共用签名域、身份、发布版本、权限、文件摘要、时效、审核序号和永久撤回校验。对照实际打包器指纹。仅允许 API `^1.7`、根清单、`main.mjs` 和可选的 `sdk.mjs` |
-| [安装与恢复](../crates/peregrine/src/extensions/catalog/market_worker/channel.rs) | 预览和确认分别重读。撤回、换包、拒绝扩权、目录中断、写入失败、并发修改、旧凭据损坏均有回归。审核记录独立写入，卸载后仍保留。离线安装后可经同源 Git 更新并回退 |
-| [宿主权限](../crates/peregrine/src/extensions/catalog/market_worker.rs) | 安装时在写锁内重新核对。对已保存的市场 Worker 读取时复核，缺少有效信任或凭据则关闭。实际以 0.1.0、0.2.0、回退后的 0.1.0 连续写入同一交接清单，待处理数量依次为 1、2、3。旧手动授权失效，撤回后拒绝调用 |
+| [固定提交](../crates/dolina/src/extensions/catalog/market_snapshot.rs) | 仅读取本地完整仓库中固定的 40 位提交和原始 Git 对象。验证对象标识、目录、文件类型和限额。工作区改动和替换引用不参与读取 |
+| [离线归档](../crates/dolina/src/extensions/catalog/market_offline.rs) | 验证同一份原始字节。拒绝链接、脚本、重复、非规范路径、可执行权限、隐藏成员和尾随归档。归档 SHA-256 用作本次离线输入标识 |
+| [签名和审核](../crates/dolina/src/extensions/catalog/market_signature.rs) | 两种输入共用签名域、身份、发布版本、权限、文件摘要、时效、审核序号和永久撤回校验。对照实际打包器指纹。仅允许 API `^1.7`、根清单、`main.mjs` 和可选的 `sdk.mjs` |
+| [安装与恢复](../crates/dolina/src/extensions/catalog/market_worker/channel.rs) | 预览和确认分别重读。撤回、换包、拒绝扩权、目录中断、写入失败、并发修改、旧凭据损坏均有回归。审核记录独立写入，卸载后仍保留。离线安装后可经同源 Git 更新并回退 |
+| [宿主权限](../crates/dolina/src/extensions/catalog/market_worker.rs) | 安装时在写锁内重新核对。对已保存的市场 Worker 读取时复核，缺少有效信任或凭据则关闭。实际以 0.1.0、0.2.0、回退后的 0.1.0 连续写入同一交接清单，待处理数量依次为 1、2、3。旧手动授权失效，撤回后拒绝调用 |
 
 测试格式使用上限 18 MiB 的未压缩 GNU/USTAR，只允许普通、无执行位的成员。根部三个文件为 `listing.json`、`release.json` 和 `reviews.json`，分别为含 `name`、`source`、`version` 的目录条目、作者信封和审核信封。插件文件在 `package/` 下。离线和 Git 的 `source` 必须与作者签名完全相同。此格式只用于验证流程。随包目录及发行脚本输出的 `testlab.tar`、`zentao.tar` 继续走现有安装路径。
 
 ```sh
-export PEREGRINE_DATA_DIR="$(mktemp -d)" PEREGRINE_NO_KEYCHAIN=1
-cargo test --locked --offline -p peregrine --lib extensions::catalog::market_ -- --include-ignored
+export DOLINA_DATA_DIR="$(mktemp -d)" DOLINA_NO_KEYCHAIN=1
+cargo test --locked --offline -p dolina --lib extensions::catalog::market_ -- --include-ignored
 ```
 
 2026-12-12 上述 31 项通过。归档 6 项、固定提交 7 项、签名 12 项、安装和恢复 6 项。其中 1 项显式启用沙箱 Worker。未验证真实远程仓库拉取、后台定期刷新、正式密钥轮换或原生 UI。未向公众发布插件。以下为长期设计，实施状态以上表为准。
@@ -35,11 +35,11 @@ cargo test --locked --offline -p peregrine --lib extensions::catalog::market_ --
 
 | 位置 | 当前行为 | 拟改动 |
 |---|---|---|
-| [catalog.rs](../crates/peregrine/src/extensions/catalog.rs) 的 `read_market`、`MarketCatalog::inspect` | 原生目录检查 Git 提交和同仓库路径，预览拒绝 Worker | 目录只做发现。将 Worker 交给专用校验器，返回不可由 UI 构造的已验证凭据。非 Worker 维持原规则 |
+| [catalog.rs](../crates/dolina/src/extensions/catalog.rs) 的 `read_market`、`MarketCatalog::inspect` | 原生目录检查 Git 提交和同仓库路径，预览拒绝 Worker | 目录只做发现。将 Worker 交给专用校验器，返回不可由 UI 构造的已验证凭据。非 Worker 维持原规则 |
 | `cached_market`、`update_source` | 目录可复用一天，部分刷新失败可用旧缓存 | 浏览允许缓存。安全决策单独强制刷新，失败不使用旧审核结果完成安装 |
 | `prepare_worker_review`、`install_reviewed_worker` | 只接受同一本地绝对路径，复核暂存文件，清除回退记录 | 保留本地分支。市场分支要求同源凭据，保存一份前版，校验通过才切换 |
-| [settings.rs](../crates/peregrine/src/extensions/settings.rs) 和 [worker_ui.rs](../crates/peregrine/src/extensions/settings/worker_ui.rs) | 市场预览已走 Worker 授权入口，回退仍走普通 PluginConfirm | 用安装、更新、回退三种意图替代布尔值。市场 Worker 回退也走权限确认，先校验撤回再判「最新」 |
-| [worker.rs](../crates/peregrine/src/plugins/worker.rs) | `Files::digest` 计算打包内容，`fingerprint` 复核安装目录，`acquire` 检查授权 | 分开保留这两个摘要。启动与复用进程都检查来源凭据、已知撤回和本地指纹 |
+| [settings.rs](../crates/dolina/src/extensions/settings.rs) 和 [worker_ui.rs](../crates/dolina/src/extensions/settings/worker_ui.rs) | 市场预览已走 Worker 授权入口，回退仍走普通 PluginConfirm | 用安装、更新、回退三种意图替代布尔值。市场 Worker 回退也走权限确认，先校验撤回再判「最新」 |
+| [worker.rs](../crates/dolina/src/plugins/worker.rs) | `Files::digest` 计算打包内容，`fingerprint` 复核安装目录，`acquire` 检查授权 | 分开保留这两个摘要。启动与复用进程都检查来源凭据、已知撤回和本地指纹 |
 
 ## 3. 签发协议 v1
 
@@ -51,13 +51,13 @@ cargo test --locked --offline -p peregrine --lib extensions::catalog::market_ --
 
 ### 3.2 仓库与字节格式
 
-保留 `.peregrine-plugin/marketplace.json` 中的 `plugins` 列表。样例条目如下。签名材料在包目录外，审核文件与目录同在一个 Git 提交，避免把提交号签进生成该提交的文件。
+保留 `.dolina-plugin/marketplace.json` 中的 `plugins` 列表。样例条目如下。签名材料在包目录外，审核文件与目录同在一个 Git 提交，避免把提交号签进生成该提交的文件。
 
 ```json
 {"name":"team-workflow","source":"./plugins/team-workflow","version":"0.1.0","workerRelease":"releases/team-workflow/0.1.0.json"}
 ```
 
-`workerRelease` 相对 `.peregrine-plugin/`。签名文件和固定路径 `.peregrine-plugin/reviews.json` 都是三字段 JSON 信封 `{keyId, payload, signature}`，后两项是标准带填充 Base64。签名输入是固定 ASCII 域、一个零字节和解码后的原始 payload 字节。域分别为 `peregrine.release.v1`、`peregrine.reviews.v1`。使用 [RFC 8032 Ed25519](https://www.rfc-editor.org/rfc/rfc8032.html#section-5.1)，Rust 可复用依赖树已有的 ring。先按用途和预置公钥验签，再严格解析 UTF-8 JSON，不对重排后的 JSON 验签。拒绝未知字段、重复键、重复 ID 或版本、非法编码和越界数值。信封分别限 64 KiB 和 1 MiB。
+`workerRelease` 相对 `.dolina-plugin/`。签名文件和固定路径 `.dolina-plugin/reviews.json` 都是三字段 JSON 信封 `{keyId, payload, signature}`，后两项是标准带填充 Base64。签名输入是固定 ASCII 域、一个零字节和解码后的原始 payload 字节。域分别为 `dolina.release.v1`、`dolina.reviews.v1`。使用 [RFC 8032 Ed25519](https://www.rfc-editor.org/rfc/rfc8032.html#section-5.1)，Rust 可复用依赖树已有的 ring。先按用途和预置公钥验签，再严格解析 UTF-8 JSON，不对重排后的 JSON 验签。拒绝未知字段、重复键、重复 ID 或版本、非法编码和越界数值。信封分别限 64 KiB 和 1 MiB。
 
 作者 payload 示例，尖括号为占位符。
 
@@ -104,7 +104,7 @@ cargo test --locked --offline -p peregrine --lib extensions::catalog::market_ --
 
 ## 5. 界面与验收
 
-[统一原型 · 市场](../design/peregrine-prototype.html?marketReview=list#market-worker-list) · [安装](../design/peregrine-prototype.html?marketReview=install#market-worker-install) · [更新](../design/peregrine-prototype.html?marketReview=update#market-worker-update) · [回退](../design/peregrine-prototype.html?marketReview=rollback#market-worker-rollback) · [撤回](../design/peregrine-prototype.html?marketReview=withdrawn#market-worker-withdrawn) · [中断](../design/peregrine-prototype.html?marketReview=interrupted#market-worker-interrupted)
+[统一原型 · 市场](../design/dolina-prototype.html?marketReview=list#market-worker-list) · [安装](../design/dolina-prototype.html?marketReview=install#market-worker-install) · [更新](../design/dolina-prototype.html?marketReview=update#market-worker-update) · [回退](../design/dolina-prototype.html?marketReview=rollback#market-worker-rollback) · [撤回](../design/dolina-prototype.html?marketReview=withdrawn#market-worker-withdrawn) · [中断](../design/dolina-prototype.html?marketReview=interrupted#market-worker-interrupted)
 
 沿用插件页、Worker 权限弹窗与卡片。列表区分未审核、已撤回和签名异常，确认页分列作者、市场、目标版本和权限。无确认时裸按 Enter 无动作。审核工具条只用于原型。用户通过原型后才接入应用 UI。
 

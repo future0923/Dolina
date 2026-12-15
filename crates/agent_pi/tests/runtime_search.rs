@@ -46,8 +46,8 @@ fn real_runtime_search() {
             runtime_search: true,
             instructions: Some(format!(
                 "{}\n\n{}",
-                include_str!("../../peregrine/src/extensions/prompts/base.md"),
-                include_str!("../../peregrine/src/extensions/prompts/pi.md")
+                include_str!("../../dolina/src/extensions/prompts/base.md"),
+                include_str!("../../dolina/src/extensions/prompts/pi.md")
             )),
             ..Default::default()
         },
@@ -88,7 +88,7 @@ fn real_runtime_search() {
         {
             assert!(Instant::now() < until && !output.is_closed());
             if let Ok(next) = output.try_recv() {
-                if matches!(&next, agent_core::Output::Frame { frame, .. } if frame["title"] == "peregrine-runtime:v1")
+                if matches!(&next, agent_core::Output::Frame { frame, .. } if frame["title"] == "dolina-runtime:v1")
                 {
                     requests += 1;
                 }
@@ -125,6 +125,6 @@ fn real_runtime_search() {
     }
     assert!(requests > 0);
     let log = std::fs::read_to_string(runner.log_path().unwrap()).unwrap();
-    assert!(!log.contains("peregrine-runtime:v1") && !log.contains("Peregrine 当前搜索环境"));
+    assert!(!log.contains("dolina-runtime:v1") && !log.contains("Dolina 当前搜索环境"));
     runner.release().unwrap().shutdown(Duration::from_secs(2));
 }

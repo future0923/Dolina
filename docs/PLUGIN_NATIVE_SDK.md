@@ -1,10 +1,10 @@
-# Peregrine 原生插件 SDK 设计
+# Dolina 原生插件 SDK 设计
 
-2026-12-13 · 面向插件作者、发行方和宿主维护者。**签名桌面模块可以与服务或 Worker 一起独立发布，更新同一 ABI 的插件无需重启 Peregrine。** 当前验证范围是 macOS arm64。用户在应用中安装成品文件，无需 Rust、Node、插件源码或打包工具。参见[构建桌面 SDK](../sdk/desktop/BUILD.md)、[安装与分发](PLUGIN_DISTRIBUTION.md)及[独立桌面插件验收记录](DESKTOP_PLUGIN_ACCEPTANCE.md)。
+2026-12-13 · 面向插件作者、发行方和宿主维护者。**签名桌面模块可以与服务或 Worker 一起独立发布，更新同一 ABI 的插件无需重启 Dolina。** 当前验证范围是 macOS arm64。用户在应用中安装成品文件，无需 Rust、Node、插件源码或打包工具。参见[构建桌面 SDK](../sdk/desktop/BUILD.md)、[安装与分发](PLUGIN_DISTRIBUTION.md)及[独立桌面插件验收记录](DESKTOP_PLUGIN_ACCEPTANCE.md)。
 
 §1 说明当前签名模块的导出接口和旧式静态示例。§2–§3 说明依赖、注册和生命周期。§4.3 为已实现的只读接口。标为目标或伪代码的契约仍在开发。
 
-先看 [Test Lab 的调用路径](../../peregrine-testlab/docs/TEST_LAB_DESIGN.md#3-总体架构)，再看 [分批交付与回退](PLUGIN_INTEGRATION_REVIEW.md)。原生接口以本文为准，进程安装包格式见 [插件平台](PLUGIN_PLATFORM.md)，调度状态与授权见 [任务协议](PLUGIN_JOBS.md)，视觉以 [统一原型](../design/peregrine-prototype.html) 为准。
+先看 [Test Lab 的调用路径](../../dolina-testlab/docs/TEST_LAB_DESIGN.md#3-总体架构)，再看 [分批交付与回退](PLUGIN_INTEGRATION_REVIEW.md)。原生接口以本文为准，进程安装包格式见 [插件平台](PLUGIN_PLATFORM.md)，调度状态与授权见 [任务协议](PLUGIN_JOBS.md)，视觉以 [统一原型](../design/dolina-prototype.html) 为准。
 
 | 开发需求 | 使用的能力 | 当前进度 |
 |---|---|---|
@@ -19,12 +19,12 @@
 
 ## 1. 今天能写的插件
 
-[SDK](../crates/peregrine_gpui/src/lib.rs) 重导出 `gpui_kit`。插件依赖 `peregrine_gpui`，不引用 `Workspace`、宿主私有模块或另一业务插件。当前签名桌面模块通过 [`desktop::Exports`](../crates/peregrine_gpui/src/desktop.rs) 导出下列两种贡献，至少提供一项。
+[SDK](../crates/dolina_gpui/src/lib.rs) 重导出 `gpui_kit`。插件依赖 `dolina_gpui`，不引用 `Workspace`、宿主私有模块或另一业务插件。当前签名桌面模块通过 [`desktop::Exports`](../crates/dolina_gpui/src/desktop.rs) 导出下列两种贡献，至少提供一项。
 
 | 构建描述字段 | Rust 类型 | 配对方式 |
 |---|---|---|
-| `surfaces` | `surface::Contribution` | 同包清单中的本地服务。可提供侧栏页面、对话卡片、底栏、设置和导航。见 [Test Lab](../../peregrine-testlab/desktop-module.json) |
-| `tasks` | `task::Contribution` | 同包 Worker 声明的 `taskSource`，提供事项适配器和 GPUI 布局。见[禅道](../../peregrine-zentao/desktop-module.json) |
+| `surfaces` | `surface::Contribution` | 同包清单中的本地服务。可提供侧栏页面、对话卡片、底栏、设置和导航。见 [Test Lab](../../dolina-testlab/desktop-module.json) |
+| `tasks` | `task::Contribution` | 同包 Worker 声明的 `taskSource`，提供事项适配器和 GPUI 布局。见[禅道](../../dolina-zentao/desktop-module.json) |
 
 **信任要求。** 原生扩展与应用同进程，拥有应用的完整权限，无法用 Worker 沙箱约束。签名确认发行者和包内容，不能保证模块行为安全。发行方须审核代码、依赖和权限，用户须明确批准原生扩展。适合隔离执行的第三方逻辑可使用[进程页面协议](PLUGIN_UI_ARCHITECTURE.md)。
 
@@ -38,7 +38,7 @@
   "crates": {
     "example_ui": {
       "path": "src/lib.rs",
-      "deps": ["peregrine_gpui", "gpui_kit"]
+      "deps": ["dolina_gpui", "gpui_kit"]
     }
   },
   "surfaces": ["example_ui::SURFACE"]
@@ -53,14 +53,14 @@ mkdir -p build
 node "$sdk/module.mjs" --source "$PWD" --out "$PWD/build/desktop.dylib" > build/module.json
 ```
 
-[构建器](../sdk/desktop/module.mjs)核对 `rustc -vV` 与 SDK 制品摘要，复用发行方的 GPUI 和共享类型。它生成 `export_desktop!` 入口，检查模块依赖和导出符号，输出 `module`、`sdkSha256`、`sha256` 三项构建回执。`--cache` 可指向私有依赖构建缓存。仅向发行方交付审核所需的模块、回执和服务文件。发布方使用 [`pack.mjs`](../sdk/desktop/pack.mjs) 将已核验的文件和清单签成 `.peregrine`，命令见[分发说明](PLUGIN_DISTRIBUTION.md#按插件单独编译与签发)。签名私钥只在受控发布环境使用。
+[构建器](../sdk/desktop/module.mjs)核对 `rustc -vV` 与 SDK 制品摘要，复用发行方的 GPUI 和共享类型。它生成 `export_desktop!` 入口，检查模块依赖和导出符号，输出 `module`、`sdkSha256`、`sha256` 三项构建回执。`--cache` 可指向私有依赖构建缓存。仅向发行方交付审核所需的模块、回执和服务文件。发布方使用 [`pack.mjs`](../sdk/desktop/pack.mjs) 将已核验的文件和清单签成 `.dolina`，命令见[分发说明](PLUGIN_DISTRIBUTION.md#按插件单独编译与签发)。签名私钥只在受控发布环境使用。
 
 ### 旧式静态页面示例
 
 [项目笔记](../examples/rust/native-project/src/lib.rs)与[构建命令](../examples/rust/native-project/README.md)演示 `Plugin` 和 `Page` 工厂。以下示例可单独编译为库，由组合程序静态登记。签名模块需要使用上表中的贡献类型。
 
 ```rust
-use peregrine_gpui::{Host, Page, Plugin, gpui};
+use dolina_gpui::{Host, Page, Plugin, gpui};
 use gpui::{AppContext as _, Context, IntoElement, ParentElement as _, Render,
            Styled as _, Window, assets::IconName, div};
 
@@ -86,18 +86,18 @@ impl Render for Notes {
 }
 ```
 
-1. 将可信库作为应用组合层的 Cargo 依赖，在[组合入口](../examples/rust/desktop/src/main.rs)登记一个静态描述符。[原生适配器](../crates/peregrine/src/plugins/native.rs) 接入现有内置开关。这类静态页面使用侧栏入口。
-2. 用户打开页面后，[工作区](../crates/peregrine/src/workspace/plugin_surface.rs) 调用一次 `mount(Host, &mut Window, &mut App) -> AnyView`。实体拥有内容区、布局、滚动、事件和状态。重绘仅复用实体。初始焦点在容器，已聚焦的 GPUI 按钮用一次点击处理键盘激活。
+1. 将可信库作为应用组合层的 Cargo 依赖，在[组合入口](../examples/rust/desktop/src/main.rs)登记一个静态描述符。[原生适配器](../crates/dolina/src/plugins/native.rs) 接入现有内置开关。这类静态页面使用侧栏入口。
+2. 用户打开页面后，[工作区](../crates/dolina/src/workspace/plugin_surface.rs) 调用一次 `mount(Host, &mut Window, &mut App) -> AnyView`。实体拥有内容区、布局、滚动、事件和状态。重绘仅复用实体。初始焦点在容器，已聚焦的 GPUI 按钮用一次点击处理键盘激活。
 3. 项目快照包含 `name/root/extra_dirs`，全局对话可能为空。关闭、禁用或上下文失效时宿主释放视图引用。插件自行保留的强引用和线程不会随之自动消失。当前示例没有启动后台服务。
 4. 静态链接的插件可即时启停。更换此示例编入客户端的 Rust 代码需要构建并启动新版。仅凭同名清单、MCP 服务或文件不能替换该静态入口。
 
 ### 1.1 给已安装的服务提供原生视图
 
-[服务视图接口](../crates/peregrine_gpui/src/surface.rs)使用已安装的服务、项目范围和权限。签名模块将视图导出到 `surfaces`。例如 [Test Lab 视图](../../peregrine-testlab/crates/testlab-ui/src/lib.rs)提供 `testlab_ui::SURFACE`，其 `plugin`、`server`、`page` 分别是 `testlab.mobile`、`testlab`、`reports`。模块中每个服务名及页面 ID 必须唯一。启用时，宿主核对同包清单并执行 `accepts` 检查。签名安装包声明的视图集完整覆盖此安装的服务视图，避免旧静态回调补回新版已移除的入口。
+[服务视图接口](../crates/dolina_gpui/src/surface.rs)使用已安装的服务、项目范围和权限。签名模块将视图导出到 `surfaces`。例如 [Test Lab 视图](../../dolina-testlab/crates/testlab-ui/src/lib.rs)提供 `testlab_ui::SURFACE`，其 `plugin`、`server`、`page` 分别是 `testlab.mobile`、`testlab`、`reports`。模块中每个服务名及页面 ID 必须唯一。启用时，宿主核对同包清单并执行 `accepts` 检查。签名安装包声明的视图集完整覆盖此安装的服务视图，避免旧静态回调补回新版已移除的入口。
 
-1. [配对与挂载](../crates/peregrine/src/workspace/linked_surface.rs) 按插件 ID 和服务名精确匹配。一个配对提供一个侧栏入口，同一插件内页面 ID 唯一。未安装、已停用、手动服务、项目不匹配及 `accepts` 拒绝的配对不会发布页面。进程页面和原生入口的插件、服务、页面 ID 三者相同，则仅显示原生入口。
-2. [服务适配器](../crates/peregrine/src/workspace/plugin_backend.rs) 向 `accepts` 传入按本服务筛选的 `{ server, tools, ui, jobs }`。旧 `testReports` 服务仍传入该声明的原始字段，不泄漏其他服务的传输配置、凭据和命令。页面打开时再次读安装库，核对快照目录、声明与权限。
-3. `mount` 创建 GPUI 实体。宿主提供容器焦点、可用内容宽度、项目名和目录、入口路由、主题及[菜单](../crates/peregrine_gpui/src/menu.rs)。当前页面的子菜单在容器上接焦点，只有主动导航后 Enter 才确认。旧页面关闭、切换或失效后，菜单的弱回调失效，页面的旧服务句柄拒绝新读取和操作。
+1. [配对与挂载](../crates/dolina/src/workspace/linked_surface.rs) 按插件 ID 和服务名精确匹配。一个配对提供一个侧栏入口，同一插件内页面 ID 唯一。未安装、已停用、手动服务、项目不匹配及 `accepts` 拒绝的配对不会发布页面。进程页面和原生入口的插件、服务、页面 ID 三者相同，则仅显示原生入口。
+2. [服务适配器](../crates/dolina/src/workspace/plugin_backend.rs) 向 `accepts` 传入按本服务筛选的 `{ server, tools, ui, jobs }`。旧 `testReports` 服务仍传入该声明的原始字段，不泄漏其他服务的传输配置、凭据和命令。页面打开时再次读安装库，核对快照目录、声明与权限。
+3. `mount` 创建 GPUI 实体。宿主提供容器焦点、可用内容宽度、项目名和目录、入口路由、主题及[菜单](../crates/dolina_gpui/src/menu.rs)。当前页面的子菜单在容器上接焦点，只有主动导航后 Enter 才确认。旧页面关闭、切换或失效后，菜单的弱回调失效，页面的旧服务句柄拒绝新读取和操作。
 4. `Provider.backend` 通过宿主代理工作。`read` 返回只读工具的 JSON 数据。`call` 返回原 MCP 包，只能执行声明的界面操作或已有项目批准的任务。普通任务详见 §1.2。环境设置及旧清单的显式按钮沿用单次点击授权。`progress` 复用已绑定任务的进度缓存，`revision` 传递同一项目与服务的更新标记。除内存更新标记外，服务调用在后台执行。
 5. `card_policy` 接收本次调用和本轮同一服务之前的调用。可保留原行、替换、追加或由已显示卡片覆盖。宿主保留失败和拒绝的工具行。普通服务没有策略时默认追加，卡片工厂返回空值时保留原行。插件还可挂载 `indicator` 和 `settings`，分别提供底栏状态和已安装插件卡片里的内容。
 6. `Navigation::Page` 在自己的服务中打开指定项目和路由。`Conversation` 检查同项目和会话上下文授权。`Draft` 只填草稿并附上 `Image` 或 `Reference`，不会自动发送。引用对象带 `plugin`、`project`、`title`、`summary` 和自定义路由字段。宿主核对身份并保留服务名，回跳时移除内部的 `_service` 键。旧记录没有服务名时，仅在能够唯一确定页面时打开。当前兼容附件格式与 §6 的目标路由分开管理。
@@ -110,7 +110,7 @@ impl Render for Notes {
 | `user_actions: &'static [&'static str]` | 受信任视图实现的按钮工具名列表。每一项还需在同一插件同一服务的已审核清单中声明 `userAction: true`。建议在 `accepts` 中校验工具名、类别和条件，避免挂载不兼容的页面 |
 | `progress: Option<(&'static str, &'static str)>` | 与计划回执共用进度时填 `Some(("build", "phase"))`。前者必须对应一个可执行页面任务，后者必须为不含破坏性分支的纯只读工具。未配对时普通任务可使用分别缓存的只读查询 |
 
-接口可参照 [Reader 离线测试](../crates/peregrine/src/workspace/linked_surface.rs)。旧式 [Test Lab 组合入口](../../peregrine-testlab/desktop/src/main.rs)使用 `peregrine::run_with_surfaces(&[], &[my_ui::SURFACE])` 静态登记，第一组为普通原生插件，第二组为服务视图。独立插件包由宿主加载模块，无需向客户端入口添加业务依赖。
+接口可参照 [Reader 离线测试](../crates/dolina/src/workspace/linked_surface.rs)。旧式 [Test Lab 组合入口](../../dolina-testlab/desktop/src/main.rs)使用 `dolina::run_with_surfaces(&[], &[my_ui::SURFACE])` 静态登记，第一组为普通原生插件，第二组为服务视图。独立插件包由宿主加载模块，无需向客户端入口添加业务依赖。
 
 ### 1.2 普通服务的任务按钮与进度
 
@@ -142,7 +142,7 @@ impl Render for Notes {
 - 上例使用已有的项目授权。按钮在后台调用 `backend.call("build", json!({"mode":"preview"}))`。执行工具必须只对应本服务的一个任务，参数须满足 `input` 且序列化后最多 8192 字节。拒绝未声明的写操作、外部访问、破坏类和可切换为破坏类的工具。
 - 宿主检查服务开关、写权限、允许列表、拒绝列表和项目范围。普通任务还必须有用户在该项目的对话中授予的有效执行类批准。宿主通过 Broker 再查服务实时工具和授权，缺少批准就拒绝。调用不会伪造点击元数据，也不能复用会话批准或计划批准。服务升级、工具变化或撤权后重新审核。
 - 收到运行编号后调用 `backend.progress("build", "phase", run_id)`。第一个参数是 `provider.execute` 的工具名，第二个是同一服务已声明的纯只读工具名。宿主传入 `{runId, afterSeq, waitFor:"progress"}`，接收 `{runId, nextSeq, progress:{run:{runId}, ...}}`。两个编号都需匹配，游标不能倒退。宿主按项目、安装快照、服务、执行工具、进度工具、运行编号和权限代次区分缓存，命中缓存前重新核对权限。
-- 见 [普通服务的 stdio 回归](../crates/peregrine/src/workspace/plugin_backend.rs) 中的 `ordinary_service_jobs_require_permission_and_isolate_progress`。宿主不持有业务状态机，任务执行和进度数据由服务提供。
+- 见 [普通服务的 stdio 回归](../crates/dolina/src/workspace/plugin_backend.rs) 中的 `ordinary_service_jobs_require_permission_and_isolate_progress`。宿主不持有业务状态机，任务执行和进度数据由服务提供。
 
 **只授权当前点击。** 若要支持用户主动执行一次，将上例的 `build` 工具改为 `{"category":"execute","userAction":true,"notifyChanges":true}`，并在配对的原生视图填写 `user_actions: &["build"]`。在用户确认对应动作后才可调用 `backend.call`。不得在渲染、初始化、后台刷新或收到模型消息时触发。宿主复查服务、写权限、项目范围、安装快照与工具限制。一次点击只覆盖当前调用，Agent 和定时计划仍按各自的授权流程运行。
 
@@ -150,48 +150,48 @@ impl Render for Notes {
 
 ### 1.3 已审核事项来源的适配器与 GPUI 布局
 
-[事项 SDK](../crates/peregrine_plugin_sdk/src/tasks.rs)负责请求和会话接口。[GPUI SDK](../crates/peregrine_gpui/src/task.rs)的 `task::Contribution` 将 `adapter: Registration` 与 `layout: &'static dyn Layout` 配对。签名模块导出 `tasks`，例如 [`peregrine_zentao_ui::LAYOUT`](../../peregrine-zentao/ui/src/lib.rs)。模块和 Worker 的插件 ID、来源 ID 必须与清单相符。Worker 指纹包含模块文件，宿主会在验签并复核快照后用实际获批的指纹填充 `Registration.fingerprints`，避免循环计算。无窗口 MCP 辅助进程只为本次绑定的事项来源激活对应的签名模块。
+[事项 SDK](../crates/dolina_plugin_sdk/src/tasks.rs)负责请求和会话接口。[GPUI SDK](../crates/dolina_gpui/src/task.rs)的 `task::Contribution` 将 `adapter: Registration` 与 `layout: &'static dyn Layout` 配对。签名模块导出 `tasks`，例如 [`dolina_zentao_ui::LAYOUT`](../../dolina-zentao/ui/src/lib.rs)。模块和 Worker 的插件 ID、来源 ID 必须与清单相符。Worker 指纹包含模块文件，宿主会在验签并复核快照后用实际获批的指纹填充 `Registration.fingerprints`，避免循环计算。无窗口 MCP 辅助进程只为本次绑定的事项来源激活对应的签名模块。
 
-**旧式静态组合示例。** [禅道和 Test Lab 的组合](../../peregrine-zentao/tests/combined/src/main.rs)将布局及适配器分别静态登记，须预先提供获批的快照指纹。
+**旧式静态组合示例。** [禅道和 Test Lab 的组合](../../dolina-zentao/tests/combined/src/main.rs)将布局及适配器分别静态登记，须预先提供获批的快照指纹。
 
 ```rust
 fn main() {
-    peregrine_gpui::task::install(&[peregrine_zentao_ui::LAYOUT]);
-    peregrine::run_with_adapters(&[], &[testlab_ui::SURFACE], &[peregrine_zentao::ADAPTER]);
+    dolina_gpui::task::install(&[dolina_zentao_ui::LAYOUT]);
+    dolina::run_with_adapters(&[], &[testlab_ui::SURFACE], &[dolina_zentao::ADAPTER]);
 }
 ```
 
 1. 插件发布 `taskSource`，声明连接字段、事项类型、详情字段和操作。宿主先校验已审核、已启用的安装快照及项目范围。签名包更新会切换活动注册项。只有上面的旧式静态注册在进程启动时装入一次。
-2. [宿主选择适配器](../crates/peregrine/src/task_sources/native.rs) 时匹配插件、来源和经审阅的快照指纹，注册项另带认证修订。签名原生来源缺少适配器、出现重复、无效或快照不符时拒绝请求，不将凭据转给其他实现。普通 Worker 来源未配对静态适配器时使用 Worker。布局也必须与获准的实现匹配，单独注册布局不能取得连接权限。
+2. [宿主选择适配器](../crates/dolina/src/task_sources/native.rs) 时匹配插件、来源和经审阅的快照指纹，注册项另带认证修订。签名原生来源缺少适配器、出现重复、无效或快照不符时拒绝请求，不将凭据转给其他实现。普通 Worker 来源未配对静态适配器时使用 Worker。布局也必须与获准的实现匹配，单独注册布局不能取得连接权限。
 3. `Registration.create` 生成按连接隔离的 `Session`。宿主按调用借出 `Transport`，控制目的站点、登录路径、请求时限和响应上限。受信任的适配器仅在认证时读取凭据，禁止把密码和 Cookie 传回界面、Agent 或日志。变更安装、授权代次或认证实现时不沿用旧连接。同一进程里的原生代码仍需在编译前审查。
 4. 对逐次授权的来源，Worker API `^1.9` 的 `task.writeAuthorization` 填 `perAction`，同时声明非空 `operations`。连接不含写入开关和固定编号。保留老式开关的来源继续按既有范围限制。没有操作的来源只读。
-5. 通过 [宿主确认流程](../crates/peregrine/src/task_sources/writeback.rs) 才能提交。Agent 仅能制作草稿。用户确认后复验当前项目、连接、事项和操作，只有该次写入拿到临时范围。失效、撤权、内容冲突或已消费的确认均不可提交。结果未知时保留待核对状态，不自动重试。
+5. 通过 [宿主确认流程](../crates/dolina/src/task_sources/writeback.rs) 才能提交。Agent 仅能制作草稿。用户确认后复验当前项目、连接、事项和操作，只有该次写入拿到临时范围。失效、撤权、内容冲突或已消费的确认均不可提交。结果未知时保留待核对状态，不自动重试。
 
-[独立示例与回归命令](../../peregrine-zentao/README.md)包含同一个来源在两个实现之间的转换、与另一来源共存以及逐次授权的异常流程。
+[独立示例与回归命令](../../dolina-zentao/README.md)包含同一个来源在两个实现之间的转换、与另一来源共存以及逐次授权的异常流程。
 
 ### 1.4 无窗口原生命令与计划任务
 
 本节的 `commands::Registration` 仍通过旧式静态表注册。当前 `desktop::Exports` 没有命令表，独立插件包可使用已声明的 stdio 工具及任务接口。
 
-一个插件可以同时提供 [stdio 可执行文件](../examples/rust/native-jobs/src/main.rs)和[可静态链接的 Rust 库](../examples/rust/native-jobs/src/lib.rs)。二者共用同一份[服务清单](../examples/rust/native-jobs/plugin/peregrine-plugin.json)。默认桌面按既有 stdio 协议调用服务。发行方审核 Rust 源码与安装包后，可将实现链接到组合程序。工具和任务通过 [`peregrine_plugin_sdk::commands`](../crates/peregrine_plugin_sdk/src/commands.rs) 定义，业务库无需 GPUI。
+一个插件可以同时提供 [stdio 可执行文件](../examples/rust/native-jobs/src/main.rs)和[可静态链接的 Rust 库](../examples/rust/native-jobs/src/lib.rs)。二者共用同一份[服务清单](../examples/rust/native-jobs/plugin/dolina-plugin.json)。默认桌面按既有 stdio 协议调用服务。发行方审核 Rust 源码与安装包后，可将实现链接到组合程序。工具和任务通过 [`dolina_plugin_sdk::commands`](../crates/dolina_plugin_sdk/src/commands.rs) 定义，业务库无需 GPUI。
 
 **注册和分派**
 
-[示例入口](../examples/rust/native-jobs/desktop/src/main.rs)在编译时固定受信任的快照指纹。[`run_with_commands`](../crates/peregrine/src/lib.rs) 的参数依次为独立 GPUI 插件、配套视图、事项适配器和命令服务。桌面与 `--automation-runner` 在分派启动模式之前装入同一张静态表。前三组可为空。
+[示例入口](../examples/rust/native-jobs/desktop/src/main.rs)在编译时固定受信任的快照指纹。[`run_with_commands`](../crates/dolina/src/lib.rs) 的参数依次为独立 GPUI 插件、配套视图、事项适配器和命令服务。桌面与 `--automation-runner` 在分派启动模式之前装入同一张静态表。前三组可为空。
 
 ```rust
 const APPROVED: &[&str] = &[env!("QUEUE_CHECK_FINGERPRINT")];
 
 fn main() {
     let commands = const { &[native_jobs::registration(APPROVED)] };
-    peregrine::run_with_commands(&[], &[], &[], commands);
+    dolina::run_with_commands(&[], &[], &[], commands);
 }
 ```
 
 1. 在 `execution: declarative` 清单中声明本地 `mcpServers`、同服务的 `tools`、需要的 `context` 和可选 `jobs`。项目仍需安装、启用和授权。注册表不会自动安装服务或授予写权限。
-2. 声明 `commands::Registration { plugin, server, revision, fingerprints, commands }`。`plugin` 为安装包 ID，`server` 为清单里的服务名。`revision` 标识受信任实现，变更执行语义或兼容性时更新。`fingerprints` 使用审核过的目录快照的 [`worker::fingerprint`](../crates/peregrine/src/plugins/worker.rs)。生成方法见[示例构建步骤](../examples/rust/native-jobs/README.md)。分发压缩包摘要和当前用户目录现场计算出的指纹均不能充当信任列表。
-3. [宿主](../crates/peregrine/src/extensions/native_commands.rs)按安装归属和服务名配对。未登记该组合时继续使用原传输。已有配对却重名、快照不符、服务命令或声明有变化时拒绝调用，不向另一个进程重试。当前适用于声明式包自己的本地 stdio 服务，服务不能配置密钥、凭据包、OAuth 客户端，也不能同时作为 `contributes.ui` 的进程页面来源。§1.1 的独立 GPUI 视图可以单独配对。
-4. 每个 `Command { name, description, input, category, handler }` 对应这个服务中的一个声明工具，工具集合和类别须完整一致。`Category` 支持 `Read`、`Device`、`Execute`、`Destructive` 和 `External`。`input` 是静态 JSON 字符串，使用[宿主支持的对象 schema 子集](../crates/peregrine_plugin_api/src/jobs.rs)。对象要有 `properties` 和 `additionalProperties: false`。宿主拒绝未声明字段、顶层 `_meta` 和不符合定义的输入。控制按钮、普通工具和计划的各自授权规则继续生效。
+2. 声明 `commands::Registration { plugin, server, revision, fingerprints, commands }`。`plugin` 为安装包 ID，`server` 为清单里的服务名。`revision` 标识受信任实现，变更执行语义或兼容性时更新。`fingerprints` 使用审核过的目录快照的 [`worker::fingerprint`](../crates/dolina/src/plugins/worker.rs)。生成方法见[示例构建步骤](../examples/rust/native-jobs/README.md)。分发压缩包摘要和当前用户目录现场计算出的指纹均不能充当信任列表。
+3. [宿主](../crates/dolina/src/extensions/native_commands.rs)按安装归属和服务名配对。未登记该组合时继续使用原传输。已有配对却重名、快照不符、服务命令或声明有变化时拒绝调用，不向另一个进程重试。当前适用于声明式包自己的本地 stdio 服务，服务不能配置密钥、凭据包、OAuth 客户端，也不能同时作为 `contributes.ui` 的进程页面来源。§1.1 的独立 GPUI 视图可以单独配对。
+4. 每个 `Command { name, description, input, category, handler }` 对应这个服务中的一个声明工具，工具集合和类别须完整一致。`Category` 支持 `Read`、`Device`、`Execute`、`Destructive` 和 `External`。`input` 是静态 JSON 字符串，使用[宿主支持的对象 schema 子集](../crates/dolina_plugin_api/src/jobs.rs)。对象要有 `properties` 和 `additionalProperties: false`。宿主拒绝未声明字段、顶层 `_meta` 和不符合定义的输入。控制按钮、普通工具和计划的各自授权规则继续生效。
 
 | 处理器 | 使用方式 |
 |---|---|
@@ -200,7 +200,7 @@ fn main() {
 
 **一次调用的上下文**
 
-[工具桥](../crates/peregrine/src/extensions/bridge.rs)负责工具发现、按项目检查权限、审批和执行前复核。由宿主构造下列字段，插件不要从业务参数推断来源。
+[工具桥](../crates/dolina/src/extensions/bridge.rs)负责工具发现、按项目检查权限、审批和执行前复核。由宿主构造下列字段，插件不要从业务参数推断来源。
 
 | `Context` 字段 | 约定 |
 |---|---|
@@ -219,10 +219,10 @@ fn main() {
 
 ```mermaid
 flowchart TB
-    A[独立桌面启动器] --> H[Peregrine 主程序]
+    A[独立桌面启动器] --> H[Dolina 主程序]
     A --> R[共享桌面运行库]
-    R --> U[peregrine_gpui]
-    U --> S[peregrine_plugin_sdk]
+    R --> U[dolina_gpui]
+    U --> S[dolina_plugin_sdk]
     H -. 授权后加载 .-> P[签名插件模块]
     P --> R
     P --> C[插件领域库]
@@ -231,31 +231,31 @@ flowchart TB
     H --> S
     H --> U
     H --> B[进程插件适配器]
-    B --> W[peregrine_plugin_api]
+    B --> W[dolina_plugin_api]
 ```
 
 | 位置 | 应公开的内容 | 不承担的职责 |
 |---|---|---|
-| [`peregrine_plugin_sdk`](../crates/peregrine_plugin_sdk/src/lib.rs)（无 GPUI） | 标识、上下文、错误、取消、服务句柄、任务及事件 trait | 不创建窗口，不启动模型，不依赖桌面程序 |
-| `peregrine_gpui`（已有，扩展） | GPUI、主题与控件、页面和卡片工厂、导航与焦点接口 | 不解释业务状态，不提供裸工作区引用 |
-| `peregrine_plugin_api`（已有） | 可序列化的协议、校验、版本化 DTO | 不序列化 GPUI 对象、回调或密钥 |
+| [`dolina_plugin_sdk`](../crates/dolina_plugin_sdk/src/lib.rs)（无 GPUI） | 标识、上下文、错误、取消、服务句柄、任务及事件 trait | 不创建窗口，不启动模型，不依赖桌面程序 |
+| `dolina_gpui`（已有，扩展） | GPUI、主题与控件、页面和卡片工厂、导航与焦点接口 | 不解释业务状态，不提供裸工作区引用 |
+| `dolina_plugin_api`（已有） | 可序列化的协议、校验、版本化 DTO | 不序列化 GPUI 对象、回调或密钥 |
 | 主程序 | 注册、项目选择、授权、用户确认、路由、计划、运行记录、系统适配 | 不解析业务文件、协议、表结构或平台名 |
 | 业务插件仓库 | 自有 Rust 视图、领域逻辑、数据库迁移、服务、技能、测试和可选执行器 | 不依赖宿主内部模块，不控制授权结论 |
 
-**构建与 ABI。** [构建脚本](../script/build-desktop-macos.sh)在主仓库外生成临时 Cargo 工程，只依赖[应用库](../crates/peregrine/src/lib.rs)和[共享桌面运行库](../sdk/desktop/runtime/src/lib.rs)，以主仓库锁文件为基础。第一次构建得到 `libperegrine_desktop_sdk.dylib`。将签名前原始库的 SHA-256 作为 `PEREGRINE_DESKTOP_ABI` 写入第二次编译的客户端，核对两次构建及导出 SDK 的摘要一致。另以 `PEREGRINE_DESKTOP_PUBLISHER` 指定发行方的 Ed25519 原始公钥。客户端不依赖业务仓库，也不读取签名私钥。
+**构建与 ABI。** [构建脚本](../script/build-desktop-macos.sh)在主仓库外生成临时 Cargo 工程，只依赖[应用库](../crates/dolina/src/lib.rs)和[共享桌面运行库](../sdk/desktop/runtime/src/lib.rs)，以主仓库锁文件为基础。第一次构建得到 `libdolina_desktop_sdk.dylib`。将签名前原始库的 SHA-256 作为 `DOLINA_DESKTOP_ABI` 写入第二次编译的客户端，核对两次构建及导出 SDK 的摘要一致。另以 `DOLINA_DESKTOP_PUBLISHER` 指定发行方的 Ed25519 原始公钥。客户端不依赖业务仓库，也不读取签名私钥。
 
-**加载边界。** `peregrine_desktop_v1` 仅用 C 调用约定引导。模块比较 `desktop::runtime()` 的实例地址，确认与宿主共用同一份运行库，再返回 Rust `Exports` 指针。GPUI 类型、回调和对象仍遵循这次构建的 Rust ABI。不能靠入口名或 SDK 语义版本跨 ABI 加载。运行库变化后，发行方须基于新的 SDK 重新编译并签发插件。直接运行[默认启动器](../crates/peregrine/src/main.rs)也不会自动获得配套公钥和共享运行库。
+**加载边界。** `dolina_desktop_v1` 仅用 C 调用约定引导。模块比较 `desktop::runtime()` 的实例地址，确认与宿主共用同一份运行库，再返回 Rust `Exports` 指针。GPUI 类型、回调和对象仍遵循这次构建的 Rust ABI。不能靠入口名或 SDK 语义版本跨 ABI 加载。运行库变化后，发行方须基于新的 SDK 重新编译并签发插件。直接运行[默认启动器](../crates/dolina/src/main.rs)也不会自动获得配套公钥和共享运行库。
 
 ## 3. 注册、启用与卸载
 
 ### 3.1 插件描述与版本
 
-**签名桌面模块。** 安装库分别保存业务清单版本、快照目录和审核通过的 `desktop` 摘要。`native/desktop.json` 保存 `sdk` 与 `signature`。签发器与[宿主验证器](../crates/peregrine/src/plugins/desktop.rs)对域标识、原始 SDK 摘要及按路径排序的文件集合计算 SHA-256，再对结果执行 Ed25519 签名与验证。路径与文件内容都带长度。签名覆盖清单、`native/desktop.dylib`、配套 Worker 或服务和所有列出的资源，排除签名记录自身。清单 API 版本和桌面 ABI 需分别校验。
+**签名桌面模块。** 安装库分别保存业务清单版本、快照目录和审核通过的 `desktop` 摘要。`native/desktop.json` 保存 `sdk` 与 `signature`。签发器与[宿主验证器](../crates/dolina/src/plugins/desktop.rs)对域标识、原始 SDK 摘要及按路径排序的文件集合计算 SHA-256，再对结果执行 Ed25519 签名与验证。路径与文件内容都带长度。签名覆盖清单、`native/desktop.dylib`、配套 Worker 或服务和所有列出的资源，排除签名记录自身。清单 API 版本和桌面 ABI 需分别校验。
 
-**旧式静态页面。** 保留 §1 的 `Plugin`、`Page` 字面量。[`Registration`](../crates/peregrine_gpui/src/lib.rs) 由 `plugin` 和 `core` 组成。旧页面通过 `Registration::from_pages(&PLUGIN)` 注册，缺省插件版本为 `0.0.0`，SDK 要求为 `^0.1`，没有服务依赖。要声明真实版本和服务关系，可写成下面的形式。
+**旧式静态页面。** 保留 §1 的 `Plugin`、`Page` 字面量。[`Registration`](../crates/dolina_gpui/src/lib.rs) 由 `plugin` 和 `core` 组成。旧页面通过 `Registration::from_pages(&PLUGIN)` 注册，缺省插件版本为 `0.0.0`，SDK 要求为 `^0.1`，没有服务依赖。要声明真实版本和服务关系，可写成下面的形式。
 
 ```rust
-use peregrine_gpui::{Registration, sdk::CoreRegistration};
+use dolina_gpui::{Registration, sdk::CoreRegistration};
 static PLUGINS: &[Registration] = &[Registration {
     plugin: &native_project::PLUGIN,
     core: CoreRegistration {
@@ -292,8 +292,8 @@ struct Registration {
 
 **签名模块的生命周期。**
 
-1. [安装器](../crates/peregrine/src/extensions/catalog.rs)预览时检查发行签名、ABI 和文件集合。用户明确确认后，将内容复制到新快照再验签。两次摘要不同即拒装。
-2. [安装库](../crates/peregrine/src/extensions/mod.rs)保存前准备已启用插件的注册项。首次激活该快照时重验批准摘要、插件 ID、版本与适用的 Worker 指纹，仅加载经过校验的模块字节。注册失败会中止本次变更。保存成功才发布新表。启动时失效的快照会被隔离，避免影响其他插件。
+1. [安装器](../crates/dolina/src/extensions/catalog.rs)预览时检查发行签名、ABI 和文件集合。用户明确确认后，将内容复制到新快照再验签。两次摘要不同即拒装。
+2. [安装库](../crates/dolina/src/extensions/mod.rs)保存前准备已启用插件的注册项。首次激活该快照时重验批准摘要、插件 ID、版本与适用的 Worker 指纹，仅加载经过校验的模块字节。注册失败会中止本次变更。保存成功才发布新表。启动时失效的快照会被隔离，避免影响其他插件。
 3. 派发按插件 ID 和活动快照目录查询，项目范围及调用权限单独校验。同 ABI 的更新与回退都须重新审核，无需重启应用。停用和卸载会移除活动项。已打开的页面可能需要重新进入，任务与未保存状态的跨版本迁移须由插件处理。
 4. 模块按批准摘要缓存。GPUI 对象、异步回调和虚函数表可能继续引用旧代码，因此已加载的旧映像要到进程退出才回收。频繁换版可能增加内存占用。停用不能强制终止插件线程或撤销既有副作用。
 
@@ -373,10 +373,10 @@ Dashboard.on_run(user_action)
 
 ### 4.3 已实现的只读接口
 
-GPUI 页面在挂载时拿到 [Host](../crates/peregrine_gpui/src/lib.rs)。领域库依赖无窗口 SDK 的 [project](../crates/peregrine_plugin_sdk/src/project.rs)、[storage](../crates/peregrine_plugin_sdk/src/storage.rs) 和 [references](../crates/peregrine_plugin_sdk/src/references.rs)。下例按选定的目录键查询标签。界面先枚举目录，把选择保存在本项目中。每次打开页面都重新取目录句柄。
+GPUI 页面在挂载时拿到 [Host](../crates/dolina_gpui/src/lib.rs)。领域库依赖无窗口 SDK 的 [project](../crates/dolina_plugin_sdk/src/project.rs)、[storage](../crates/dolina_plugin_sdk/src/storage.rs) 和 [references](../crates/dolina_plugin_sdk/src/references.rs)。下例按选定的目录键查询标签。界面先枚举目录，把选择保存在本项目中。每次打开页面都重新取目录句柄。
 
 ```rust
-use peregrine_gpui::{Host, sdk::project::{ReadError, ResolvedRevision, Revision}};
+use dolina_gpui::{Host, sdk::project::{ReadError, ResolvedRevision, Revision}};
 
 pub async fn tag_at(host: &Host, key: &str, tag: String)
     -> Result<ResolvedRevision, ReadError>
@@ -405,7 +405,7 @@ pub async fn tag_at(host: &Host, key: &str, tag: String)
 
 **撤销与超时。** 页面渲染只读内存。挂载时及后台查询前后复查插件启用代次。另一进程停用再启用后，旧请求返回 `Revoked`，没有常驻轮询。一次后台读取最多等待 6 秒，超时丢弃结果。宿主可停止 Git 子进程，无法强制中止同进程插件闭包。可信插件仍须限制读取量，并在更新视图前再次核对 `lifetime` 和当前请求序号。
 
-**验证。** 仅测试构建开启 `ui-test` 后可用 [NativeFixture](../crates/peregrine/src/plugins/project_read/fixture.rs)。每个实例创建专用临时配置档，测试代码可通过 `snapshot_path` 放入一个独立副本。释放实例会撤销句柄。生产构建不提供这个写入口。
+**验证。** 仅测试构建开启 `ui-test` 后可用 [NativeFixture](../crates/dolina/src/plugins/project_read/fixture.rs)。每个实例创建专用临时配置档，测试代码可通过 `snapshot_path` 放入一个独立副本。释放实例会撤销句柄。生产构建不提供这个写入口。
 
 ## 5. 一次调用怎样到达插件
 
@@ -478,7 +478,7 @@ Git 接口返回独立的 `rootId/repositoryId/head/branch?/tags/dirty`。工作
 
 ### 7.3 请求与会话
 
-连接修订变更时清除旧会话、登录合并任务与缓存。登录状态按配置档、插件、连接、目标和修订隔离。凭据从系统服务临时取用，连接页面只显示已配置状态。默认校验 HTTPS 证书，限制连接、总耗时、响应大小和重定向。日志只记来源、操作、状态、耗时与关联号，禁止记录认证头、Cookie、裸请求体及未脱敏附件。具体策略见 [禅道迁移](../../peregrine-zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md)。
+连接修订变更时清除旧会话、登录合并任务与缓存。登录状态按配置档、插件、连接、目标和修订隔离。凭据从系统服务临时取用，连接页面只显示已配置状态。默认校验 HTTPS 证书，限制连接、总耗时、响应大小和重定向。日志只记来源、操作、状态、耗时与关联号，禁止记录认证头、Cookie、裸请求体及未脱敏附件。具体策略见 [禅道迁移](../../dolina-zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md)。
 
 ## 8. 事件、跨插件协作与任务
 

@@ -14,15 +14,15 @@ Worker 是运行在独立 Node 进程里的插件。与 M2 只能按清单填草
 
 ## 从模板开始
 
-在仓库根目录运行以下命令。需要 Node 20 或以上；构建 Peregrine 后，CLI 默认使用 `target/debug/peregrine`，也可用 `PEREGRINE_BIN` 指定二进制。以下示例不会修改现有对话或设置。
+在仓库根目录运行以下命令。需要 Node 20 或以上；构建 Dolina 后，CLI 默认使用 `target/debug/dolina`，也可用 `DOLINA_BIN` 指定二进制。以下示例不会修改现有对话或设置。
 
 ```sh
-cargo build -p peregrine
+cargo build -p dolina
 work=$(mktemp -d)
-node script/peregrine-plugin.mjs new "$work/hello" example.hello
-node script/peregrine-plugin.mjs validate "$work/hello"
-node script/peregrine-plugin.mjs run "$work/hello" --trust-local-code command hello '{}'
-node script/peregrine-plugin.mjs pack "$work/hello" "$work/hello.tar"
+node script/dolina-plugin.mjs new "$work/hello" example.hello
+node script/dolina-plugin.mjs validate "$work/hello"
+node script/dolina-plugin.mjs run "$work/hello" --trust-local-code command hello '{}'
+node script/dolina-plugin.mjs pack "$work/hello" "$work/hello.tar"
 ```
 
 `new` 的模板带本地 SDK，无需下载 npm 包。`validate` 和 `pack` 不执行插件：清单、主入口和 `files` 中列出的模块、资源一起校验，输出文件清单和内容摘要。`pack` 可在命令后追加文件，只用于这次打包；不带额外参数时，校验与打包得到相同摘要。同一份内容可重复打出相同 `.tar`，不会自动收录 `.env` 或其他未列出的文件，也不会覆盖旧包。应用当前从文件夹安装，可把发行包解开到独立目录，再选择那个目录。
@@ -30,14 +30,14 @@ node script/peregrine-plugin.mjs pack "$work/hello" "$work/hello.tar"
 `run` 必须显式写 `--trust-local-code`；它使用临时宿主数据目录，每次运行不会复用上一次 CLI 的计数。仓库中的 [本地计数器](../examples/plugins/trusted-worker/) 自带 SDK，适合就地运行或复制到目标目录后安装：
 
 ```sh
-node script/peregrine-plugin.mjs run examples/plugins/trusted-worker --trust-local-code command increment '{"amount":2}'
-node script/peregrine-plugin.mjs run examples/plugins/trusted-worker --trust-local-code hook '一条合成测试消息'
+node script/dolina-plugin.mjs run examples/plugins/trusted-worker --trust-local-code command increment '{"amount":2}'
+node script/dolina-plugin.mjs run examples/plugins/trusted-worker --trust-local-code hook '一条合成测试消息'
 ```
 
 ## 改一行，自动再跑一次
 
 ```sh
-node script/peregrine-plugin.mjs watch "$work/hello" --trust-local-code command hello '{}'
+node script/dolina-plugin.mjs watch "$work/hello" --trust-local-code command hello '{}'
 ```
 
 `watch` 会运行一次指定命令（也可改为 `hook '测试消息'`），随后只监听**清单、主入口和 `files` 所列文件**。两次扫描内容一致才换到新进程，未声明文件的改动不会触发。终端用 JSON 行报告 `watching`、`reload`、`result`、`error` 或 `blocked`。保存坏代码只报告错误，修好会重跑；若提示入口无效，也可先用 `node --check` 检查对应 `.mjs`。
@@ -46,7 +46,7 @@ node script/peregrine-plugin.mjs watch "$work/hello" --trust-local-code command 
 
 桌面侧已经复用同一开发宿主。打开「设置 → 插件 → 调试本地插件」；桌面只在你明确点击后才运行，保存文件仅重载。见 [桌面调试与验收记录](PLUGIN_DESKTOP_DEV.md)。
 
-Worker 清单由宿主提供 [JSON Schema](../sdk/typescript/worker-manifest.schema.json) 和 [TypeScript 类型](../sdk/typescript/index.d.ts)。若让 Agent 帮忙写插件，可用仓库里的 [Peregrine 插件编写技能](../.agents/skills/peregrine-plugin-author/SKILL.md)。
+Worker 清单由宿主提供 [JSON Schema](../sdk/typescript/worker-manifest.schema.json) 和 [TypeScript 类型](../sdk/typescript/index.d.ts)。若让 Agent 帮忙写插件，可用仓库里的 [Dolina 插件编写技能](../.agents/skills/dolina-plugin-author/SKILL.md)。
 
 ## 能力与限制
 
@@ -65,11 +65,11 @@ Worker 清单由宿主提供 [JSON Schema](../sdk/typescript/worker-manifest.sch
 ## 离线验收
 
 ```sh
-cargo test -p peregrine_plugin_api
-cargo test -p peregrine --features ui-test
-cargo test -p peregrine --features ui-test real_worker_ -- --ignored
-target/debug/peregrine --plugin-worker-types | cmp - sdk/typescript/index.d.ts
-target/debug/peregrine --plugin-worker-schema | cmp - sdk/typescript/worker-manifest.schema.json
+cargo test -p dolina_plugin_api
+cargo test -p dolina --features ui-test
+cargo test -p dolina --features ui-test real_worker_ -- --ignored
+target/debug/dolina --plugin-worker-types | cmp - sdk/typescript/index.d.ts
+target/debug/dolina --plugin-worker-schema | cmp - sdk/typescript/worker-manifest.schema.json
 node script/test-plugin-dev.mjs
 ```
 

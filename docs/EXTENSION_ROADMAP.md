@@ -1,4 +1,4 @@
-# Peregrine 扩展体系总规划：插件、MCP、技能、知识库、记忆
+# Dolina 扩展体系总规划：插件、MCP、技能、知识库、记忆
 
 本文是这五块的**总规划和工作规范**：现在做到哪、还差什么、按什么顺序做、每一步怎么做、做到什么程度才算完成，以及做的时候必须遵守的规则。排期和验收以本文为准；做完一项，就回来更新 §3 的现状表和 §5 的里程碑。
 
@@ -17,7 +17,7 @@
 | [M6_DESIGN.md](M6_DESIGN.md) | Agent、模型预设、Worker 沙箱、团队工作流 | 平台实现或验收范围变化时 |
 | [EXTENSION_AFTER_M6.md](EXTENSION_AFTER_M6.md) | M6 后续七项工作的优先级、启动条件和验收标准 | 评估需求、排期或验收时 |
 | [MEMORY_BACKEND_DESIGN.md](MEMORY_BACKEND_DESIGN.md) | 外部记忆后端的 MCP 契约和接管范围 | 后端协议变化时 |
-| [统一原型](../design/peregrine-prototype.html) / [页面索引](../design/README.md) | 所有界面 | 任何界面改动之前 |
+| [统一原型](../design/dolina-prototype.html) / [页面索引](../design/README.md) | 所有界面 | 任何界面改动之前 |
 
 当前行为以 [EXTENSIONS.md](EXTENSIONS.md) 与实现为准，排期和验收以本文为准。
 
@@ -25,7 +25,7 @@
 
 | 名称 | 一句话 | 例子 | 谁用它 |
 |---|---|---|---|
-| **插件** | 安装和分发的单位，可提供技能、MCP 服务、知识库、命令、侧栏页面及本地 Worker | 团队工具包提供发版技能，禅道插件提供任务来源 | 用户安装，Peregrine 按授权加载 |
+| **插件** | 安装和分发的单位，可提供技能、MCP 服务、知识库、命令、侧栏页面及本地 Worker | 团队工具包提供发版技能，禅道插件提供任务来源 | 用户安装，Dolina 按授权加载 |
 | **MCP 服务** | 给 Agent 用的工具 | 查 Bug、查日志、精确计算 | Agent 在对话里调用 |
 | **技能** | 一份 `SKILL.md` 写成的做事方法 | 「发版前检查清单」 | Agent 按需阅读 |
 | **知识库** | 你选给 Agent 查的资料，带出处 | 接口文档、以前的对话 | Agent 检索，或你用 `@` 引用 |
@@ -36,17 +36,17 @@
 ```
 插件（分发 + 功能单位）
  ├─ 带来：技能、MCP 服务、知识库         → 交给 Agent 用
- ├─ 带来：命令、菜单、设置、页面、钩子     → 扩展 Peregrine 自己
- └─ 内置插件：知识库、记忆、电脑控制……   → Peregrine 自带的功能也按插件装载
+ ├─ 带来：命令、菜单、设置、页面、钩子     → 扩展 Dolina 自己
+ └─ 内置插件：知识库、记忆、电脑控制……   → Dolina 自带的功能也按插件装载
 ```
 
-所以「插件」不和另外四个并列：MCP、技能、知识库是插件能**携带**的内容；知识库、记忆本身又是 Peregrine 的**内置插件**。
+所以「插件」不和另外四个并列：MCP、技能、知识库是插件能**携带**的内容；知识库、记忆本身又是 Dolina 的**内置插件**。
 
 ## 2. 最终要达到的样子
 
 1. **内核小，功能都是插件。** 内核只留窗口、分屏、会话和时间线、Agent 驱动、存储、审批、模型配置、更新和插件运行时本身。其余功能做成内置插件，可以单独启停。
 2. **内置和第三方同一套规则。** 同一份清单格式、同一组扩展点；区别只在代码在哪运行、被信任到什么程度。
-3. **开发者能扩展界面和行为，不改 Peregrine 源码。** 有 TypeScript SDK、类型定义、示例插件、文档，以及一个教 Agent 写 Peregrine 插件的技能。
+3. **开发者能扩展界面和行为，不改 Dolina 源码。** 有 TypeScript SDK、类型定义、示例插件、文档，以及一个教 Agent 写 Dolina 插件的技能。
 4. **用户在一处统一管理。** 五个设置页加上对话里的「扩展」面板；生效范围统一按「全局 → 项目 → 本次对话」三层计算。
 5. **不改 Agent 自己的配置。** 每次对话启动时把这次要用的清单传给 Agent；Codex、Claude Code、Pi 和 ACP 类 Agent 用同一套库。
 6. **能用别人的生态。** Claude / Codex 插件、MCP 官方注册表、skills.sh 技能直接用；Magpie 等其他格式按兼容清单逐个接入。
@@ -71,7 +71,7 @@
 | 第三方插件的 JS 工具 | 🟡 | QuickJS，只能做纯计算工具；不能访问文件、网络、命令 |
 | Magpie 插件兼容 | 🟡 | 只适配了 Calc 一个包的 `eval`、`convert` |
 | Claude 插件里的 `commands/`、`agents/`、`hooks/` | 🟡 | 命令展开为斜杠命令；子 Agent 按各 Agent 能力注入；钩子需勾选确认。带独立上下文或命令级钩子的单项跳过 |
-| 第三方清单 `peregrine-plugin.json` | ✅ | 与已支持的旧清单共存，未开放字段不装 |
+| 第三方清单 `dolina-plugin.json` | ✅ | 与已支持的旧清单共存，未开放字段不装 |
 | 声明式扩展点：命令、快捷键、菜单、设置项、斜杠命令 | ✅ | 支持斜杠提示词、枚举设置及五个菜单位置；入口只填草稿 |
 | 本地 Worker 宿主和首批 API | ✅ | Node 20+，支持命令、观察钩子、自有存储和设置、通知，超时和连续崩溃有回归测试。远程市场安装暂未开放 |
 | TypeScript SDK、示例、开发文档、插件编写技能 | ✅ | [开发指南](PLUGIN_WORKER_DEV.md)、[示例](../examples/plugins/)和命令行工具可用。SDK 已验证本地安装，未发布到 npm |
@@ -89,7 +89,7 @@
 | stdio 和 Streamable HTTP 服务，测试并读取工具 | ✅ | |
 | 静态密钥、OAuth（公共客户端动态注册），凭据存钥匙串 | ✅ | |
 | 本机网关：只读映射、写入逐次审批、停用单个工具、停止 | ✅ | |
-| 合并成一个 `peregrine` 服务（`tool_search` / `tool_call`） | ✅ | 默认关闭 |
+| 合并成一个 `dolina` 服务（`tool_search` / `tool_call`） | ✅ | 默认关闭 |
 | 进程按项目共用或按对话单开，空闲回收 | ✅ | |
 | 调用日志（不记参数），30 天保留 | ✅ | |
 | MCP 官方注册表 | ✅ | |
@@ -110,7 +110,7 @@
 |---|---|---|
 | 链接或复制 `SKILL.md` 目录，生效范围 | ✅ | |
 | skills.sh 搜索和安装 | ✅ | |
-| 技能索引（`peregrine-skills`），手动技能 `/skill:pg-…` | ✅ | |
+| 技能索引（`dolina-skills`），手动技能 `/skill:pg-…` | ✅ | |
 | Agent 自带技能只读展示，同名以 Agent 的为准 | ✅ | |
 | 四类 Agent 注入 | ✅ | Pi、Codex、Claude Code、OpenCode（ACP）均已用真实模型验证索引开、关 |
 | 项目里的 `.agents/skills`（逐项审核后生效） | ✅ | 只交给所属项目单聊，使用审核快照；扫描和审核不执行脚本 |
@@ -166,9 +166,9 @@ M1–M6 已交付插件管理、开发工具、本地 Worker 和对话扩展。�
 - 每个扩展点登记：名称、数据格式（JSON Schema）、最低档位（data / declarative / worker / native）、从哪个 API 版本开始有、首个使用者。
 - 尚未开放的名称（如 `fileViewers`、`approvalPolicies`）保留，清单使用时拒绝安装。`agents` 和 `models` 走声明式清单，`reviewProviders` 和 `handoffTargets` 走 Worker 清单。
 - 宿主 API 版本号 `1.x`；加扩展点只升次版本；插件用 `host.has("扩展点")` 探测。
-- 代码：`crates/peregrine/src/plugins/registry.rs`；`plugins::registered` 改为从注册表读。
+- 代码：`crates/dolina/src/plugins/registry.rs`；`plugins::registered` 改为从注册表读。
 
-**P-2 第三方清单 `peregrine-plugin.json`。**
+**P-2 第三方清单 `dolina-plugin.json`。**
 - 字段按 [PLUGIN_PLATFORM.md §3](PLUGIN_PLATFORM.md#3-插件清单)。和 `.codex-plugin/`、`.claude-plugin/` 共存，原来那部分照旧导入。
 - 安装时把清单解析成和内置插件同样的注册结构；停用、卸载时按注册的反顺序撤掉。
 - 档位不够用的扩展点在安装前报错，不装一半。
@@ -188,7 +188,7 @@ M1–M6 已交付插件管理、开发工具、本地 Worker 和对话扩展。�
 - 启动时清空环境变量，只给白名单（沿用 `Process::spawn_clean`）。
 - 限额：命令 60 秒、发送前 Worker 钩子总计 2 秒、单条消息 8 MiB；单个 Worker 串行执行，含排队最多 4 个调用。
 - 现有 QuickJS 运行时保留，只用于纯计算工具，不再扩展。
-- 代码：新建 `crates/peregrine_plugin_api`（协议和类型），宿主放 `plugins/worker.rs`。
+- 代码：新建 `crates/dolina_plugin_api`（协议和类型），宿主放 `plugins/worker.rs`。
 
 **P-5 宿主 API 和能力检查。**
 - 方法和需要的能力按 [PLUGIN_PLATFORM.md §4.4](PLUGIN_PLATFORM.md#44-宿主-apiworker-能调用的)：存储、设置、密钥、网络、运行命令、读写项目、读会话、给 Agent 发消息、通知、弹出选择和确认。
@@ -201,25 +201,25 @@ M1–M6 已交付插件管理、开发工具、本地 Worker 和对话扩展。�
 - 这是新界面，先进原型审核。
 
 **P-7 TypeScript SDK 和开发者工具。**
-- npm 包 `@peregrine/plugin-sdk`，源码放 `sdk/typescript/`。类型由 `peregrine_plugin_api` 生成（Rust 类型 → JSON Schema → TypeScript），保证两边一致。
-- 提供 `peregrine-plugin` 命令行：新建模板、校验清单、本地打包、在 Peregrine 里以开发模式加载（文件改了自动重载）。
+- npm 包 `@dolina/plugin-sdk`，源码放 `sdk/typescript/`。类型由 `dolina_plugin_api` 生成（Rust 类型 → JSON Schema → TypeScript），保证两边一致。
+- 提供 `dolina-plugin` 命令行：新建模板、校验清单、本地打包、在 Dolina 里以开发模式加载（文件改了自动重载）。
 - 每开放一个扩展点，同时交付：示例插件（放 `examples/plugins/`）、类型、文档、测试。
-- 附一个「写 Peregrine 插件」技能，让 Agent 帮开发者写插件。
+- 附一个「写 Dolina 插件」技能，让 Agent 帮开发者写插件。
 
 **P-8 组件树和界面扩展点。**
-- 插件返回 JSON 组件树，Peregrine 用自己的组件绘制，外观、焦点、键盘规则和应用一致。不嵌网页。
+- 插件返回 JSON 组件树，Dolina 用自己的组件绘制，外观、焦点、键盘规则和应用一致。不嵌网页。
 - 第一批组件按 [PLUGIN_PLATFORM.md §7](PLUGIN_PLATFORM.md#7-界面扩展怎么画)；组件本身先进原型审核。
 - 本地 Worker 通过 `views` 提供侧栏页面，还可提供 `statusBarItems`、`composerActions` 和 `messageBlocks`。不开放独立 `pages`。
 - 插件界面出错时，在它的位置显示「这个插件出错了」和「重试」，不影响其他界面。
 
 **P-9 任务来源和第一个外部插件。**
 - 扩展点 `taskSources`：列表、详情、评论、回写，协议形状参考 Antumi v1。
-- 首个任务来源为独立仓库中的[禅道插件](../../peregrine-zentao/plugin/)，使用 SDK 开发。
+- 首个任务来源为独立仓库中的[禅道插件](../../dolina-zentao/plugin/)，使用 SDK 开发。
 
 **P-10 兼容其他生态。**
 - Claude 插件：`commands/` 转成斜杠命令；`agents/` 转成子 Agent 定义（只对支持的 Agent 生效）；`hooks/` 只在用户确认后，映射到同名钩子。技术设计见 [CLAUDE_PLUGIN_COMPAT.md](CLAUDE_PLUGIN_COMPAT.md)。
 - Magpie：不做通用 Bun / npm 宿主。维护一份**兼容清单**，每个包固定版本和文件哈希，逐个适配和验收；清单外的包安装时说清楚「不支持」。
-- Peregrine 自己的插件市场：沿用 Git 市场格式，加 `peregrine-plugin.json` 条目；签名和审核放到后期决定（§7）。
+- Dolina 自己的插件市场：沿用 Git 市场格式，加 `dolina-plugin.json` 条目；签名和审核放到后期决定（§7）。
 
 **P-11 系统级沙箱。** 三个平台按 Worker 授权限制文件、网络和程序执行。
 - 平台实现见 [M6_DESIGN.md §4](M6_DESIGN.md#4-p-11worker-系统级沙箱)，验收记录见 §6.8。
@@ -288,7 +288,7 @@ M1–M6 已交付插件管理、开发工具、本地 Worker 和对话扩展。�
 
 | 里程碑 | 内容 | 需要先出原型的界面 | 验收 |
 |---|---|---|---|
-| **M1 收尾和补测（功能验收通过）** | M-1、S-1、R-3、M-3、K-2；修好已知不稳定测试 `refreshing_updates_changed_documents_and_removes_deleted_ones` | 群聊扩展面板已审核 | 四类 Agent 通过真实模型验证；检索基准达标；Peregrine 应用全量套件通过，workspace 旧回放问题另记 |
+| **M1 收尾和补测（功能验收通过）** | M-1、S-1、R-3、M-3、K-2；修好已知不稳定测试 `refreshing_updates_changed_documents_and_removes_deleted_ones` | 群聊扩展面板已审核 | 四类 Agent 通过真实模型验证；检索基准达标；Dolina 应用全量套件通过，workspace 旧回放问题另记 |
 | **M2 声明式扩展点（已实现）** | P-1、P-2、P-3；B-1（知识库解锁）、B-2 的设置页部分、B-4；S-4；M-2、S-2 | 插件设置表单、命令面板里的插件命令、五处菜单、项目分组、知识库开关 | 发版工具包仅靠清单注册扩展点；项目来源先审核，变更后暂停；知识库可关闭且不删数据 |
 | **M3 插件跑代码（首版验收完成）** | P-4、P-5、P-6、P-7（本地 Worker、第一批接口、SDK、命令行和桌面调试） | 安装权限、更新差异、出错与重试、桌面调试已审核并接入 | SDK 示例在应用运行命令与观察钩子；越权拒绝，连续 3 次异常进入可重试状态；卸载后旧会话无法继续调用 |
 | **M4 界面扩展和任务来源（已验收）** | P-8、P-9；B-2 剩余、B-3、B-5；K-5、K-6；R-1、R-2 | 第一批组件、侧栏插件页、状态栏项、消息卡片、任务来源、对话引用 | 禅道写回、知识库出处和记忆标错已验收。电脑控制已用真实模型验收按应用询问、始终允许、撤销和停止控制 |
@@ -301,19 +301,19 @@ M1–M6 已交付插件管理、开发工具、本地 Worker 和对话扩展。�
 - **K-2 / R-3｜已验收：** 中文检索 Hit@6 达到 72.7% / 100%；真实提炼新增两条可核对出处的候选，未确认前不进入开场摘要。
 - **离线｜知识库刷新：** 后台拿不到索引写锁时仍跳过本轮刷新；回归测试持锁执行实际刷新逻辑，确定性检查索引初建、更新和删除。扩展测试以 12 线程连续执行 20 轮均通过。
 - **离线｜排队草稿：** 原断言只覆盖旧的输入框回填；开启持久队列时，发送失败的文本保留在待发队列与磁盘日志中，不重复填入输入框。测试分别验证两种行为。
-- **离线｜套件结果：** Peregrine 应用套件 137 通过、0 失败、16 跳过；Pi crate 19 通过。整个 workspace 的 OpenCode 录制回放有 9 项失败：录制的初始化帧没有现有驱动已声明的 compaction 能力，不是本次真实 MCP 验收失败。
-- **M-3｜已验收（无模型）：** [群聊只读 MCP 原型](../design/peregrine-prototype.html#session-ext-group-mcp) 已审核并接入输入栏「成员只读」右侧。macOS 一个隔离实例验证 1440 / 900 像素宽、深浅主题、默认关闭、计数和下一条消息提示、两个群聊的授权互不影响、裸 Enter 不切换、Tab / 空格操作、Esc 关闭、前往 MCP 设置。另有 1100 / 720 像素宽 GPUI 定向测试通过；应用常规套件 137 通过、0 失败、17 跳过（本条 GPUI 隔离验收按需单跑）。
+- **离线｜套件结果：** Dolina 应用套件 137 通过、0 失败、16 跳过；Pi crate 19 通过。整个 workspace 的 OpenCode 录制回放有 9 项失败：录制的初始化帧没有现有驱动已声明的 compaction 能力，不是本次真实 MCP 验收失败。
+- **M-3｜已验收（无模型）：** [群聊只读 MCP 原型](../design/dolina-prototype.html#session-ext-group-mcp) 已审核并接入输入栏「成员只读」右侧。macOS 一个隔离实例验证 1440 / 900 像素宽、深浅主题、默认关闭、计数和下一条消息提示、两个群聊的授权互不影响、裸 Enter 不切换、Tab / 空格操作、Esc 关闭、前往 MCP 设置。另有 1100 / 720 像素宽 GPUI 定向测试通过；应用常规套件 137 通过、0 失败、17 跳过（本条 GPUI 隔离验收按需单跑）。
 
 ### M2 进展（2026-12-07）
 
-- **P-1 / P-2 第一批：** 原生 `peregrine-plugin.json` 接入现有安装、作用域和卸载流程，支持技能、MCP 和知识库。扩展点保留名、执行档、宿主 API 与应用版本在预览时校验；不支持的贡献会被拒绝。提供 [Schema](schemas/peregrine-plugin-v1.json) 和 [可安装的发版工具包](../examples/plugins/release-kit/)。
-- **验收（未调用模型）：** macOS 隔离实例从文件夹读清单，裸按 Enter 不安装，明确确认后 `release-check` 出现在技能页，「发版手册」出现在知识库页。离线回归检查混合旧清单、命令预览不执行、路径越界和未开放扩展点被拒绝、手动授权和卸载后的撤回。Peregrine 全量测试 141 通过、0 失败、17 跳过。
-- **P-3 已接入首批扩展点：** [命令面板](../design/peregrine-prototype.html#m2-plugin-commands) 和 [插件设置](../design/peregrine-prototype.html#m2-plugin-settings) 已按批准原型接入。命令面板和快捷键只填 `/release-check` 草稿；只有用户发送才展开提示词，读取插件自己的默认环境值。菜单、项目来源分组、设置页迁移和知识库解锁都还没有落地，不计入本批。
+- **P-1 / P-2 第一批：** 原生 `dolina-plugin.json` 接入现有安装、作用域和卸载流程，支持技能、MCP 和知识库。扩展点保留名、执行档、宿主 API 与应用版本在预览时校验；不支持的贡献会被拒绝。提供 [Schema](schemas/dolina-plugin-v1.json) 和 [可安装的发版工具包](../examples/plugins/release-kit/)。
+- **验收（未调用模型）：** macOS 隔离实例从文件夹读清单，裸按 Enter 不安装，明确确认后 `release-check` 出现在技能页，「发版手册」出现在知识库页。离线回归检查混合旧清单、命令预览不执行、路径越界和未开放扩展点被拒绝、手动授权和卸载后的撤回。Dolina 全量测试 141 通过、0 失败、17 跳过。
+- **P-3 已接入首批扩展点：** [命令面板](../design/dolina-prototype.html#m2-plugin-commands) 和 [插件设置](../design/dolina-prototype.html#m2-plugin-settings) 已按批准原型接入。命令面板和快捷键只填 `/release-check` 草稿；只有用户发送才展开提示词，读取插件自己的默认环境值。菜单、项目来源分组、设置页迁移和知识库解锁都还没有落地，不计入本批。
 - **P-3 真机验收（未调用模型）：** macOS 隔离实例从文件夹安装发版工具包；安装确认和命令面板的裸 Enter 都不执行动作。命令面板明确选中、⌘⇧L、输入 `/release` 后选建议，三条路线都只填草稿，快捷键保留已有文字。设置弹窗初始不选中操作按钮，未改动时保存不可用；取消不写入，保存「生产」后重开弹窗和重启应用均保留。停用插件后命令不再出现在面板，原草稿未发送；隔离目录没有会话消息。验证了 1440 / 900 像素窗口以及深浅主题，最终恢复启用并把示例设置还原为「预发」。
 - **P-3 离线验收（未调用模型）：** 应用套件 143 通过、0 失败、18 跳过；另单跑了 1 项隔离 GPUI 流程，通过。覆盖默认值/保存值改变模板、补充文字、手动授权隔离、卸载后撤回及旧草稿拦截、斜杠重名拒绝和重复快捷键不触发。
 - **B-1 / B-2 / B-4 / S-4 后续实现（不改现有 UI）：** 输入框通过内置扩展点获取 `@` 建议和发送前检索；旧知识库桥接会话在列工具和调用时重新检查服务，关闭配置会拒绝旧引用而不是发送成普通文本。插件市场、MCP、技能、知识库和记忆的设置页由内置注册表提供，导航、表单和开关保留原样。手动技能和插件模板统一走宿主斜杠入口，原 `/skill:pg-…` 不变，仍只在手动选择时加载。
 - **M-2 / S-2：** MCP、技能设置的「项目里的」已接入，只读扫描 `.mcp.json` 和 `.agents/skills`；审核不启动服务、不执行脚本。已审内容只注入本项目单聊，宿主会复核旧会话的 MCP 工具列表和调用。授权绑定项目与指纹，项目内直接启动程序和技能使用审核快照；变更、撤销后不再提供。项目级 MCP 初版仅提供标注只读的工具，不继承模型密钥或其他 MCP 授权。
-- **批准原型已实装：** [插件菜单位置](../design/peregrine-prototype.html?m2review=menus#m2-next-menus)、[项目 MCP 分组](../design/peregrine-prototype.html?m2review=mcp#m2-next-mcp)、[项目技能分组](../design/peregrine-prototype.html?m2review=skills#m2-next-skills)、[知识库开关](../design/peregrine-prototype.html?m2review=knowledge#m2-next-knowledge)。五处菜单共用同一命令，仍只填草稿；知识库关闭后拒绝旧对话的新检索，保留资料、索引、已发引用及未发送草稿。M3 的 Worker、宿主 API、SDK 不包含在本期。
+- **批准原型已实装：** [插件菜单位置](../design/dolina-prototype.html?m2review=menus#m2-next-menus)、[项目 MCP 分组](../design/dolina-prototype.html?m2review=mcp#m2-next-mcp)、[项目技能分组](../design/dolina-prototype.html?m2review=skills#m2-next-skills)、[知识库开关](../design/dolina-prototype.html?m2review=knowledge#m2-next-knowledge)。五处菜单共用同一命令，仍只填草稿；知识库关闭后拒绝旧对话的新检索，保留资料、索引、已发引用及未发送草稿。M3 的 Worker、宿主 API、SDK 不包含在本期。
 - **后续验收（无模型）：** 应用 149 通过、0 失败、18 跳过；隔离插件 UI 流程另单跑通过。最新版 macOS 实例逐页打开五个设置入口、切换插件市场，并在真实应用输入 `@发版` 后选中「发版手册」生成草稿标签，未发送。离线覆盖知识库停用后旧桥接入口和旧草稿的拦截、手动技能的项目范围、项目来源重新审核与撤回、包内符号链接拒绝。
 - **M2 最终验收（无模型）：** macOS 隔离实例安装发版工具包 1.1.0，逐个点击输入框、会话行、项目行、消息、工具栏五处入口，均只填 `/release-check`，对话没有新增消息。项目 MCP 和技能两种来源均验证审核确认、文件变更后显示「已暂停」；项目技能验证重新启用和手动撤销。审核时未启动 MCP。知识库验证关、重启仍关、已插入引用不发送、其他扩展仍可用、重新打开后原手册可再引用。覆盖 1440／900 像素及深浅主题。离线 152 通过、0 失败、18 跳过；隔离插件 UI 流程另单跑通过。真实本机 stdio MCP 测试服务经网关列出、调用只读工具，不继承应用环境；改动后旧连接被拒绝。未调用模型，无 Windows／Linux 真机结论。
 
@@ -322,31 +322,31 @@ M1–M6 已交付插件管理、开发工具、本地 Worker 和对话扩展。�
 以下记录反映当时的实现。后续系统级沙箱和新增权限见 §6.8 的 P-11 验收。
 
 - **P-4 / P-5｜运行时：** Worker 用独立 Node 进程，不继承模型密钥等应用环境。应用支持命令、只观察不改写的 `prompt.before`、自己的存储与设置、通知。`host.has()` 只报告宿主已实现且实际授予的方法；声明不是授权。验证了超时、超长帧、连续三次异常后停住和故障互不影响。独立进程不是系统沙箱。
-- **P-7｜开发工具：** Rust 协议生成的 TypeScript 声明和 Worker JSON Schema、`new` / `validate` / `pack` / `run` / `watch` 已接通。CLI 开发宿主自动重载声明的包文件，权限变更须重新启动；已验证解包运行、热重载保留临时数据、错误恢复和退出清理。本地 npm 压缩包可安装并导入，未发布。附仓库 [Peregrine 插件编写技能](../.agents/skills/peregrine-plugin-author/SKILL.md)。用法见 [Worker 开发指南](PLUGIN_WORKER_DEV.md)。
-- **P-7｜桌面调试：** [已审核原型](../design/peregrine-prototype.html?m3dev=ready#m3-dev-ready)已接入「设置 → 插件 → 调试本地插件」。与 CLI 共用临时 `DeveloperSession`：只读核对、授权时校验原文件快照、稳定后重载、显式运行、扩权暂停。真实 Node 原生验收覆盖保存不自动执行、重新确认后临时存储重置、Esc 退出后停止进程并清理。见 [桌面调试与验收](PLUGIN_DESKTOP_DEV.md)。
-- **P-6｜应用内授权：** [首次安装](../design/peregrine-prototype.html?m3review=install#m3-worker-install)、[更新新增权限](../design/peregrine-prototype.html?m3review=update#m3-worker-update)、[出错与重试](../design/peregrine-prototype.html?m3review=failed#m3-worker-failed) 已按审核接入。授权绑定包内容与安装快照；确认前不执行插件。更新拒绝时保留旧包；停用、改变作用范围、升级或卸载会停止旧进程，旧命令重新检查权限。更新后原对话的手动授权需重新确认。
+- **P-7｜开发工具：** Rust 协议生成的 TypeScript 声明和 Worker JSON Schema、`new` / `validate` / `pack` / `run` / `watch` 已接通。CLI 开发宿主自动重载声明的包文件，权限变更须重新启动；已验证解包运行、热重载保留临时数据、错误恢复和退出清理。本地 npm 压缩包可安装并导入，未发布。附仓库 [Dolina 插件编写技能](../.agents/skills/dolina-plugin-author/SKILL.md)。用法见 [Worker 开发指南](PLUGIN_WORKER_DEV.md)。
+- **P-7｜桌面调试：** [已审核原型](../design/dolina-prototype.html?m3dev=ready#m3-dev-ready)已接入「设置 → 插件 → 调试本地插件」。与 CLI 共用临时 `DeveloperSession`：只读核对、授权时校验原文件快照、稳定后重载、显式运行、扩权暂停。真实 Node 原生验收覆盖保存不自动执行、重新确认后临时存储重置、Esc 退出后停止进程并清理。见 [桌面调试与验收](PLUGIN_DESKTOP_DEV.md)。
+- **P-6｜应用内授权：** [首次安装](../design/dolina-prototype.html?m3review=install#m3-worker-install)、[更新新增权限](../design/dolina-prototype.html?m3review=update#m3-worker-update)、[出错与重试](../design/dolina-prototype.html?m3review=failed#m3-worker-failed) 已按审核接入。授权绑定包内容与安装快照；确认前不执行插件。更新拒绝时保留旧包；停用、改变作用范围、升级或卸载会停止旧进程，旧命令重新检查权限。更新后原对话的手动授权需重新确认。
 - **macOS 原生验收：** 在一个隔离应用里走通安装（只勾一项不能确认，观察钩子独立且默认关闭）、键盘勾选、拒绝更新和批准更新、三次真实退出后停止及手动重试、卸载后的续聊。A 对话单独开启后命令写入计数，更新后重新授权才收到观察钩子通知；B 对话保持未开启。卸载后 A 命令不再出现，仍可在原会话续聊且没有插件通知。Pi CLI 实际运行，模型为本机 mock，不算真实服务商验收。深浅主题在原生窗口验证；窄窗和裸 Enter 另有 GPUI 测试（1440×900、760×620、720×500）。
 - **离线：** 桌面调试接入后应用套件 159 通过、0 失败、23 跳过；另实际执行 5 项 Node 进程测试，含临时调试和正式安装的权限增量、持久计数、篡改拒绝和撤回。无 Windows／Linux 真机结论。市场 Worker、npm 发布、更多宿主接口和系统沙箱未交付。
 
 ### M4 进展
 
 - **2026-12-08 · 电脑控制（B-3）。** 选窗和停止入口由内置插件提供，授权绑定窗口、到期时间和插件启用批次。关闭插件后旧桥接停止暴露工具，重新开启仍需重新选窗。原生设置页验证了授权入口，回归覆盖撤回和拒绝把操作重定向到其他窗口。已安装并校验签名版 Cua Driver 0.73.7，macOS 仍需开启辅助功能和屏幕录制。选窗后的真实截图和停止控制待验收。
-- **2026-12-09 · 电脑控制改为按应用询问（B-3）。** 系统权限（辅助功能、屏幕录制）直接授予 Peregrine，按 Codex 方式引导拖入系统设置。去掉事先选窗：Agent 第一次操作某个应用时，对话里出现「仅本次允许 / 始终允许 / 拒绝」；询问显示应用的本地化名称。「始终允许」的应用列在「设置 → 电脑操控」，可逐个删除。操作期间输入框上方显示「正在操作 · 应用」和「停止控制」，停止后后续操作立即失败。Pi、Codex 和 Claude Code 的 MCP 调用超时提高到 660 秒（Claude Code 用按服务的 `timeout` 字段，单位毫秒），等待用户确认不再导致超时。ACP 下 OpenCode 默认执行超时为 12 小时，无需调整；Gemini CLI 对 ACP 传入的服务固定使用 10 分钟，协议里无法修改。已用真实模型（Pi · DeepSeek-Flash）在原生验收实例中验证计算器的始终允许、撤销、仅本次允许、停止控制和等待 2 分钟后再允许；Claude Code 真实模型验证等待 2 分半后再允许仍能完成 9+5=14。Claude Code 对 Peregrine 自己审批的 MCP 服务通过 `--allowedTools=mcp__<服务>` 放行，不再重复弹自己的工具批准；Claude 自己的配置（`.claude.json` 全局或当前项目、项目 `.mcp.json`）里有同名服务时仍由 Claude 询问，配置读不出时一律不放行。真实模型在「自动接受编辑」和「逐项确认」下验证：只出现 Peregrine 的「允许操作计算器吗」，完成 12+7=19、8×6=48、99−33=66。
+- **2026-12-09 · 电脑控制改为按应用询问（B-3）。** 系统权限（辅助功能、屏幕录制）直接授予 Dolina，按 Codex 方式引导拖入系统设置。去掉事先选窗：Agent 第一次操作某个应用时，对话里出现「仅本次允许 / 始终允许 / 拒绝」；询问显示应用的本地化名称。「始终允许」的应用列在「设置 → 电脑操控」，可逐个删除。操作期间输入框上方显示「正在操作 · 应用」和「停止控制」，停止后后续操作立即失败。Pi、Codex 和 Claude Code 的 MCP 调用超时提高到 660 秒（Claude Code 用按服务的 `timeout` 字段，单位毫秒），等待用户确认不再导致超时。ACP 下 OpenCode 默认执行超时为 12 小时，无需调整；Gemini CLI 对 ACP 传入的服务固定使用 10 分钟，协议里无法修改。已用真实模型（Pi · DeepSeek-Flash）在原生验收实例中验证计算器的始终允许、撤销、仅本次允许、停止控制和等待 2 分钟后再允许；Claude Code 真实模型验证等待 2 分半后再允许仍能完成 9+5=14。Claude Code 对 Dolina 自己审批的 MCP 服务通过 `--allowedTools=mcp__<服务>` 放行，不再重复弹自己的工具批准；Claude 自己的配置（`.claude.json` 全局或当前项目、项目 `.mcp.json`）里有同名服务时仍由 Claude 询问，配置读不出时一律不放行。真实模型在「自动接受编辑」和「逐项确认」下验证：只出现 Dolina 的「允许操作计算器吗」，完成 12+7=19、8×6=48、99−33=66。
 - **2026-12-08 · 第三方知识来源与出处（K-5、K-6）。** 声明式插件可随包提供文档目录，或声明公开 HTTPS 文档。原生对话显示本轮检索返回的片段和出处，打开时重查资料和项目授权。已安装验收插件，在原生界面分别打开本地文档和公开网页。真实 Codex 已验证 `knowledge_search` 回包到出处卡片的路径。带账号的文档服务仍需各自的接入。
 - **2026-12-08 · 记忆引用（B-2 剩余、R-1）。** 对话可展开本轮记忆检索返回的条目。点击「标为不对」会把条目降回候选并记录反馈，重新确认前停止检索和自动带入。已用原生界面回归和真实 Codex 验证展开、标错和后续检索。语音独立停用和记忆统计此前已验收。
-- **2026-12-09 · 电脑控制改为通用控制（B-3）。** 工具按应用组织，参照 Codex 的电脑控制方式：`get_app_state` 一次返回应用主窗口的截图和可操作元素，并带上同时显示的弹出层（例如微信搜索下拉框），每个窗口都有自己的截图；操作有 `click`、`type_text`、`paste`、`press_key`、`scroll`、`drag`、`set_value`、`select_menu`、`perform_secondary_action`，旧工具名继续可用。内置给 Agent 的操作指南分三层：常驻的核心规则、本轮第一次读取时附上的完整手册、按应用附上的提示（微信、钉钉、计算器、浏览器、访达、文本编辑）。防空转：截图连续不变时先提醒再警告，同一操作重复且画面不变会被拒绝，单轮最多 150 步。Peregrine 自己的窗口只能截图、不能操作。新增 `view_image` 读取本地图片。截图存到数据目录的 `cache/computer-shots`，对话里展开工具步骤会显示「已查看 N 张图像」和缩略图，点击可放大。Agent 操作某个窗口时，窗口左上角出现紫色「正在控制」徽标：按红黄绿按钮的实际位置贴合覆盖，拦截悬停和点击，跟随窗口移动，不出现在截图里，本轮结束或点「停止控制」后消失。已离线验证假驱动下的弹出层、空树提示、增量读取、重复拒绝、只读窗口和图片标记；徽标在计算器窗口上实测了贴合和跟随。真实模型下的通用操作待用户验收。
+- **2026-12-09 · 电脑控制改为通用控制（B-3）。** 工具按应用组织，参照 Codex 的电脑控制方式：`get_app_state` 一次返回应用主窗口的截图和可操作元素，并带上同时显示的弹出层（例如微信搜索下拉框），每个窗口都有自己的截图；操作有 `click`、`type_text`、`paste`、`press_key`、`scroll`、`drag`、`set_value`、`select_menu`、`perform_secondary_action`，旧工具名继续可用。内置给 Agent 的操作指南分三层：常驻的核心规则、本轮第一次读取时附上的完整手册、按应用附上的提示（微信、钉钉、计算器、浏览器、访达、文本编辑）。防空转：截图连续不变时先提醒再警告，同一操作重复且画面不变会被拒绝，单轮最多 150 步。Dolina 自己的窗口只能截图、不能操作。新增 `view_image` 读取本地图片。截图存到数据目录的 `cache/computer-shots`，对话里展开工具步骤会显示「已查看 N 张图像」和缩略图，点击可放大。Agent 操作某个窗口时，窗口左上角出现紫色「正在控制」徽标：按红黄绿按钮的实际位置贴合覆盖，拦截悬停和点击，跟随窗口移动，不出现在截图里，本轮结束或点「停止控制」后消失。已离线验证假驱动下的弹出层、空树提示、增量读取、重复拒绝、只读窗口和图片标记；徽标在计算器窗口上实测了贴合和跟随。真实模型下的通用操作待用户验收。
 - **2026-12-09 · 电脑控制脚本（B-3）。** 新增 `run_script`：模型提交 JavaScript，通过 `yield pc.…` 在独立 QuickJS 环境编排单应用操作。支持按名称、角色或 ID 精确找元素、条件等待、默认增量读取及结尾截图；不开放文件、网络和命令 API。每步仍经过原有按应用授权及停止检查；首个错误中止，不回放已执行动作。单次最多 24 个步骤、45 秒工具工作时间（不含用户确认），保留 JSON 批量和单步兜底。工具步骤可展开查看脚本、执行结果和截图。真实验收（Pi · DeepSeek-Flash）：自然提示计算 `12+7`，一次脚本完成清空及 5 次按键，应用显示 19；工具约 5 秒，整轮约 10 秒。在文本编辑通过「仅本次允许」新建独立文稿，输入 `hello` 并用格式菜单转换，独立读取确认新文稿为 `.txt`，未操作原文稿。离线回归覆盖沙箱、预算、过期目标、中途拒绝、错误中止和 JSON 兜底；跳过已有的群聊窄窗失败用例后，跨 Agent 回归通过。
-- **2026-12-10 · 电脑控制三家同任务对比（B-3，真实模型）。** 同一条提示：在验收实例里进入「设置 → MCP 服务」，点「手动添加」，名称填 `demo` 后停在弹窗。三次都填对且未保存。OpenCode（Big Pickle · opencode）59.8 秒、9 次调用、1 次失败；Pi（DeepSeek-Flash · 高 · Qoder，执行命令前询问）2 分 13 秒、16 次调用、1 次失败，前台补点叠出两个弹窗后由模型自己关掉一个；Codex（GPT-6.2-Astra · 高，自动）42.7 秒、6 次调用、0 次失败。参照：Codex 桌面版自带电脑控制 32.6 秒、6 次调用。慢的部分集中在验收实例被遮挡时：GPUI 停止绘制，后台点击后界面树数秒不变，再改到前台补点，每次点击 3–5 秒；Codex 那次只有一次点击需要补点。修复 Codex 对 Peregrine 自己把关的 MCP 服务（`approved_mcp`）仍逐个请求工具审批的问题：Codex 以 `mcpServer/elicitation/request` 发起审批，Peregrine 不支持而回错，Codex 视为用户拒绝，所有会改动的电脑控制调用都失败；现在 `thread/start` 给这些服务设 `default_tools_approval_mode = "approve"`，与 Claude Code 的 `--allowedTools`、Pi 的 `PEREGRINE_APPROVED_MCP` 一致，第三方 MCP 不受影响。
-- **2026-12-10 · 电脑控制三处修复（没有调用模型）。** ① `type_text` 返回「did not acquire keyboard focus」时也会自动改到前台输入。② 查 GPUI 源码确认：后台点击当场就执行了，但窗口被完全遮挡时停止出帧，界面树要等下次绘制才更新，所以多等一会儿再读也看不出结果。现在后台点击后界面没变、且目标不在前台时，先把目标窗口切到前台重读：有变化就说明点击已生效，不再补点；仍没变化才在前台补点。最后把原来的前台应用切回去。靠截图判断变化的应用（元素树几乎为空）切到前台本身会改变截图，保持原来的直接补点。③ 时间线的点击步骤从驱动结果里取按钮名，显示成「点击「设置」」，没有名称时仍显示应用名。验证：单元测试覆盖补点、跳过补点和恢复前台三种路径；用临时测试通过 Peregrine 自己的 MCP 连接和电脑控制逻辑，驱动被 Finder 全屏窗口盖住的验收实例，依次点「手动添加」「取消」，两次都识别为已生效、没有重复点击，各用时约 1.5 秒，结束后前台回到 Finder。临时测试已删除。
-- **2026-12-10 · 三处修复后用真实模型复跑（Pi · DeepSeek-Flash · 高 · Qoder，执行命令前询问）。** 隔离的测试主窗口（`PEREGRINE_DATA_DIR`、`CODEX_HOME`、`PI_CODING_AGENT_DIR` 都指向临时目录，验收实例预先设为始终允许）里发同一条提示。第一次 1 分 31 秒、15 次调用、3 次失败，只开了一个弹窗，名称填对，时间线显示「点击「设置」」。这次暴露了新问题：模型点了窗口左上角没有名字的最小化按钮，窗口被最小化但界面树不变，被当成点击没生效，又切到前台补点了一次，单步用了 27 秒，下一步被驱动以「窗口已最小化」拒绝。已修：读取时主窗口从屏幕上消失或重新出现都算界面有变化，并在结果里写明「window_id N 现在不在屏幕上」，不会再补点。修复后复跑：39 秒、8 次调用、0 次失败，时间线依次是「点击「设置」」「点击「MCP 服务」」「点击「手动添加」」「输入「demo」」，名称为 `demo`，弹窗保持打开。注意这两次测试主窗口是圆角窗口，盖住验收实例时系统没有判定为完全遮挡，验收实例一直在绘制，所以没有走到“切前台确认”的路径；这条路径由上面用 Finder 全屏窗口遮挡的测试覆盖。第一次运行里还有一次按元素点「设置」在后台和前台都没反应、改按坐标在前台点才生效，没能复现，原因未明。窗口被遮挡时停止绘制这个根本问题仍未定方案。
-- **2026-12-10 · 被遮挡的 Peregrine 窗口收到输入后继续绘制（没有调用模型）。** GPUI 靠显示链接绘制，窗口被完全遮挡时 AppKit 停掉显示链接；界面树也是绘制时生成的，所以 Agent 在后台点 Peregrine 时界面树和画面都不更新。调研：Codex 自带的电脑控制（`SkyComputerUseService`）用 WindowServer 私有接口按进程投递事件、不抬窗口地切换激活状态，并对 Electron 设 `AXManualAccessibility`；Cua 的说明里另用 `_AXObserverAddNotificationAndCheckRemote` 让被遮挡的 Electron 界面树保持更新。Orca 默认只在后台操作，`--restore-window` 要用户同意才用，结果里写明 `delivery` 是后台还是前台，动作结果只返回界面树的变化，并提供 `wait` 等条件出现。T3 Code 不控制本机应用，Agent 只操作内置浏览器和模拟器画面。Peregrine 是被控的一方，改在自己身上：窗口收到鼠标按下、松开或按键时如果被遮挡，立即请 AppKit 显示一次，之后 2 秒内每 50 毫秒再请一次（`covered_window.rs`、`peregrine_draw_covered_windows`）。屏幕锁定时（所有窗口都不可见）实测：不发输入时窗口不绘制；发输入后 1.5 毫秒内绘制出新状态，之后持续约 2 秒停止。解锁后从外部用辅助功能按下被 Finder 全屏窗口和 ChatGPT 窗口完全盖住的验收实例按钮，计时到界面树出现下一步的文字：「设置」61 毫秒、「MCP 服务」34 毫秒、「手动添加」40 毫秒（修复前每步 3–8 秒）。真实模型复跑仍待做：替换测试主窗口二进制后用 ad-hoc 重新签名，macOS 的辅助功能和屏幕录制授权随旧签名失效，Pi 没拿到电脑控制工具，转去读 ego-browser 说明，这次运行已中止、不计入对比。测试主窗口已改用 Developer ID 签名，授权按团队和应用 ID 识别，之后替换二进制不再失效。
-- **2026-12-09 · 通用图片查看。** `view_image` 独立于电脑控制，以内置只读 MCP 工具接入 Agent，不在设置里新增插件、技能或 MCP 服务。支持读取当前项目里的单张或最多四张图片，不跟随符号链接；外部图片可直接附到消息。时间线分别展示「已查看 N 张图像」「已截取 N 张图像」「工具返回 N 张图像」，记录可独立展开；来自 Peregrine 管理的工具返回值必须包含实际图片内容，不把任意路径文字当图片。对话附件仍随原消息展示。图像预览走受控缓存及现有画廊。电脑控制脚本增加新窗口和目标元素条件判断，文本编辑不再依赖「未命名」序号；内置指南明确将可预测的搜索动作合并，并保留收件人核对、最终状态核验。
+- **2026-12-10 · 电脑控制三家同任务对比（B-3，真实模型）。** 同一条提示：在验收实例里进入「设置 → MCP 服务」，点「手动添加」，名称填 `demo` 后停在弹窗。三次都填对且未保存。OpenCode（Big Pickle · opencode）59.8 秒、9 次调用、1 次失败；Pi（DeepSeek-Flash · 高 · Qoder，执行命令前询问）2 分 13 秒、16 次调用、1 次失败，前台补点叠出两个弹窗后由模型自己关掉一个；Codex（GPT-6.2-Astra · 高，自动）42.7 秒、6 次调用、0 次失败。参照：Codex 桌面版自带电脑控制 32.6 秒、6 次调用。慢的部分集中在验收实例被遮挡时：GPUI 停止绘制，后台点击后界面树数秒不变，再改到前台补点，每次点击 3–5 秒；Codex 那次只有一次点击需要补点。修复 Codex 对 Dolina 自己把关的 MCP 服务（`approved_mcp`）仍逐个请求工具审批的问题：Codex 以 `mcpServer/elicitation/request` 发起审批，Dolina 不支持而回错，Codex 视为用户拒绝，所有会改动的电脑控制调用都失败；现在 `thread/start` 给这些服务设 `default_tools_approval_mode = "approve"`，与 Claude Code 的 `--allowedTools`、Pi 的 `DOLINA_APPROVED_MCP` 一致，第三方 MCP 不受影响。
+- **2026-12-10 · 电脑控制三处修复（没有调用模型）。** ① `type_text` 返回「did not acquire keyboard focus」时也会自动改到前台输入。② 查 GPUI 源码确认：后台点击当场就执行了，但窗口被完全遮挡时停止出帧，界面树要等下次绘制才更新，所以多等一会儿再读也看不出结果。现在后台点击后界面没变、且目标不在前台时，先把目标窗口切到前台重读：有变化就说明点击已生效，不再补点；仍没变化才在前台补点。最后把原来的前台应用切回去。靠截图判断变化的应用（元素树几乎为空）切到前台本身会改变截图，保持原来的直接补点。③ 时间线的点击步骤从驱动结果里取按钮名，显示成「点击「设置」」，没有名称时仍显示应用名。验证：单元测试覆盖补点、跳过补点和恢复前台三种路径；用临时测试通过 Dolina 自己的 MCP 连接和电脑控制逻辑，驱动被 Finder 全屏窗口盖住的验收实例，依次点「手动添加」「取消」，两次都识别为已生效、没有重复点击，各用时约 1.5 秒，结束后前台回到 Finder。临时测试已删除。
+- **2026-12-10 · 三处修复后用真实模型复跑（Pi · DeepSeek-Flash · 高 · Qoder，执行命令前询问）。** 隔离的测试主窗口（`DOLINA_DATA_DIR`、`CODEX_HOME`、`PI_CODING_AGENT_DIR` 都指向临时目录，验收实例预先设为始终允许）里发同一条提示。第一次 1 分 31 秒、15 次调用、3 次失败，只开了一个弹窗，名称填对，时间线显示「点击「设置」」。这次暴露了新问题：模型点了窗口左上角没有名字的最小化按钮，窗口被最小化但界面树不变，被当成点击没生效，又切到前台补点了一次，单步用了 27 秒，下一步被驱动以「窗口已最小化」拒绝。已修：读取时主窗口从屏幕上消失或重新出现都算界面有变化，并在结果里写明「window_id N 现在不在屏幕上」，不会再补点。修复后复跑：39 秒、8 次调用、0 次失败，时间线依次是「点击「设置」」「点击「MCP 服务」」「点击「手动添加」」「输入「demo」」，名称为 `demo`，弹窗保持打开。注意这两次测试主窗口是圆角窗口，盖住验收实例时系统没有判定为完全遮挡，验收实例一直在绘制，所以没有走到“切前台确认”的路径；这条路径由上面用 Finder 全屏窗口遮挡的测试覆盖。第一次运行里还有一次按元素点「设置」在后台和前台都没反应、改按坐标在前台点才生效，没能复现，原因未明。窗口被遮挡时停止绘制这个根本问题仍未定方案。
+- **2026-12-10 · 被遮挡的 Dolina 窗口收到输入后继续绘制（没有调用模型）。** GPUI 靠显示链接绘制，窗口被完全遮挡时 AppKit 停掉显示链接；界面树也是绘制时生成的，所以 Agent 在后台点 Dolina 时界面树和画面都不更新。调研：Codex 自带的电脑控制（`SkyComputerUseService`）用 WindowServer 私有接口按进程投递事件、不抬窗口地切换激活状态，并对 Electron 设 `AXManualAccessibility`；Cua 的说明里另用 `_AXObserverAddNotificationAndCheckRemote` 让被遮挡的 Electron 界面树保持更新。Orca 默认只在后台操作，`--restore-window` 要用户同意才用，结果里写明 `delivery` 是后台还是前台，动作结果只返回界面树的变化，并提供 `wait` 等条件出现。T3 Code 不控制本机应用，Agent 只操作内置浏览器和模拟器画面。Dolina 是被控的一方，改在自己身上：窗口收到鼠标按下、松开或按键时如果被遮挡，立即请 AppKit 显示一次，之后 2 秒内每 50 毫秒再请一次（`covered_window.rs`、`dolina_draw_covered_windows`）。屏幕锁定时（所有窗口都不可见）实测：不发输入时窗口不绘制；发输入后 1.5 毫秒内绘制出新状态，之后持续约 2 秒停止。解锁后从外部用辅助功能按下被 Finder 全屏窗口和 ChatGPT 窗口完全盖住的验收实例按钮，计时到界面树出现下一步的文字：「设置」61 毫秒、「MCP 服务」34 毫秒、「手动添加」40 毫秒（修复前每步 3–8 秒）。真实模型复跑仍待做：替换测试主窗口二进制后用 ad-hoc 重新签名，macOS 的辅助功能和屏幕录制授权随旧签名失效，Pi 没拿到电脑控制工具，转去读 ego-browser 说明，这次运行已中止、不计入对比。测试主窗口已改用 Developer ID 签名，授权按团队和应用 ID 识别，之后替换二进制不再失效。
+- **2026-12-09 · 通用图片查看。** `view_image` 独立于电脑控制，以内置只读 MCP 工具接入 Agent，不在设置里新增插件、技能或 MCP 服务。支持读取当前项目里的单张或最多四张图片，不跟随符号链接；外部图片可直接附到消息。时间线分别展示「已查看 N 张图像」「已截取 N 张图像」「工具返回 N 张图像」，记录可独立展开；来自 Dolina 管理的工具返回值必须包含实际图片内容，不把任意路径文字当图片。对话附件仍随原消息展示。图像预览走受控缓存及现有画廊。电脑控制脚本增加新窗口和目标元素条件判断，文本编辑不再依赖「未命名」序号；内置指南明确将可预测的搜索动作合并，并保留收件人核对、最终状态核验。
 - **图片查看验收。** 已用签名的验收版桥接验证一次返回两张真实图片并拒绝跨目录读取；用 Pi · DeepSeek-Flash 的只读 RPC 会话复测，成功查看两张图片，没有审批请求。内置放行不影响第三方 MCP。修复工具缩略图及大图预览受图片固有尺寸影响而裁切的问题；在同一个原生验收窗口切换宽窄尺寸，用历史记录中的 1:1 和 3:2 两张图复验了展开、等比展示、左右切换及关闭。界面复验未调用模型。
 
 - **2026-12-08 · P-8 消息卡片、P-9 禅道任务来源。** 禅道插件已支持在对话里提议写回。用户选择「加备注」或「解决」后，点「确认写回」才提交。已修复切换操作造成的页面跳动，通过 1360×850 和 900×700 两种窗口的原生界面回归，覆盖「重复 Bug」额外输入框。[实现和验收记录](PLUGIN_UI_M4.md#独立禅道插件)
 
 - **P-8 第一批：** `^1.4` 语义树限额、校验、未知组件占位、动作白名单和内置 Node 样例已接通。
-- **已审核、已接入原生验收构建：** [项目看板](../design/peregrine-prototype.html?m4review=board#m4-plugin-board)、[出错与重试](../design/peregrine-prototype.html?m4review=error#m4-plugin-error)、[授权撤回](../design/peregrine-prototype.html?m4review=revoked#m4-plugin-revoked)。[协议和原生接线细节](PLUGIN_UI_M4.md)。本批验收范围为侧栏页面。
+- **已审核、已接入原生验收构建：** [项目看板](../design/dolina-prototype.html?m4review=board#m4-plugin-board)、[出错与重试](../design/dolina-prototype.html?m4review=error#m4-plugin-error)、[授权撤回](../design/dolina-prototype.html?m4review=revoked#m4-plugin-revoked)。[协议和原生接线细节](PLUGIN_UI_M4.md)。本批验收范围为侧栏页面。
 - **P-8 第二批已落地：** 第三方 `^1.4` 侧栏页面支持从本地文件夹安装，安装和更新默认不放行新增入口，现有入口可逐项撤回。原生验收已覆盖更新、撤回和重启，远程 Worker 仍未开放。[流程与验收](PLUGIN_UI_M4.md#第二批第三方侧栏页面授权)。
 - **本次新增及验收：** P-8 底栏状态项、R-2 记忆统计、P-10 自有 Git 市场、M-5 本机 stdio 工具列表缓存、M-7 项目内工具批准。范围、逐项验收和未交付见 [集中验收](EXTENSION_REVIEW_2026-12-07.md)；不把这几项算成 M4–M6 全部完成。本路线图没有独立 M7，`M-7` 是 M6 的一条 MCP 功能。
 
@@ -354,17 +354,17 @@ M1–M6 已交付插件管理、开发工具、本地 Worker 和对话扩展。�
 
 - **P-10｜Claude 插件：** 8 个官方包各有默认运行的离线回归，另用同一固定提交实际安装核验，未执行第三方脚本或调用模型。修复未加引号的子 Agent 描述、方括号参数提示；不支持的异步／条件钩子不执行，安装清单明确列出。各包边界见[兼容记录](CLAUDE_PLUGIN_COMPAT.md#10-测试)。此前的 Claude Code、OpenCode 真实模型和 OpenCode 全权限档验收不等于逐个官方包已用真实模型验过。
 - **S-3｜技能更新已落地。** skills.sh 和直接从 Git 安装的副本都记录仓库、技能目录、提交和 Git tree。后台每 24 小时按仓库合并检查，只有技能目录变化才提示更新。检查失败保留上次结果。未记录来源的旧技能继续作为本地技能使用。
-- **S-3｜更新审核。** 技能页显示上游提交时间和说明以及新增、修改、删除的文件。打开弹窗时拉取指定提交，预览 `SKILL.md` 和其他文本差异。新增或修改脚本时，勾选确认后才能更新。确认只安装已预览的提交，并保留启用状态和生效范围。上游删除时可以保留为本地技能或移除副本。[技能更新原型](../design/peregrine-prototype.html#settings-skills-update-confirm)
-- **K-3｜4 万块基准与优化：** Apple M6 arm64、Rust 测试构建、本地 SQLite、热文件缓存，20 次检索，不计索引构建或嵌入推理。40,000 个 512 维合成向量，混合检索 p50 / p95 从 **385.4 / 425.6 ms** 降至 **230.2 / 255.5 ms**；全文 p95 **0.5 ms**。向量检索不再按行复制数据库 BLOB，排序只保留前 40 个候选；保留评分、阈值和同分顺序。当前上限仍是 4 万块，未引入 sqlite-vec 或分库。可用 `cargo test -p peregrine retrieval_latency_at_chunk_limit -- --ignored --nocapture` 复测。
+- **S-3｜更新审核。** 技能页显示上游提交时间和说明以及新增、修改、删除的文件。打开弹窗时拉取指定提交，预览 `SKILL.md` 和其他文本差异。新增或修改脚本时，勾选确认后才能更新。确认只安装已预览的提交，并保留启用状态和生效范围。上游删除时可以保留为本地技能或移除副本。[技能更新原型](../design/dolina-prototype.html#settings-skills-update-confirm)
+- **K-3｜4 万块基准与优化：** Apple M6 arm64、Rust 测试构建、本地 SQLite、热文件缓存，20 次检索，不计索引构建或嵌入推理。40,000 个 512 维合成向量，混合检索 p50 / p95 从 **385.4 / 425.6 ms** 降至 **230.2 / 255.5 ms**；全文 p95 **0.5 ms**。向量检索不再按行复制数据库 BLOB，排序只保留前 40 个候选；保留评分、阈值和同分顺序。当前上限仍是 4 万块，未引入 sqlite-vec 或分库。可用 `cargo test -p dolina retrieval_latency_at_chunk_limit -- --ignored --nocapture` 复测。
 - **尚未收尾：** Magpie 清单仍只验收 Calc，自定义 OAuth 客户端待第三方服务验收。嵌入模型三档已接入，异常状态界面及真实外部接口待验收。MCP resources/prompts 按 §7 保留为产品决策。M5 未整体验收。
 - **M-5 HTTP（2026-12-10）** 已实现会话复用、工具清单缓存、通知失效和断线恢复。回环 HTTP 测试覆盖 GET 和 POST 通知、405、带事件 ID 重连、404 后重新握手、工具撤销和空闲回收。采用模拟服务，未调用模型。
 - **M-4 OAuth（2026-12-10）** 自定义客户端已通过回环授权服务验收，覆盖固定回调、三种令牌端点认证、刷新、旧凭证兼容和切换客户端。另用 macOS 钥匙串的隔离条目验证了重读、刷新和删除。已按审核稿实现添加、更换及改回自动注册。测试结果留在弹窗中，点击「添加」后才保存。第三方服务待验。
 - **剩余项设计（2026-12-10）：** M-4、M-5 HTTP、K-4 的做法见 [M5_REMAINING_DESIGN.md](M5_REMAINING_DESIGN.md)。Codex、Gemini 插件子 Agent 已用真实模型验证可行，方案写回 [兼容文档 §6.3、§6.4](CLAUDE_PLUGIN_COMPAT.md#63-codex)。M-6、Magpie 第二批、市场签名建议移到 M6，等用户决定。
 - **P-10 子 Agent（2026-12-10）** Codex 和 Gemini 已接入插件角色。用真实模型 `gpt-6.2-astra`（只读）和 `qoder/dfmodel`（隔离配置仅放行测试角色）核对了委派、返回值、时间线数据及重放。Gemini 默认策略拒绝调用时显示已拒绝。两条真实会话已在原生窗口以 1440 × 900 和 900 × 720 复核角色图标、完成状态、折叠和展开结果。[详细验收记录](CLAUDE_PLUGIN_COMPAT.md#63-codex)
 
-- **K-4 本机嵌入模型（2026-12-10）** 固定了 BGE 权重版本，加载推理前核对 SHA-256。知识库索引记录模型标识与维度，缺少标识或不匹配时仍可全文检索，后台重建后恢复语义检索。在隔离缓存中下载并运行真实本机 BGE，中文检索基准 Hit@6 为 11/11。[无兼容供应商的菜单原型](../design/peregrine-prototype.html#settings-knowledge-embed-no-provider)
+- **K-4 本机嵌入模型（2026-12-10）** 固定了 BGE 权重版本，加载推理前核对 SHA-256。知识库索引记录模型标识与维度，缺少标识或不匹配时仍可全文检索，后台重建后恢复语义检索。在隔离缓存中下载并运行真实本机 BGE，中文检索基准 Hit@6 为 11/11。[无兼容供应商的菜单原型](../design/dolina-prototype.html#settings-knowledge-embed-no-provider)
 - **K-4 嵌入模型设置（2026-12-10）** 原生菜单已接入全文检索、本机模型和供应商接口。知识库按模型标识与维度匹配向量，记忆按模型与内容哈希缓存向量。无兼容供应商时可直接打开「模型 → 添加供应商」。隔离验收实例分别以 1440×900、900×720 交替走完跳转与取消共 5 轮，进程持续运行。用本机模拟 /embeddings 接口验证测试并启用、保存 3 维结果和切回全文检索。真实本机 BGE 检索 Hit@6 为 11/11，外部供应商尚未实测。
-- **K-4 失败恢复复验（2026-12-10）** 修复「以前的对话」在没有新消息时漏掉到期重试的问题。离线回归覆盖等待期内保留全文检索、到期后重新建索引。回环模拟供应商覆盖 65 段分批、429/503 后重试、乱序响应与地址变更后的拒发。真实本机 BGE 验证改写一条记忆时复用其他记忆的向量，中文基准 Hit@6 仍为 11/11。当前配置仅发现托管 Magpie，独立外部嵌入供应商待验。新增的[缺失向量提示](../design/peregrine-prototype.html#settings-knowledge-embed-retry)和[地址变化确认入口](../design/peregrine-prototype.html#settings-knowledge-embed-address)已按审核稿落地。隔离验收实例在 900×720、1440×900 的深浅两色下验证了取消和未勾选时的快捷键。使用本机模拟供应商确认新地址后重建索引，24 段全部生成向量，待重试数归零。
+- **K-4 失败恢复复验（2026-12-10）** 修复「以前的对话」在没有新消息时漏掉到期重试的问题。离线回归覆盖等待期内保留全文检索、到期后重新建索引。回环模拟供应商覆盖 65 段分批、429/503 后重试、乱序响应与地址变更后的拒发。真实本机 BGE 验证改写一条记忆时复用其他记忆的向量，中文基准 Hit@6 仍为 11/11。当前配置仅发现托管 Magpie，独立外部嵌入供应商待验。新增的[缺失向量提示](../design/dolina-prototype.html#settings-knowledge-embed-retry)和[地址变化确认入口](../design/dolina-prototype.html#settings-knowledge-embed-address)已按审核稿落地。隔离验收实例在 900×720、1440×900 的深浅两色下验证了取消和未勾选时的快捷键。使用本机模拟供应商确认新地址后重建索引，24 段全部生成向量，待重试数归零。
 - **K-4 供应商模式端到端验收（2026-12-10）** 本机 OpenAI 兼容 HTTP 服务用 ONNX Runtime 加载真实 BGE，输出 512 维向量。注入 503 后，14 段标为待重试，知识库 MCP 工具仍通过全文检索找到目标文档。核对约 10 分钟的重试期限后，仅将隔离索引的期限提前至已到期，验收实例的后台任务自动补齐 14 段。通过同一 MCP 工具检索 11 个中文问题，目标文档均排第一。原生确认弹窗测试失败后保留旧地址，在同一弹窗重试成功才保存新地址及实测维度。本机当前仅配置托管 Magpie 和 Responses 接口，独立外部供应商未验收。
 - **K-4 双本机模型验收（2026-12-11）** 在隔离 macOS 验收实例打开知识库时缓存为空。分别首次选择 BGE（约 95 MB）和多语言 MiniLM（约 135 MB），下载固定版本并校验 SHA-256；两段测试资料分别生成 512 维和 384 维向量。通过知识库 MCP 用中文查询「软件每周什么时候发布？」，MiniLM 命中英文 release.md。重启实例并将模型下载地址指向拒绝请求的回环端点，连续执行 MiniLM → BGE → MiniLM → BGE，每次索引均完成，下载请求为 0，缓存文件大小和修改时间保持一致。使用真实本机嵌入模型，未调用聊天模型。原生界面在 1440×900 核对了左侧实时进度和右侧当前模型，900×720 核对了长名称截断及段数增减。Release 应用包已检查，无模型权重或分词资源。
 - **M5 收尾（2026-12-11）** 用户确认没有可用的第三方真实 OAuth 服务，独立外部嵌入供应商暂不做，这两项按「暂不验收」记录，不阻塞里程碑。M-6 的 resources / prompts 移到 M6：先在列工具时记录服务声明的能力和数量，按真实用量再决定是否做转发和界面。M5 其余验收标准均已达成，标记为已验收。
@@ -377,13 +377,13 @@ M1–M6 已交付插件管理、开发工具、本地 Worker 和对话扩展。�
 
 1. **先给自己用，再开放。** 新扩展点必须先有一个内置插件实际在用，再开放给第三方。
 2. **一起交付。** 开放一个扩展点时，同时交付：Schema、类型定义、示例插件、开发文档、测试。缺一项不算开放。
-3. **命名。** 扩展点用小驼峰复数（`statusBarItems`）；插件 ID 用点分命名空间，`peregrine.*` 留给内置插件。
+3. **命名。** 扩展点用小驼峰复数（`statusBarItems`）；插件 ID 用点分命名空间，`dolina.*` 留给内置插件。
 4. **版本。** 宿主 API 按语义化版本管理。加扩展点或加可选字段只升次版本；删除或改含义要升主版本，并且旧写法至少保留一个主版本，期间显示弃用提示。
 5. **档位。** 能用低档位做到的不要求高档位；清单用到的扩展点超出所声明的档位，安装时直接拒绝。
 
 ### 6.2 内核边界
 
-1. 内核代码不认识任何具体的内置插件：不按 ID 判断，不引用 `builtin::<id>`，不出现 `"peregrine.<id>"` 字符串。由 `plugins::tests::core_does_not_name_builtins` 守住。
+1. 内核代码不认识任何具体的内置插件：不按 ID 判断，不引用 `builtin::<id>`，不出现 `"dolina.<id>"` 字符串。由 `plugins::tests::core_does_not_name_builtins` 守住。
 2. 内置插件之间不互相引用，只通过 `requires` / `provides` 声明的服务协作。
 3. `builtin/mod.rs` 是唯一的内置插件清单。卡片列出的扩展点必须和实际注册的一致，由 `builtin::tests::cards_list_exactly_the_extension_points_each_plugin_registers` 守住。
 
@@ -391,7 +391,7 @@ M1–M6 已交付插件管理、开发工具、本地 Worker 和对话扩展。�
 
 1. 不改 Agent 的全局配置文件；每次对话启动时传入这次的清单，并把清单记在阶段目录 `ext/manifest.json`，方便回放和排查。
 2. 开关和生效范围在对话里改动，从下一条消息起生效，不中断正在进行的调用。
-3. Agent 自己配置的同名服务或技能，Peregrine 不重复注入。
+3. Agent 自己配置的同名服务或技能，Dolina 不重复注入。
 4. 授权不自动带走：群聊只给只读能力；自动化在保存时固定清单；交接后「总是允许」要重新确认；电脑控制按应用询问，「始终允许」的应用可在「设置 → 电脑操控」撤销。
 
 ### 6.4 权限和安全
@@ -456,16 +456,16 @@ M1–M6 已交付插件管理、开发工具、本地 Worker 和对话扩展。�
 
 - 方式：离线，模拟 stdio 服务，未调用模型。
 - 列工具、打开已保存服务或建立会话时，读取服务在 `initialize` 里声明的 `capabilities`，把 `resources`、`prompts` 是否存在追加到 `<数据目录>/mcp/capabilities.jsonl`；每行 `{"server","resources","prompts","at"}`，零界面。该记录只用于判断实际用量，不改变转发行为。
-- 回归 `declared_resources_and_prompts_are_recorded_for_the_service` 覆盖；`cargo test -p peregrine --bin peregrine` 188 通过、22 忽略。
+- 回归 `declared_resources_and_prompts_are_recorded_for_the_service` 覆盖；`cargo test -p dolina --bin dolina` 188 通过、22 忽略。
 
 #### 2026-12-11 可替换记忆后端（R-5）
 
 - 方式：离线。示例服务 `examples/plugins/memory-service/` 为单文件 JSON MCP；回归经真实 Gate/Proxy，未调用对话模型。
 - 契约：服务名固定 `memory`；`memory_search`、`memory_save`、`memory_forget` 由服务实现，`memory_context` 由宿主回答。答案保持 `[id] kind, 位置, 日期: 正文` 每行一条加 `(looked in: …)`，空结果为 `Nothing is remembered here yet.`，id 可被时间线解析。
-- 让位：范围内已启用的 `memory` 服务使内置记忆整块停用，包括开场摘要、`peregrine-memory`、「记住：」钩子和自动提炼；关掉服务后恢复，内置数据不动。作用域与 Agent 范围沿用 MCP 配置；同一范围的第二个提供者按现有同名冲突检查被拒绝。
+- 让位：范围内已启用的 `memory` 服务使内置记忆整块停用，包括开场摘要、`dolina-memory`、「记住：」钩子和自动提炼；关掉服务后恢复，内置数据不动。作用域与 Agent 范围沿用 MCP 配置；同一范围的第二个提供者按现有同名冲突检查被拒绝。
 - 群聊：只列出和转发 `memory_search`、`memory_context`；`memory_save`、`memory_forget` 不出现，也不到达后端。
-- 回归：全量 `cargo test -p peregrine --bin peregrine` 200 通过、22 忽略。新增 `external_memory_service_is_fronted_by_one_host_context_and_round_trips_writes`、`group_conversation_with_external_memory_lists_only_reads_and_never_forwards_writes`、`the_example_plugin_provides_a_memory_service_that_takes_over`，内置让位由 `builtin::memory::tests` 覆盖。
-- 隔离实例验收（2026-12-11）：数据目录 `target/acceptance/profile/data`，通过 headless 安装入口装入示例插件；`library.json` 的 `mcp` 中只有 `memory`，内置 `peregrine-memory` 不再进入该范围。开启写审批后直连示例服务：`initialize` 返回 `2025-03-26`；`tools/list` 只含 `memory_search`、`memory_save`、`memory_forget`；全局与项目各保存一条；空检索列出两条且保留 `[id]` 与 `(looked in: ...)`；按 id 忘记项目条目后仅剩全局条目。未调用对话模型。
+- 回归：全量 `cargo test -p dolina --bin dolina` 200 通过、22 忽略。新增 `external_memory_service_is_fronted_by_one_host_context_and_round_trips_writes`、`group_conversation_with_external_memory_lists_only_reads_and_never_forwards_writes`、`the_example_plugin_provides_a_memory_service_that_takes_over`，内置让位由 `builtin::memory::tests` 覆盖。
+- 隔离实例验收（2026-12-11）：数据目录 `target/acceptance/profile/data`，通过 headless 安装入口装入示例插件；`library.json` 的 `mcp` 中只有 `memory`，内置 `dolina-memory` 不再进入该范围。开启写审批后直连示例服务：`initialize` 返回 `2025-03-26`；`tools/list` 只含 `memory_search`、`memory_save`、`memory_forget`；全局与项目各保存一条；空检索列出两条且保留 `[id]` 与 `(looked in: ...)`；按 id 忘记项目条目后仅剩全局条目。未调用对话模型。
 
 
 #### 2026-12-12 `agents`/`models` 扩展点（M6）
@@ -481,22 +481,22 @@ M1–M6 已交付插件管理、开发工具、本地 Worker 和对话扩展。�
 
 - 设计：[M6_DESIGN.md §4](M6_DESIGN.md#4-p-11worker-系统级沙箱)。Worker API `^1.7` 新增 `network`、`process`、`changes:read`、`automation:read` 四项权限；`^1.7` 严格按授权，`^1.6` 及更早视为已获网络和进程权限，文件读写同样受限。沙箱起不来时 Worker 不运行，卡片显示「无法启动沙箱」，可以重试。
 - 离线（真实 `sandbox-exec`）：`plugins::sandbox` 测试覆盖规则只加授权项；严格档读主目录、写外部、起进程、联网均被拒，有权限时放行；插件只能写自己的数据目录和临时目录。
-- 真实 Node：`cargo test -p peregrine --bin peregrine plugins:: -- --ignored` 11 个全部通过，所有 Worker 示例在沙箱里运行；禅道（`network`）、截图（`process`）示例已升到 `^1.7` 并声明权限。
+- 真实 Node：`cargo test -p dolina --bin dolina plugins:: -- --ignored` 11 个全部通过，所有 Worker 示例在沙箱里运行；禅道（`network`）、截图（`process`）示例已升到 `^1.7` 并声明权限。
 - 界面：Worker 卡片带盾牌标记和说明、「无法启动沙箱」状态、安装弹窗与开发模式说明按统一原型更新。
 - Linux arm64 在 Lima 的 Ubuntu 24.04（6.8.0-147）运行 2 项单元测试和 5 项集成测试，全部通过。真实 Node 22.16 验证包目录只读、数据和临时目录可写、越界读写被拒、网络和程序执行可分别授权、错误规则拒绝启动。未调用模型。
-- Windows x64、arm64 的沙箱库和全部测试目标通过 MSVC 交叉编译检查。两个架构均用 GNU LLVM 目标链接出独立验收程序，已检查 PE 架构和导入表。本机没有 Windows 环境，AppContainer 和 Job 对象仍待[运行验收](../crates/peregrine_sandbox/WINDOWS_QA.md)。
+- Windows x64、arm64 的沙箱库和全部测试目标通过 MSVC 交叉编译检查。两个架构均用 GNU LLVM 目标链接出独立验收程序，已检查 PE 架构和导入表。本机没有 Windows 环境，AppContainer 和 Job 对象仍待[运行验收](../crates/dolina_sandbox/WINDOWS_QA.md)。
 
 #### 2026-12-12 B-6 自动化、改动与提交、交接（M6）
 
-- 设计：[M6_DESIGN.md §5](M6_DESIGN.md#5-b-6自动化改动与提交交接)。三个内置插件 `peregrine.automation`、`peregrine.changes`、`peregrine.handoff`，可以关：关掉后侧栏自动化、改动标签与卡片、「交给其他 Agent…」入口和自动化调度都停，已有计划、记录和交接保留。
+- 设计：[M6_DESIGN.md §5](M6_DESIGN.md#5-b-6自动化改动与提交交接)。三个内置插件 `dolina.automation`、`dolina.changes`、`dolina.handoff`，可以关：关掉后侧栏自动化、改动标签与卡片、「交给其他 Agent…」入口和自动化调度都停，已有计划、记录和交接保留。
 - 五个 Worker `^1.7` 扩展点：`commitMessage`（提交弹窗「用什么生成」）、`reviewProviders`（改动页「审查」）、`handoffTargets`（交接弹窗「交给外部」）、`automationTriggers`（计划「由插件触发」）、`automationActions`（计划「完成后」）。每次调用限时 30 秒，只列出启用且在当前项目范围内的插件；提交和审查只拿到最多 64 KB 暂存改动，完成后动作最多拿 16 KB 回复。`pages` 不再预留。
 - 示例：`examples/plugins/team-workflow/` 一个插件覆盖五个扩展点，离线运行，权限 `storage:own`、`changes:read`、`automation:read`。
 - 真实 Node（不调用模型）：`real_worker_points_follow_builtins_scope_and_limits` 逐个调用五个扩展点，覆盖内置插件关闭后列表为空且调用被拒、改为手动范围后不可用、空结果和非 http(s) 链接被拒、30 秒超时；`handoff_to_a_plugin_target_sends_only_the_note_and_keeps_the_conversation`（`ui-test`，隔离数据目录）在交接弹窗选「交给外部」后发出交接说明，未处理审批保留，关掉交接插件后入口消失。
-- 离线：`peregrine_plugin_api` 的扩展点校验和上限、清单 Schema、`worker_points::changes` 的截断和二进制文件处理。
+- 离线：`dolina_plugin_api` 的扩展点校验和上限、清单 Schema、`worker_points::changes` 的截断和二进制文件处理。
 - macOS 原生隔离验收使用本地模拟会话和真实 Node，未调用模型。在插件页逐项确认权限，裸回车保持安装弹窗。选择团队流程后对暂存的 main.rs 生成提交草稿并取消，审查准确标出第 2 行的 dbg!。验证了意见折叠、展开、文件定位以及停用再启用时审查按钮自动消失和恢复。
 - 自动化选择「交接清单有新条目」与「记进团队日志」，保存为暂停后重开核对两项设置。900 × 560 窗口编辑交接说明并发送，核对插件存储只有一条交接，原会话仍由 pi 运行。
 - 修正自动化编辑器的滚动高度后，在主工作区构建的隔离实例复测 900 × 560 的长表单。滚轮可以露出「完成后」、只读说明和底部按钮；Shift+Tab 选中「保存修改」后按 Enter，任务保持暂停，运行记录为空。验收后恢复 1440 × 900。
-- 常规回归 `cargo test -p peregrine --bin peregrine` 222 通过、23 忽略。`cargo test -p peregrine_plugin_api` 11 通过，`cargo test -p agent_acp` 全部通过。`ui-test` 全量 267 通过、0 失败、52 忽略。扩展页面测试按独立 MCP 弹窗和内联记忆编辑器更新。群聊长回复测试按统一原型的 270 像素最小列宽和 12 像素间距校验 690 像素双列、560 像素单列，未改运行时布局。
+- 常规回归 `cargo test -p dolina --bin dolina` 222 通过、23 忽略。`cargo test -p dolina_plugin_api` 11 通过，`cargo test -p agent_acp` 全部通过。`ui-test` 全量 267 通过、0 失败、52 忽略。扩展页面测试按独立 MCP 弹窗和内联记忆编辑器更新。群聊长回复测试按统一原型的 270 像素最小列宽和 12 像素间距校验 690 像素双列、560 像素单列，未改运行时布局。
 
 #### 2026-12-12 M6 收尾
 
@@ -514,11 +514,11 @@ Windows 运行验收单独跟踪，未列为通过。M-6 已完成 MCP 服务能
 
 | 位置 | 放什么 |
 |---|---|
-| `crates/peregrine/src/plugins/` | 插件内核：清单、注册表、运行时、钩子、配置 |
-| `crates/peregrine/src/builtin/` | 内置插件，一个插件一个文件 |
-| `crates/peregrine/src/extensions/` | MCP 网关、技能、知识库、记忆、插件安装和市场；设置页在 `extensions/settings/` |
-| `crates/peregrine_plugin_api/` | Worker 协议和类型，给 SDK 生成定义 |
-| `crates/peregrine_sandbox/` | Linux、Windows 沙箱助手及跨平台测试，macOS 实现在应用的 `plugins/sandbox.rs` |
+| `crates/dolina/src/plugins/` | 插件内核：清单、注册表、运行时、钩子、配置 |
+| `crates/dolina/src/builtin/` | 内置插件，一个插件一个文件 |
+| `crates/dolina/src/extensions/` | MCP 网关、技能、知识库、记忆、插件安装和市场；设置页在 `extensions/settings/` |
+| `crates/dolina_plugin_api/` | Worker 协议和类型，给 SDK 生成定义 |
+| `crates/dolina_sandbox/` | Linux、Windows 沙箱助手及跨平台测试，macOS 实现在应用的 `plugins/sandbox.rs` |
 | `sdk/typescript/` | TypeScript SDK 和命令行 |
 | `examples/plugins/` | 每个开放扩展点的示例插件 |
 

@@ -47,7 +47,7 @@ fn git(path: &Path, args: &[&str]) -> Result<Vec<u8>> {
         "-c",
         "diff.autoRefreshIndex=false",
         "-c",
-        "user.name=Peregrine",
+        "user.name=Dolina",
         "-c",
         "user.email=checkout@invalid",
     ];

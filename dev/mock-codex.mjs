@@ -5,9 +5,9 @@ import http from "node:http";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
-const target = process.env.PEREGRINE_SMOKE_TARGET;
+const target = process.env.DOLINA_SMOKE_TARGET;
 if (!target || !path.isAbsolute(target) || path.basename(target) !== "approval-marker.txt") {
-  throw new Error("set PEREGRINE_SMOKE_TARGET to an isolated approval-marker.txt");
+  throw new Error("set DOLINA_SMOKE_TARGET to an isolated approval-marker.txt");
 }
 const command = "printf 'approved once\\n' >> " + "'" + target.replaceAll("'", "'\\''") + "'";
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -28,17 +28,17 @@ http.createServer(async (req, res) => {
     res.write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: seq++, ...props })}\n\n`);
   };
   const response = {
-    id: "resp_" + id, object: "response", created_at: 1, model: "peregrine-mock",
+    id: "resp_" + id, object: "response", created_at: 1, model: "dolina-mock",
     status: "in_progress", output: [], error: null, incomplete_details: null,
   };
   emit("response.created", { response });
   let item;
-  if (process.env.PEREGRINE_SMOKE_SLOW === "1" || request.input?.some((i) => i.type === "function_call_output")) {
+  if (process.env.DOLINA_SMOKE_SLOW === "1" || request.input?.some((i) => i.type === "function_call_output")) {
     item = { id: "msg_" + id, type: "message", role: "assistant", status: "in_progress", content: [] };
     emit("response.output_item.added", { output_index: 0, item });
     const part = { type: "output_text", text: "", annotations: [] };
     emit("response.content_part.added", { item_id: item.id, output_index: 0, content_index: 0, part });
-    const words = process.env.PEREGRINE_SMOKE_SLOW === "1" ? Array(100).fill("streaming ") : ["Native ", "approval handled."];
+    const words = process.env.DOLINA_SMOKE_SLOW === "1" ? Array(100).fill("streaming ") : ["Native ", "approval handled."];
     for (const delta of words) {
       if (res.destroyed) return;
       part.text += delta;

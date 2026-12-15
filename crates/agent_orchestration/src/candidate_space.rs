@@ -95,7 +95,7 @@ impl From<PatchApproval> for PatchPermission {
 impl PatchApproval {
     pub fn signing_bytes(&self, owner: &Owner, case: Uuid) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&(
-            "peregrine/patch/v1",
+            "dolina/patch/v1",
             owner,
             case,
             self,
@@ -152,7 +152,7 @@ impl Case {
             if check.passed != Some(true) {
                 return Err(Error::Unauthorized);
             }
-            hash.update(serde_json::to_vec(&("peregrine/checked-patch/v1", check))?);
+            hash.update(serde_json::to_vec(&("dolina/checked-patch/v1", check))?);
         }
         hash.update(patch);
         Ok(hash.finalize().into())

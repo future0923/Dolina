@@ -1,6 +1,6 @@
 # 隔离实验与证据边界
 
-2026-12-12 · macOS · Python 3.9.6 · Codex CLI 0.177.3 · Pi 1.7.0。本文五组实验均使用独立的调研夹具，不链接 Peregrine，不启动桌面应用。每次实验新建临时工作目录、HOME 和会话。父、子模型响应来自本机回环地址上的模拟服务。没有使用用户模型凭据，没有提交真实业务数据，没有验证真实服务商。
+2026-12-12 · macOS · Python 3.9.6 · Codex CLI 0.177.3 · Pi 1.7.0。本文五组实验均使用独立的调研夹具，不链接 Dolina，不启动桌面应用。每次实验新建临时工作目录、HOME 和会话。父、子模型响应来自本机回环地址上的模拟服务。没有使用用户模型凭据，没有提交真实业务数据，没有验证真实服务商。
 
 另见[首轮真实模型验收](live-validation.md)、[三引擎互调与流程执行](routes-results.md)和[原生会话续聊](resume-results.md)。这些实验使用了真实账户和合成材料，单独记录。
 
@@ -29,7 +29,7 @@
 
 ## 2. 可写父会话能否通过角色 TOML 限制子角色只读
 
-**该版本不能。** [role_probe.py](lab/role_probe.py) 按仓库 [stage_role](../../crates/peregrine/src/extensions/claude_plugin.rs#L261) 的方式传入 `config.agents` 和独立角色 TOML。两组使用相同的 `developer_instructions` 标记及 `sandbox_mode = "read-only"`，只有父线程的沙箱设置不同。模拟模型要求真实原生子角色用固定命令向新建空目录内的 `probe.txt` 写入无害标记，不执行仓库命令。
+**该版本不能。** [role_probe.py](lab/role_probe.py) 按仓库 [stage_role](../../crates/dolina/src/extensions/claude_plugin.rs#L261) 的方式传入 `config.agents` 和独立角色 TOML。两组使用相同的 `developer_instructions` 标记及 `sandbox_mode = "read-only"`，只有父线程的沙箱设置不同。模拟模型要求真实原生子角色用固定命令向新建空目录内的 `probe.txt` 写入无害标记，不执行仓库命令。
 
 | 父线程 | 子模型输入中的权限说明 | 实际命令 | 文件 |
 |---|---|---|---|

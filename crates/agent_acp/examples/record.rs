@@ -93,7 +93,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let first = args.next().expect("output path");
     if first == "--catalog" {
-        let program = OPENCODE.locate().expect("OpenCode not found; set PEREGRINE_OPENCODE_BIN");
+        let program = OPENCODE.locate().expect("OpenCode not found; set DOLINA_OPENCODE_BIN");
         println!("{}", program.display());
         match OPENCODE.catalog(&program) {
             Ok(catalog) => {
@@ -121,7 +121,7 @@ fn main() {
             options.insert(name.into(), args.next().expect("option value"));
         }
     }
-    let program = OPENCODE.locate().expect("OpenCode not found; set PEREGRINE_OPENCODE_BIN");
+    let program = OPENCODE.locate().expect("OpenCode not found; set DOLINA_OPENCODE_BIN");
     let cwd = PathBuf::from(options.get("cwd").cloned().unwrap_or_else(|| ".".into())).canonicalize().unwrap();
     let mode = match options.get("mode").map(String::as_str) {
         Some("readonly") => PermissionMode::ReadOnly,

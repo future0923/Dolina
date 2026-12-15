@@ -9,7 +9,7 @@
 - **调试：** 同一窗口最多一个临时会话。可运行清单里的命令（参数是 JSON），或在允许时运行钩子测试；只在调试窗口展示结果和通知。保存代码后刷新命令列表和就绪状态，清掉旧结果，停止旧调用，**不自动运行**。CLI 的 `watch` 仍按命令行指定项自动重跑，两种交互共享同一宿主。
 - **暂停与结束：** 文件无效时提示出错并等待修复。若 ID、宿主能力或钩子声明变动，则暂停，旧进程停止且上述操作不可用。撤回为原授权可恢复；确认新授权会开启新的临时会话，取消仍暂停。结束调试关闭进程、删除临时数据，不保留授权。关闭时焦点回到入口；裸 Enter 不开始、不运行、不重新授权。
 
-原型： [入口](../design/peregrine-prototype.html?m3dev=entry#m3-dev-entry) · [权限确认](../design/peregrine-prototype.html?m3dev=review#m3-dev-review) · [调试与重载](../design/peregrine-prototype.html?m3dev=ready#m3-dev-ready) · [权限变化](../design/peregrine-prototype.html?m3dev=blocked#m3-dev-blocked)。右下角状态切换和「模拟保存／新增权限」只用于审核，不进应用。
+原型： [入口](../design/dolina-prototype.html?m3dev=entry#m3-dev-entry) · [权限确认](../design/dolina-prototype.html?m3dev=review#m3-dev-review) · [调试与重载](../design/dolina-prototype.html?m3dev=ready#m3-dev-ready) · [权限变化](../design/dolina-prototype.html?m3dev=blocked#m3-dev-blocked)。右下角状态切换和「模拟保存／新增权限」只用于审核，不进应用。
 
 ## 实装边界与接线
 

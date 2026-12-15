@@ -1,8 +1,8 @@
 //! `PiDriver`: pi's RPC frames in, chat items out. It does no I/O; see
 //! `agent_core::ChatDriver`.
 //!
-//! Approvals come from Peregrine's pi extension as a `select` dialog titled
-//! `peregrine-approval:<toolCallId>`, and attach to that tool's item. Other
+//! Approvals come from Dolina's pi extension as a `select` dialog titled
+//! `dolina-approval:<toolCallId>`, and attach to that tool's item. Other
 //! extension dialogs become questions.
 
 use std::collections::HashMap;
@@ -22,11 +22,11 @@ use crate::protocol::{
     QueueContents, Response, SessionState, SessionStats, StreamingBehavior, UiAnswer, Usage, available_commands, parse_frame,
 };
 
-const APPROVAL_PREFIX: &str = "peregrine-approval:";
-const CONTROL_PREFIX: &str = "peregrine-command:";
-const RESULT_PREFIX: &str = "peregrine-result:";
+const APPROVAL_PREFIX: &str = "dolina-approval:";
+const CONTROL_PREFIX: &str = "dolina-command:";
+const RESULT_PREFIX: &str = "dolina-result:";
 /// The extension command that switches the permission mode of a running pi.
-const MODE_COMMAND: &str = "/peregrine-approval ";
+const MODE_COMMAND: &str = "/dolina-approval ";
 
 /// What an outgoing request was, to read its response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +45,7 @@ enum Request {
     Other,
 }
 
-/// The value Peregrine's extension reads from `PEREGRINE_APPROVAL` and its mode command.
+/// The value Dolina's extension reads from `DOLINA_APPROVAL` and its mode command.
 pub fn mode_arg(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::ReadOnly | PermissionMode::Plan => "read",
@@ -1257,7 +1257,7 @@ impl ChatDriver for PiDriver {
 
     fn runtime_reply(&mut self, frame: &Value, probe: &mut agent_core::runtime::SearchProbe) -> Option<Value> {
         if frame["type"] != "extension_ui_request" || frame["method"] != "select"
-            || frame["title"] != "peregrine-runtime:v1"
+            || frame["title"] != "dolina-runtime:v1"
         {
             return None;
         }
@@ -1447,7 +1447,7 @@ mod tests {
     }
 
     fn approval_request(id: &str, call: &str) -> Value {
-        json!({ "type": "extension_ui_request", "id": id, "method": "select", "title": format!("peregrine-approval:{call}"), "options": ["allow", "allow-session", "deny"] })
+        json!({ "type": "extension_ui_request", "id": id, "method": "select", "title": format!("dolina-approval:{call}"), "options": ["allow", "allow-session", "deny"] })
     }
 
     fn state_data() -> Value {
@@ -1464,7 +1464,7 @@ mod tests {
         stage.start();
         let start = |id: &str| json!({"type":"tool_execution_start","toolName":"bash","toolCallId":id,"args":{"command":"sleep 5"}});
         let bind = |id: &str, nonce: &str| json!({"type":"extension_ui_request","method":"select","id":nonce,
-            "title":format!("peregrine-command:{id}"),"options":["stop"]});
+            "title":format!("dolina-command:{id}"),"options":["stop"]});
         for id in ["a", "b"] {
             stage.input(start(id));
             stage.input(bind(id, &format!("nonce-{id}")));
@@ -1478,7 +1478,7 @@ mod tests {
         for (call, result) in [("a","stopped"), ("b","timeout")] {
             stage.input(json!({"type":"tool_execution_update","toolCallId":call,"partialResult":{"content":"START"}}));
             stage.input(json!({"type":"extension_ui_request","method":"setStatus","id":"status",
-                "statusKey":format!("peregrine-result:{call}"),"statusText":result}));
+                "statusKey":format!("dolina-result:{call}"),"statusText":result}));
             stage.input(json!({"type":"tool_execution_end","toolName":"bash","toolCallId":call,"isError":true,"result":{"content":"error"}}));
         }
         assert!(!serde_json::to_string(&stage.log).unwrap().contains("nonce-"));
@@ -1811,7 +1811,7 @@ mod tests {
 
         // While running, the mode goes to the extension as a command, not a turn.
         let frames = stage.live.set_option(&ChatOption::Mode(PermissionMode::ReadOnly)).unwrap();
-        assert_eq!(frames, vec![json!({ "type": "prompt", "message": "/peregrine-approval read", "id": "p3" })]);
+        assert_eq!(frames, vec![json!({ "type": "prompt", "message": "/dolina-approval read", "id": "p3" })]);
         stage.record(Record::Setting { at: 2, option: ChatOption::Mode(PermissionMode::ReadOnly) });
         stage.out(frames[0].clone());
         assert_eq!(stage.live.activity(), Activity::Idle);
@@ -1850,7 +1850,7 @@ mod tests {
         stage.input(json!({ "type": "response", "id": "p2", "command": "get_session_stats", "success": false, "error": "no" }));
         stage.input(response("p3", "get_commands", json!({ "commands": [
             { "name": "skill:diff-review", "description": "Review changes", "source": "skill" },
-            { "name": "peregrine-approval", "source": "extension" }
+            { "name": "dolina-approval", "source": "extension" }
         ] })));
         assert!(stage.live.state().synced);
         assert_eq!(stage.live.state().commands, [agent_core::AgentCommand {

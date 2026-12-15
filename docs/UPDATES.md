@@ -8,33 +8,33 @@
 
 | 构建环境变量 | 内容 |
 | --- | --- |
-| `PEREGRINE_UPDATE_GITHUB` | 主源 GitHub 分发仓库根 URL，例如 `https://github.com/OWNER/RELEASES`。不要求把源码放在这个仓库。 |
-| `PEREGRINE_UPDATE_SERVER` | 备用 HTTPS 根 URL，例如 `https://download.example.org/peregrine/`。 |
-| `PEREGRINE_UPDATE_PUBLIC_KEY` | 一行 Base64 的 Ed25519 公钥。会嵌入应用。 |
-| `PEREGRINE_UPDATE_SIGNING_KEY_FILE` | 只在签名机器设置的 Ed25519 PKCS#8 私钥文件路径。不进入应用、仓库或服务器。CI 也可通过受保护的 `PEREGRINE_UPDATE_SIGNING_KEY` 提供 Base64 私钥。 |
+| `DOLINA_UPDATE_GITHUB` | 主源 GitHub 分发仓库根 URL，例如 `https://github.com/OWNER/RELEASES`。不要求把源码放在这个仓库。 |
+| `DOLINA_UPDATE_SERVER` | 备用 HTTPS 根 URL，例如 `https://download.example.org/dolina/`。 |
+| `DOLINA_UPDATE_PUBLIC_KEY` | 一行 Base64 的 Ed25519 公钥。会嵌入应用。 |
+| `DOLINA_UPDATE_SIGNING_KEY_FILE` | 只在签名机器设置的 Ed25519 PKCS#8 私钥文件路径。不进入应用、仓库或服务器。CI 也可通过受保护的 `DOLINA_UPDATE_SIGNING_KEY` 提供 Base64 私钥。 |
 
 发布仓库和备用域名必须在**正式客户端编译之前**指定。没有生产配置时，不会从临时仓库或测试源检查更新。正式构建不要启用 `ui-test`。客户端不携带 GitHub 登录凭据，主下载资产须对客户端可读。
 
 ### 每次发版本
 
-1. 先更新应用版本（`crates/peregrine/Cargo.toml`），分平台构建。macOS 首装可以用 DMG；应用内更新使用含 `Peregrine.app` 的 ZIP，打包时指定版本和递增的 build 号。使用 Developer ID 签名并完成公证；QA 的临时签名不可用于生产。
+1. 先更新应用版本（`crates/dolina/Cargo.toml`），分平台构建。macOS 首装可以用 DMG；应用内更新使用含 `Dolina.app` 的 ZIP，打包时指定版本和递增的 build 号。使用 Developer ID 签名并完成公证；QA 的临时签名不可用于生产。
 
    ```sh
-   PEREGRINE_PACKAGE_VERSION=0.2.0 PEREGRINE_PACKAGE_BUILD=2 \
-     PEREGRINE_CODESIGN_IDENTITY='Developer ID Application: ...' \
-     script/package-macos.sh target/release/peregrine
+   DOLINA_PACKAGE_VERSION=0.2.0 DOLINA_PACKAGE_BUILD=2 \
+     DOLINA_CODESIGN_IDENTITY='Developer ID Application: ...' \
+     script/package-macos.sh target/release/dolina
    # 完成公证后再打 ZIP 和计算哈希：
-   ditto -c -k --keepParent target/Peregrine.app assets/peregrine-macos-aarch64.zip
+   ditto -c -k --keepParent target/Dolina.app assets/dolina-macos-aarch64.zip
    ```
 
-   自更新产物名：`peregrine-macos-{aarch64,x86_64}.zip`、`peregrine-windows-{aarch64,x86_64}.exe`、`peregrine-linux-{aarch64,x86_64}.bin`。Windows / Linux 的独立版初始安装目录须包含 `peregrine-standalone` 标记文件，应用分别命名为 `peregrine.exe` / `peregrine`。原生包管理器安装不放此标记，不由应用覆盖。不是分发矩阵中的平台不必上传，但不要宣称该平台已支持更新。
+   自更新产物名：`dolina-macos-{aarch64,x86_64}.zip`、`dolina-windows-{aarch64,x86_64}.exe`、`dolina-linux-{aarch64,x86_64}.bin`。Windows / Linux 的独立版初始安装目录须包含 `dolina-standalone` 标记文件，应用分别命名为 `dolina.exe` / `dolina`。原生包管理器安装不放此标记，不由应用覆盖。不是分发矩阵中的平台不必上传，但不要宣称该平台已支持更新。
 2. 编辑本版的 `notes.md`，并在 `release-notes/` 保留此前的 `vMAJOR.MINOR.PATCH.md`。签名清单附带这些历史，客户端只显示当前版本之后、目标之前的历史，再加上目标版说明。旧清单没有历史时只显示目标版本。写说明时可使用「新功能、改进、性能优化、问题修复、安全、供应商变更、其他变更、文档」作为 Markdown 标题（常见英文标题也可）；没有标题或无法识别的标题归入「其他变更」。签名工具在第一次发行前生成密钥；后续用同一个密钥签名。保留密钥的离线备份，当前协议没有远程换钥。
    ```sh
    # 仅第一次；把打印的公钥设成正式构建环境变量。
-   cargo run -q -p peregrine_update --bin peregrine-update-release -- keygen /安全目录/update-key.der
+   cargo run -q -p dolina_update --bin dolina-update-release -- keygen /安全目录/update-key.der
    # 每次发布；assets 内是最终要上传的文件，签完后不要再改变包。
-   PEREGRINE_UPDATE_SIGNING_KEY_FILE=/安全目录/update-key.der \
-     cargo run -q -p peregrine_update --bin peregrine-update-release -- \
+   DOLINA_UPDATE_SIGNING_KEY_FILE=/安全目录/update-key.der \
+     cargo run -q -p dolina_update --bin dolina-update-release -- \
        manifest 0.2.0 notes.md assets release-notes/ > latest.json
    ```
 3. 在 GitHub 发布 `v0.2.0`：正文使用同一份 `notes.md`；先把包和已签名的 `latest.json` 上传到草稿，传齐再发布成 Latest（不是 pre-release）。客户端查 `/releases/latest/download/latest.json`；文件按固定版本下载：`/releases/download/v0.2.0/<文件名>`。
@@ -46,12 +46,12 @@
 可以直接用 `mirror`，在服务器上或部署机器运行。只需要 GitHub 发布地址和**公钥**，不需要 GitHub 登录或签名私钥。它从 GitHub 验签、校验并复制所有签名清单里的资源，任何一个失败都保留已有镜像；只有资源齐了才切换最新清单。定时任务应串行执行，例如 Linux 上用 `flock` 避免两次同步重叠：
 
 ```sh
-PEREGRINE_UPDATE_GITHUB=https://github.com/OWNER/RELEASES \
-PEREGRINE_UPDATE_PUBLIC_KEY='发布公钥' \
-flock -n /var/lock/peregrine-mirror.lock /usr/local/bin/peregrine-update-release mirror /srv/peregrine
+DOLINA_UPDATE_GITHUB=https://github.com/OWNER/RELEASES \
+DOLINA_UPDATE_PUBLIC_KEY='发布公钥' \
+flock -n /var/lock/dolina-mirror.lock /usr/local/bin/dolina-update-release mirror /srv/dolina
 ```
 
-用 Web 服务器把 `/srv/peregrine` 映射到备用 HTTPS 根地址即可。首次安装用的 DMG 等未列在自更新清单里的附件，可以单独同步。
+用 Web 服务器把 `/srv/dolina` 映射到备用 HTTPS 根地址即可。首次安装用的 DMG 等未列在自更新清单里的附件，可以单独同步。
 
 ## 隔离验收（不调用模型）
 

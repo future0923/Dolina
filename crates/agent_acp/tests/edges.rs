@@ -377,7 +377,7 @@ fn approvals_offer_only_what_the_agent_gave() {
 }
 
 #[test]
-fn requests_peregrine_did_not_offer_are_refused() {
+fn requests_dolina_did_not_offer_are_refused() {
     let mut stage = ready(PermissionMode::Ask, vec![], true);
     stage.input(json!({"jsonrpc":"2.0","id":11,"method":"fs/read_text_file","params":{"sessionId":SESSION,"path":"/etc/hosts"}}));
     let frames = stage.pump();
@@ -427,7 +427,7 @@ fn provider_retries_show_as_one_notice_per_turn() {
     let init = launch(&mut stage, None, vec![]);
     stage.input(result(&init["id"], capabilities(true, true, true)));
     let open = stage.pump();
-    let config = json!([{"id":"mode","category":"mode","currentValue":"peregrine-auto","options":[{"value":"peregrine-auto","name":"Auto"}]}]);
+    let config = json!([{"id":"mode","category":"mode","currentValue":"dolina-auto","options":[{"value":"dolina-auto","name":"Auto"}]}]);
     stage.input(result(&open[0]["id"], json!({"sessionId":"ses_x","configOptions":config})));
     assert!(stage.driver.ready());
     stage.send("hi");
@@ -464,4 +464,30 @@ fn a_read_only_turn_the_agent_switches_out_of_is_stopped() {
     assert_eq!(stage.driver.activity(), Activity::Idle);
     let rebuilt = stage.replay(&PLAIN, None, PermissionMode::ReadOnly);
     assert_eq!(rebuilt.items(), stage.driver.items());
+}
+
+#[test]
+fn opencode_reasserts_the_provider_on_resume_even_if_advertised_as_current() {
+    let mut stage = Stage::new(&OPENCODE_DIALECT, Some(SESSION), PermissionMode::AcceptEdits);
+    stage.driver.configure_extensions(&agent_core::ExtensionSet {
+        model_injection: Some(agent_core::ModelInjection {
+            provider_id: "p".into(), model_id: "one".into(), providers: vec![],
+        }),
+        ..Default::default()
+    });
+    let init = launch(&mut stage, Some(SESSION), vec![]);
+    stage.input(result(&init["id"], capabilities(true, true, false)));
+    let resume = stage.pump();
+    assert_eq!(resume[0]["method"], "session/resume");
+    let options = json!({"configOptions": config("dolina-auto")});
+    stage.input(result(&resume[0]["id"], options.clone()));
+    let selection = stage.pump();
+    assert_eq!(selection.len(), 1);
+    assert_eq!(selection[0]["method"], "session/set_config_option");
+    assert_eq!(selection[0]["params"]["value"], "p/one");
+    assert!(!stage.driver.ready());
+    assert!(stage.pump().is_empty());
+    stage.input(result(&selection[0]["id"], options));
+    assert!(stage.driver.ready());
+    assert!(stage.pump().is_empty());
 }

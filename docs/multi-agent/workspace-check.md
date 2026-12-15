@@ -10,7 +10,7 @@
 
 | 路径 | 处理 |
 |---|---|
-| 根 `Cargo.toml` | 在主目录版本的成员列表中加入 `agent_orchestration`。保留 `peregrine_gpui`、`peregrine_plugin_sdk` 和 `examples/rust` 排除项 |
+| 根 `Cargo.toml` | 在主目录版本的成员列表中加入 `agent_orchestration`。保留 `dolina_gpui`、`dolina_plugin_sdk` 和 `examples/rust` 排除项 |
 | 根 `Cargo.lock` | 在主目录版本上增补编排库与 `nix` 两个包记录。所有构建都锁定版本 |
 | `crates/agent_orchestration/` | 主目录原先没有这个包。只加入独立 worktree 的内容 |
 | `docs/multi-agent/` | 主目录保留了早期调研。副本使用 worktree 后续修订，未删除主目录独有文档 |
@@ -20,10 +20,10 @@
 
 ## 接入时要保留的行为
 
-1. 桌面 [Workspace::slot_available](../../crates/peregrine/src/workspace.rs#L862) 统计当前打开的会话，等待审批继续占用名额。未来统一调度时，同一用户配置下的窗口和项目要使用同一份私有调度库，按可信的项目、会话、阶段和回合区分归属。独立库只核算已登记的 Pi、Codex、Claude 和受管任务。接入前还要处理其他引擎和未登记的后台任务，不能把两个计数器相加或各自放行。
+1. 桌面 [Workspace::slot_available](../../crates/dolina/src/workspace.rs#L862) 统计当前打开的会话，等待审批继续占用名额。未来统一调度时，同一用户配置下的窗口和项目要使用同一份私有调度库，按可信的项目、会话、阶段和回合区分归属。独立库只核算已登记的 Pi、Codex、Claude 和受管任务。接入前还要处理其他引擎和未登记的后台任务，不能把两个计数器相加或各自放行。
 2. 桌面默认总数 8、每引擎 4，编排库新库默认总数 2。接入时由宿主统一设置并发上限，旧库未明确启用的 Claude 继续保持零额度。缩容后保留在途任务。等待审批、失联和停止请求都不能归还名额。
-3. [插件任务](../../crates/peregrine/src/extensions/jobs.rs#L423)有针对本地服务的查询和补发规则。模型的中断或进程退出要按原生关联和尝试号核对。插件任务的启动授权、定时授权及服务安装凭据都不能用作模型派发授权。[会话桥接](../../crates/peregrine/src/extensions/bridge.rs#L37)中的定时计划和外部事项入口继续保持原用途。
-4. [run_with_commands](../../crates/peregrine/src/lib.rs#L81) 注册受信原生插件命令与任务。编排生命周期要由宿主持有，模型只能选择已授权目录中的成员或流程。恢复时要先比对项目、会话代次、模型路由和输入摘要，再按尝试号对账。
+3. [插件任务](../../crates/dolina/src/extensions/jobs.rs#L423)有针对本地服务的查询和补发规则。模型的中断或进程退出要按原生关联和尝试号核对。插件任务的启动授权、定时授权及服务安装凭据都不能用作模型派发授权。[会话桥接](../../crates/dolina/src/extensions/bridge.rs#L37)中的定时计划和外部事项入口继续保持原用途。
+4. [run_with_commands](../../crates/dolina/src/lib.rs#L81) 注册受信原生插件命令与任务。编排生命周期要由宿主持有，模型只能选择已授权目录中的成员或流程。恢复时要先比对项目、会话代次、模型路由和输入摘要，再按尝试号对账。
 
 ## 复测
 
@@ -47,8 +47,8 @@
 cargo check --offline --locked --workspace --all-targets --all-features
 python3 -I -B docs/multi-agent/lab/check_orchestration.py
 cargo test --offline --locked --lib -p agent_core -p agent_pi -p agent_codex \
-  -p agent_claude -p agent_acp -p peregrine_plugin_sdk -p peregrine_plugin_api
-PEREGRINE_DATA_DIR="$(mktemp -d)" cargo test --offline --locked -p peregrine --lib \
+  -p agent_claude -p agent_acp -p dolina_plugin_sdk -p dolina_plugin_api
+DOLINA_DATA_DIR="$(mktemp -d)" cargo test --offline --locked -p dolina --lib \
   --features ui-test -- approvals_keep_the_global_slot extensions::jobs::binding_tests:: \
   automation::tests:: extensions::approval::tests:: queue_journal::tests:: \
   handoff_does_not_grant_codex_automatic_commands_from_pi_prompt_mode \

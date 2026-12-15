@@ -41,9 +41,9 @@ pub enum Record {
     Out { at: u64, frame: Value },
     /// What the agent's own session already held when the stage opened it.
     Import { at: u64, frame: Value },
-    /// Something Peregrine says in the conversation.
+    /// Something Dolina says in the conversation.
     Note { at: u64, level: Level, text: String },
-    /// A message held by Peregrine until the running turn ends.
+    /// A message held by Dolina until the running turn ends.
     Queue { at: u64, text: String, #[serde(default, skip_serializing_if = "Vec::is_empty")] references: Vec<PathBuf>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")] images: Vec<PromptImage> },
     CancelQueued { at: u64, id: u64 },
@@ -180,7 +180,7 @@ pub trait ChatDriver: Send {
     fn take_signals(&mut self) -> Vec<Signal>;
 
     fn send(&self, message: &UserMessage) -> Result<Vec<Value>, Rejection>;
-    /// The message waits in Peregrine, not in the agent, until the running turn ends.
+    /// The message waits in Dolina, not in the agent, until the running turn ends.
     /// The runner then records it for the driver instead of writing frames.
     fn queues(&self, _message: &UserMessage) -> bool {
         false

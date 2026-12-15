@@ -2,7 +2,7 @@
 
 2026-12-14 · 已接入应用 · [验收记录](#应用验收)
 
-[在统一原型中查看四个场景](../design/peregrine-prototype.html#command-watch) · [查看提醒前的入口](../design/peregrine-prototype.html#command-live)
+[在统一原型中查看四个场景](../design/dolina-prototype.html#command-watch) · [查看提醒前的入口](../design/dolina-prototype.html#command-live)
 
 ## 决策
 
@@ -14,10 +14,10 @@
 
 | 原型会话 | 操作与反馈 |
 | --- | --- |
-| [检查搜索能力](../design/peregrine-prototype.html#command-watch) | Pi 命令已运行 2 分 34 秒，暂未收到输出。可以继续等待，也可以只停止这条命令。确认退出前显示「正在停止」。 |
-| [运行驱动测试](../design/peregrine-prototype.html#command-turn) | Codex 测试有部分结果，超过 1 分钟未收到新输出。保留已有内容，不自动中止。选择「停止本轮…」后再确认影响范围。 |
-| [查找配置声明](../design/peregrine-prototype.html#command-timeout) | 简单搜索达到 30 秒限时并确认退出。保留部分结果，示例中的智能体据此改读一个文件。 |
-| [核对停止结果](../design/peregrine-prototype.html#command-unknown) | 引擎尚未确认停止。不能重复发送停止请求或自动重试，用户仍可单独选择停止整轮。 |
+| [检查搜索能力](../design/dolina-prototype.html#command-watch) | Pi 命令已运行 2 分 34 秒，暂未收到输出。可以继续等待，也可以只停止这条命令。确认退出前显示「正在停止」。 |
+| [运行驱动测试](../design/dolina-prototype.html#command-turn) | Codex 测试有部分结果，超过 1 分钟未收到新输出。保留已有内容，不自动中止。选择「停止本轮…」后再确认影响范围。 |
+| [查找配置声明](../design/dolina-prototype.html#command-timeout) | 简单搜索达到 30 秒限时并确认退出。保留部分结果，示例中的智能体据此改读一个文件。 |
+| [核对停止结果](../design/dolina-prototype.html#command-unknown) | 引擎尚未确认停止。不能重复发送停止请求或自动重试，用户仍可单独选择停止整轮。 |
 
 命令行可展开查看完整命令和已有输出。提醒显示在时间线命令下方，不弹窗、不抢焦点。确认时聚焦提示容器，Enter 不默认执行，Tab 可移到按钮，Esc 仅退出该确认。输入区原有的整轮停止按钮和其他场景的 Esc 行为保持不变。窄窗时按钮换行。
 
@@ -53,10 +53,10 @@
 
 ## 接入顺序与验收门槛
 
-1. **调用身份和范围。** 在 [ChatDriver](../crates/agent_core/src/driver.rs) 和 [Stage](../crates/agent_core/src/stage.rs) 增加可选的单调用控制能力，默认关闭。[Session::stop](../crates/peregrine/src/session.rs) 仍专门处理整轮。用会话、运行实例代次、原生 toolCallId 和本次执行令牌共同定位。禁止按命令文本、最近一条或裸 PID 猜测目标。
-2. **Pi 执行。** 复用每个 Pi 进程独立的 RPC 管道。启动时开启扩展协议，执行前用异步 select 登记当前 toolCallId 和 Pi 签发的一次性请求 ID。宿主只响应目标行绑定的请求，工具结束后撤销。保留 [现有审批](../crates/agent_pi/assets/peregrine-extension.ts)、用户编辑和拒绝流程，最终执行前重新判断限时。包装器沿用原工具的工作目录、输出、截断和原生取消信号。用户扩展已替换 Bash、自定义了 shell 或缺少兼容能力时不覆盖，降级到整轮入口。
+1. **调用身份和范围。** 在 [ChatDriver](../crates/agent_core/src/driver.rs) 和 [Stage](../crates/agent_core/src/stage.rs) 增加可选的单调用控制能力，默认关闭。[Session::stop](../crates/dolina/src/session.rs) 仍专门处理整轮。用会话、运行实例代次、原生 toolCallId 和本次执行令牌共同定位。禁止按命令文本、最近一条或裸 PID 猜测目标。
+2. **Pi 执行。** 复用每个 Pi 进程独立的 RPC 管道。启动时开启扩展协议，执行前用异步 select 登记当前 toolCallId 和 Pi 签发的一次性请求 ID。宿主只响应目标行绑定的请求，工具结束后撤销。保留 [现有审批](../crates/agent_pi/assets/dolina-extension.ts)、用户编辑和拒绝流程，最终执行前重新判断限时。包装器沿用原工具的工作目录、输出、截断和原生取消信号。用户扩展已替换 Bash、自定义了 shell 或缺少兼容能力时不覆盖，降级到整轮入口。
 3. **状态收敛。** 每个调用只接收一次有效停止请求。发送成功只表示请求已送出。以执行端最终结果判定已停止、超时或正常结束，先完成的命令照常显示。3 秒没有确认或通道中断则显示待确认，继续接收迟到结果，不自动升级到整轮。忽略旧实例事件。整轮结束与子进程退出分别记录，不能由前者推断后者。历史只重放已记录的事实，不恢复可用的控制令牌。
-4. **时间线。** 在 [run_step](../crates/peregrine/src/timeline.rs) 接入原型状态。复用原有输出存储、截断和脱敏规则，不再复制完整命令到诊断日志。停止单条不清空队列，不影响其他会话或并行调用。
+4. **时间线。** 在 [run_step](../crates/dolina/src/timeline.rs) 接入原型状态。复用原有输出存储、截断和脱敏规则，不再复制完整命令到诊断日志。停止单条不清空队列，不影响其他会话或并行调用。
 5. **验收。** 离线验证分类、计时、审批改写、回放和并发身份。模拟覆盖无回执、重复点击、自然完成竞态、晚到事件和断线。隔离真实 Pi 与已配置模型，核实单条停止和超时后仍能继续、同一原生会话可续聊、并行命令不被误停、子进程不遗留。其他引擎分别验证整轮停止和后续新轮次。最后在单个运行中的应用窗口对照原型检查宽窄窗、分屏、键盘、焦点及动画。按离线、模拟、真实模型分别记录，不混报结果。
 
 ## 应用验收
@@ -65,7 +65,7 @@
 
 ### 真实模型与应用窗口测试
 
-[验收测试](../crates/peregrine/src/workspace/command_tests.rs)通过 GPUI 的测试窗口、实际 Session、真实 CLI 和本机已配置的 magpie 网关执行。每个用例使用独立临时 HOME、项目、配置、原生会话目录和应用数据库。不读取已有用户对话。普通停止用例在命令开始后模拟已静默 60 秒，加快提醒测试。实际执行和停止都经过真实引擎。超时用例使用真实时间。
+[验收测试](../crates/dolina/src/workspace/command_tests.rs)通过 GPUI 的测试窗口、实际 Session、真实 CLI 和本机已配置的 magpie 网关执行。每个用例使用独立临时 HOME、项目、配置、原生会话目录和应用数据库。不读取已有用户对话。普通停止用例在命令开始后模拟已静默 60 秒，加快提醒测试。实际执行和停止都经过真实引擎。超时用例使用真实时间。
 
 | 用例 | 实测 |
 | --- | --- |
@@ -99,8 +99,8 @@ echo PG_STARTED; cd /tmp && sleep 90 | LC_ALL=C grep -aoE '.{80}Allow WebSearch.
 
 ```sh
 cargo test -p agent_core -p agent_pi -p agent_codex -p agent_claude -p agent_acp --lib
-cargo test -p peregrine --features ui-test --lib -- --test-threads=3
+cargo test -p dolina --features ui-test --lib -- --test-threads=3
 node --test crates/agent_pi/tests/command-control.test.mjs
 ```
 
-真实测试为显式启用项。使用独立 HOME，创建标记文件 `.isolated-smoke`、项目 `project/` 和该 HOME 下的 `PEREGRINE_DATA_DIR`，相关 CLI 配置、会话和 XDG 目录全部隔离。分别设置 `COMMAND_AGENT` 为 `pi`、`codex`、`claude`、`opencode` 或 `timeout`，运行 `cargo test -p peregrine --features ui-test --lib real_command_control -- --ignored --nocapture`。超时用例还需要夹具提供 `project/src/probe.txt` 并使本次 grep 持续超过 30 秒。不要对已有用户进程做暂停操作。
+真实测试为显式启用项。使用独立 HOME，创建标记文件 `.isolated-smoke`、项目 `project/` 和该 HOME 下的 `DOLINA_DATA_DIR`，相关 CLI 配置、会话和 XDG 目录全部隔离。分别设置 `COMMAND_AGENT` 为 `pi`、`codex`、`claude`、`opencode` 或 `timeout`，运行 `cargo test -p dolina --features ui-test --lib real_command_control -- --ignored --nocapture`。超时用例还需要夹具提供 `project/src/probe.txt` 并使本次 grep 持续超过 30 秒。不要对已有用户进程做暂停操作。

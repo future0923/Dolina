@@ -179,7 +179,7 @@ fn private(file: &Path) -> bool {
                 "windowsapps"
                     | "app.asar.unpacked"
                     | "codex-path"
-                    | "peregrine-path"
+                    | "dolina-path"
                     | ".vscode"
                     | ".vscode-server"
                     | "node_modules"
@@ -281,12 +281,12 @@ impl SearchSnapshot {
 
     pub fn text(self) -> String {
         let advice = if self.advise_bundled_rg() {
-            "\nPeregrine 已提供 rg，启动路径已命中随包版本。以实际执行端权限为准。除非用户另有指定，Shell 默认用 rg -F 搜字面量、rg --files 找文件。查二进制先用 rg -a -F -b -o 定位，再限量读取附近字节。"
+            "\nDolina 已提供 rg，启动路径已命中随包版本。以实际执行端权限为准。除非用户另有指定，Shell 默认用 rg -F 搜字面量、rg --files 找文件。查二进制先用 rg -a -F -b -o 定位，再限量读取附近字节。"
         } else {
             ""
         };
         format!(
-            "Peregrine local launch PATH ({})\n{}\nThis current snapshot supersedes all prior tool states, including past answers. Only the launcher PATH was checked. Candidates are unverified. Respect actual tool permissions and prefer native search.{advice}",
+            "Dolina local launch PATH ({})\n{}\nThis current snapshot supersedes all prior tool states, including past answers. Only the launcher PATH was checked. Candidates are unverified. Respect actual tool permissions and prefer native search.{advice}",
             std::env::consts::OS,
             serde_json::to_string(&self).unwrap()
         )

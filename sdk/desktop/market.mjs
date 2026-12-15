@@ -10,7 +10,7 @@ const dest = resolve(output);
 if (existsSync(dest)) throw new Error('market directory already exists');
 const stage = mkdtempSync(join(dirname(dest), '.market-'));
 try {
-  mkdirSync(join(stage, '.peregrine-plugin'));
+  mkdirSync(join(stage, '.dolina-plugin'));
   mkdirSync(join(stage, 'packages'));
   const ids = new Set();
   const plugins = receipts.map(file => {
@@ -20,13 +20,13 @@ try {
         || typeof desktop !== 'string' || !/^[0-9a-f]{64}$/.test(desktop))
       throw new Error('invalid or duplicate receipt');
     ids.add(id);
-    const path = 'packages/' + id + '.peregrine';
+    const path = 'packages/' + id + '.dolina';
     copyFileSync(archive, join(stage, path));
     const digest = createHash('sha256').update(readFileSync(join(stage, path))).digest('hex');
     if (digest !== sha256) throw new Error('archive digest mismatch');
     return {name:id, version, description:description ?? id, source:{source:'desktop', path, desktop}};
   });
-  writeFileSync(join(stage, '.peregrine-plugin/marketplace.json'), JSON.stringify({plugins}, null, 2) + '\n');
+  writeFileSync(join(stage, '.dolina-plugin/marketplace.json'), JSON.stringify({plugins}, null, 2) + '\n');
   renameSync(stage, dest);
 } catch (error) {
   rmSync(stage, {recursive:true, force:true});

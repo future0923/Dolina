@@ -60,8 +60,8 @@ def stage(root, target, cache):
     if target.endswith("apple-darwin"):
         root = root / "Contents/Resources"
     elif not win:
-        root = root / "libexec/peregrine"
-    tools = root / "peregrine-path"
+        root = root / "libexec/dolina"
+    tools = root / "dolina-path"
     licenses = root / "licenses/rg"
     tools.mkdir(parents=True, exist_ok=False)
     licenses.mkdir(parents=True, exist_ok=False)
@@ -77,6 +77,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=PINS["targets"])
     parser.add_argument("root", type=Path)
-    parser.add_argument("--cache", type=Path, default=os.getenv("PEREGRINE_RG_CACHE", ROOT / "target/rg-cache"))
+    parser.add_argument("--cache", type=Path, default=os.getenv("DOLINA_RG_CACHE", ROOT / "target/rg-cache"))
     args = parser.parse_args()
     print(stage(args.root, args.target, args.cache))

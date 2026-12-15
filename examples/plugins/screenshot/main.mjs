@@ -17,7 +17,7 @@ async function capture() {
     .catch(() => { throw Object.assign(new Error(), { code: -32062 }); });
   const window = stdout.trim();
   if (!/^\d+$/.test(window)) throw Object.assign(new Error(), { code: -32062 });
-  const directory = await mkdtemp(join(tmpdir(), "peregrine-capture-"));
+  const directory = await mkdtemp(join(tmpdir(), "dolina-capture-"));
   const image = join(directory, "current.png");
   try {
     await run("/usr/sbin/screencapture", ["-x", "-o", "-t", "png", "-l", window, image], options)

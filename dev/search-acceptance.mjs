@@ -2,8 +2,8 @@
 const phases = ["Initial launch", "Same process", "After a PATH contents change", "After CLI restart with changed PATH contents"];
 const expected = ["not_found", "not_found", "candidate", "not_found"];
 const tools = ["rg", "grep", "git"];
-const marker = "Peregrine local launch PATH (";
-const piMarker = "Peregrine 当前搜索环境 ";
+const marker = "Dolina local launch PATH (";
+const piMarker = "Dolina 当前搜索环境 ";
 const version = /^[0-9a-f]{8}$/;
 
 function text({ content }) {
@@ -45,7 +45,7 @@ export function inspectRequest(body, engine = "opencode", bundle = false) {
   const users = messages.filter(m => m.role === "user").map(text);
   // OpenCode also copies the question into a separate tool-less title request.
   const index = engine === "opencode" && !body.tools?.length ? -1 : bundle ? 0
-    : phases.findIndex(phase => users.at(-1)?.includes(phase + ". Read the current Peregrine"));
+    : phases.findIndex(phase => users.at(-1)?.includes(phase + ". Read the current Dolina"));
   const problems = [];
   const hasHint = s => s.includes(marker) || s.includes(piMarker);
   if (users.some(s => hasHint(s) || /"(?:revision|rg)"\s*:/.test(s))) problems.push("user-injection");
@@ -78,7 +78,7 @@ export function inspectRequest(body, engine = "opencode", bundle = false) {
   }
   // The stable prompt also names these flags. Only score the fixed advice
   // following the current runtime snapshot, not text elsewhere in context.
-  const advice = chunks.length > 1 && /Peregrine 已提供 rg[^\n]*rg -a -F -b -o/.test(chunks.at(-1));
+  const advice = chunks.length > 1 && /Dolina 已提供 rg[^\n]*rg -a -F -b -o/.test(chunks.at(-1));
   return { index, problems, sent: problems.length ? null : sent, ...(bundle ? { advice } : {}) };
 }
 

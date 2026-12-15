@@ -10,16 +10,16 @@ fn main() -> io::Result<()> {
         .parent()
         .unwrap()
         .join("queue-check");
-    let manifest = include_bytes!("../plugin/peregrine-plugin.json");
+    let manifest = include_bytes!("../plugin/dolina-plugin.json");
     fs::create_dir(&out)?;
     fs::create_dir(out.join("bin"))?;
     fs::copy(binary, out.join("bin/queue-check"))?;
-    fs::write(out.join("peregrine-plugin.json"), manifest)?;
+    fs::write(out.join("dolina-plugin.json"), manifest)?;
 
     // worker::fingerprint visits the sorted tree, including directories.
     // Distribution tar and 'validate' digests use different framing.
     let mut hash = Sha256::new();
-    for path in ["bin", "bin/queue-check", "peregrine-plugin.json"] {
+    for path in ["bin", "bin/queue-check", "dolina-plugin.json"] {
         hash.update((path.len() as u64).to_le_bytes());
         hash.update(path);
         if path == "bin" {

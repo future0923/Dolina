@@ -32,7 +32,7 @@ function check(directory) {
 }
 
 function call({name, arguments: args, _meta: meta}) {
-  const project = meta?.['peregrine/project'];
+  const project = meta?.['dolina/project'];
   if (!project?.dirs?.length) throw Error('请在项目对话中运行');
   const file = join(project.root, '.project-check.json');
   if (name === 'check_folders') {
@@ -43,7 +43,7 @@ function call({name, arguments: args, _meta: meta}) {
     const run = {runId: randomUUID(), title: project.name, startedAt, endedAt: new Date(),
       projects: ['filesystem'], state: summary.failed ? 'failed' : 'passed',
       platforms: [{name: 'filesystem', ...summary, results: cases.map(item => item.result)}]};
-    const report = {run, summary, cases, planned: cases.length, sourceConversation: meta['peregrine/sourceConversation']};
+    const report = {run, summary, cases, planned: cases.length, sourceConversation: meta['dolina/sourceConversation']};
     const temp = file + '.' + run.runId;
     writeFileSync(temp, JSON.stringify(report), {flag: 'wx', mode: 0o600});
     renameSync(temp, file);

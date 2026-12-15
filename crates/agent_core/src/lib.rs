@@ -26,13 +26,13 @@ pub use stage::*;
 pub use state::*;
 pub use store::*;
 
-pub const PREFERENCE_HEADER: &str = "Peregrine 用户偏好（仅作默认设置，当前请求优先）\n";
+pub const PREFERENCE_HEADER: &str = "Dolina 用户偏好（仅作默认设置，当前请求优先）\n";
 
 /// Shared application data root for the window and Agent adapters.
 pub fn data_dir() -> std::path::PathBuf {
-    std::env::var_os("PEREGRINE_DATA_DIR")
+    std::env::var_os("DOLINA_DATA_DIR")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("Peregrine"))
+        .unwrap_or_else(|| dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("Dolina"))
 }
 
 /// Wall-clock time in Unix milliseconds, the clock every record is stamped with.

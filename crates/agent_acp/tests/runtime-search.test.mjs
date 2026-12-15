@@ -15,7 +15,7 @@ async function setup(t, enabled = true) {
   t.after(() => rm(dir, { recursive: true, force: true }))
   let context
   const env = process.env
-  const patch = { PEREGRINE_OPENCODE_STREAM_DIR: dir, PEREGRINE_OPENCODE_RUNTIME: enabled ? "1" : "0" }
+  const patch = { DOLINA_OPENCODE_STREAM_DIR: dir, DOLINA_OPENCODE_RUNTIME: enabled ? "1" : "0" }
   const saved = Object.keys(patch).map(key => [key, env[key]])
   Object.assign(env, patch)
   try {

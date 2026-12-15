@@ -135,7 +135,7 @@ fn spawn(program: &Path, cwd: &Path, mode: PermissionMode) -> Spawn {
         .map(str::to_owned)
         .to_vec(),
         env: vec![
-            ("CLAUDE_CODE_ENTRYPOINT".into(), "sdk-peregrine".into()),
+            ("CLAUDE_CODE_ENTRYPOINT".into(), "sdk-dolina".into()),
             (
                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(),
                 "1".into(),
@@ -287,7 +287,7 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     fn locate(&self) -> Option<PathBuf> {
-        if let Some(path) = std::env::var_os("PEREGRINE_CLAUDE_BIN") {
+        if let Some(path) = std::env::var_os("DOLINA_CLAUDE_BIN") {
             let path = PathBuf::from(path);
             return executable(&path).then_some(path);
         }
@@ -361,6 +361,27 @@ impl AgentAdapter for ClaudeAdapter {
         if let Some(instructions) = &extensions.instructions {
             spec.args.extend(["--append-system-prompt".into(), instructions.clone()]);
         }
+        if let Some(injection) = &extensions.model_injection
+            && let Some(provider) = injection.active_provider()
+        {
+            let root = provider
+                .base_url
+                .trim()
+                .trim_end_matches('/')
+                .trim_end_matches("/v1")
+                .trim_end_matches('/');
+            let token = provider
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .unwrap_or("no-key");
+            spec.env.push(("ANTHROPIC_BASE_URL".into(), root.to_owned()));
+            spec.env.push(("ANTHROPIC_AUTH_TOKEN".into(), token.to_owned()));
+            if !injection.model_id.is_empty() {
+                spec.args.extend(["--model".into(), injection.model_id.clone()]);
+            }
+        }
         spec
     }
 
@@ -383,7 +404,7 @@ fn claude_mcp_configs(cwd: &Path) -> Vec<PathBuf> {
     global.into_iter().chain([cwd.join(".mcp.json")]).collect()
 }
 
-/// Servers Peregrine registers and approves itself. A name Claude's own config also
+/// Servers Dolina registers and approves itself. A name Claude's own config also
 /// defines may point at another server, so Claude keeps asking for it; an unreadable
 /// config approves nothing.
 fn approved_mcp(extensions: &ExtensionSet, configs: &[PathBuf], cwd: &Path) -> Vec<String> {
@@ -424,8 +445,8 @@ mod tests {
     fn approved_mcp_skips_claudes_own_prompt() {
         let server = |name: &str| agent_core::McpLaunch { name: name.into(), command: "/app".into(), args: Vec::new() };
         let extensions = ExtensionSet {
-            mcp: vec![server("pg"), server("peregrine-computer"), server("fetch")],
-            approved_mcp: vec!["pg".into(), "peregrine-computer".into(), "devops".into()],
+            mcp: vec![server("pg"), server("dolina-computer"), server("fetch")],
+            approved_mcp: vec!["pg".into(), "dolina-computer".into(), "devops".into()],
             ..Default::default()
         };
         let launch = Launch {
@@ -437,7 +458,7 @@ mod tests {
         };
         let args = CLAUDE.command(Path::new("/bin/claude"), &launch).args;
         let allowed = args.iter().filter(|arg| arg.starts_with("--allowedTools")).collect::<Vec<_>>();
-        assert_eq!(allowed, ["--allowedTools=mcp__pg,mcp__peregrine-computer"], "{args:?}");
+        assert_eq!(allowed, ["--allowedTools=mcp__pg,mcp__dolina-computer"], "{args:?}");
         let launch = Launch { extensions: ExtensionSet { mcp: extensions.mcp.clone(), ..Default::default() }, ..launch };
         let args = CLAUDE.command(Path::new("/bin/claude"), &launch).args;
         assert!(!args.iter().any(|arg| arg.starts_with("--allowedTools")), "{args:?}");
@@ -446,10 +467,10 @@ mod tests {
         let cwd = Path::new("/work/app");
         let global = fixture.path().join(".claude.json");
         let project = fixture.path().join(".mcp.json");
-        std::fs::write(&global, r#"{"mcpServers":{"fetch":{}},"projects":{"/work/app":{"mcpServers":{"pg":{}}},"/other":{"mcpServers":{"peregrine-computer":{}}}}}"#).unwrap();
+        std::fs::write(&global, r#"{"mcpServers":{"fetch":{}},"projects":{"/work/app":{"mcpServers":{"pg":{}}},"/other":{"mcpServers":{"dolina-computer":{}}}}}"#).unwrap();
         std::fs::write(&project, r#"{"mcpServers":{}}"#).unwrap();
-        assert_eq!(approved_mcp(&extensions, &[global.clone(), project.clone()], cwd), ["peregrine-computer"]);
-        std::fs::write(&project, r#"{"mcpServers":{"peregrine-computer":{}}}"#).unwrap();
+        assert_eq!(approved_mcp(&extensions, &[global.clone(), project.clone()], cwd), ["dolina-computer"]);
+        std::fs::write(&project, r#"{"mcpServers":{"dolina-computer":{}}}"#).unwrap();
         assert!(approved_mcp(&extensions, &[global.clone(), project.clone()], cwd).is_empty());
         std::fs::write(&project, "{not json").unwrap();
         assert!(approved_mcp(&extensions, &[fixture.path().join("missing.json"), project], Path::new("/other")).is_empty());
@@ -464,10 +485,10 @@ mod tests {
             mode: PermissionMode::Ask,
             extensions,
         };
-        let instructions = ExtensionSet { instructions: Some("PEREGRINE BASE".into()), ..Default::default() };
+        let instructions = ExtensionSet { instructions: Some("DOLINA BASE".into()), ..Default::default() };
         let args = CLAUDE.command(Path::new("/bin/claude"), &drive(instructions)).args;
         let at = args.iter().position(|arg| arg == "--append-system-prompt").expect("no prompt flag");
-        assert_eq!(args[at + 1], "PEREGRINE BASE");
+        assert_eq!(args[at + 1], "DOLINA BASE");
 
     }
 
@@ -487,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn peregrine_mcp_servers_get_a_long_call_timeout() {
+    fn dolina_mcp_servers_get_a_long_call_timeout() {
         let launch = Launch {
             extra_dirs: Vec::new(),
             cwd: "/project".into(),

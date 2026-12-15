@@ -1,6 +1,6 @@
-# Peregrine 插件安装、更新与分发
+# Dolina 插件安装、更新与分发
 
-**安装 Test Lab 或禅道只需匹配的 Peregrine 客户端和相应的 `.peregrine` 文件。** 在应用里选择文件，核对来源和权限后确认安装。页面、业务程序和清单已经打好包。桌面运行库兼容时，升级插件无需重新下载或重启客户端。用户无需安装 Rust、Node 或下载源码。
+**安装 Test Lab 或禅道只需匹配的 Dolina 客户端和相应的 `.dolina` 文件。** 在应用里选择文件，核对来源和权限后确认安装。页面、业务程序和清单已经打好包。桌面运行库兼容时，升级插件无需重新下载或重启客户端。用户无需安装 Rust、Node 或下载源码。
 
 2026-12-13 · 当前原生包的验证范围是 **macOS arm64**。具体构建、实测项和未覆盖项见[独立桌面插件验收记录](DESKTOP_PLUGIN_ACCEPTANCE.md)。普通的源码构建或较早的客户端可能缺少共享运行库或发行公钥。遇到兼容性提示时，请取用发行方配套的成品。其他系统、公开市场、正式 Apple 签名和公证须分别验收。
 
@@ -12,24 +12,24 @@
 
 | 拿到的内容 | 怎么做 |
 |---|---|
-| 独立的 `.peregrine` 文件 | 在「设置 → 插件 → 安装插件」中，点「来源」旁的「选择插件包或文件夹」，选中该文件，点「检查安装清单」。也可填入文件的绝对路径 |
-| 发行方提供的 `.tar` | 同一入口直接选文件。仅接受符合 Peregrine 清单和归档规则的未压缩 tar，无需手动解包 |
-| 插件文件夹 | 同一入口选择直接包含 `peregrine-plugin.json` 的目录 |
-| 旧版带随包插件的 macOS 客户端 | 将 `Peregrine.app` 放入「应用程序」，再打开「设置 → 插件 → 市场」，选择「Peregrine 随包插件」。独立桌面版的随包插件目录为空 |
+| 独立的 `.dolina` 文件 | 在「设置 → 插件 → 安装插件」中，点「来源」旁的「选择插件包或文件夹」，选中该文件，点「检查安装清单」。也可填入文件的绝对路径 |
+| 发行方提供的 `.tar` | 同一入口直接选文件。仅接受符合 Dolina 清单和归档规则的未压缩 tar，无需手动解包 |
+| 插件文件夹 | 同一入口选择直接包含 `dolina-plugin.json` 的目录 |
+| 旧版带随包插件的 macOS 客户端 | 将 `Dolina.app` 放入「应用程序」，再打开「设置 → 插件 → 市场」，选择「Dolina 随包插件」。独立桌面版的随包插件目录为空 |
 | 支持的 Git 仓库 | 同一来源框可填 `owner/repo` 或无账号、令牌、查询参数和片段的 HTTPS Git 地址。直接安装读取仓库根目录。若插件放在子目录，使用发布方提供的包目录或对应市场条目 |
 | 已配置的 Git 市场 | 在「市场」选择来源和插件，点「安装」。支持同一提交内的插件目录以及经过发行签名验证的桌面包。普通 Worker 目录不能直接通过市场安装 |
 
-**原生扩展需要单独同意。** 它在 Peregrine 进程内运行，能访问应用有权读取的文件和数据，也可能使应用卡顿或崩溃。请只信任经过审核的发行方和版本。签名用于确认发行者及内容完整性。Worker 的网络、入口等权限只约束对应的受控调用，无法限制同进程原生代码。每次安装、更新或回退原生包时都要明确勾选原生权限。
+**原生扩展需要单独同意。** 它在 Dolina 进程内运行，能访问应用有权读取的文件和数据，也可能使应用卡顿或崩溃。请只信任经过审核的发行方和版本。签名用于确认发行者及内容完整性。Worker 的网络、入口等权限只约束对应的受控调用，无法限制同进程原生代码。每次安装、更新或回退原生包时都要明确勾选原生权限。
 
 **审核后再启用。** 核对插件名、版本、来源，以及将启动的命令、联网、项目目录和会话等权限。Worker 的必需权限逐项确认，侧栏、输入框等可选入口按需允许。安装后在「我安装的」检查开关和生效范围。只允许在指定项目使用的插件要打开对应项目。选了手动授权时，从对话输入框的「扩展」按需启用，工作区侧栏不会因此常驻一个入口。
 
-原生扩展接受本地签名包和 Peregrine 格式市场中明确标注 desktop 的签名包。只有客户端内置的发行公钥才能验证包，市场本身没有授权能力。直接 Git 仓库和普通目录条目不能授予市场原生代码权限。旧版随包插件通过本机目录审核。随包提供只表示有可安装的资源，用户仍要确认。建议先把客户端放到长期使用的位置，再从随包列表安装，避免以后换路径时找不到原来源。如果已经从其他目录安装过同一款 Worker，请先看第 3 节的换目录说明。
+原生扩展接受本地签名包和 Dolina 格式市场中明确标注 desktop 的签名包。只有客户端内置的发行公钥才能验证包，市场本身没有授权能力。直接 Git 仓库和普通目录条目不能授予市场原生代码权限。旧版随包插件通过本机目录审核。随包提供只表示有可安装的资源，用户仍要确认。建议先把客户端放到长期使用的位置，再从随包列表安装，避免以后换路径时找不到原来源。如果已经从其他目录安装过同一款 Worker，请先看第 3 节的换目录说明。
 
 ## 2. 哪些部分能单独更新
 
 | 交付方式 | 由谁提供成品 | 用户更新什么 |
 |---|---|---|
-| 签名的原生桌面插件 | 作者用目标客户端的 SDK 编译 Rust + GPUI 模块，发行方审核后与服务或 Worker 一起签发 | 安装新的 `.peregrine` 文件即可更新页面、交互及配套程序。桌面 ABI 必须完全一致 |
+| 签名的原生桌面插件 | 作者用目标客户端的 SDK 编译 Rust + GPUI 模块，发行方审核后与服务或 Worker 一起签发 | 安装新的 `.dolina` 文件即可更新页面、交互及配套程序。桌面 ABI 必须完全一致 |
 | 声明式内容、技能、命令、MCP 配置 | 作者提供可安装目录 | 更新插件快照。清单引用的外部工具仍须可用 |
 | 独立 Rust 服务 | 作者提供适配平台的可执行文件、清单及资源，例如 [Project Lens](../examples/rust/project-lens/README.md) | 在协议兼容范围内更新服务包。纯 Rust 服务可以不依赖 Node |
 | Worker | 作者交付可运行的 JavaScript 入口和依赖文件，宿主用 Node 启动 | 普通本地 Worker 从原路径更新，复核新增权限和入口。无需自行编译 TypeScript |
@@ -39,15 +39,15 @@
 
 ### Test Lab
 
-完整发行包同时携带[测试视图](../../peregrine-testlab/crates/testlab-ui/README.md)、[服务文件](../../peregrine-testlab/packages/plugin/)、技能和 `bin/testlab-writer`。安装后按项目范围启用，即可使用工作区、对话卡片、设备和报告。只安装旧服务目录能提供它声明的工具，缺少原生页面模块。
+完整发行包同时携带[测试视图](../../dolina-testlab/crates/testlab-ui/README.md)、[服务文件](../../dolina-testlab/packages/plugin/)、技能和 `bin/testlab-writer`。安装后按项目范围启用，即可使用工作区、对话卡片、设备和报告。只安装旧服务目录能提供它声明的工具，缺少原生页面模块。
 
-服务使用[宿主管理的 Node](PLUGIN_NODE_RUNTIME.md)，测试工程提供 Playwright 等依赖。首次移动端测试可让 Agent 调用 `appium_prepare`，用户授权后由插件安装锁定的 Appium 及双端驱动。需要能访问依赖源或已有离线缓存。接口用例不需要安装驱动。详见[设备服务与端口](../../peregrine-testlab/docs/TEST_LAB_APPIUM_RUN.md)。构建被测 App 时仍可能运行 Xcode 或 Gradle 工具链。安装插件本身无需用户编译 Rust。已经切换到 Rust 写入进程的项目要用带 `bin/testlab-writer` 的完整服务包。更新插件不会自动迁移项目数据库。
+服务使用[宿主管理的 Node](PLUGIN_NODE_RUNTIME.md)，测试工程提供 Playwright 等依赖。首次移动端测试可让 Agent 调用 `appium_prepare`，用户授权后由插件安装锁定的 Appium 及双端驱动。需要能访问依赖源或已有离线缓存。接口用例不需要安装驱动。详见[设备服务与端口](../../dolina-testlab/docs/TEST_LAB_APPIUM_RUN.md)。构建被测 App 时仍可能运行 Xcode 或 Gradle 工具链。安装插件本身无需用户编译 Rust。已经切换到 Rust 写入进程的项目要用带 `bin/testlab-writer` 的完整服务包。更新插件不会自动迁移项目数据库。
 
-启用[团队 MySQL 共享](../../peregrine-testlab/docs/TEST_LAB_MYSQL.md)时，由管理员部署服务并使用插件包中的 `dist/admin.mjs` 和宿主提供的 Node 绑定项目。成员在对话中查询、取回和运行。取回代码、准备依赖、执行与发布各自检查授权。首次准备需要能访问依赖源或已有缓存。
+启用[团队 MySQL 共享](../../dolina-testlab/docs/TEST_LAB_MYSQL.md)时，由管理员部署服务并使用插件包中的 `dist/admin.mjs` 和宿主提供的 Node 绑定项目。成员在对话中查询、取回和运行。取回代码、准备依赖、执行与发布各自检查授权。首次准备需要能访问依赖源或已有缓存。
 
 ### 禅道
 
-完整发行包包含[禅道 Worker](../../peregrine-zentao/plugin/README.md)、Rust 事项适配器和 GPUI 布局。安装时确认原生权限、网络及所需入口，连接时填写站点、账号和密码，写回在对话里逐次确认。原生包的适配器缺失或与审核快照不符时拒绝请求，避免向其他实现转发凭据。仅使用 Worker 的旧包在没有配套原生适配器时仍可走原有协议。
+完整发行包包含[禅道 Worker](../../dolina-zentao/plugin/README.md)、Rust 事项适配器和 GPUI 布局。安装时确认原生权限、网络及所需入口，连接时填写站点、账号和密码，写回在对话里逐次确认。原生包的适配器缺失或与审核快照不符时拒绝请求，避免向其他实现转发凭据。仅使用 Worker 的旧包在没有配套原生适配器时仍可走原有协议。
 
 ## 3. 更新、换目录与回退
 
@@ -61,7 +61,7 @@
 
 ### 旧版禅道从宿主目录迁到独立仓库
 
-以前从 `Peregrine/examples/plugins/zentao` 安装的 Worker 仍记录当时的绝对路径。新包位于 [peregrine-zentao/plugin](../../peregrine-zentao/plugin/)。这类旧安装没有桌面签名，更新要求来自**同一个原始路径**。从新目录直接覆盖旧安装会提示「更新必须来自原本安装的文件夹」。
+以前从 `Dolina/examples/plugins/zentao` 安装的 Worker 仍记录当时的绝对路径。新包位于 [dolina-zentao/plugin](../../dolina-zentao/plugin/)。这类旧安装没有桌面签名，更新要求来自**同一个原始路径**。从新目录直接覆盖旧安装会提示「更新必须来自原本安装的文件夹」。
 
 1. **只想继续使用当前版本。** 旧快照仍可用时，无需立即重装。原目录已不存在时，检查更新会失败。
 2. **保留原安装身份。** 如果仍能维护原来的本地目录，将与客户端匹配的新版完整包放回相同的绝对路径，再点「检查更新」。请勿自行修改应用包内部资源。
@@ -84,13 +84,13 @@
 
 ### 先构建一次客户端
 
-使用[桌面 SDK 构建说明](../sdk/desktop/BUILD.md)中的 `script/build-desktop-macos.sh`。仅需主仓库、适配目标平台的工具链、发行方 Ed25519 公钥和官方 Node 发行目录。输出的 `Peregrine.app` 包含共享 GPUI 运行库、Rust 标准库、Node 和 npm，业务插件目录为空。可同时生成 `.dmg`。将同次生成的 `sdk/` 交给插件作者。构建客户端和编译插件时都不需要插件签名私钥。
+使用[桌面 SDK 构建说明](../sdk/desktop/BUILD.md)中的 `script/build-desktop-macos.sh`。仅需主仓库、适配目标平台的工具链、发行方 Ed25519 公钥和官方 Node 发行目录。输出的 `Dolina.app` 包含共享 GPUI 运行库、Rust 标准库、Node 和 npm，业务插件目录为空。可同时生成 `.dmg`。将同次生成的 `sdk/` 交给插件作者。构建客户端和编译插件时都不需要插件签名私钥。
 
 Test Lab 和禅道声明 `runtime.node` 为 `>=24 <27`。为兼容移动测试驱动，发行方可选 Node 24.15 以上的 24 系列或 26 系列。宿主优先匹配随包版本，再找已验证缓存，均不匹配时才尝试下载锁定版本。文件可复用，进程和授权各自独立。安装确认前不下载。运行时准备失败保留原安装。详见[插件 Node 运行时](PLUGIN_NODE_RUNTIME.md)。
 
 ### 按插件单独编译与签发
 
-以下供开发和发布使用。独立仓库分别提供 [Test Lab 发布脚本](../../peregrine-testlab/script/package-desktop.sh) 和 [禅道发布脚本](../../peregrine-zentao/script/package-desktop.sh)，可由发行方在受控构建机上执行。每个脚本均接收同次导出的 SDK 目录、客户端路径、发行私钥文件路径和新的 `.peregrine` 输出路径。发布方应审核脚本和源码后再使用签名环境，限制私钥访问。
+以下供开发和发布使用。独立仓库分别提供 [Test Lab 发布脚本](../../dolina-testlab/script/package-desktop.sh) 和 [禅道发布脚本](../../dolina-zentao/script/package-desktop.sh)，可由发行方在受控构建机上执行。每个脚本均接收同次导出的 SDK 目录、客户端路径、发行私钥文件路径和新的 `.dolina` 输出路径。发布方应审核脚本和源码后再使用签名环境，限制私钥访问。
 
 如需分离编译与签名，插件作者使用[模块构建器](../sdk/desktop/module.mjs)。以下以禅道为例，在它的独立仓库根目录执行。
 
@@ -104,18 +104,18 @@ node "$release/sdk/module.mjs" --source "$PWD" --out "$build/desktop.dylib" > "$
 发行方核对模块、回执与服务目录后，在签名环境运行[打包器](../sdk/desktop/pack.mjs)。回执 `module` 字段指向模块绝对路径，跨机器交接时要核对原始摘要及实际路径。下例假定沿用上面的目录，`publisher_key` 仅指向受控环境中的 Ed25519 私钥文件。
 
 ```bash
-node "$release/sdk/pack.mjs" --client "$release/Peregrine.app" \
+node "$release/sdk/pack.mjs" --client "$release/Dolina.app" \
   --service "$PWD/plugin" --build "$build/module.json" \
-  --key "$publisher_key" --out "$build/zentao.peregrine"
+  --key "$publisher_key" --out "$build/zentao.dolina"
 ```
 
-Test Lab 的 `--service` 指向[组装脚本](../../peregrine-testlab/script/stage-native.mjs)生成的完整服务目录，内含目标平台的写入程序及摘要。辅助程序需先完成平台签名再生成摘要。每个插件分别出包，改变页面布局或业务逻辑时仅需重新发布该插件。客户端切换 ABI 时，应同步准备适用的插件版本。
+Test Lab 的 `--service` 指向[组装脚本](../../dolina-testlab/script/stage-native.mjs)生成的完整服务目录，内含目标平台的写入程序及摘要。辅助程序需先完成平台签名再生成摘要。每个插件分别出包，改变页面布局或业务逻辑时仅需重新发布该插件。客户端切换 ABI 时，应同步准备适用的插件版本。
 
 ### 文件和信任检查
 
-- `.peregrine` 与 `.tar` 都使用未压缩 tar。按[本地导入规则](../crates/peregrine/src/extensions/catalog/local_archive.rs)限制为 100 MiB、127 个文件。根目录包含 `peregrine-plugin.json`，其余文件须列入 `files` 或为 Worker 的 `main`。拒绝未声明文件、重复文件、路径穿越、链接和特殊文件。仅对声明的包内命令及辅助程序恢复执行权限。
+- `.dolina` 与 `.tar` 都使用未压缩 tar。按[本地导入规则](../crates/dolina/src/extensions/catalog/local_archive.rs)限制为 100 MiB、127 个文件。根目录包含 `dolina-plugin.json`，其余文件须列入 `files` 或为 Worker 的 `main`。拒绝未声明文件、重复文件、路径穿越、链接和特殊文件。仅对声明的包内命令及辅助程序恢复执行权限。
 - 签发器对 `native/desktop.dylib` 进行 macOS 代码签名，将模块和 `native/desktop.json` 加入清单，再用 Ed25519 签署桌面 ABI 与整套交付文件的摘要。校验覆盖清单、模块、脚本、服务程序与资源，排除签名记录自身。单独比对归档文件 SHA-256 无法确认发行者。
-- [宿主](../crates/peregrine/src/plugins/desktop.rs)在清单预览和复制后验证，用户确认前不会加载候选模块。激活时再次核对批准摘要、插件身份、版本和适用的 Worker 指纹。当前客户端只接受与内置发行公钥及桌面 ABI 都匹配的原生包。签名或 ABI 不匹配时拒绝安装，启动时发现损坏或不兼容的快照会隔离其入口。
+- [宿主](../crates/dolina/src/plugins/desktop.rs)在清单预览和复制后验证，用户确认前不会加载候选模块。激活时再次核对批准摘要、插件身份、版本和适用的 Worker 指纹。当前客户端只接受与内置发行公钥及桌面 ABI 都匹配的原生包。签名或 ABI 不匹配时拒绝安装，启动时发现损坏或不兼容的快照会隔离其入口。
 
 ### 发布验收
 
@@ -123,7 +123,7 @@ Test Lab 的 `--service` 指向[组装脚本](../../peregrine-testlab/script/sta
 
 ### 旧式静态组合
 
-旧的[双插件发行脚本](../../peregrine-zentao/script/package-combined-macos.sh)将业务库链接进客户端，另交付进程包 `testlab.tar` 和 `zentao.tar`。它用 `PEREGRINE_PACKAGED_PLUGINS` 指定随包目录，配套[成品预检](../../peregrine-zentao/script/check-distribution.mjs)和[历史试装记录](PLUGIN_INTEGRATION_REVIEW.md#2026-12-12-成品安装与团队使用验收)仅覆盖该方案。此类客户端更新静态代码仍需重新构建、安装并启动新版。普通进程包更新本身无法更换静态页面。
+旧的[双插件发行脚本](../../dolina-zentao/script/package-combined-macos.sh)将业务库链接进客户端，另交付进程包 `testlab.tar` 和 `zentao.tar`。它用 `DOLINA_PACKAGED_PLUGINS` 指定随包目录，配套[成品预检](../../dolina-zentao/script/check-distribution.mjs)和[历史试装记录](PLUGIN_INTEGRATION_REVIEW.md#2026-12-12-成品安装与团队使用验收)仅覆盖该方案。此类客户端更新静态代码仍需重新构建、安装并启动新版。普通进程包更新本身无法更换静态页面。
 
 ### 签名桌面包市场
 
@@ -131,7 +131,7 @@ Test Lab 的 `--service` 指向[组装脚本](../../peregrine-testlab/script/sta
 
 ### macOS 正式发行
 
-发行方用 Developer ID Application 身份和受管发行密钥分别构建应用及插件。确认允许上传后，在发行机执行 `script/notarize-desktop-macos.sh --submit "$RELEASE" "$KEYCHAIN_PROFILE"`。脚本只提交应用的 DMG，检查签名团队、强化运行时、公证结果和系统评估，成功才生成独立的 Peregrine-notarized.dmg。该结果不覆盖单独下载的插件包。插件的原生程序还需单独核对签名、公证、下载隔离和首次加载行为。禁止使用验收密钥发布。
+发行方用 Developer ID Application 身份和受管发行密钥分别构建应用及插件。确认允许上传后，在发行机执行 `script/notarize-desktop-macos.sh --submit "$RELEASE" "$KEYCHAIN_PROFILE"`。脚本只提交应用的 DMG，检查签名团队、强化运行时、公证结果和系统评估，成功才生成独立的 Dolina-notarized.dmg。该结果不覆盖单独下载的插件包。插件的原生程序还需单独核对签名、公证、下载隔离和首次加载行为。禁止使用验收密钥发布。
 
 ## 5. 远程市场与进程页面的后续设计
 
@@ -156,6 +156,6 @@ Test Lab 的 `--service` 指向[组装脚本](../../peregrine-testlab/script/sta
 
 ## 实现依据
 
-- [来源、安装快照与上一版](../crates/peregrine/src/extensions/catalog.rs) · [设置页操作与确认](../crates/peregrine/src/extensions/settings.rs) · [市场和已安装卡片](../crates/peregrine/src/extensions/settings/plugin_page.rs)
-- [Worker 审核](../crates/peregrine/src/extensions/settings/worker_ui.rs) · [本机服务运行时](../crates/peregrine/src/extensions/bridge.rs) · [事项适配器选择](../crates/peregrine/src/task_sources/native.rs)
+- [来源、安装快照与上一版](../crates/dolina/src/extensions/catalog.rs) · [设置页操作与确认](../crates/dolina/src/extensions/settings.rs) · [市场和已安装卡片](../crates/dolina/src/extensions/settings/plugin_page.rs)
+- [Worker 审核](../crates/dolina/src/extensions/settings/worker_ui.rs) · [本机服务运行时](../crates/dolina/src/extensions/bridge.rs) · [事项适配器选择](../crates/dolina/src/task_sources/native.rs)
 - [插件清单和可执行文件](PLUGIN_PLATFORM.md) · [Worker 作者工具](PLUGIN_WORKER_DEV.md) · [历史验收范围](PLUGIN_INTEGRATION_REVIEW.md)

@@ -12,7 +12,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 const usage = "node module.mjs --source <plugin-root> --out <module.dylib> [--cache <private-target-dir>] [--artifacts <release.jsonl> --sdk <SDK.dylib>]";
-const sdkName = "peregrine_desktop_sdk";
+const sdkName = "dolina_desktop_sdk";
 const runtime = "@rpath/lib" + sdkName + ".dylib";
 const ident = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const digest = path => createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -136,7 +136,7 @@ async function build(args, dir) {
     ...Array.from(libraries, ([id, lib]) => ["--extern", id + "=" + lib]).flat(),
     entry, "-o", module]);
   if (!run("otool", ["-L", module]).includes(runtime + " ") ||
-    !run("nm", ["-gU", module]).includes(" _peregrine_desktop_v1")) {
+    !run("nm", ["-gU", module]).includes(" _dolina_desktop_v1")) {
     throw new Error("Missing shared GPUI runtime or desktop entry");
   }
   if (digest(sdk) !== hash) throw new Error("SDK changed during build");
@@ -150,7 +150,7 @@ try {
     .map(name => [name, { type: "string" }]));
   const { values } = parseArgs({ options });
   if (!values.source || !values.out) throw new Error(usage);
-  const dir = mkdtempSync(join(tmpdir(), "peregrine-module-"));
+  const dir = mkdtempSync(join(tmpdir(), "dolina-module-"));
   try { await build(values, dir); }
   finally { rmSync(dir, { recursive: true, force: true }); }
 } catch (e) {

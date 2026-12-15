@@ -342,7 +342,7 @@
       "check": "environment_check",
       "repair": "environment_repair",
       "configure": "runtime_configure",
-      "background": "Peregrine 退出后，testlabd 跑完进行中的运行再停止",
+      "background": "Dolina 退出后，testlabd 跑完进行中的运行再停止",
       "review": "在环境检查中查看 WebDriverAgent 和 Android 系统镜像，按需修复或安装"
     },
     "skills": [

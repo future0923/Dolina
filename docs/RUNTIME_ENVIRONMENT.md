@@ -1,8 +1,8 @@
-# Peregrine 跨平台运行环境探测方案
+# Dolina 跨平台运行环境探测方案
 
 2026-12-14 · [v1.1 首版实现与验收](#8-实现与验收记录) · [v1.2 新增 OpenCode、Claude Code、Codex 动态更新](RUNTIME_INJECTION_RESEARCH.md#v12)
 
-**目标**　让智能体在当前执行环境里选择合适的搜索方式。没有安装 rg 也能正常工作。Peregrine 随包提供 [rg 16.0.0](#9-随包提供-rg)，不静默安装、不改系统 PATH，也不从其他应用的安装目录借用工具。
+**目标**　让智能体在当前执行环境里选择合适的搜索方式。没有安装 rg 也能正常工作。Dolina 随包提供 [rg 16.0.0](#9-随包提供-rg)，不静默安装、不改系统 PATH，也不从其他应用的安装目录借用工具。
 
 下文第 1 至 8 节保留首版设计和当时的验收记录。随包工具的行为以第 9 节为准。
 
@@ -23,9 +23,9 @@
 
 - [agent_core/environment.rs](../crates/agent_core/src/environment.rs) 已有 agent_path、locate_command 和有界子进程探针。agent_path 在进程内缓存继承路径与登录 Shell 路径的合并结果。现有 locate_command 在 Windows 为命令名追加 .exe，适合寻找 CLI 入口，无法证明引擎内部的 Shell 会执行哪个文件。
 - [agent_core/process.rs](../crates/agent_core/src/process.rs) 启动时会区分继承环境和清空环境，最后应用 Spawn.env 覆盖。探测和启动应共用同一份环境计算结果。避免探测时使用主程序 PATH，执行时却换成适配器 PATH。
-- [Session 启动流程](../crates/peregrine/src/session.rs) 先组装静态指令，再生成一次 Spawn。[探测器](../crates/agent_core/src/runtime.rs) 读取启动成功的同一份 Command，复用最终覆盖值。引擎内部的路径与启动环境不一致时省略候选。
-- [系统指令快照](../crates/peregrine/src/extensions/base_prompt.rs) 已有七段来源。保留来源顺序、已发送记录、分叉继承和旧会话规则。[新对话预览](../crates/peregrine/src/instructions.rs) 可读取相同上下文的缓存，预览本身不启动引擎、Shell、模型或安装程序。
-- [Pi 命令控制](../crates/agent_pi/assets/peregrine-extension.ts) 的 knownSearch 当前主要识别 Unix 路径。增加 Windows 能力时，发现候选工具与给命令增加 30 秒限时要分别判定。
+- [Session 启动流程](../crates/dolina/src/session.rs) 先组装静态指令，再生成一次 Spawn。[探测器](../crates/agent_core/src/runtime.rs) 读取启动成功的同一份 Command，复用最终覆盖值。引擎内部的路径与启动环境不一致时省略候选。
+- [系统指令快照](../crates/dolina/src/extensions/base_prompt.rs) 已有七段来源。保留来源顺序、已发送记录、分叉继承和旧会话规则。[新对话预览](../crates/dolina/src/instructions.rs) 可读取相同上下文的缓存，预览本身不启动引擎、Shell、模型或安装程序。
+- [Pi 命令控制](../crates/agent_pi/assets/dolina-extension.ts) 的 knownSearch 当前主要识别 Unix 路径。增加 Windows 能力时，发现候选工具与给命令增加 30 秒限时要分别判定。
 
 ## 3. 分清三个问题
 
@@ -139,7 +139,7 @@ Windows 解析参考 [PowerShell 命令优先级](https://learn.microsoft.com/en
 - [启动命令](../crates/agent_core/src/process.rs)一次组装，启动成功后从同一份 Command 提取工作目录和最终路径。仅会话进程建立[搜索缓存](../crates/agent_core/src/runtime.rs)，清空环境的独立子进程不参与。每次启动一个新实例，关闭或释放时丢弃缓存。候选有效 5 分钟，未发现和无法确认的结果有效 30 秒。
 - 后台最多 2 个工作线程，队列最多 8 项。只查 rg、git、grep 的固定候选名称，最多检查 64 个目录位置。100 毫秒后完成的探测一律丢弃结果。文件系统阻塞时任务可能仍占用工作线程，界面和模型不会等它完成。
 - [系统指令](SYSTEM_PROMPT.md) v1.1 在新建的 Pi、Codex、Claude Code 普通单聊中说明搜索范围、可选命令和失败回退。原有快照继续按其版本生效，预览不触发探测。OpenCode 沿用 ACP 原有消息，不写入提示。
-- [Pi 扩展](../crates/agent_pi/assets/peregrine-extension.ts)用 context_with_system 给单次请求补充可变信息。已启用的原生 grep 与命令行 grep 独立判断。仅绑定本地内置 Bash、执行目录及路径指纹一致的 macOS 和 Linux 才提供命令候选。只读时只声明 Shell 受限及可确认的原生能力。工具被接管、路径不一致或请求超时都不沿用已过期的候选。
+- [Pi 扩展](../crates/agent_pi/assets/dolina-extension.ts)用 context_with_system 给单次请求补充可变信息。已启用的原生 grep 与命令行 grep 独立判断。仅绑定本地内置 Bash、执行目录及路径指纹一致的 macOS 和 Linux 才提供命令候选。只读时只声明 Shell 受限及可确认的原生能力。工具被接管、路径不一致或请求超时都不沿用已过期的候选。
 - [私有 RPC](../crates/agent_pi/src/driver.rs)与[阶段日志](../crates/agent_core/src/stage.rs)分开。缓存刚刷新时允许再读一次，两次合计等待上限为 80 毫秒。指纹只在本机核对，新增的请求段只含固定字段和枚举。权限改变后丢弃旧证据。对审批后实际执行的单条简单命令，只有结构化状态和精确的 Bash 诊断同时符合才会短期纠正建议。原错误照常返回，由模型决定下一步。没有自动重跑、安装或新增审批。
 
 **实测结果**
@@ -149,7 +149,7 @@ Windows 解析参考 [PowerShell 命令优先级](https://learn.microsoft.com/en
 | 真实模型，Pi 1.7.0，magpie / qoder/dfmodel | 在隔离 HOME 与新会话中，仅保留系统命令路径，无 rg。模型用 grep 搜索含空格目录，读到已跟踪和未跟踪样本，答出 Jade17/Amber29。同一原生会话续聊得到 Amber29/Jade17。两次独立运行均通过。未改用户配置或已有会话 |
 | 真实 Pi、本机模拟服务、真实 StageRunner | 5 次请求逐次检查，均只有一份临时提示。首发 rg 未找到，git 与 grep 为候选。指定调用 rg 返回 127，grep 无匹配返回 1，随后 grep 命中两个文件。无匹配没有清空 grep 候选。用户消息数依次为 1、1、1、1、2，宿主与原生 JSONL 都没有私有交互或动态提示 |
 | 真实 Pi、本机模拟服务、模拟候选 | 故意把缺失的 rg 报成候选。实际 Bash 返回 127 后，下一次请求变为 not_found。此项验证纠正逻辑，未调用真实服务商 |
-| 离线回归 | Peregrine 415 项通过，72 项按原标记跳过。核心库及四个适配器 81 项通过。Node 扩展 8 项通过。覆盖历史快照、权限变化、路径冲突、失效链接、同名程序、Windows 扩展名、超时和失效回写 |
+| 离线回归 | Dolina 415 项通过，72 项按原标记跳过。核心库及四个适配器 81 项通过。Node 扩展 8 项通过。覆盖历史快照、权限变化、路径冲突、失效链接、同名程序、Windows 扩展名、超时和失效回写 |
 | 交叉编译 | agent_core 与 agent_pi 连同测试在 x86_64-pc-windows-msvc 和 x86_64-unknown-linux-gnu 上通过 cargo check。Windows 文件查找测试使用本机样本模拟扩展名与遮蔽顺序 |
 
 **尚未覆盖**　未在 Windows 或 Linux 真机执行。Windows 原生、PowerShell、Git Bash、WSL、容器和远程 Shell 继续使用条件式建议，不将主机路径结果当作执行端事实。Windows 搜索默认限时保持关闭。当前机器没有可单独使用的 rg，本轮有 rg 的路径只做了候选样本测试。Codex 与 Claude Code 本轮做了离线回归，原有真实服务商结果见[此前记录](SYSTEM_PROMPT_VALIDATION.md)。Python、Node 等按需探测留待对应任务接入。
@@ -158,7 +158,7 @@ Windows 解析参考 [PowerShell 命令优先级](https://learn.microsoft.com/en
 
 ```sh
 cargo test -p agent_core -p agent_pi -p agent_acp -p agent_claude -p agent_codex --lib
-cargo test -p peregrine --features ui-test --lib -- --test-threads=3
+cargo test -p dolina --features ui-test --lib -- --test-threads=3
 node --test crates/agent_pi/tests/*.test.mjs
 cargo check -p agent_core -p agent_pi --tests --target x86_64-pc-windows-msvc
 cargo check -p agent_core -p agent_pi --tests --target x86_64-unknown-linux-gnu
@@ -170,15 +170,15 @@ cargo check -p agent_core -p agent_pi --tests --target x86_64-unknown-linux-gnu
 
 普通会话沿用已有的运行环境开关。应用从自身可执行文件定位固定目录，只给启用搜索环境的 Agent 子进程追加该目录。显式设置 PATH 的启动请求保持原样。系统同名程序仍在前面，Codex 可以继续把自己的目录放在最前面。没有新增设置，不在运行时下载，没有修改终端、插件或系统的环境变量。
 
-[构建脚本](../script/package-rg.py) 只处理 [清单](../crates/agent_core/rg.json) 中锁定的 [ripgrep 16.0.0 发行包](https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0)。构建先按大小和 SHA-256 验证压缩包，再验证程序文件。缓存默认在 `target/rg-cache`，可用 `PEREGRINE_RG_CACHE` 指向预先下载的发行包目录。缓存校验失败时构建失败。升级需一起审查清单、发行包、LICENSE-MIT、COPYING、UNLICENSE 和 [第三方声明](../script/licenses/rg-notices.txt)。声明来自上游锁文件对应的依赖包与 PCRE2 许可证。
+[构建脚本](../script/package-rg.py) 只处理 [清单](../crates/agent_core/rg.json) 中锁定的 [ripgrep 16.0.0 发行包](https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0)。构建先按大小和 SHA-256 验证压缩包，再验证程序文件。缓存默认在 `target/rg-cache`，可用 `DOLINA_RG_CACHE` 指向预先下载的发行包目录。缓存校验失败时构建失败。升级需一起审查清单、发行包、LICENSE-MIT、COPYING、UNLICENSE 和 [第三方声明](../script/licenses/rg-notices.txt)。声明来自上游锁文件对应的依赖包与 PCRE2 许可证。
 
 | 目标，每项均支持 aarch64 和 x86_64 | 应用程序 | 随包程序 |
 | --- | --- | --- |
-| apple-darwin | Contents/MacOS/peregrine | Contents/Resources/peregrine-path/rg |
-| pc-windows-msvc | peregrine.exe | peregrine-path/rg.exe |
-| unknown-linux-musl | bin/peregrine | libexec/peregrine/peregrine-path/rg |
+| apple-darwin | Contents/MacOS/dolina | Contents/Resources/dolina-path/rg |
+| pc-windows-msvc | dolina.exe | dolina-path/rg.exe |
+| unknown-linux-musl | bin/dolina | libexec/dolina/dolina-path/rg |
 
-macOS 使用现有 `script/package-macos.sh`，按客户端架构选包。Developer ID 发行构建使用 `script/build-desktop-macos.sh` 先签 rg，再把签名后文件的 SHA-256 和大小编入宿主，最后签应用。公证仍由发行者显式执行。其他平台使用同一个独立打包入口，传入目标和干净的安装根目录。Windows 的签名流水线如果对 rg.exe 重新签名，需在编译宿主前设置 `PEREGRINE_SIGNED_RG_SHA256` 和 `PEREGRINE_SIGNED_RG_SIZE`，交付同一份签名文件。运行时不从外部配置接受校验值。
+macOS 使用现有 `script/package-macos.sh`，按客户端架构选包。Developer ID 发行构建使用 `script/build-desktop-macos.sh` 先签 rg，再把签名后文件的 SHA-256 和大小编入宿主，最后签应用。公证仍由发行者显式执行。其他平台使用同一个独立打包入口，传入目标和干净的安装根目录。Windows 的签名流水线如果对 rg.exe 重新签名，需在编译宿主前设置 `DOLINA_SIGNED_RG_SHA256` 和 `DOLINA_SIGNED_RG_SIZE`，交付同一份签名文件。运行时不从外部配置接受校验值。
 
 ```sh
 python3 script/package-rg.py x86_64-pc-windows-msvc target/stage-win-x64
@@ -200,7 +200,7 @@ node dev/verify-search.mjs pi --bundle execute --model qoder/dfmodel
 
 ### v1.3 搜索策略与实测记录
 
-2026-12-14，macOS ARM64。新会话的基础规则见 [base.md](../crates/peregrine/src/extensions/prompts/base.md)。v1.2 续聊保留已保存的正文及原有动态通道，v1.1 仍只在 Pi 启用。OpenCode 继续通过临时上下文获得建议。普通系统安装的 rg 与内置版本在发给模型的 JSON 中均为 `candidate`，内部单独记录来源。若系统工具排在前面、目标未知、工具受限或观察到执行失败，不宣称已命中随包程序。没有更改审批、计时、停止或超时条件。
+2026-12-14，macOS ARM64。新会话的基础规则见 [base.md](../crates/dolina/src/extensions/prompts/base.md)。v1.2 续聊保留已保存的正文及原有动态通道，v1.1 仍只在 Pi 启用。OpenCode 继续通过临时上下文获得建议。普通系统安装的 rg 与内置版本在发给模型的 JSON 中均为 `candidate`，内部单独记录来源。若系统工具排在前面、目标未知、工具受限或观察到执行失败，不宣称已命中随包程序。没有更改审批、计时、停止或超时条件。
 
 Pi 通过 Magpie 使用 `qoder/dfmodel`。各轮都新建隔离会话，记录模型提出的命令，审批未通过的命令不计为已执行。自主选择样本量小，结果只表示本次观测。
 
@@ -215,7 +215,7 @@ Pi 通过 Magpie 使用 `qoder/dfmodel`。各轮都新建隔离会话，记录�
 
 最初让模型自行确认文件信息时，旧提示下的 3 次二进制任务都停在信息查询审批，没有可判定的搜索命令。表中采用了统一补充元数据的问法。未对原始大文件执行耗时正则。
 
-另用指定只读命令验证实际执行。Pi 在 16 MiB 零字节后匹配到 `Allow WebSearch`，报告偏移 16777216，并从固定 4 KiB 范围读出随机键名。独立的源码执行题中，Claude Code、OpenCode 命中 Peregrine 随包 rg，Codex 使用引擎自身的 rg。四者均在真实请求中收到条件提示，返回了预期随机值。Codex 与 Claude Code 使用 `qoder/dfmodel`，OpenCode 使用 `qoder/gmodel_latest`。这些测试未覆盖 Windows 或 Linux 真实模型执行。
+另用指定只读命令验证实际执行。Pi 在 16 MiB 零字节后匹配到 `Allow WebSearch`，报告偏移 16777216，并从固定 4 KiB 范围读出随机键名。独立的源码执行题中，Claude Code、OpenCode 命中 Dolina 随包 rg，Codex 使用引擎自身的 rg。四者均在真实请求中收到条件提示，返回了预期随机值。Codex 与 Claude Code 使用 `qoder/dfmodel`，OpenCode 使用 `qoder/gmodel_latest`。这些测试未覆盖 Windows 或 Linux 真实模型执行。
 
 ```sh
 for scenario in binary choice files literal missing explicit binary-run; do

@@ -1,8 +1,8 @@
-# Peregrine 插件平台：内核 + 插件
+# Dolina 插件平台：内核 + 插件
 
 新 Worker 与使用 `command: "node"` 的本机服务可以在清单根部声明 `"runtime": {"node": ">=24 <27"}`。版本匹配、安装、隔离和旧插件行为见[插件 Node 运行时](PLUGIN_NODE_RUNTIME.md)。
 
-可信自研插件优先用 [Rust + GPUI SDK](../crates/peregrine_gpui/src/lib.rs) 直接编写界面。[完整示例](../examples/rust/native-project/README.md) 演示了如何在独立 crate 内注册页面、读取对话项目并响应点击。原生代码随宿主链接，已编译进应用的插件可直接启停。独立分发的进程插件通过协议组合组件。接入边界和迁移顺序见[插件自定义界面设计](PLUGIN_UI_ARCHITECTURE.md)。
+可信自研插件优先用 [Rust + GPUI SDK](../crates/dolina_gpui/src/lib.rs) 直接编写界面。[完整示例](../examples/rust/native-project/README.md) 演示了如何在独立 crate 内注册页面、读取对话项目并响应点击。原生代码随宿主链接，已编译进应用的插件可直接启停。独立分发的进程插件通过协议组合组件。接入边界和迁移顺序见[插件自定义界面设计](PLUGIN_UI_ARCHITECTURE.md)。
 
 **定位。** 主程序提供扩展点、GPUI 组件、项目与对话上下文、任务调度、权限和存储。业务插件实现自身页面与业务行为。原生插件以 Rust 注册，安装包按各自的 JSON 协议注册。两者在宿主内部映射为相同的资源身份和调用来源，能力集合可以不同。
 
@@ -10,7 +10,7 @@
 
 ## 1. 同类产品怎么做
 
-只比较和 Peregrine 同类的编辑器、Agent 工作台。源码检出：Orca `cacfbbac`、Antumi `e1b83a27`（`/tmp/peregrine-runtimes-compare.3lKpMK/`）。
+只比较和 Dolina 同类的编辑器、Agent 工作台。源码检出：Orca `cacfbbac`、Antumi `e1b83a27`（`/tmp/dolina-runtimes-compare.3lKpMK/`）。
 
 | | 插件能做什么 | 代码在哪跑 | 内置功能是不是插件 | 界面扩展 |
 |---|---|---|---|---|
@@ -20,18 +20,18 @@
 | **Zed**（和我们一样用 GPUI） | 语言、主题、图标主题、斜杠命令、MCP 服务、调试器、代码片段 | Rust 编译成 WASM，在沙箱里跑；运行命令、下载要声明能力 | 不少语言支持做成扩展 | **不开放**，扩展不能画自己的界面 |
 | VS Code（只作对照） | 几十个贡献点 + 激活事件 | 独立扩展宿主进程 | Git、Markdown、TypeScript 都是内置扩展，用同一套 API | Webview |
 
-**对 Peregrine 的启发：**
+**对 Dolina 的启发：**
 
 1. **内置功能做成插件是可行的**：VS Code 一直这样做，Antumi 也把 Jira 挪成了插件。前提是扩展点先给内置功能用、用顺了再开放给外部，不是反过来。
 2. **界面能力按信任边界开放。** 可信原生插件可以实现 GPUI 视图，普通安装包由宿主解释受支持的组件树。两种方式共用主题和侧栏，普通安装包不能向主程序加载动态库。
 3. **扩展点要有版本、有预留。** Orca 用 `api` 的主次版本号、`host.has()`，加上预留的扩展点名，加新扩展点时不用换清单格式。
-4. **按档位授权，进程隔离。** 声明越少，能做的越少，也越不用打扰用户；要跑代码的插件起独立进程，Peregrine 宿主再按能力逐项放行。
+4. **按档位授权，进程隔离。** 声明越少，能做的越少，也越不用打扰用户；要跑代码的插件起独立进程，Dolina 宿主再按能力逐项放行。
 5. **钩子要限时、要能降级。** Orca 的钩子每个等 2 秒，超时或出错默认放行，插件也可以声明 `onError: deny`，出错时拒绝。
 
 ## 2. 总体结构
 
 ```
-┌───────────────────────── Peregrine 内核 ─────────────────────────┐
+┌───────────────────────── Dolina 内核 ─────────────────────────┐
 │ 窗口骨架、侧栏、分屏、会话时间线、Agent 驱动（agent_core 及各适配层）   │
 │ 存储、审批、模型配置、更新                                            │
 │ 插件运行时：注册、启停、依赖、出错隔离                                  │
@@ -45,7 +45,7 @@
      └─────────────────────┘        └──────────────────────────────┘
 ```
 
-发行组合层可以列出所含插件，通用内核不引用具体业务库。现在的 [组合入口](../crates/peregrine/src/builtin/mod.rs) 仍位于应用工程。目标构建需支持完全移除可选插件源码。开发规范、代码依赖和运行模型以 [原生 SDK](PLUGIN_NATIVE_SDK.md) 为准。
+发行组合层可以列出所含插件，通用内核不引用具体业务库。现在的 [组合入口](../crates/dolina/src/builtin/mod.rs) 仍位于应用工程。目标构建需支持完全移除可选插件源码。开发规范、代码依赖和运行模型以 [原生 SDK](PLUGIN_NATIVE_SDK.md) 为准。
 
 ### 2.1 如何选择开发路径
 
@@ -54,7 +54,7 @@
 | 自研工作台、复杂交互、GPUI 自定义绘制 | [可信 Rust 库](../examples/rust/native-project/README.md) | 编译进宿主，已链接的代码可开关。共享主进程故障风险 |
 | 独立发布的 Rust 数据服务与组件页面 | [独立 Rust 服务](../examples/rust/project-lens/README.md) | 声明式本机服务，进程内外走标准输入输出。须审核本地代码 |
 | 已使用 Worker SDK 的扩展 | [Worker](PLUGIN_WORKER_DEV.md) | 保留现有生命周期与受支持的沙箱能力 |
-| 只需技能、菜单、模板、MCP | [声明式清单](schemas/peregrine-plugin-v1.json) | 静态登记，按需启动已确认的服务 |
+| 只需技能、菜单、模板、MCP | [声明式清单](schemas/dolina-plugin-v1.json) | 静态登记，按需启动已确认的服务 |
 
 对 Test Lab 和禅道，复杂桌面界面的目标为第一行。现有进程实现保留兼容。静态组合可独立接入 Rust 事项适配器，负责已审核任务来源的请求和业务协议。宿主统一提供计划调度、凭据、项目和授权。测试运行器可留在进程外，桌面插件作者无需使用 TS。
 
@@ -62,7 +62,7 @@
 
 以下适用于安装包。声明式 API 1.4 支持报告和环境，1.5 增加服务页面，1.6 允许本机服务随包携带可执行的辅助程序。Worker 使用单独的 [清单约束](../sdk/typescript/worker-manifest.schema.json)。原生注册见 [SDK §3](PLUGIN_NATIVE_SDK.md)，不能在 JSON 中声明加载动态库。
 
-- 清单中的点分 ID 是安装快照和授权的主键，`peregrine.*` 留给内置功能。子资源名称将插件 ID 的点转成横线再拼接；冲突时报错。原生清单不会修改 Agent 的全局配置。
+- 清单中的点分 ID 是安装快照和授权的主键，`dolina.*` 留给内置功能。子资源名称将插件 ID 的点转成横线再拼接；冲突时报错。原生清单不会修改 Agent 的全局配置。
 - 同一包可以保留 `.codex-plugin/` 或 `.claude-plugin/`；原生清单的元数据优先。某类贡献没声明时，走原有目录或旧格式；显式声明空列表或对象则不回退。旧格式的子 Agent 仍不加载。
 - 技能和知识库只允许包内相对目录，从安装快照读取。MCP 本机命令仍要在现有安装清单中确认，读取清单和安装都不运行它。已装版本的 ID 不会因另一种格式的包而自动改名。
 - `commands` 通过 `slash` 引用同一包内的 `slashCommands[].name`，不能指定宿主动作或工具。命令面板和 `keybindings` 入口只在符合插件范围的单聊里填草稿，保留原有内容，不提交。斜杠模板在用户显式发送时展开，命令后手填的文字追加到模板末尾。
@@ -72,7 +72,7 @@
 
 **仅内置（未向第三方清单开放）：** 管理页通过 `settingsPages` 式的静态注册表提供，不由具体页面名写死渲染，也不依赖功能当前是否运行。知识库的输入建议和发送前检索由内置输入上下文提供；关闭时，旧草稿的引用仍能识别，但不能检索或提交，已发消息上的引用不删除。已有桥接连接的工具列表和调用均重新检查知识服务状态。
 
-**项目来源：** 设置的 MCP 服务和技能页各有「项目里的」分组。项目明确审核通过前，Peregrine 不会加载它发现的配置。审核绑定项目路径和内容指纹；项目内的直接启动文件及技能包使用私有快照。新对话准备和已开 MCP 连接调用前重新复核，旧记录不批准新的内容。项目 MCP 初版经宿主只暴露标为只读的工具，不继承模型密钥环境，不沿用手动配置服务的 OAuth；需登录的服务请在 MCP 管理页单独配置。授权不跨项目或进群聊。此约束适用于 Peregrine 注入的扩展，不更改 Agent 自己管理的配置。
+**项目来源：** 设置的 MCP 服务和技能页各有「项目里的」分组。项目明确审核通过前，Dolina 不会加载它发现的配置。审核绑定项目路径和内容指纹；项目内的直接启动文件及技能包使用私有快照。新对话准备和已开 MCP 连接调用前重新复核，旧记录不批准新的内容。项目 MCP 初版经宿主只暴露标为只读的工具，不继承模型密钥环境，不沿用手动配置服务的 OAuth；需登录的服务请在 MCP 管理页单独配置。授权不跨项目或进群聊。此约束适用于 Dolina 注入的扩展，不更改 Agent 自己管理的配置。
 
 **目标设计（下例的 Worker 字段尚不可安装）：** 内置插件在 Rust 里注册清单，第三方扩展逐期向同一组扩展点开放。
 
@@ -82,7 +82,7 @@
   "id": "acme.zentao",
   "name": "禅道",
   "version": "1.2.0",
-  "engines": { "peregrine": ">=0.4.0" },
+  "engines": { "dolina": ">=0.4.0" },
   "api": "^1.0",
   "execution": "worker",
   "main": "dist/main.mjs",
@@ -104,7 +104,7 @@
 
 | 字段 | 规则 |
 |---|---|
-| `id` | 点分命名空间。`peregrine.*` 留给内置插件 |
+| `id` | 点分命名空间。`dolina.*` 留给内置插件 |
 | `api` | 宿主 API 的范围，`^1.2` 表示主版本 1、次版本不高于宿主。不兼容的插件标为「出错」并写明原因，其余照常运行 |
 | `execution` | `data`、`declarative`、`worker` 三档（§5），必须能覆盖 `contributes` 和 `capabilities` 需要的最低档；内置插件是第四档 `native` |
 | `activation` | worker 什么时候启动；不写就在第一次用到它的扩展点时启动 |
@@ -135,7 +135,7 @@
 
 - 非空的 `executables` 需要 `^1.6` 和至少一个在本清单中声明了 `command` 的服务。仅有 HTTP 服务的包不能声明辅助程序。Worker 清单不接受这个字段。
 - 最多声明 16 个不同的包内相对路径。每项都要以 `bin/` 开头，逐字列在 `files` 中，指向现有普通文件。宿主拒绝目录、隐藏路径、符号链接和越界路径。校验和打包时不会执行程序。
-- `node script/peregrine-plugin.mjs pack <目录> <输出.tar>` 将这些程序和由 `command` 直接引用的 `${PLUGIN_ROOT}/…` 文件归档为 `0755`，其他文件为 `0644`。归档最多 127 个文件（含清单），普通文件最大 8 MiB，清单最大 256 KiB，总大小不超过 32 MiB。直接从目录安装会保留源文件权限，发布者需预先给辅助程序设置执行位。
+- `node script/dolina-plugin.mjs pack <目录> <输出.tar>` 将这些程序和由 `command` 直接引用的 `${PLUGIN_ROOT}/…` 文件归档为 `0755`，其他文件为 `0644`。归档最多 127 个文件（含清单），普通文件最大 8 MiB，清单最大 256 KiB，总大小不超过 32 MiB。直接从目录安装会保留源文件权限，发布者需预先给辅助程序设置执行位。
 - 安装后服务应从自己的安装目录解析固定路径，检查文件和执行权限，缺失时提示重新安装。声明只控制归档权限，宿主不会自动启动辅助程序或单独授予它新的权限。安装审核仍按本机服务处理。
 
 ### 3.2 本机服务的工具与界面按钮
@@ -166,9 +166,9 @@
 
 Worker API 1.8 在 `taskSource` 上新增 `task`，可配置共享连接字段、事项类型别名、交接提示词和写回条件。Worker API 1.9 支持自定义事项类型、普通连接字段、带参数的写回操作及按连接复用 Worker。
 
-**写回授权。** [禅道 0.9.1](../../peregrine-zentao/plugin/peregrine-plugin.json) 在 API `^1.9` 中声明 `task.writeAuthorization: "perAction"` 和可用操作。连接时只填地址、账号和密码。Agent 可以起草提议，用户在卡片上逐次确认，明确授权本次目标和操作。未知回执进入待核对，不自动重发。[事件工单](../examples/plugins/incident-desk/peregrine-plugin.json) 等未声明此模式的可写来源仍需连接开关和编号限制。无操作的来源保持只读。详细约束见[任务来源](PLUGIN_HOST_INTERFACES.md#310-任务来源-tasksource)。
+**写回授权。** [禅道 0.9.1](../../dolina-zentao/plugin/dolina-plugin.json) 在 API `^1.9` 中声明 `task.writeAuthorization: "perAction"` 和可用操作。连接时只填地址、账号和密码。Agent 可以起草提议，用户在卡片上逐次确认，明确授权本次目标和操作。未知回执进入待核对，不自动重发。[事件工单](../examples/plugins/incident-desk/dolina-plugin.json) 等未声明此模式的可写来源仍需连接开关和编号限制。无操作的来源保持只读。详细约束见[任务来源](PLUGIN_HOST_INTERFACES.md#310-任务来源-tasksource)。
 
-**请求与凭据。** 来源没有静态注册时走 Worker。已注册时必须唯一匹配并通过快照指纹校验，失败不转交另一条路径。宿主按安装身份、来源、连接修订与授权隔离凭据。正常连接使用系统钥匙串，密码首尾空格保留。禅道网页登录会话仅驻留内存。改连或断开会撤销旧会话并清理对应缓存，已发送到对话的附件保留。参见[登录与清理规则](../../peregrine-zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md#44-凭据和会话)。
+**请求与凭据。** 来源没有静态注册时走 Worker。已注册时必须唯一匹配并通过快照指纹校验，失败不转交另一条路径。宿主按安装身份、来源、连接修订与授权隔离凭据。正常连接使用系统钥匙串，密码首尾空格保留。禅道网页登录会话仅驻留内存。改连或断开会撤销旧会话并清理对应缓存，已发送到对话的附件保留。参见[登录与清理规则](../../dolina-zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md#44-凭据和会话)。
 
 **格式：** 「档位」指插件至少要哪一档才能用这个扩展点，「首个使用者」是先用它的内置插件，「期」对应 §10。
 
@@ -268,11 +268,11 @@ Worker API 1.8 在 `taskSource` 上新增 `task`，可配置共享连接字段�
 - **依赖**：`requires` / `provides` 用服务名表达，比如 `tasks`、`knowledge`、`taskSource/zentao`。内核本身提供的服务列在 `plugins::CORE`。缺服务的插件停在「等待依赖」；提供方被停用，依赖它的插件一起停。
 - **出错隔离**：一个插件启动失败、贡献报错或崩溃，只影响它自己。对话启动时某个插件的 `agentContext` 出错，就记日志并跳过它，对话照常开始。界面贡献出错时，在它的位置显示「这个插件出错了」和「重试」。
 - **内置插件的开关**：只有当一个功能的所有部分都已经挪进插件，设置里才给它显示开关，避免「关了但还有一半在工作」。正在被使用的插件（比如已有知识库）停用时只隐藏入口，不删数据。
-- **配置**：`<数据目录>/plugins.json`，只记录用户改过的项：`{"v":1,"builtin":{"peregrine.memory":{"enabled":false}}}`。文件读不出来时保留原样、所有插件按默认启用，不覆盖用户文件。文件修改后，下一次对话启动时生效，不用重启应用。
+- **配置**：`<数据目录>/plugins.json`，只记录用户改过的项：`{"v":1,"builtin":{"dolina.memory":{"enabled":false}}}`。文件读不出来时保留原样、所有插件按默认启用，不覆盖用户文件。文件修改后，下一次对话启动时生效，不用重启应用。
 
 ### 6.1 签名事项插件升级后的登录
 
-宿主在安装发布成功后核对相邻的两份扩展库记录，冷启动也会补做一次。实现见 [登录迁移](../crates/peregrine/src/task_sources/upgrade.rs)。此处仅适用于提供原生事项适配器的签名桌面包。未签名的目录、仅 Worker 的来源、MCP OAuth 和其他类型的秘密仍按各自原有规则处理。
+宿主在安装发布成功后核对相邻的两份扩展库记录，冷启动也会补做一次。实现见 [登录迁移](../crates/dolina/src/task_sources/upgrade.rs)。此处仅适用于提供原生事项适配器的签名桌面包。未签名的目录、仅 Worker 的来源、MCP OAuth 和其他类型的秘密仍按各自原有规则处理。
 
 - 两个包都必须通过宿主内置的同一发行公钥验签，插件 ID、安装存储标识、作用范围和已批准的页面相同。只接受语义版本升高的更新。旧版可以使用旧 SDK，迁移不加载旧代码。
 - Worker API、能力集、扩展点声明、观察权限、事项来源和原生认证协议版本必须一致。源文件指纹可以变化。变更认证方法或凭据用途时，适配器开发者必须更新 `Registration.revision`。
@@ -286,12 +286,12 @@ M4 第一批开发档的组件、动作边界及审核状态见 [侧栏入口和
 
 **可信原生插件优先直接实现 GPUI。** 插件持有视图实体和交互状态，按需使用宿主设计系统和受控操作。原生页面布局不经过 JSON。普通进程插件走以下组件协议。
 
-- worker 返回一棵 JSON 组件树，例如 `{"type":"list","items":[…]}`；Peregrine 用 `gpui-kit` 和统一原型里的样式绘制。
+- worker 返回一棵 JSON 组件树，例如 `{"type":"list","items":[…]}`；Dolina 用 `gpui-kit` 和统一原型里的样式绘制。
 - **第一批组件**：`Stack`、`Row`、`Text`、`Heading`、`Markdown`、`Badge`、`Button`、`IconButton`、`Input`、`Textarea`、`Select`、`Switch`、`Checkbox`、`List`/`ListItem`、`Table`、`KeyValue`、`CodeView`、`Diff`、`Image`、`Progress`、`Spinner`、`EmptyState`、`Callout`、`Tabs`、`Form`（由 JSON Schema 生成）。
 - 组件对应 Orca 的 `components` 面板，但只收语义属性，不收颜色、像素或类名，这样插件自动跟随主题和统一原型。
 - **交互**：点击、修改、提交作为事件发回 worker，worker 返回新的组件树或只返回改动的部分。宿主做 100 毫秒节流，单棵树最多 2000 个节点。
 - **焦点**：遵守 AGENTS.md。新打开的插件面板和弹窗，焦点放在容器上；裸回车不触发按钮。
-- **能力探测**：`ui.has("Table", "selectionMode")`，旧版本 Peregrine 不认识的组件显示占位，不让整页出错。
+- **能力探测**：`ui.has("Table", "selectionMode")`，旧版本 Dolina 不认识的组件显示占位，不让整页出错。
 - 自由网页面板（wry WebView）放到 P3 评估，前提是 GPUI 能稳定嵌入，并且隔离方式比照 Antumi 的 iframe + CSP。
 
 两条路径都遵循统一原型、键盘、焦点和性能约定。原生插件可私有实现领域组件。需要跨插件共享时再提取通用控件。
@@ -318,14 +318,14 @@ M4 第一批开发档的组件、动作边界及审核状态见 [侧栏入口和
 
 | 内置插件 | 现在的代码 | 用到的扩展点 | 期 |
 |---|---|---|---|
-| `peregrine.knowledge` 知识库 | `builtin/knowledge.rs`；检索在 `extensions/knowledge.rs`、`history.rs`；`@` 引用在 `pane.rs` | agentContext ✓、backgroundTasks ✓、contextProviders、mentions、settingsPages | P0 / P1 / P2 |
-| `peregrine.memory` 记忆 | `builtin/memory.rs`，包括「记住：」和提炼的触发；存储和提炼在 `knowledge.rs`、`distill.rs` | agentContext ✓、backgroundTasks ✓、hooks ✓、settingsPages | P0 / P1；除设置页外可以整体开关 |
-| `peregrine.computer` 电脑控制 | `builtin/computer.rs`；驱动在 `extensions/computer.rs`；输入框「扩展」里的选窗口 / 停止控制由插件注册，插件关闭时入口隐藏；卡片检查驱动是否安装、macOS 是否给了驱动「辅助功能」和「屏幕录制」 | agentContext ✓、composerActions ✓（部分）、messageBlocks | P0 / P2 |
-| `peregrine.skills`、`peregrine.mcp`、`peregrine.market` | `catalog.rs`、`bridge.rs`、`extensions/settings.rs` | agentContext、settingsPages、slashCommands | P1 |
-| `peregrine.voice` 语音 | `builtin/voice.rs` 注册底栏按钮，`voice.rs` 负责听写 | composerActions ✓ | P2 |
-| `peregrine.automation` 自动化 | `builtin/features.rs` 注册；`automation.rs`、`workspace/automation.rs` | automationTriggers/Actions ✓ | **已实现**（M6），可以关 |
-| `peregrine.changes` 改动与提交 | `builtin/features.rs` 注册；`review.rs`、`commit_dialog.rs` | reviewProviders ✓、commitMessage ✓ | **已实现**（M6），可以关 |
-| `peregrine.handoff` 交接 | `builtin/features.rs` 注册；`handoff.rs` | handoffTargets ✓ | **已实现**（M6），可以关 |
+| `dolina.knowledge` 知识库 | `builtin/knowledge.rs`；检索在 `extensions/knowledge.rs`、`history.rs`；`@` 引用在 `pane.rs` | agentContext ✓、backgroundTasks ✓、contextProviders、mentions、settingsPages | P0 / P1 / P2 |
+| `dolina.memory` 记忆 | `builtin/memory.rs`，包括「记住：」和提炼的触发；存储和提炼在 `knowledge.rs`、`distill.rs` | agentContext ✓、backgroundTasks ✓、hooks ✓、settingsPages | P0 / P1；除设置页外可以整体开关 |
+| `dolina.computer` 电脑控制 | `builtin/computer.rs`；驱动在 `extensions/computer.rs`；输入框「扩展」里的选窗口 / 停止控制由插件注册，插件关闭时入口隐藏；卡片检查驱动是否安装、macOS 是否给了驱动「辅助功能」和「屏幕录制」 | agentContext ✓、composerActions ✓（部分）、messageBlocks | P0 / P2 |
+| `dolina.skills`、`dolina.mcp`、`dolina.market` | `catalog.rs`、`bridge.rs`、`extensions/settings.rs` | agentContext、settingsPages、slashCommands | P1 |
+| `dolina.voice` 语音 | `builtin/voice.rs` 注册底栏按钮，`voice.rs` 负责听写 | composerActions ✓ | P2 |
+| `dolina.automation` 自动化 | `builtin/features.rs` 注册；`automation.rs`、`workspace/automation.rs` | automationTriggers/Actions ✓ | **已实现**（M6），可以关 |
+| `dolina.changes` 改动与提交 | `builtin/features.rs` 注册；`review.rs`、`commit_dialog.rs` | reviewProviders ✓、commitMessage ✓ | **已实现**（M6），可以关 |
+| `dolina.handoff` 交接 | `builtin/features.rs` 注册；`handoff.rs` | handoffTargets ✓ | **已实现**（M6），可以关 |
 
 **留在内核：** 窗口、分屏、会话和时间线、Agent 驱动、存储、审批界面、模型配置、更新、插件运行时本身。
 
@@ -339,8 +339,8 @@ M4 第一批开发档的组件、动作边界及审核状态见 [侧栏入口和
 
 | 期 | 内容 | 验收 |
 |---|---|---|
-| **P0（已实现）** | 内核：清单、注册、启停、依赖、API 版本检查、`plugins.json`、出错隔离；`agentContext` 和 `backgroundTasks` 两个扩展点；知识库、记忆、操控电脑的注入和后台任务改走内置插件；边界测试 | 离线测试：在 `plugins.json` 里停用记忆后，对话不再注入记忆说明和 `peregrine-memory`；一个插件出错不影响其他插件；内核源码不引用 `builtin::<id>` |
-| P1 | `commands`、`keybindings`、`menus`、`settings`、`slashCommands`、`hooks`（已实现 `prompt.before`、`turn.end`、`session.archive`）、`contextProviders`；五个设置页挪进内置插件；设置里加「插件 → 内置」列表（**已实现**，原型 `design/peregrine-prototype.html#settings-plugins-builtin-open`） | 已通过（离线）：记忆的提炼和「记住：」改走钩子，在 `plugins.json` 里停用记忆后，「记住：」不保存、不安排提炼；钩子超时、出错、崩溃放行，`OnError::Deny` 时拒绝。内置列表（离线 + 实机，2026-12-07）：卡片只读清单里的 `card`，测试保证列出的扩展点和 `apply` 实际注册的一致；记忆开关就是记忆页总开关；电脑控制开关写 `plugins.json`（保留文件里其他字段，读不了的文件不动），关闭后输入框「扩展」里的电脑控制入口消失；1440 / 900 宽度下按原型折叠、隐藏设置按钮。真实模型：隔离数据目录里用 Pi（DeepSeek-Flash）发「记住：…」，当场提示「已记住，范围为当前项目」，记忆文件写入隔离目录。跟进（2026-12-07）：离线测试覆盖 `Done` 决定、备注不进时间线、`memory_save` 遇到已存在的同义记忆直接返回「已经记住了」、`cua-driver permissions status --json` 的解析和超时；实机里卡片后台检查显示「未安装驱动」，打开电脑控制后输入框「扩展」里的「当前窗口 / 选择窗口」由插件注册、外观不变。真实模型：Pi（DeepSeek-Flash）收到「记住：QA 第二个暗号是 PEREGRINE-8842…」，提示已记住、时间线只显示原话，会话文件里带着备注，Pi 只回复 OK，没有再调用 `memory_save`，记忆只存了一份。「需要系统授权」本机没装驱动，只做了离线解析测试 |
+| **P0（已实现）** | 内核：清单、注册、启停、依赖、API 版本检查、`plugins.json`、出错隔离；`agentContext` 和 `backgroundTasks` 两个扩展点；知识库、记忆、操控电脑的注入和后台任务改走内置插件；边界测试 | 离线测试：在 `plugins.json` 里停用记忆后，对话不再注入记忆说明和 `dolina-memory`；一个插件出错不影响其他插件；内核源码不引用 `builtin::<id>` |
+| P1 | `commands`、`keybindings`、`menus`、`settings`、`slashCommands`、`hooks`（已实现 `prompt.before`、`turn.end`、`session.archive`）、`contextProviders`；五个设置页挪进内置插件；设置里加「插件 → 内置」列表（**已实现**，原型 `design/dolina-prototype.html#settings-plugins-builtin-open`） | 已通过（离线）：记忆的提炼和「记住：」改走钩子，在 `plugins.json` 里停用记忆后，「记住：」不保存、不安排提炼；钩子超时、出错、崩溃放行，`OnError::Deny` 时拒绝。内置列表（离线 + 实机，2026-12-07）：卡片只读清单里的 `card`，测试保证列出的扩展点和 `apply` 实际注册的一致；记忆开关就是记忆页总开关；电脑控制开关写 `plugins.json`（保留文件里其他字段，读不了的文件不动），关闭后输入框「扩展」里的电脑控制入口消失；1440 / 900 宽度下按原型折叠、隐藏设置按钮。真实模型：隔离数据目录里用 Pi（DeepSeek-Flash）发「记住：…」，当场提示「已记住，范围为当前项目」，记忆文件写入隔离目录。跟进（2026-12-07）：离线测试覆盖 `Done` 决定、备注不进时间线、`memory_save` 遇到已存在的同义记忆直接返回「已经记住了」、`cua-driver permissions status --json` 的解析和超时；实机里卡片后台检查显示「未安装驱动」，打开电脑控制后输入框「扩展」里的「当前窗口 / 选择窗口」由插件注册、外观不变。真实模型：Pi（DeepSeek-Flash）收到「记住：QA 第二个暗号是 DOLINA-8842…」，提示已记住、时间线只显示原话，会话文件里带着备注，Pi 只回复 OK，没有再调用 `memory_save`，记忆只存了一份。「需要系统授权」本机没装驱动，只做了离线解析测试 |
 | P2 | worker 宿主 + TypeScript SDK + 组件树；`sidebarPanels`、`statusBarItems`、`composerActions`、`messageBlocks`、`taskSources`、主题和语言包；第一个外部插件：禅道任务来源 | 从文件夹安装禅道插件，确认能力，侧栏出现页面，同步到任务，Pi 在对话里引用一条 Bug |
 | **P3（已实现，M6）** | `agents`、`models`、自动化、审查、提交、交接扩展点；系统级沙箱（macOS）；WebView 不做 | 每个扩展点各有示例插件并通过测试，验收见 [EXTENSION_ROADMAP.md §6.8](EXTENSION_ROADMAP.md#68-测试和验收) |
 
@@ -361,13 +361,13 @@ Pi 真实会话复测（2026-12-07，隔离目录，模型 `magpie/qoder/dfmodel
 
 用第三方原包重复同一流程（2026-12-07，同一隔离目录，真实 Pi 模型 `magpie/qoder/dfmodel`）：通过 `npm:@magpie-community/tools-calc@0.1.0` 导入 Magpie Calc，安装快照与之前保留的发行包内容逐文件一致。A 手动开启且单次批准后，`eval` 对 `(2^127+1419)/97` 返回精确分数 `170141183460469231731687303715884107147/97`；B 未开启，工具清单不含 Calc，回复 `PLUGIN_UNAVAILABLE`，未调用。卸载后继续同一条 A，Pi 请求 `eval` 时收到 `Tool mcp__pg_magpie_calc__eval not found`；卸载后的清单不含 Calc，MCP 日志只有第一次调用成功。
 
-开发者体验和扩展点一起做：每开放一个扩展点，同时提供示例插件、类型定义和文档。像 Orca 一样，再附一份「写 Peregrine 插件」的技能，让 Agent 也能帮开发者写插件。
+开发者体验和扩展点一起做：每开放一个扩展点，同时提供示例插件、类型定义和文档。像 Orca 一样，再附一份「写 Dolina 插件」的技能，让 Agent 也能帮开发者写插件。
 
 ## 11. 代码落点
 
-- `crates/peregrine/src/plugins/`：内核，包括清单、运行时、配置和扩展点类型。等 worker 宿主出现，再拆出 `peregrine_plugin_api`（协议和类型，给 SDK 生成定义用）。
-- `crates/peregrine/src/builtin/`：内置插件，一个插件一个文件，`builtin/mod.rs` 是唯一的注册清单。
+- `crates/dolina/src/plugins/`：内核，包括清单、运行时、配置和扩展点类型。等 worker 宿主出现，再拆出 `dolina_plugin_api`（协议和类型，给 SDK 生成定义用）。
+- `crates/dolina/src/builtin/`：内置插件，一个插件一个文件，`builtin/mod.rs` 是唯一的注册清单。
 - 边界测试 `plugins::tests::core_does_not_name_builtins`：`builtin/` 以外的源码不得引用具体的内置插件，内置插件之间也不互相引用。
-- `crates/peregrine/src/extensions/plugin_cards.rs`：「插件 → 内置」卡片，只读 `plugins::plugins()` 和清单里的 `card`（图标、说明、扩展点、开关方式、设置页、外部检查），不认识任何具体插件。测试 `builtin::tests::cards_list_exactly_the_extension_points_each_plugin_registers` 保证卡片列出的扩展点和插件实际注册的一致。
-- 边界测试同时检查 `builtin/` 以外的源码不出现 `"peregrine.<id>"` 字符串，不能按 ID 判断某个内置插件开没开。输入框「扩展」菜单只调 `plugins::composer_rows`。
+- `crates/dolina/src/extensions/plugin_cards.rs`：「插件 → 内置」卡片，只读 `plugins::plugins()` 和清单里的 `card`（图标、说明、扩展点、开关方式、设置页、外部检查），不认识任何具体插件。测试 `builtin::tests::cards_list_exactly_the_extension_points_each_plugin_registers` 保证卡片列出的扩展点和插件实际注册的一致。
+- 边界测试同时检查 `builtin/` 以外的源码不出现 `"dolina.<id>"` 字符串，不能按 ID 判断某个内置插件开没开。输入框「扩展」菜单只调 `plugins::composer_rows`。
 - 卡片的外部检查（`Card.check`）可能要问别的程序，比如 `cua-driver permissions status --json`，所以卡片页在后台线程跑它，结果缓存 `plugins::CHECK_EVERY`（30 秒）。检查返回的 `Warning` 带修复动作：`Fix::Open(url)` 打开网页，`Fix::Run(f)` 启动外部程序（比如 `cua-driver permissions grant` 授权向导）。

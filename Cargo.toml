@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/agent_core", "crates/agent_orchestration", "crates/agent_pi", "crates/agent_codex", "crates/agent_acp", "crates/agent_claude", "crates/peregrine", "crates/peregrine_update", "crates/peregrine_plugin_api", "crates/peregrine_sandbox", "crates/peregrine_gpui", "crates/peregrine_plugin_sdk"]
+members = ["crates/agent_core", "crates/agent_orchestration", "crates/agent_pi", "crates/agent_codex", "crates/agent_acp", "crates/agent_claude", "crates/dolina", "crates/dolina_update", "crates/dolina_plugin_api", "crates/dolina_sandbox", "crates/dolina_gpui", "crates/dolina_plugin_sdk"]
 exclude = ["examples/rust"]
 
 # Keep the bundled rg verification inside the launch probe's time budget

@@ -3,7 +3,7 @@
 mod directories;
 #[path = "../../native-summary/src/lib.rs"]
 mod summary;
-use peregrine_gpui::Registration;
+use dolina_gpui::Registration;
 
 pub static PLUGINS: &[Registration] = &[
     Registration::from_pages(&directories::PLUGIN),

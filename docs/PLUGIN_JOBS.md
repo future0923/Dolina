@@ -1,4 +1,4 @@
-# Peregrine 定时运行插件任务
+# Dolina 定时运行插件任务
 
 2026-12-12 · 目标方案与本地实现记录。第一批用 Test Lab 和一个无设备依赖的 Worker 示例验证。
 
@@ -12,9 +12,9 @@
 
 ## 2. 改造前的边界
 
-- [自动化执行器](../crates/peregrine/src/automation.rs) 的 Plan 必填 agent 和 prompt。execute 隔离运行只读 Pi 或 Codex。Pi 禁用 MCP，Codex 遇到 mcpToolCall 会中止。普通对话的插件权限不会带入定时运行。
-- [工作区调度](../crates/peregrine/src/workspace/automation.rs) 已有到点检查、跨窗口独占、防重入和运行记录。start_automation 必须创建对话，finish_automation 以对话为索引，重启把所有未结束记录标为失败。
-- [Worker 扩展点](../crates/peregrine/src/plugins/worker_points.rs) 已有 automationTriggers 决定何时触发、automationActions 接收完成后的结果。保留现有语义和权限。把测试放在完成回调里会先启动 Agent，测试失败也无法决定原计划的结果。
+- [自动化执行器](../crates/dolina/src/automation.rs) 的 Plan 必填 agent 和 prompt。execute 隔离运行只读 Pi 或 Codex。Pi 禁用 MCP，Codex 遇到 mcpToolCall 会中止。普通对话的插件权限不会带入定时运行。
+- [工作区调度](../crates/dolina/src/workspace/automation.rs) 已有到点检查、跨窗口独占、防重入和运行记录。start_automation 必须创建对话，finish_automation 以对话为索引，重启把所有未结束记录标为失败。
+- [Worker 扩展点](../crates/dolina/src/plugins/worker_points.rs) 已有 automationTriggers 决定何时触发、automationActions 接收完成后的结果。保留现有语义和权限。把测试放在完成回调里会先启动 Agent，测试失败也无法决定原计划的结果。
 - Test Lab 当前使用声明式清单和本地 MCP 服务，已提供启动、状态、取消、报告和请求去重。原型中出现「夜间回归」只说明有展示设计。
 
 ## 3. 宿主如何调度
@@ -83,9 +83,9 @@ flowchart LR
 
 ### 4.1 原生任务适配
 
-[清单协议](../crates/peregrine_plugin_api/src/jobs.rs)支持 `Worker` 和 `Mcp { server, execute }`。Rust 服务使用 `kind: "mcp"`，在组合程序入口静态登记 `commands::Registration`。给 `provider.execute` 对应的命令填 `Handler::Job(&PROVIDER)`，声明 `Category::Execute`，并使输入 schema 与 `jobs[].input` 完全一致。任务需声明 `schedule: true` 才可列入自动化预设。注册与身份校验见[无窗口 SDK](PLUGIN_NATIVE_SDK.md#14-无窗口原生命令与计划任务)，可运行代码见[离线队列](../examples/rust/native-jobs/src/lib.rs)。
+[清单协议](../crates/dolina_plugin_api/src/jobs.rs)支持 `Worker` 和 `Mcp { server, execute }`。Rust 服务使用 `kind: "mcp"`，在组合程序入口静态登记 `commands::Registration`。给 `provider.execute` 对应的命令填 `Handler::Job(&PROVIDER)`，声明 `Category::Execute`，并使输入 schema 与 `jobs[].input` 完全一致。任务需声明 `schedule: true` 才可列入自动化预设。注册与身份校验见[无窗口 SDK](PLUGIN_NATIVE_SDK.md#14-无窗口原生命令与计划任务)，可运行代码见[离线队列](../examples/rust/native-jobs/src/lib.rs)。
 
-[`JobProvider`](../crates/peregrine_plugin_sdk/src/commands.rs) 的方法同步返回。宿主在工作线程调用，提供方可以并发服务不同项目。长任务先可靠记录受理结果，再迅速返回句柄。服务自行持久化后续执行与进度，后台线程不要访问 GPUI。
+[`JobProvider`](../crates/dolina_plugin_sdk/src/commands.rs) 的方法同步返回。宿主在工作线程调用，提供方可以并发服务不同项目。长任务先可靠记录受理结果，再迅速返回句柄。服务自行持久化后续执行与进度，后台线程不要访问 GPUI。
 
 ```rust
 pub trait JobProvider: Send + Sync {
@@ -110,7 +110,7 @@ pub trait JobProvider: Send + Sync {
 
 **执行实现也属于计划授权范围**
 
-[`Binding`](../crates/peregrine/src/extensions/jobs.rs)保存安装快照路径及内容摘要、任务定义、项目目录、输入、范围和授权。静态链接的服务还记录 `native_revision`，其值来自 `Registration.revision`。`Execution` 记录本次计划、请求、句柄、取消意图和游标。调度器在描述、启动、查询、取消和取结果前核对绑定。
+[`Binding`](../crates/dolina/src/extensions/jobs.rs)保存安装快照路径及内容摘要、任务定义、项目目录、输入、范围和授权。静态链接的服务还记录 `native_revision`，其值来自 `Registration.revision`。`Execution` 记录本次计划、请求、句柄、取消意图和游标。调度器在描述、启动、查询、取消和取结果前核对绑定。
 
 | 保存计划时 | 此次启动或恢复时 | 处理 |
 |---|---|---|
@@ -136,7 +136,7 @@ pub trait JobProvider: Send + Sync {
 | 授权撤回 | 阻止新执行，按已有清理能力收尾 | 无确认则标待核对，不自动恢复任务 |
 | 结果可读但附件过期 | 保留摘要和断言，只标记具体附件 | 不重跑，不伪造缺失证据 |
 
-原生视图可声明 `Contribution.progress`，将任务命令与只读进度工具配对。调度器和页面通过 [`FeedKey`](../crates/peregrine/src/extensions/jobs.rs)共享该任务的进度快照。缓存按配置档、项目、插件、安装快照、服务、任务、句柄和授权代次区分。只有运行身份和状态一致、游标未倒退的进度才参与更新。未配对的进度工具独立缓存。底栏发现、计划状态及报告读取尚未全部合并。
+原生视图可声明 `Contribution.progress`，将任务命令与只读进度工具配对。调度器和页面通过 [`FeedKey`](../crates/dolina/src/extensions/jobs.rs)共享该任务的进度快照。缓存按配置档、项目、插件、安装快照、服务、任务、句柄和授权代次区分。只有运行身份和状态一致、游标未倒退的进度才参与更新。未配对的进度工具独立缓存。底栏发现、计划状态及报告读取尚未全部合并。
 
 ## 5. 无人值守的边界
 
@@ -154,7 +154,7 @@ pub trait JobProvider: Send + Sync {
 
 ### 6.1 前台退出与后台恢复
 
-1. [前台调度器](../crates/peregrine/src/automation.rs)检查已授权的后台计划和仍需跟踪的后台运行。有符合条件的工作时，用当前程序的 `--automation-runner` 模式启动无窗口进程。组合程序须在进入这个模式之前注册与桌面一致的命令。进程间只共享持久化数据，插件的内存对象会重新创建。
+1. [前台调度器](../crates/dolina/src/automation.rs)检查已授权的后台计划和仍需跟踪的后台运行。有符合条件的工作时，用当前程序的 `--automation-runner` 模式启动无窗口进程。组合程序须在进入这个模式之前注册与桌面一致的命令。进程间只共享持久化数据，插件的内存对象会重新创建。
 2. 后台接手同一配置档的独占调度锁，加载 `automations.json`。新到点的计划须已启用，项目与任务绑定一致，已勾选后台运行并获授权。当前后台调度不触发插件自定义时间规则，也不接带完成回调的计划。电脑须保持清醒，关机或长时间休眠错过的时间槽不会排队补跑。
 3. 已持久化的运行若有句柄，按原游标调用 `status`，有取消意图则调用 `cancel`。没有句柄时先执行 `lookup`。若已受理，保存原句柄并接续查询或核对终态。只有提供方明确返回 `missing`、没有取消意图、请求来自定时时间槽且距登记不超过 `LATE_MS`（当前为 10 秒），才允许重验授权、范围和参数后用原键补发。手动任务不自动补发。连接中断、回执损坏和调用超时均不能当作 `missing`。
 4. 桌面重新打开时异步请求交接。后台保存检查位置，释放锁后前台再读取记录。仅允许前台运行的计划不会补跑退出期间的时间槽。
@@ -163,13 +163,13 @@ pub trait JobProvider: Send + Sync {
 
 ## 7. 实施与验收顺序
 
-N3 的提供方与恢复测试见[原生命令集成测试](../crates/peregrine/src/extensions/native_commands/tests.rs)、[绑定修订测试](../crates/peregrine/src/extensions/jobs/binding_tests.rs)和[独立组合程序的恢复测试](../examples/rust/native-jobs/desktop/tests/recovery.rs)。N4 使用 Test Lab 验证设备、接口和流程。
+N3 的提供方与恢复测试见[原生命令集成测试](../crates/dolina/src/extensions/native_commands/tests.rs)、[绑定修订测试](../crates/dolina/src/extensions/jobs/binding_tests.rs)和[独立组合程序的恢复测试](../examples/rust/native-jobs/desktop/tests/recovery.rs)。N4 使用 Test Lab 验证设备、接口和流程。
 
 | 顺序 | 改动 | 验收 |
 |---|---|---|
 | 1 | 插件注册表、两类清单、SDK、校验工具和通用任务执行器 | 离线用无测试语义的 Worker 示例和 MCP 示例走相同协议，拒绝未声明任务及越权参数 |
 | 2 | automation.rs、workspace/automation.rs 按 target 分派，拆出与对话无关的运行记录、授权和恢复 | 离线回放旧计划，模拟并发到点、睡眠、回执丢失、重启、取消、撤权、更新。确认只执行一次 |
 | 3 | 外部 Test Lab 插件接任务适配器、来源和多仓版本回执 | 关闭模型服务，实际到点跑接口、双端 UI 和流程测试。核对无模型调用、报告、提交号、截图与取消后的设备释放 |
-| 4 | 统一原型补计划编辑、授权、历史和报告跳转，Ego 审核后实现 | 在一个隔离的 Peregrine 窗口走宽窄布局、键盘、焦点、动效和失败路径。对话生成草稿、可选失败诊断单独用真实模型验收 |
+| 4 | 统一原型补计划编辑、授权、历史和报告跳转，Ego 审核后实现 | 在一个隔离的 Dolina 窗口走宽窄布局、键盘、焦点、动效和失败路径。对话生成草稿、可选失败诊断单独用真实模型验收 |
 
-以上为完整验收条件。已通过[本机双端定时回归](../../peregrine-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md#2026-12-12-后台调度与前台接管)。测试通过本地工具创建未授权的计划草稿，再由桌面窗口授权。真实模型提议、失败诊断和定时构建指定版本仍须分开验收。市场分发可独立推进，本地任务能力不依赖市场先上线。
+以上为完整验收条件。已通过[本机双端定时回归](../../dolina-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md#2026-12-12-后台调度与前台接管)。测试通过本地工具创建未授权的计划草稿，再由桌面窗口授权。真实模型提议、失败诊断和定时构建指定版本仍须分开验收。市场分发可独立推进，本地任务能力不依赖市场先上线。

@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         PathBuf::from(args.next().ok_or("pass an isolated working directory")?).canonicalize()?;
     let app_data = PathBuf::from(
         args.next()
-            .ok_or("pass an isolated Peregrine data directory")?,
+            .ok_or("pass an isolated Dolina data directory")?,
     );
     let action = args
         .next()
@@ -71,9 +71,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("expected resume, stop, approve or deny".into()),
     };
     let prompt = if choice.is_some() || action == "stop" {
-        "Peregrine protocol test"
+        "Dolina protocol test"
     } else {
-        "Remember codeword PEREGRINE_CINNABAR_37. Reply with only the codeword. Do not call tools."
+        "Remember codeword DOLINA_CINNABAR_37. Reply with only the codeword. Do not call tools."
     };
     index.create(&record)?;
     runner.send_recorded(
@@ -135,7 +135,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert!(stopped);
         } else {
             assert!(
-                answer.contains("PEREGRINE_CINNABAR_37"),
+                answer.contains("DOLINA_CINNABAR_37"),
                 "missing first codeword: {answer:?}"
             );
         }
@@ -201,7 +201,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         drive(&mut reopened, &output, |r| Ok(!r.driver().state().running))?;
         let answer = answers(&reopened);
         assert_eq!(
-            answer.matches("PEREGRINE_CINNABAR_37").count(),
+            answer.matches("DOLINA_CINNABAR_37").count(),
             2,
             "native resume did not recall the codeword: {answer:?}"
         );

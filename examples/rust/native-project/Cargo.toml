@@ -5,4 +5,4 @@ edition = "2024"
 publish = false
 
 [dependencies]
-peregrine_gpui = { path = "../../../crates/peregrine_gpui" }
+dolina_gpui = { path = "../../../crates/dolina_gpui" }

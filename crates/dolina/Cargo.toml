@@ -1,0 +1,75 @@
+[package]
+name = "dolina"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+ui-test = ["gpui-kit/test-support", "dolina_update/fixtures"]
+
+[dependencies]
+libloading = "0.8.9"
+dolina_gpui = { path = "../dolina_gpui" }
+uuid = { version = "1", features = ["v4"] }
+agent_orchestration = { path = "../agent_orchestration" }
+dolina_plugin_sdk = { path = "../dolina_plugin_sdk" }
+base64 = "0.22"
+form_urlencoded = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+smallvec = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+dirs = "7.0.0"
+env_logger = { version = "0.11.12", default-features = false, features = ["auto-color", "humantime"] }
+gpui-kit = "0.12.0"
+log = "0.4.35"
+ignore = "0.4"
+tempfile = "3"
+shell-words = "1"
+tar = { version = "0.4", default-features = false }
+rusqlite = { version = "0.37", features = ["bundled"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rquickjs = { version = "0.15", default-features = false, features = ["std", "loader"] }
+sha2 = "0.10"
+ring = "0.17"
+async-channel = "2"
+smol = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync"] }
+getrandom = "0.3"
+hf-hub = { version = "0.5", default-features = false, features = ["ureq", "native-tls"] }
+fastembed = { version = "7.8", default-features = false, features = ["ort-download-binaries-native-tls", "hf-hub-native-tls", "onig"] }
+flate2 = "1"
+lopdf = { version = "0.48", default-features = false }
+quick-xml = "0.41"
+scraper = { version = "0.29", default-features = false }
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+agent_core = { version = "0.1.0", path = "../agent_core" }
+agent_acp = { version = "0.1.0", path = "../agent_acp" }
+agent_codex = { version = "0.1.0", path = "../agent_codex" }
+agent_claude = { version = "0.1.0", path = "../agent_claude" }
+agent_pi = { version = "0.1.0", path = "../agent_pi" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+serde_yaml_ng = "0.10"
+regex = "1"
+semver = "1"
+toml_edit = "0.22"
+dolina_update = { path = "../dolina_update" }
+dolina_plugin_api = { path = "../dolina_plugin_api" }
+dolina_sandbox = { path = "../dolina_sandbox" }
+unicode-linebreak = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5.19"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_UI_Shell", "Win32_System_WinRT"] }
+windows-registry = "0.6"

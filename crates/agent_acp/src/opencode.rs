@@ -1,4 +1,4 @@
-//! OpenCode over ACP. Its permission modes are its primary agents: Peregrine
+//! OpenCode over ACP. Its permission modes are its primary agents: Dolina
 //! adds its own three for one process through `OPENCODE_CONFIG_CONTENT`,
 //! merged over the user's configuration, which stays as it is.
 
@@ -17,9 +17,9 @@ use crate::dialect::AcpDialect;
 use crate::driver::{AcpDriver, available_commands, config_options, effort, model_info};
 use crate::probe::Probe;
 
-pub const READ_ONLY_AGENT: &str = "peregrine-readonly";
-pub const AUTO_AGENT: &str = "peregrine-auto";
-pub const BYPASS_AGENT: &str = "peregrine-bypass";
+pub const READ_ONLY_AGENT: &str = "dolina-readonly";
+pub const AUTO_AGENT: &str = "dolina-auto";
+pub const BYPASS_AGENT: &str = "dolina-bypass";
 /// OpenCode 2 reads agents and permission rules in the shape `opencode_config` writes.
 pub const MIN_MAJOR: u64 = 2;
 const CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
@@ -68,7 +68,7 @@ static DESCRIPTOR: AgentDescriptor = AgentDescriptor {
 pub struct OpenCodeAdapter;
 pub static OPENCODE: OpenCodeAdapter = OpenCodeAdapter;
 
-const STREAM_DIR_ENV: &str = "PEREGRINE_OPENCODE_STREAM_DIR";
+const STREAM_DIR_ENV: &str = "DOLINA_OPENCODE_STREAM_DIR";
 
 /// Private, per-process bridge. ACP owns submissions, permissions and tools.
 #[derive(Clone)]
@@ -90,7 +90,7 @@ impl OpenCodeStream {
             .take(3).map(|part| part.parse::<u64>().unwrap_or(0));
         let version = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
         if version.0 != 2 || version < (2, 4, 5) { return Ok(None); }
-        let directory = tempfile::Builder::new().prefix("peregrine-opencode-").tempdir()?;
+        let directory = tempfile::Builder::new().prefix("dolina-opencode-").tempdir()?;
         let config = spawn.env.iter_mut().find(|(key, _)| key == CONFIG_ENV)
             .ok_or_else(|| io::Error::other("missing OpenCode process config"))?;
         let mut value: Value = serde_json::from_str(&config.1)?;
@@ -100,7 +100,7 @@ impl OpenCodeStream {
         plugins.push(json!(directory.path()));
         config.1 = value.to_string();
         spawn.env.push((STREAM_DIR_ENV.into(), directory.path().to_string_lossy().into_owned()));
-        spawn.env.push(("PEREGRINE_OPENCODE_RUNTIME".into(), if runtime { "1" } else { "0" }.into()));
+        spawn.env.push(("DOLINA_OPENCODE_RUNTIME".into(), if runtime { "1" } else { "0" }.into()));
         Ok(Some(Self(Arc::new(directory), runtime.then(Default::default))))
     }
 
@@ -151,7 +151,7 @@ impl OpenCodeStream {
 }
 
 /// The configuration for one process: the user's own `OPENCODE_CONFIG_CONTENT`, if any, with
-/// Peregrine's agents added. An agent starts from allowing everything; its rules, last, decide.
+/// Dolina's agents added. An agent starts from allowing everything; its rules, last, decide.
 pub fn opencode_config(base: Option<&str>, disabled_mcp: &[String]) -> String {
     let mut config = base
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -180,17 +180,17 @@ pub fn opencode_config(base: Option<&str>, disabled_mcp: &[String]) -> String {
     }
     let agents = &mut config["agents"];
     agents[READ_ONLY_AGENT] = json!({
-        "description":"Read-only: reads and searches, edits nothing; asks before commands (Peregrine)",
+        "description":"Read-only: reads and searches, edits nothing; asks before commands (Dolina)",
         "mode":"primary",
         "permissions":[rule("edit","deny"), rule("shell","ask"), rule("external_directory","ask"), rule("subagent","deny")]
     });
     agents[AUTO_AGENT] = json!({
-        "description":"Automatic: edits files directly; asks before commands (Peregrine)",
+        "description":"Automatic: edits files directly; asks before commands (Dolina)",
         "mode":"primary",
         "permissions":[rule("edit","allow"), rule("shell","ask"), rule("external_directory","ask"), rule("subagent","ask")]
     });
     agents[BYPASS_AGENT] = json!({
-        "description":"Allow everything: nothing is asked (Peregrine)",
+        "description":"Allow everything: nothing is asked (Dolina)",
         "mode":"primary",
         "permissions":[rule("*","allow")]
     });
@@ -200,7 +200,7 @@ pub fn opencode_config(base: Option<&str>, disabled_mcp: &[String]) -> String {
 fn environment(disabled_mcp: &[String]) -> Vec<(String, String)> {
     let base = std::env::var(CONFIG_ENV).ok();
     if base.as_deref().is_some_and(|text| serde_json::from_str::<Value>(text).ok().is_none_or(|value| !value.is_object())) {
-        log::warn!("{CONFIG_ENV} is not a JSON object; OpenCode gets Peregrine's agents only");
+        log::warn!("{CONFIG_ENV} is not a JSON object; OpenCode gets Dolina's agents only");
     }
     vec![(CONFIG_ENV.into(), opencode_config(base.as_deref(), disabled_mcp)), ("OPENCODE_DISABLE_AUTOUPDATE".into(), "1".into())]
 }
@@ -227,7 +227,7 @@ fn check_version(program: &Path) -> Result<(), String> {
     match major(&version) {
         Some(major) if major >= MIN_MAJOR => Ok(()),
         _ => Err(format!(
-            "OpenCode {version} 版本过旧，Peregrine 需要 {MIN_MAJOR}.0 以上。在终端运行 npm install -g @opencode/cli 升级。"
+            "OpenCode {version} 版本过旧，Dolina 需要 {MIN_MAJOR}.0 以上。在终端运行 npm install -g @opencode/cli 升级。"
         )),
     }
 }
@@ -319,7 +319,7 @@ impl AgentAdapter for OpenCodeAdapter {
     }
 
     fn locate(&self) -> Option<PathBuf> {
-        if let Some(path) = std::env::var_os("PEREGRINE_OPENCODE_BIN") {
+        if let Some(path) = std::env::var_os("DOLINA_OPENCODE_BIN") {
             let path = PathBuf::from(path);
             return agent_core::executable(&path).then_some(path);
         }
@@ -342,13 +342,85 @@ impl AgentAdapter for OpenCodeAdapter {
 
     fn command(&self, program: &Path, launch: &Launch) -> Spawn {
         let mut spawn = spawn_without(program, launch.cwd.clone(), &launch.extensions.disabled_mcp);
-        if !launch.extensions.opencode_agents.is_empty()
+        let has_agents = !launch.extensions.opencode_agents.is_empty();
+        let has_models = launch.extensions.model_injection.is_some();
+        if (has_agents || has_models)
             && let Some((_, config)) = spawn.env.iter_mut().find(|(key, _)| key == CONFIG_ENV)
             && let Ok(mut value) = serde_json::from_str::<Value>(config)
-            && let Some(agents) = value["agents"].as_object_mut()
         {
-            for (name, config) in &launch.extensions.opencode_agents {
-                agents.entry(name.clone()).or_insert_with(|| config.clone());
+            if has_agents && let Some(agents) = value["agents"].as_object_mut() {
+                for (name, agent_cfg) in &launch.extensions.opencode_agents {
+                    agents.entry(name.clone()).or_insert_with(|| agent_cfg.clone());
+                }
+            }
+            if let Some(injection) = &launch.extensions.model_injection {
+                if !value["provider"].is_object() {
+                    value["provider"] = json!({});
+                }
+                if let Some(providers) = value["provider"].as_object_mut() {
+                    for provider in &injection.providers {
+                        let (npm, base_url) = if provider.managed {
+                            ("@ai-sdk/openai-compatible", provider.v1_url.as_str())
+                        } else {
+                            match provider.api {
+                                agent_core::WireApi::OpenaiCompletions => {
+                                    ("@ai-sdk/openai-compatible", provider.v1_url.as_str())
+                                }
+                                agent_core::WireApi::OpenaiResponses => {
+                                    ("@ai-sdk/openai", provider.v1_url.as_str())
+                                }
+                                agent_core::WireApi::AnthropicMessages => {
+                                    ("@ai-sdk/anthropic", provider.v1_url.as_str())
+                                }
+                                agent_core::WireApi::GoogleGenerativeAi => continue,
+                            }
+                        };
+                        let mut models = serde_json::Map::new();
+                        for model in &provider.models {
+                            let mut limit = serde_json::Map::new();
+                            if model.context_window > 0 {
+                                limit.insert("context".into(), json!(model.context_window));
+                            }
+                            if model.max_tokens > 0 {
+                                limit.insert("output".into(), json!(model.max_tokens));
+                            }
+                            let mut entry = serde_json::Map::new();
+                            entry.insert(
+                                "name".into(),
+                                json!(if model.name.is_empty() { &model.id } else { &model.name }),
+                            );
+                            if let Some(cost) = model.pricing.as_ref().and_then(agent_core::TokenPricing::per_million) {
+                                entry.insert("cost".into(), json!({
+                                    "input": cost.input, "output": cost.output,
+                                    "cache_read": cost.cache_read, "cache_write": cost.cache_write,
+                                }));
+                            }
+                            if limit.len()==2 {
+                                entry.insert("limit".into(), Value::Object(limit));
+                            }
+                            models.insert(model.id.clone(), Value::Object(entry));
+                        }
+                        let mut options = serde_json::Map::new();
+                        options.insert("baseURL".into(), json!(base_url));
+                        if let Some(key) = provider.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+                            options.insert("apiKey".into(), json!(key));
+                        } else {
+                            options.insert("apiKey".into(), json!("no-key"));
+                        }
+                        providers.insert(
+                            provider.id.clone(),
+                            json!({
+                                "npm": npm,
+                                "name": provider.name,
+                                "options": options,
+                                "models": models,
+                            }),
+                        );
+                    }
+                }
+                if !injection.provider_id.is_empty() && !injection.model_id.is_empty() {
+                    value["model"] = json!(format!("{}/{}", injection.provider_id, injection.model_id));
+                }
             }
             *config = value.to_string();
         }
@@ -464,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn the_users_config_content_is_kept_and_peregrines_agents_added() {
+    fn the_users_config_content_is_kept_and_dolinas_agents_added() {
         let config: Value =
             serde_json::from_str(&opencode_config(Some(r#"{"model":"x/y","agents":{"mine":{"mode":"primary"}}}"#), &[])).unwrap();
         assert_eq!(config["model"], "x/y");

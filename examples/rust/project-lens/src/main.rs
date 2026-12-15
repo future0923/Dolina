@@ -1,4 +1,4 @@
-use peregrine_plugin_api::{
+use dolina_plugin_api::{
     service::{self, Request},
     ui::{Node, Node::*, Tone},
 };

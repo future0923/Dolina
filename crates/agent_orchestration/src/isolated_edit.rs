@@ -91,7 +91,7 @@ pub struct Baseline {
     scratch: tempfile::TempDir,
 }
 
-/// The committed revision of a project whose tests Peregrine can find and run.
+/// The committed revision of a project whose tests Dolina can find and run.
 pub fn inspect(project: &Path, path: &OsStr) -> Result<String> {
     let baseline = Baseline::capture(project, &head(&project.canonicalize()?)?, path)?;
     Ok(baseline.head)
@@ -106,7 +106,7 @@ impl Baseline {
         }
         let tracked = tracked(&project, revision)?;
         let scratch = tempfile::Builder::new()
-            .prefix("peregrine-isolated-")
+            .prefix("dolina-isolated-")
             .tempdir_in("/private/tmp")?;
         let index = scratch.path().join("index");
         let base = scratch.path().join("base");
@@ -333,7 +333,7 @@ impl Baseline {
 
     fn copy(&self) -> Result<(tempfile::TempDir, PathBuf)> {
         let scratch = tempfile::Builder::new()
-            .prefix("peregrine-isolated-")
+            .prefix("dolina-isolated-")
             .tempdir_in("/private/tmp")?;
         let work = scratch.path().join("work");
         let base = self.base();
@@ -693,7 +693,7 @@ impl ReviewedPatch {
 
     fn git_apply(&self, project: &Path, reverse: bool) -> Result<()> {
         let scratch = tempfile::Builder::new()
-            .prefix("peregrine-apply-")
+            .prefix("dolina-apply-")
             .tempdir_in("/private/tmp")?;
         let file = scratch.path().join("reviewed.patch");
         fs::write(&file, self.patch.as_bytes())?;
@@ -757,7 +757,7 @@ impl PatchExport {
         if !current.is_dir() || (original.dev(), original.ino()) != (current.dev(), current.ino()) {
             return Err(Error::Conflict);
         }
-        let scratch = format!(".peregrine-{}.tmp", uuid::Uuid::new_v4());
+        let scratch = format!(".dolina-{}.tmp", uuid::Uuid::new_v4());
         let mut output = File::from(
             sys::openat(
                 &self.parent,
@@ -911,7 +911,7 @@ mod tests {
             .env("PATH", "/usr/bin:/bin")
             .args([
                 "-c",
-                "user.name=Peregrine QA",
+                "user.name=Dolina QA",
                 "-c",
                 "user.email=qa@example.invalid",
             ])
@@ -1228,19 +1228,19 @@ mod tests {
     }
 
     fn real_member() -> PiMember {
-        let config = std::env::var_os("PEREGRINE_ISOLATED_PI_CONFIG").unwrap();
-        let pi = std::env::var_os("PEREGRINE_PI_BIN").unwrap();
+        let config = std::env::var_os("DOLINA_ISOLATED_PI_CONFIG").unwrap();
+        let pi = std::env::var_os("DOLINA_PI_BIN").unwrap();
         PiMember::configured(Path::new(&pi), Path::new(&config)).unwrap()
     }
 
     #[test]
-    #[ignore = "requires PEREGRINE_PARALLEL_QA and a configured real Pi loopback provider"]
+    #[ignore = "requires DOLINA_PARALLEL_QA and a configured real Pi loopback provider"]
     fn real_pi_plans_and_edits_two_files_at_once() {
-        let project = PathBuf::from(std::env::var_os("PEREGRINE_PARALLEL_QA").unwrap());
+        let project = PathBuf::from(std::env::var_os("DOLINA_PARALLEL_QA").unwrap());
         let path = std::env::var_os("PATH").unwrap();
         let revision = inspect(&project, &path).unwrap();
         let base = Baseline::capture(&project, &revision, &path).unwrap();
-        let task = std::env::var("PEREGRINE_PARALLEL_TASK")
+        let task = std::env::var("DOLINA_PARALLEL_TASK")
             .unwrap_or_else(|_| "修复分页末尾少一条记录，并让名称匹配忽略首尾空格。".to_owned());
         let plan = base.plan(&real_member(), &task).unwrap();
         eprintln!("plan: {plan:?}");

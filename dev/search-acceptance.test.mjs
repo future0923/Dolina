@@ -9,11 +9,11 @@ function fixture(engine, index, history) {
   const codex = engine === "codex";
   const messages = [];
   for (let i = 0; i <= index; ++i) {
-    const question = { role: "user", content: phases[i] + ". Read the current Peregrine search snapshot." };
+    const question = { role: "user", content: phases[i] + ". Read the current Dolina search snapshot." };
     if (!codex) messages.push(question);
     if (engine !== "pi" && (history ?? [0, 2, 3]).includes(i)) {
       const snapshot = { ...tools(i), mode: codex ? "accept_edits" : "ask" };
-      const text = "Peregrine local launch PATH (" + os + ")\n" + JSON.stringify(snapshot) + "\nOnly the launcher was checked.";
+      const text = "Dolina local launch PATH (" + os + ")\n" + JSON.stringify(snapshot) + "\nOnly the launcher was checked.";
       messages.push(codex
         ? { role: "developer", content: [{ type: "input_text", text }] }
         : { role: "system", content: [{ type: "text", text: "UserPromptSubmit hook additional context: " + text }] });
@@ -21,7 +21,7 @@ function fixture(engine, index, history) {
     if (codex) messages.push(question);
     if (i < index) messages.push({ role: "assistant", content: JSON.stringify(tools(i)) });
   }
-  if (engine === "pi") messages.unshift({ role: "system", content: "Peregrine 当前搜索环境 " +
+  if (engine === "pi") messages.unshift({ role: "system", content: "Dolina 当前搜索环境 " +
     JSON.stringify({ tools: tools(index), os, target: "local", shell: "posix" }) });
   return codex ? { input: messages } : { messages };
 }
@@ -82,7 +82,7 @@ test("Pi rejects untrusted extras without copying them into the report", () => {
 
 test("bundle advice is separate from candidate state and static search instructions", () => {
   const body = fixture("pi", 2);
-  const advice = "Peregrine 已提供 rg，查二进制先用 rg -a -F -b -o";
+  const advice = "Dolina 已提供 rg，查二进制先用 rg -a -F -b -o";
   const system = body.messages[0];
   system.content = advice + "\n" + system.content;
   const first = inspectRequest(body, "pi", "binary");

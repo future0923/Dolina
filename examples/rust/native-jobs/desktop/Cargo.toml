@@ -8,10 +8,10 @@ publish = false
 resolver = "3"
 
 [dependencies]
-peregrine = { path = "../../../../crates/peregrine" }
+dolina = { path = "../../../../crates/dolina" }
 native-jobs = { path = ".." }
 
 [dev-dependencies]
-peregrine = { path = "../../../../crates/peregrine", features = ["ui-test"] }
+dolina = { path = "../../../../crates/dolina", features = ["ui-test"] }
 serde_json = "1"
-peregrine_plugin_sdk = { path = "../../../../crates/peregrine_plugin_sdk" }
+dolina_plugin_sdk = { path = "../../../../crates/dolina_plugin_sdk" }

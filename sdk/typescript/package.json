@@ -1,7 +1,7 @@
 {
-  "name": "@peregrine/plugin-sdk",
+  "name": "@dolina/plugin-sdk",
   "version": "0.1.0",
-  "description": "Peregrine trusted Worker SDK (local developer preview)",
+  "description": "Dolina trusted Worker SDK (local developer preview)",
   "type": "module",
   "private": true,
   "files": ["index.mjs", "index.d.ts", "worker-manifest.schema.json"],

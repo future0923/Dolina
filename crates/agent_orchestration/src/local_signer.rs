@@ -55,7 +55,7 @@ fn wrapping_key(master: &[u8; 32], salt: &[u8]) -> Result<LessSafeKey> {
     let prk = Salt::new(HKDF_SHA256, salt).extract(master);
     let key = prk
         .expand(
-            &[b"peregrine/local-approver/ed25519/v1"],
+            &[b"dolina/local-approver/ed25519/v1"],
             &CHACHA20_POLY1305,
         )
         .map_err(|_| Error::State)?;

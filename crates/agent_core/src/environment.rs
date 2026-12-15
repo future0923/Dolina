@@ -58,9 +58,9 @@ pub fn agent_path() -> &'static OsStr {
         let Some(shell) = std::env::var_os("SHELL").filter(|s| Path::new(s).is_absolute()) else {
             return inherited;
         };
-        let marker = "__PEREGRINE_PATH__";
+        let marker = "__DOLINA_PATH__";
         let result = probe_stdout(
-            Command::new(shell).args(["-lc", "printf '\\n__PEREGRINE_PATH__%s\\n' \"$PATH\""]),
+            Command::new(shell).args(["-lc", "printf '\\n__DOLINA_PATH__%s\\n' \"$PATH\""]),
             Duration::from_secs(2),
             &[0],
         );

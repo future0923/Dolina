@@ -1,5 +1,5 @@
 [package]
-name = "peregrine-desktop-example"
+name = "dolina-desktop-example"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -11,7 +11,7 @@ resolver = "3"
 pair = ["dep:native-summary"]
 
 [dependencies]
-peregrine = { path = "../../../crates/peregrine" }
-peregrine_gpui = { path = "../../../crates/peregrine_gpui" }
+dolina = { path = "../../../crates/dolina" }
+dolina_gpui = { path = "../../../crates/dolina_gpui" }
 native-project = { path = "../native-project" }
 native-summary = { path = "../native-summary", optional = true }

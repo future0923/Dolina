@@ -21,7 +21,7 @@ pub struct CheckEvidence {
 impl CheckApproval {
     pub fn signing_bytes(&self, owner: &Owner, id: Uuid) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&(
-            "peregrine/check/v1",
+            "dolina/check/v1",
             owner,
             id,
             self,

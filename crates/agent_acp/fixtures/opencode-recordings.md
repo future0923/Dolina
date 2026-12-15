@@ -5,18 +5,18 @@
 ## 环境
 
 - OpenCode `@opencode/cli` 2.4.4（`agentInfo.version` 同），协议版本 1；录于 2026-12-04，macOS。
-- 配置与数据完全隔离：`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME`、`XDG_CACHE_HOME` 都指向 `/tmp/peregrine-acp/rec-iso/*`，不读写用户的 OpenCode 配置、登录和会话。
-- 项目目录 `/tmp/peregrine-acp/rec-project`，附加目录 `/tmp/peregrine-acp/other`。
+- 配置与数据完全隔离：`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME`、`XDG_CACHE_HOME` 都指向 `/tmp/dolina-acp/rec-iso/*`，不读写用户的 OpenCode 配置、登录和会话。
+- 项目目录 `/tmp/dolina-acp/rec-project`，附加目录 `/tmp/dolina-acp/other`。
 - 模型：
   - **模拟**：`OPENCODE_CONFIG_CONTENT` 加一个 `mock` 服务商（`@ai-sdk/openai-compatible`，`baseURL` 为 `http://127.0.0.1:8798/v1`），指向 `PORT=8798 node dev/mock-openai.mjs`。提示里的 `[qa:think]` 先流式思考，`[qa:reply]` 只回文字，`[qa:slow]` 慢速长回复（用于停止）；其余提示先调一次 shell 或写文件工具再回答。
   - **真实**：`opencode-free*` 用 OpenCode 自带的默认免费模型（录制时为 `opencode/seaglass-alpha-free`），无需登录、不用任何密钥。
-- Peregrine 的三种模式通过同一个 `OPENCODE_CONFIG_CONTENT` 注入的 `peregrine-readonly`、`peregrine-auto`、`peregrine-bypass` 三个 Agent 实现（`opencode_config`），录制时与模拟服务商的配置合并。
+- Dolina 的三种模式通过同一个 `OPENCODE_CONFIG_CONTENT` 注入的 `dolina-readonly`、`dolina-auto`、`dolina-bypass` 三个 Agent 实现（`opencode_config`），录制时与模拟服务商的配置合并。
 
 ```sh
-. /tmp/peregrine-acp/rec-env.sh   # 隔离 XDG、PEREGRINE_OPENCODE_BIN、mock 服务商
+. /tmp/dolina-acp/rec-env.sh   # 隔离 XDG、DOLINA_OPENCODE_BIN、mock 服务商
 cargo build -p agent_acp --example record
 ./target/debug/examples/record crates/agent_acp/fixtures/opencode-session.jsonl \
-  --cwd /tmp/peregrine-acp/rec-project --model mock/mock --decide allow \
+  --cwd /tmp/dolina-acp/rec-project --model mock/mock --decide allow \
   --queue "[qa:reply] 排队的第二条消息" -- "[qa:think] 看看当前目录" "写一个文件"
 ```
 
@@ -45,7 +45,7 @@ cargo build -p agent_acp --example record
 | `opencode-readonly` | 模拟 | 只读 Agent：写工具对模型不可见，工具调用失败 |
 | `opencode-bypass` | 模拟 | 全部放行：不发审批请求 |
 | `opencode-dirs` | 模拟 | `additionalDirectories` 进入 `session/new` |
-| `opencode-free` | 真实免费模型 | 流式回复、思考、真实审批运行 `echo PEREGRINE_OK`，记住口令 `FALCON_AMBER_42` |
+| `opencode-free` | 真实免费模型 | 流式回复、思考、真实审批运行 `echo DOLINA_OK`，记住口令 `FALCON_AMBER_42` |
 | `opencode-free-resume` | 真实免费模型 | 新进程 resume 上一个会话，正确答出口令 |
 | `opencode-free-stop` | 真实免费模型 | 长回复中停止，约 20ms 后返回 `cancelled` |
 
@@ -59,7 +59,7 @@ cargo build -p agent_acp --example record
 - 拒绝审批后工具标为 `failed`，本轮以 `stopReason: cancelled` 结束；拒绝理由只能作为下一条用户消息送达。
 - 只读 Agent 下写工具不出现在模型的工具列表里，模型调用会直接失败，不会发审批请求；驱动仍保留自动拒绝写入的兜底。
 - 服务商连不上时 OpenCode 无限重试，并在更新的 `_meta["opencode/retry"]` 报告；驱动按轮只提示一次。
-- 运行中再发 `session/prompt` 不会插话（`_meta.steering` 未使用），所以 Peregrine 自己排队，本轮结束后再发。
+- 运行中再发 `session/prompt` 不会插话（`_meta.steering` 未使用），所以 Dolina 自己排队，本轮结束后再发。
 - 用 `OPENCODE_DB=:memory:` 启动的进程不会在历史里留下会话，模型目录探测用这种方式。它也等候这次会话的 `available_commands_update`；原生窗口实测在首条消息前输入 `/` 已能看到真实命令目录。
 - OpenCode 会启动后台服务；录完要在同一组 XDG 环境下运行 `opencode service stop`。
 

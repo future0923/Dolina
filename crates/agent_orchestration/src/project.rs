@@ -221,7 +221,7 @@ impl Evidence {
 
     pub(crate) fn message(&self, owner: &Owner, ticket: Ticket) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&(
-            "peregrine/dispatch/v1",
+            "dolina/dispatch/v1",
             owner,
             ticket,
             self,

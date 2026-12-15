@@ -6,6 +6,6 @@ function run(args) {
   const windows = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0)));
   const match = windows.find(window => window.kCGWindowOwnerPID === pid && window.kCGWindowLayer === 0
     && window.kCGWindowBounds.Width >= 280 && window.kCGWindowBounds.Height >= 180);
-  if (!match) throw new Error("No Peregrine window");
+  if (!match) throw new Error("No Dolina window");
   return String(match.kCGWindowNumber);
 }

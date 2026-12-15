@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Peregrine collaboration research subset v0.1",
+  "title": "Dolina collaboration research subset v0.1",
   "$defs": {
     "id": {
       "type": "string",

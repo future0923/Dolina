@@ -1,6 +1,6 @@
-# Peregrine 扩展：插件、MCP、技能、知识库、记忆
+# Dolina 扩展：插件、MCP、技能、知识库、记忆
 
-界面见[统一原型](../design/peregrine-prototype.html)里的「设置 → 插件」「设置 → MCP 服务」「设置 → 技能」「设置 → 知识库」「设置 → 记忆」和输入框的扩展入口，入口列在[页面索引](../design/README.md)。以下区分当前已经实现的行为与后续设计，不把原型中的示例数据当作应用能力。
+界面见[统一原型](../design/dolina-prototype.html)里的「设置 → 插件」「设置 → MCP 服务」「设置 → 技能」「设置 → 知识库」「设置 → 记忆」和输入框的扩展入口，入口列在[页面索引](../design/README.md)。以下区分当前已经实现的行为与后续设计，不把原型中的示例数据当作应用能力。
 
 现状、剩余工作、路线图和规范统一见 [EXTENSION_ROADMAP.md](EXTENSION_ROADMAP.md)；本文只写具体行为和数据格式。
 
@@ -8,46 +8,46 @@
 
 | 设置页 | 可用操作与数据 |
 |---|---|
-| 插件 | 本地目录、HTTPS Git、Claude/Codex 官方目录及自定义 Git 市场；先核对清单再安装。Peregrine JS 工具插件由独立宿主执行，经 MCP 注入当前对话。已打开的市场缓存每天刷新；已装插件可以检查更新或重新确认后回退一个本机版本。电脑控制接已安装的 [Cua Driver](https://cua.ai/docs/cua-driver/quickstart)：只在空闲单聊选窗授权，授权限时、只限该窗；允许读取状态，点击和输入逐次确认。不给 Agent 全桌面或脚本工具。macOS 上 Worker 插件在系统沙箱里运行；插件还可以提供 Agent（ACP）、服务商预设、提交说明、审查意见、交接目标和自动化的触发与动作，见 [M6_DESIGN.md](M6_DESIGN.md)。 |
+| 插件 | 本地目录、HTTPS Git、Claude/Codex 官方目录及自定义 Git 市场；先核对清单再安装。Dolina JS 工具插件由独立宿主执行，经 MCP 注入当前对话。已打开的市场缓存每天刷新；已装插件可以检查更新或重新确认后回退一个本机版本。电脑控制接已安装的 [Cua Driver](https://cua.ai/docs/cua-driver/quickstart)：只在空闲单聊选窗授权，授权限时、只限该窗；允许读取状态，点击和输入逐次确认。不给 Agent 全桌面或脚本工具。macOS 上 Worker 插件在系统沙箱里运行；插件还可以提供 Agent（ACP）、服务商预设、提交说明、审查意见、交接目标和自动化的触发与动作，见 [M6_DESIGN.md](M6_DESIGN.md)。 |
 | MCP 服务 | 添加 stdio 或 Streamable HTTP 服务，握手并读取工具。支持静态密钥和支持公共客户端动态注册的 OAuth 服务，凭据只持久化到 macOS 钥匙串。stdio 可按项目共用或按对话单开，可设置断开后的空闲回收。默认只转发准许的只读工具；用户可对单个服务开启写申请，逐次在对话中批准。可停用单个工具、合并服务、查看最近调用（不记参数）；只读和群聊不开放写操作。 |
 | 技能 | 链接或复制 SKILL.md 目录、skills.sh 搜索和安装、索引模式、Agent 自带技能的只读展示，手动技能可用 `/skill:pg-…`。 |
 | 知识库 | 支持 Markdown、纯文本、PDF 文本层、DOCX、HTML，以及手动保存的 HTTPS 网页快照。文件夹变化触发增量重建，复用未改文件的切块和向量。全文检索可与本机 BGE、MiniLM 或已确认的供应商嵌入模型结果用 RRF 合并。输入框可用 @ 引用，发送前检索，消息附可查看的出处。以前的对话默认关闭，开启后只查同项目的已记录单聊文字。 |
 | 记忆 | Agent 共用的 Markdown 记忆。支持按作用域检索、开场摘要、从对话学习、候选确认、每晚整理与撤销，以及分日活动统计。 |
 
-运行代码在 `crates/peregrine/src/extensions/`；`agent_core::Launch` 传送本阶段的扩展清单，各 Agent 适配层不改全局配置。知识库、记忆、操控电脑往对话里注入的部分，以及知识库索引、记忆备份和整理这些后台任务，已改为内置插件（`crates/peregrine/src/builtin/`），经插件内核注册，见[插件平台](PLUGIN_PLATFORM.md)。当前桥接以私有阶段文件启动；写审批使用带随机票据的阶段级回环通道，不在文件里接受审批决定。停止会撤销本轮票据，桥接向 stdio 和 HTTP 上游尽力发取消通知；已经发生的副作用不能撤销。调用日志保留 30 天，7 天前 gzip 归档。会话级开关在当前打开的会话保留，安全续聊后生效；全局与项目范围写入本机库。
+运行代码在 `crates/dolina/src/extensions/`；`agent_core::Launch` 传送本阶段的扩展清单，各 Agent 适配层不改全局配置。知识库、记忆、操控电脑往对话里注入的部分，以及知识库索引、记忆备份和整理这些后台任务，已改为内置插件（`crates/dolina/src/builtin/`），经插件内核注册，见[插件平台](PLUGIN_PLATFORM.md)。当前桥接以私有阶段文件启动；写审批使用带随机票据的阶段级回环通道，不在文件里接受审批决定。停止会撤销本轮票据，桥接向 stdio 和 HTTP 上游尽力发取消通知；已经发生的副作用不能撤销。调用日志保留 30 天，7 天前 gzip 归档。会话级开关在当前打开的会话保留，安全续聊后生效；全局与项目范围写入本机库。
 
 **仍按后续方案执行：** Cua Driver 在实际桌面上的端到端操作和多平台权限验收；完整向量基准和四类 Agent 的扩展功能真实聊天模型端到端验证。PDF 只提取文字层，不做扫描件 OCR。下文是目标设计；选项名称、参数与当前实现不一致时，以本节和 §5.1.1 为准。
 
 **验收方式：** 五页在 1440/900px 用无头 GPUI 验证；原生 macOS 验收实例用隔离数据走过 MCP 测试弹窗、裸回车不确认、读取工具、切换为对话单开和保存 5 分钟回收，并在新版 900×560 的窗口确认重启后仍保留设置。MCP 权限、作用域、增量索引和候选校验用离线测试。中文改写召回有使用真实的本机 BGE 嵌入模型验证；未发送聊天模型请求，也未替换用户安装的应用。
 
-**一句话：** Peregrine 自己做一套类似 magpie 的统一库、本机网关和记忆，不依赖 magpie。注入方式不同：不改各个 Agent 的全局配置，而是在每次对话启动时传入。
+**一句话：** Dolina 自己做一套类似 magpie 的统一库、本机网关和记忆，不依赖 magpie。注入方式不同：不改各个 Agent 的全局配置，而是在每次对话启动时传入。
 
 ## 1. 仿 magpie：照着做哪些，改进哪些
 
-Peregrine 自己实现，运行时不读取、不调用 Magpie。参考源码已固定为 [yetone/magpie v0.1.5860](https://github.com/yetone/magpie/tree/v0.1.5860)，提交 `24f0612990774309865102c3fec1388e61a16f87`；与本机安装版匹配。共享工作机的检出在 Peregrine 同级 `magpie/`，直接阅读，不需要启动 Magpie，也不需要读取用户的配置和登录数据。
+Dolina 自己实现，运行时不读取、不调用 Magpie。参考源码已固定为 [yetone/magpie v0.1.5860](https://github.com/yetone/magpie/tree/v0.1.5860)，提交 `24f0612990774309865102c3fec1388e61a16f87`；与本机安装版匹配。共享工作机的检出在 Dolina 同级 `magpie/`，直接阅读，不需要启动 Magpie，也不需要读取用户的配置和登录数据。
 
 ### 源码索引
 
-| 要查的机制 | Magpie 源码证据 | Peregrine 的选择 |
+| 要查的机制 | Magpie 源码证据 | Dolina 的选择 |
 |---|---|---|
 | 一份库分发给各 Agent | [`library.go` 的 Library / Applied](https://github.com/yetone/magpie/blob/v0.1.5860/internal/library/library.go#L24)、[`sync.go` 的 Sync](https://github.com/yetone/magpie/blob/v0.1.5860/internal/library/sync.go#L275)。记录写入项以便撤销，不覆盖用户自己的同名条目。 | 保留统一库；只生成本对话的清单，不同步改写 Agent 全局文件。 |
-| MCP 合并、复用与回收 | [`mcp_hub.go` 的 backendOf / hubKey](https://github.com/yetone/magpie/blob/v0.1.5860/internal/library/mcp_hub.go#L622) 按服务名共享后端、用配置和选中的 OAuth 账号判断重建。[`use` / `done`](https://github.com/yetone/magpie/blob/v0.1.5860/internal/library/mcp_hub.go#L789) 从最后一次调用计空闲；依赖项目工作目录或会话状态的服务可以绕开路由。 | 同项目共用或对话单开，并以最后一个阶段引用释放计空闲；审批、Stop 分开。Magpie 的工具清单缓存与 tools/list_changed 通知可参考，但目前 Peregrine 发调用前实时复核。 |
+| MCP 合并、复用与回收 | [`mcp_hub.go` 的 backendOf / hubKey](https://github.com/yetone/magpie/blob/v0.1.5860/internal/library/mcp_hub.go#L622) 按服务名共享后端、用配置和选中的 OAuth 账号判断重建。[`use` / `done`](https://github.com/yetone/magpie/blob/v0.1.5860/internal/library/mcp_hub.go#L789) 从最后一次调用计空闲；依赖项目工作目录或会话状态的服务可以绕开路由。 | 同项目共用或对话单开，并以最后一个阶段引用释放计空闲；审批、Stop 分开。Magpie 的工具清单缓存与 tools/list_changed 通知可参考，但目前 Dolina 发调用前实时复核。 |
 | HTTP MCP 登录 | [`mcp_signin.go` 的 through / SignInServer](https://github.com/yetone/magpie/blob/v0.1.5860/internal/library/mcp_signin.go#L50)，[`mcpauth.go` 的 start](https://github.com/yetone/magpie/blob/v0.1.5860/internal/mcpauth/mcpauth.go#L1355) 与 [Token](https://github.com/yetone/magpie/blob/v0.1.5860/internal/mcpauth/mcpauth.go#L608)。网关统一代转发，支持动态注册或用户自己的 OAuth 客户端；其登录记录是权限为 0600 的 `mcp-signins.json`。 | 支持动态注册和用户登记的客户端。密钥与令牌分别保存在 macOS 钥匙串。 |
 | 技能索引 | [`skill_router.go` 的 writeRouter](https://github.com/yetone/magpie/blob/v0.1.5860/internal/library/skill_router.go#L519) 生成 `magpie-skills/SKILL.md`，只汇总适用技能的摘要与正文路径；各 Agent 的 slash 能力另做适配。 | 保留索引与手动技能的分工；由每个对话按项目生成。 |
-| 插件安装与运行 | [`library/plugin.go` 的 ProbePlugins / installPlugin](https://github.com/yetone/magpie/blob/v0.1.5860/internal/library/plugin.go#L1227) 检查清单再将部件加入统一库；[`host.go`](https://github.com/yetone/magpie/blob/v0.1.5860/internal/plugin/host.go#L1187) 启动独立 Bun 进程，用 IPC 找到 `spec + tool name` 执行；[`RunTool`](https://github.com/yetone/magpie/blob/v0.1.5860/internal/plugin/tools.go#L63) 为调用设置超时。 | 采用独立宿主 → 工具注册 → MCP 路由的结构，但用内嵌 QuickJS。除 Peregrine 自有 ABI，已支持原版 Magpie Calc 的两个工具；不加载任意 npm 包或认证/网关钩子。详见 [脚本插件运行时](PLUGIN_RUNTIME.md)。 |
-| 记忆检索和知识 RAG | [`memory/search.go` 的 Search / fuse](https://github.com/yetone/magpie/blob/v0.1.5860/internal/memory/search.go#L50) 将关键词排名与向量近邻做 RRF；[`memembed.Index`](https://github.com/yetone/magpie/blob/v0.1.5860/internal/memembed/memembed.go#L399) 用本机 multilingual MiniLM 按内容哈希复用向量。这是记忆检索的源码证据，不是 PDF/网页知识库的证据。 | 借鉴本机索引、内容哈希和融合；Peregrine 把文档切块、出处、知识库启停与记忆的确认/遗忘分开。 |
+| 插件安装与运行 | [`library/plugin.go` 的 ProbePlugins / installPlugin](https://github.com/yetone/magpie/blob/v0.1.5860/internal/library/plugin.go#L1227) 检查清单再将部件加入统一库；[`host.go`](https://github.com/yetone/magpie/blob/v0.1.5860/internal/plugin/host.go#L1187) 启动独立 Bun 进程，用 IPC 找到 `spec + tool name` 执行；[`RunTool`](https://github.com/yetone/magpie/blob/v0.1.5860/internal/plugin/tools.go#L63) 为调用设置超时。 | 采用独立宿主 → 工具注册 → MCP 路由的结构，但用内嵌 QuickJS。除 Dolina 自有 ABI，已支持原版 Magpie Calc 的两个工具；不加载任意 npm 包或认证/网关钩子。详见 [脚本插件运行时](PLUGIN_RUNTIME.md)。 |
+| 记忆检索和知识 RAG | [`memory/search.go` 的 Search / fuse](https://github.com/yetone/magpie/blob/v0.1.5860/internal/memory/search.go#L50) 将关键词排名与向量近邻做 RRF；[`memembed.Index`](https://github.com/yetone/magpie/blob/v0.1.5860/internal/memembed/memembed.go#L399) 用本机 multilingual MiniLM 按内容哈希复用向量。这是记忆检索的源码证据，不是 PDF/网页知识库的证据。 | 借鉴本机索引、内容哈希和融合；Dolina 把文档切块、出处、知识库启停与记忆的确认/遗忘分开。 |
 
-| magpie 的做法 | Peregrine 自己的实现 |
+| magpie 的做法 | Dolina 自己的实现 |
 |---|---|
-| **统一管理，分发到各 Agent。** `library.json` 里每个 MCP 服务都带 `agents: [...]`；技能放进一个库，再为每个 Agent 生成一份「技能索引」SKILL.md，只写名称、描述和路径，Agent 需要时再读正文。 | 照做：Peregrine 自己的库，分成插件、MCP 服务、技能三个设置页。技能索引也是 ACP Agent 没有技能入口时的兜底方案。 |
+| **统一管理，分发到各 Agent。** `library.json` 里每个 MCP 服务都带 `agents: [...]`；技能放进一个库，再为每个 Agent 生成一份「技能索引」SKILL.md，只写名称、描述和路径，Agent 需要时再读正文。 | 照做：Dolina 自己的库，分成插件、MCP 服务、技能三个设置页。技能索引也是 ACP Agent 没有技能入口时的兜底方案。 |
 | **本机网关。** MCP 合并入口为 `/mcp/magpie/hub/<agent>`，有项目变体；不走合并路由的已登录 HTTP 服务可以经 `/mcp/<name>` 中转。 | 照做本机代理（第 5 节）：除了记录调用，还做工具白名单、只读映射、审批和停止。MCP 工具页可以看最近调用。 |
-| **同步各 Agent 的配置。** Agent 不同，写入的文件格式也不同；记录已写入的项，只撤回自己的部分。 | Peregrine 按对话注入，可按项目和对话开关，不写 Agent 的全局文件。 |
+| **同步各 Agent 的配置。** Agent 不同，写入的文件格式也不同；记录已写入的项，只撤回自己的部分。 | Dolina 按对话注入，可按项目和对话开关，不写 Agent 的全局文件。 |
 | **OAuth 独立保存。** 登录凭据进私有的 `mcp-signins.json`，不同于库里的静态请求头和环境变量。 | 两种凭据都持久化到钥匙串，不写进 Agent 配置。 |
 | **记忆。** Markdown 的 frontmatter 保留范围、来源与状态；支持从对话提炼、定期整理和检索统计。 | 借鉴数据模型和流程（第 8 节）：自动提炼、候选确认、每天整理；统计设计见下文。 |
-| **技能索引（skill router）。** 开启后每个 Agent 只装一个 `magpie-skills` 技能，正文逐条列出名称、描述和 SKILL.md 绝对路径；只能斜杠调用的技能另外生成一份带 `disable-model-invocation: true` 的副本。 | 照做，作为技能页的「技能索引」开关，默认开启（第 6 节）。斜杠技能改由 Peregrine 自己的斜杠菜单展开，四类 Agent 一个做法。 |
-| **MCP 合并（mcp router）。** 开启后 Agent 只看到一个 `magpie` 服务。 | 照做，作为 MCP 页的「合并成一个 peregrine 服务」开关：只暴露 `tool_search` 和 `tool_call`，工具多时省上下文。默认关闭（第 5.3 节）。 |
+| **技能索引（skill router）。** 开启后每个 Agent 只装一个 `magpie-skills` 技能，正文逐条列出名称、描述和 SKILL.md 绝对路径；只能斜杠调用的技能另外生成一份带 `disable-model-invocation: true` 的副本。 | 照做，作为技能页的「技能索引」开关，默认开启（第 6 节）。斜杠技能改由 Dolina 自己的斜杠菜单展开，四类 Agent 一个做法。 |
+| **MCP 合并（mcp router）。** 开启后 Agent 只看到一个 `magpie` 服务。 | 照做，作为 MCP 页的「合并成一个 dolina 服务」开关：只暴露 `tool_search` 和 `tool_call`，工具多时省上下文。默认关闭（第 5.3 节）。 |
 | **插件导入。** `library plugin import <文件夹 \| owner/repo \| git>`，再 `update`、`on/off`。 | 照做，并加上市场：Claude 官方、Codex 官方和自己添加的市场；MCP 用官方注册表，技能用 skills.sh（第 9 节）。 |
-| **会话检索。** 可选的 Magpie Sessions MCP 与长期记忆是不同的入口。 | 知识库内置的「以前的对话」也是可选入口，Peregrine 用 SQLite FTS5 建索引（第 7 节）。 |
+| **会话检索。** 可选的 Magpie Sessions MCP 与长期记忆是不同的入口。 | 知识库内置的「以前的对话」也是可选入口，Dolina 用 SQLite FTS5 建索引（第 7 节）。 |
 | **候选积压。** 自动提炼结果要有待确认、取代和整理的生命周期。 | 候选默认不注入，须先经用户确认；过期候选归档，仍可回看。 |
 
 ## 2. 概念
@@ -55,26 +55,26 @@ Peregrine 自己实现，运行时不读取、不调用 Magpie。参考源码已
 | 名称 | 是什么 | 怎么交给 Agent |
 |---|---|---|
 | 插件 | 分发单位：一个文件夹、zip 或 git 仓库，可以同时带技能、MCP 服务和知识库 | 安装后拆成下面几类 |
-| MCP 服务 | 工具来源（本机命令或网址） | 经 Peregrine 代理注入 |
+| MCP 服务 | 工具来源（本机命令或网址） | 经 Dolina 代理注入 |
 | 技能 | 一个带 `SKILL.md` 的文件夹 | 按 Agent 支持的方式注入，不支持的用技能索引 |
-| 知识库 | Peregrine 建了索引的一组文档 | 内置只读 MCP 服务 `peregrine-knowledge` |
-| 以前的对话 | Peregrine 自己的会话日志 | 作为一个内置知识库 |
+| 知识库 | Dolina 建了索引的一组文档 | 内置只读 MCP 服务 `dolina-knowledge` |
+| 以前的对话 | Dolina 自己的会话日志 | 作为一个内置知识库 |
 | 记忆 | 跨对话沉淀的偏好、规则和事实 | 开场写进追加指令，其余通过 `memory_search` 按需查 |
 
-每一项都标明来源，来源决定 Peregrine 能做什么：
+每一项都标明来源，来源决定 Dolina 能做什么：
 
-| 来源 | 谁管理 | Peregrine 怎么处理 |
+| 来源 | 谁管理 | Dolina 怎么处理 |
 |---|---|---|
-| Peregrine | Peregrine | 可以增删改，按对话注入 |
-| Agent 自带（`~/.codex/config.toml`、`~/.claude.json`、`~/.pi/agent/mcp.json`、`~/.codex/skills` 等） | Agent 自己 | 只读展示。Agent 启动时自己会加载，Peregrine 不重复注入；遇到同名项时提示 |
+| Dolina | Dolina | 可以增删改，按对话注入 |
+| Agent 自带（`~/.codex/config.toml`、`~/.claude.json`、`~/.pi/agent/mcp.json`、`~/.codex/skills` 等） | Agent 自己 | 只读展示。Agent 启动时自己会加载，Dolina 不重复注入；遇到同名项时提示 |
 | 项目（`.agents/skills`、`.mcp.json`） | 仓库 | 项目被信任后才生效；命令有变化时需要重新确认 |
 | 插件 | 插件作者 | 随插件启用、停用和更新 |
 
 ## 3. 作用范围
 
-生效范围分三层：**全局默认 → 项目 → 本次对话**。对话开始（以及恢复）时，Peregrine 按这三层算出一份生效清单，输入框上的扩展入口会显示数量。
+生效范围分三层：**全局默认 → 项目 → 本次对话**。对话开始（以及恢复）时，Dolina 按这三层算出一份生效清单，输入框上的扩展入口会显示数量。
 
-- 在对话中改动开关，**从下一条消息起生效**：Peregrine 用 Agent 的原生会话续聊，并带上新的清单。四类 Agent 都支持原生续聊。
+- 在对话中改动开关，**从下一条消息起生效**：Dolina 用 Agent 的原生会话续聊，并带上新的清单。四类 Agent 都支持原生续聊。
 - **授权不会自动带走：**
   - **群聊成员**只拿到只读工具：知识库、记忆和以前的对话。
   - **自动化**在保存时固定扩展清单；运行时需要审批的写入工具直接拒绝并记录，与现有的只读失败处理一致。
@@ -88,14 +88,14 @@ Peregrine 自己实现，运行时不读取、不调用 Magpie。参考源码已
 |---|---|---|---|
 | Codex 0.171 | `thread/start` 的 `config.mcp_servers`（`driver.rs` 已经在传 `config`，见 `crates/agent_codex/src/driver.rs:1008`） | `skills/extraRoots/set` | **无模型：** 使用临时 `CODEX_HOME`。注入后 `skills/list` 里出现测试技能；`mcpServer/tool/call` 按线程调用返回 `ECHO:hi`。`mcpServerStatus/list` 只列全局配置里的服务，不能拿来检查注入是否生效 |
 | Claude Code 2.1 | `--mcp-config <json>` | `--plugin-dir <本次对话的插件目录>` | **无模型：** 读到 `system/init` 就结束进程，没有发出模型请求。结果是 `pg-echo connected`，工具为 `mcp__pg-echo__pg_echo`，技能为 `pg-probe:pg-probe-skill`。注意：`--strict-mcp-config` 会连插件里的 `.mcp.json` 一起忽略，所以 MCP 一律通过 `--mcp-config` 传入 |
-| Pi 1.7 | 由 Peregrine 的 Pi 扩展接入当前会话 | `--skill <dir>`，可以重复 | **真实模型：** Text Tools 和 Magpie Calc 的 MCP 调用已通过，见 [插件验收记录](PLUGIN_PLATFORM.md#10-分期和验收)；这两次没有验收技能 |
+| Pi 1.7 | 由 Dolina 的 Pi 扩展接入当前会话 | `--skill <dir>`，可以重复 | **真实模型：** Text Tools 和 Magpie Calc 的 MCP 调用已通过，见 [插件验收记录](PLUGIN_PLATFORM.md#10-分期和验收)；这两次没有验收技能 |
 | OpenCode / Gemini / Kimi（ACP） | `session/new`、`session/load`、`session/resume` 的 `mcpServers` 参数 | 没有统一入口，随首条消息附技能索引 | **真实模型：** OpenCode 已通过下文 M1 验收；不代表其他 ACP 客户端也已通过 |
 
-另外发现：即使把 `CODEX_HOME` 设成临时目录，Codex 仍会读取 `~/.agents/skills`。这是各 Agent 共用的用户级技能目录，Peregrine 把它列为「Agent 自带」。
+另外发现：即使把 `CODEX_HOME` 设成临时目录，Codex 仍会读取 `~/.agents/skills`。这是各 Agent 共用的用户级技能目录，Dolina 把它列为「Agent 自带」。
 
 ### M1：真实模型的 MCP 与技能验收
 
-2026-12-07。使用 Peregrine 的真实会话驱动与编译后的 MCP 桥接程序，GPUI 使用无头测试平台，不启动桌面验收实例。每个客户端分别用新对话测「技能索引」开、关两种配置；ACP 即使关闭开关，仍按协议能力使用索引说明回退。测试插件给每条对话生成不同的口令和回执：口令只写在技能正文里，回执只在 MCP 工具收到正确口令时返回。必须同时看到模型答出精确回执、网关记录该工具恰好一次成功调用，才判通过。测试使用隔离的 HOME、Agent 配置目录、项目和应用数据，不续写现有会话。
+2026-12-07。使用 Dolina 的真实会话驱动与编译后的 MCP 桥接程序，GPUI 使用无头测试平台，不启动桌面验收实例。每个客户端分别用新对话测「技能索引」开、关两种配置；ACP 即使关闭开关，仍按协议能力使用索引说明回退。测试插件给每条对话生成不同的口令和回执：口令只写在技能正文里，回执只在 MCP 工具收到正确口令时返回。必须同时看到模型答出精确回执、网关记录该工具恰好一次成功调用，才判通过。测试使用隔离的 HOME、Agent 配置目录、项目和应用数据，不续写现有会话。
 
 | 客户端 | 真实模型 | 索引开 | 索引关 | 停用 MCP 后续聊 |
 |---|---|---|---|---|
@@ -104,12 +104,12 @@ Peregrine 自己实现，运行时不读取、不调用 Magpie。参考源码已
 | OpenCode 通过 ACP（2.4.5） | `magpie/trae-cn/DeepSeek-V4-Flash` | 通过 | 通过（索引说明回退） | 原会话继续，工具不可用 |
 | Pi 1.7.0 | `magpie/qoder/dfmodel` | 通过 | 通过 | 原会话继续，工具不可用 |
 
-启用时每条对话各有一条成功调用记录。停用场景在索引关闭的对话里写入会话菜单使用的同一个 MCP 覆盖项，在同一 Peregrine 对话继续发消息，检查启动了新阶段、原生会话身份不变、模型返回 `MCP_UNAVAILABLE`，且网关没有收到该服务的新调用。这是隔离的真实会话验收，不是菜单视觉验收。
+启用时每条对话各有一条成功调用记录。停用场景在索引关闭的对话里写入会话菜单使用的同一个 MCP 覆盖项，在同一 Dolina 对话继续发消息，检查启动了新阶段、原生会话身份不变、模型返回 `MCP_UNAVAILABLE`，且网关没有收到该服务的新调用。这是隔离的真实会话验收，不是菜单视觉验收。
 
-复测入口为 `real_managed_mcp_and_skill`（默认忽略）。分别为每个 Agent 准备全新的临时目录和已配置的真实模型，设置 `PEREGRINE_M1_AGENT`（`codex`、`claude`、`opencode` 或 `pi`）、`PEREGRINE_M1_PROJECT`、`PEREGRINE_DATA_DIR`、隔离的 HOME / Codex / Claude / Pi（含会话目录）/ XDG 目录，以及指向构建产物的 `PEREGRINE_PLUGIN_TEST_BINARY`，然后运行：
+复测入口为 `real_managed_mcp_and_skill`（默认忽略）。分别为每个 Agent 准备全新的临时目录和已配置的真实模型，设置 `DOLINA_M1_AGENT`（`codex`、`claude`、`opencode` 或 `pi`）、`DOLINA_M1_PROJECT`、`DOLINA_DATA_DIR`、隔离的 HOME / Codex / Claude / Pi（含会话目录）/ XDG 目录，以及指向构建产物的 `DOLINA_PLUGIN_TEST_BINARY`，然后运行：
 
 ```sh
-cargo test --locked -p peregrine --features ui-test real_managed_mcp_and_skill -- --ignored --nocapture
+cargo test --locked -p dolina --features ui-test real_managed_mcp_and_skill -- --ignored --nocapture
 ```
 
 ### 按对话关闭 Agent 自带的 MCP
@@ -136,15 +136,15 @@ cargo test --locked -p peregrine --features ui-test real_managed_mcp_and_skill -
 | OpenCode 2.4.5（ACP） | `magpie/trae-cn/DeepSeek-V4-Flash` | 通过 |
 | Gemini CLI 0.72.0（ACP） | `trae-cn/DeepSeek-V4-Flash` | 通过 |
 
-环境变量：`PEREGRINE_OWNED_AGENT`、`PEREGRINE_OWNED_PROJECT`、`PEREGRINE_OWNED_LOG`（探针日志）、`PEREGRINE_DATA_DIR`、可选的 `PEREGRINE_OWNED_MODEL`，以及对应 Agent 的隔离配置目录（`CODEX_HOME`、`XDG_CONFIG_HOME`、`GEMINI_CLI_HOME` 等）。OpenCode 的 Magpie 模型来自 `~/.config/opencode/plugins/` 里的插件，隔离目录要一起带上；Gemini 只在受信任的目录里允许 yolo，隔离 home 里要写 `trustedFolders.json`。
+环境变量：`DOLINA_OWNED_AGENT`、`DOLINA_OWNED_PROJECT`、`DOLINA_OWNED_LOG`（探针日志）、`DOLINA_DATA_DIR`、可选的 `DOLINA_OWNED_MODEL`，以及对应 Agent 的隔离配置目录（`CODEX_HOME`、`XDG_CONFIG_HOME`、`GEMINI_CLI_HOME` 等）。OpenCode 的 Magpie 模型来自 `~/.config/opencode/plugins/` 里的插件，隔离目录要一起带上；Gemini 只在受信任的目录里允许 yolo，隔离 home 里要写 `trustedFolders.json`。
 
 ```sh
-cargo test -p peregrine --bin peregrine --features ui-test real_agent_owned_mcp_off -- --ignored --nocapture
+cargo test -p dolina --bin dolina --features ui-test real_agent_owned_mcp_off -- --ignored --nocapture
 ```
 
 ### M1：群聊、检索与提炼
 
-- **群聊（不调模型）：** 在群聊输入栏「成员只读」右侧点「扩展」。默认不注入普通 MCP 或技能；可以手动开启本群聊的 MCP 服务，仅让成员使用已启用且有只读标注的工具。变更从下一轮开始生效，重启应用后保留；服务改名或启动方式变化后需重新开启。不影响其他群聊或全局配置。桥接测试验证可查知识库、同项目历史索引和记忆，不能通过 MCP 或「记住：」改写记忆。已按 [批准原型](../design/peregrine-prototype.html#session-ext-group-mcp) 在 macOS 本机验证默认状态、鼠标和键盘开关、窄窗和深浅主题。
+- **群聊（不调模型）：** 在群聊输入栏「成员只读」右侧点「扩展」。默认不注入普通 MCP 或技能；可以手动开启本群聊的 MCP 服务，仅让成员使用已启用且有只读标注的工具。变更从下一轮开始生效，重启应用后保留；服务改名或启动方式变化后需重新开启。不影响其他群聊或全局配置。桥接测试验证可查知识库、同项目历史索引和记忆，不能通过 MCP 或「记住：」改写记忆。已按 [批准原型](../design/dolina-prototype.html#session-ext-group-mcp) 在 macOS 本机验证默认状态、鼠标和键盘开关、窄窗和深浅主题。
 - **知识检索（不调聊天模型）：** 仓库固定中文语料 14 篇、11 个查询，含不共享原文字词的改写和干扰文档。命中定义为对应文档进入前 6；纯全文 8/11（72.7%，门槛 70%），全文 + 本机 BGE 11/11（100%，门槛 85%）。全文走常规测试；真实 BGE 基准用 `m1_chinese_hybrid_benchmark -- --ignored --nocapture` 显式运行，可能下载模型。
 - **自动提炼（真实模型）：** 使用隔离的供应商配置和 `qoder/dfmodel`，通过真实 `turn.end` 钩子生成延时 10 分钟的任务，并直接执行任务体，不实际干等 10 分钟。生成 2 条当前项目的候选；两段引用都能在用户原话找到，确认前没有进入开场召回，重复调度未新增候选。群聊不调度此任务。
 
@@ -162,11 +162,11 @@ cargo test -p peregrine --bin peregrine --features ui-test real_agent_owned_mcp_
 ### 5.1 进程模型
 
 ```
-Agent ──stdio── Peregrine --mcp-bridge --ticket T ──Unix socket── 中枢（Peregrine 主进程内） ──stdio / HTTP── 真正的 MCP 服务
+Agent ──stdio── Dolina --mcp-bridge --ticket T ──Unix socket── 中枢（Dolina 主进程内） ──stdio / HTTP── 真正的 MCP 服务
 ```
 
-- **中枢**跑在 Peregrine 主进程里，用独立的 tokio 运行时，不依赖 GPUI。监听 `<data_dir>/run/hub.sock`，文件权限 `0600`。
-- **桥接**是同一个可执行文件的子命令 `--mcp-bridge`：不初始化 GPUI，连上 socket 后先发一帧 ticket，之后只做 stdio 和 socket 之间的逐帧转发。Peregrine 没在运行时，桥接直接以 MCP 错误退出，不自己拉起服务。
+- **中枢**跑在 Dolina 主进程里，用独立的 tokio 运行时，不依赖 GPUI。监听 `<data_dir>/run/hub.sock`，文件权限 `0600`。
+- **桥接**是同一个可执行文件的子命令 `--mcp-bridge`：不初始化 GPUI，连上 socket 后先发一帧 ticket，之后只做 stdio 和 socket 之间的逐帧转发。Dolina 没在运行时，桥接直接以 MCP 错误退出，不自己拉起服务。
 - **ticket** 是阶段目录下的 JSON 文件，权限 `0600`：
 
   ```json
@@ -176,11 +176,11 @@ Agent ──stdio── Peregrine --mcp-bridge --ticket T ──Unix socket─�
   中枢只认登记过的 nonce，阶段结束即作废。不用 magpie 那样的 `127.0.0.1:3425`：本机任何进程都能连 TCP 端口，而 socket 文件权限加 nonce 只让本次对话的 Agent 进来。
 - **连上游**用 `rmcp`（官方 Rust SDK）的客户端：
   - 本机命令：`tokio::process::Command` 按 argv 启动，不经过 shell；密钥从钥匙串读出后写进环境变量。
-  - 网址：streamable HTTP，密钥写进请求头。需要 OAuth 的，登录拿到的令牌存钥匙串 `peregrine.mcp.<id>.oauth`。
+  - 网址：streamable HTTP，密钥写进请求头。需要 OAuth 的，登录拿到的令牌存钥匙串 `dolina.mcp.<id>.oauth`。
 - **复用和回收**：
   - 复用键是 `(服务 id, 项目根目录, 配置哈希)`；服务设成「每个对话单独启动」时，再加上对话 id。
   - 最后一个桥接断开后开始计空闲时间，到点关闭（默认 10 分钟，可选 5、10、30 分钟或一直开着）。
-  - 退出 Peregrine 时先发 SIGTERM，2 秒后还没退就 SIGKILL。
+  - 退出 Dolina 时先发 SIGTERM，2 秒后还没退就 SIGKILL。
 - **超时**：握手 10 秒；单次调用默认 120 秒，可按服务改。
 - **崩溃**：上游进程退出时，在途调用返回错误；下次调用时重启。5 分钟内连续失败 3 次就不再自动重启，卡片显示最近一次错误和「重启」按钮。
 
@@ -208,7 +208,7 @@ Agent ──stdio── Peregrine --mcp-bridge --ticket T ──Unix socket─�
 
 ### 5.3 合并成一个服务
 
-对应 magpie 的 mcp router，MCP 页的开关，默认关闭。开启后每个对话只注入一个 `peregrine` 服务，只有两个工具：
+对应 magpie 的 mcp router，MCP 页的开关，默认关闭。开启后每个对话只注入一个 `dolina` 服务，只有两个工具：
 
 | 工具 | 参数 | 返回 |
 |---|---|---|
@@ -216,8 +216,8 @@ Agent ──stdio── Peregrine --mcp-bridge --ticket T ──Unix socket─�
 | `tool_call` | `name`、`arguments` | 和直接调用一样，走 5.2 的全部检查 |
 
 - `tool_search` 在内存里对「服务名 + 工具名 + 描述」做 BM25，中文按字的二元组切分；工具一共几百个，不需要外部索引。
-- 服务说明（server instructions）写：「Tools from the user's Peregrine library are not listed up front. Call tool_search with what you want to do, then tool_call with the exact name it returned.」
-- 内置的 `peregrine-knowledge` 和 `peregrine-memory` 不参与合并，始终直接列出。
+- 服务说明（server instructions）写：「Tools from the user's Dolina library are not listed up front. Call tool_search with what you want to do, then tool_call with the exact name it returned.」
+- 内置的 `dolina-knowledge` 和 `dolina-memory` 不参与合并，始终直接列出。
 - 设置页显示省下的开场上下文：所有被合并工具的 `name + description + inputSchema` 的 JSON 字符数 ÷ 4，近似成 token。开放的工具超过 40 个时，在开关旁提示可以打开。
 
 ### 5.4 调用日志
@@ -234,7 +234,7 @@ Agent ──stdio── Peregrine --mcp-bridge --ticket T ──Unix socket─�
 
 ### 5.5 Agent 自己配置的服务
 
-只读扫描下面这些位置，列在 MCP 页的「Agent 自己配置的」分组。同名时 Peregrine 的那份不注入，卡片上提示。
+只读扫描下面这些位置，列在 MCP 页的「Agent 自己配置的」分组。同名时 Dolina 的那份不注入，卡片上提示。
 
 | Agent | 位置 |
 |---|---|
@@ -250,7 +250,7 @@ Agent ──stdio── Peregrine --mcp-bridge --ticket T ──Unix socket─�
 
 ### 6.1 来源
 
-- Peregrine 库：`<data_dir>/library/skills/<名称>/`；
+- Dolina 库：`<data_dir>/library/skills/<名称>/`；
 - 插件带来的：`<data_dir>/plugins/<id>/<sha>/skills/`；
 - 项目里的 `.agents/skills`，项目被信任后才生效；
 - Agent 自带：`~/.agents/skills`、`~/.codex/skills`、`~/.claude/skills`，只展示，不重复注入；同名时以 Agent 自带的为准。
@@ -270,12 +270,12 @@ Agent ──stdio── Peregrine --mcp-bridge --ticket T ──Unix socket─�
 
 ### 6.3 交给 Agent
 
-**技能索引开启（默认）**：每个阶段生成 `<阶段目录>/ext/skills/peregrine-skills/SKILL.md`：
+**技能索引开启（默认）**：每个阶段生成 `<阶段目录>/ext/skills/dolina-skills/SKILL.md`：
 
 ```markdown
 ---
-name: peregrine-skills
-description: The user's skills managed by Peregrine. Read this file when a task may fit one of: release-checklist, java-dev, zentao-bugs, splunk-logs, …
+name: dolina-skills
+description: The user's skills managed by Dolina. Read this file when a task may fit one of: release-checklist, java-dev, zentao-bugs, splunk-logs, …
 ---
 
 # Skills
@@ -284,11 +284,11 @@ Read the SKILL.md at the path before using a skill.
 
 ## zentao-bugs
 查询禅道 Bug 与需求，结合源码和日志分析，确认后再写回
-Path: /Users/…/Peregrine/library/skills/zentao-bugs/SKILL.md
+Path: /Users/…/Dolina/library/skills/zentao-bugs/SKILL.md
 ```
 
 - `description` 超过 1000 字符时只列名称。
-- 只能斜杠调用的技能不进索引。用户在 Peregrine 的斜杠菜单里选中时，发送的消息前面加上「按 <SKILL.md 路径> 里的技能做：」。这样四类 Agent 用同一个做法，不依赖各家的斜杠实现。
+- 只能斜杠调用的技能不进索引。用户在 Dolina 的斜杠菜单里选中时，发送的消息前面加上「按 <SKILL.md 路径> 里的技能做：」。这样四类 Agent 用同一个做法，不依赖各家的斜杠实现。
 
 **技能索引关闭**：每个技能单独交给 Agent。
 
@@ -303,7 +303,7 @@ Path: /Users/…/Peregrine/library/skills/zentao-bugs/SKILL.md
 
 - 搜索：`GET https://skills.sh/api/search?q=<关键词>`。返回 `{ query, searchType, skills: [{ id, source, skillId, name, installs }] }`，`id` 形如 `anthropics/skills/pdf`。查询**至少 2 个字**，否则返回 400，所以弹窗在输入前只显示几个推荐词，不显示列表。
 - 输入防抖 300 毫秒；结果按 `installs` 排序；同名技能都列出来，用 `source` 区分。
-- 安装时将技能目录复制到 Peregrine 的扩展库，记录仓库、技能目录和提交。按 `skills/<id>/`、`<id>/`、`.claude/skills/<id>/` 的顺序查找，技能目录中必须有 `SKILL.md`。
+- 安装时将技能目录复制到 Dolina 的扩展库，记录仓库、技能目录和提交。按 `skills/<id>/`、`<id>/`、`.claude/skills/<id>/` 的顺序查找，技能目录中必须有 `SKILL.md`。
 - 「手动添加」也接受不含凭据的 HTTPS Git 地址或 `owner/repo@技能名`。仓库根目录有 `SKILL.md` 时可直接使用仓库地址。仓库有多个技能时，用 `@技能名` 指定一个。先读取来源，再确认复制安装。
 - 后台按仓库检查更新，只在技能目录变化时提示。确认弹窗展示固定提交的差异，新增或修改的脚本要单独确认。确认更新保留现有的启用状态和生效范围。上游删除后，可以保留为本地技能或移除副本。
 
@@ -371,7 +371,7 @@ CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);                    -- schema、e
 
 ### 7.6 交给 Agent
 
-- 内置只读服务 `peregrine-knowledge`，任何权限模式下都开放：
+- 内置只读服务 `dolina-knowledge`，任何权限模式下都开放：
   - `knowledge_search(query, base?, limit?)`；
   - `knowledge_read(path, lines?)`：只能读已收进知识库的文件，防止越界读文件。
 - 用户在输入框里 `@` 一个知识库：发送前先检索，命中的片段作为引用附在消息上。
@@ -401,7 +401,7 @@ CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);                    -- schema、e
 
 ### 8.3 学习、整理与存储
 
-「从对话中学习」使用所选兼容服务商的模型处理 Peregrine 保存的用户摘录；可选择推理强度和回看天数，立即读取或停止。提炼结果必须有可核对的用户原话，默认进入待确认。确认、多段独立对话佐证，或开启「学到的立即生效」后才参与召回。
+「从对话中学习」使用所选兼容服务商的模型处理 Dolina 保存的用户摘录；可选择推理强度和回看天数，立即读取或停止。提炼结果必须有可核对的用户原话，默认进入待确认。确认、多段独立对话佐证，或开启「学到的立即生效」后才参与召回。
 
 每晚整理合并同作用域的重复项，把长期未确认的候选归档。设置页可立即整理并撤销最近一次整理。记忆正文和元数据保存在数据目录的 `memory/*.md`，每日统计、学习记录和整理记录分别为 `memory/stats.json`、`memory/distill.json` 和 `memory/tidy.json`。每日 JSON 备份保留 14 天。
 
@@ -413,7 +413,7 @@ CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);                    -- schema、e
 - 认两种格式：
   - Claude 插件：`.claude-plugin/plugin.json`、`skills/`、`commands/`、`agents/`、`.mcp.json`；
   - Codex 插件：`.codex-plugin/plugin.json`、`skills/`、`.mcp.json`、`.app.json`，展示信息在 `interface`（`displayName`、`brandColor`、`logo` 等）。
-- Peregrine 额外认可选的 `knowledge/` 目录，装好后建成知识库。
+- Dolina 额外认可选的 `knowledge/` 目录，装好后建成知识库。
 - **安装前的清单**：逐项列出技能、MCP 服务（每条的启动命令或网址）、知识库和需要的密钥。带本机命令的必须勾选「我知道它会在我的电脑上运行上面的命令」才能安装。
 - 存放：`<data_dir>/plugins/<id>/<sha>/`，旧版本保留一份，方便回退。
 
@@ -438,7 +438,7 @@ CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);                    -- schema、e
 
 ## 10. 数据文件
 
-都在 `agent_core::data_dir()` 下（macOS 是 `~/Library/Application Support/Peregrine`）。写入一律先写临时文件再 rename，并保留上一版 `.bak`。
+都在 `agent_core::data_dir()` 下（macOS 是 `~/Library/Application Support/Dolina`）。写入一律先写临时文件再 rename，并保留上一版 `.bak`。
 
 **`library.json`**：
 
@@ -448,7 +448,7 @@ CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);                    -- schema、e
   "mcp": [{
     "id": "zentao", "name": "zentao", "source": { "kind": "user" },
     "transport": "stdio", "command": ["npx", "-y", "zentao-mcp"], "url": null,
-    "secrets": [{ "name": "ZENTAO_TOKEN", "as": "env", "keychain": "peregrine.mcp.zentao.ZENTAO_TOKEN" }],
+    "secrets": [{ "name": "ZENTAO_TOKEN", "as": "env", "keychain": "dolina.mcp.zentao.ZENTAO_TOKEN" }],
     "agents": ["pi", "codex", "claude"], "scope": { "kind": "all" },
     "tools": { "zentao_resolve_bug": { "on": true, "readOnly": false } },
     "run": "shared", "idle": 600, "callTimeout": 120, "on": true
@@ -494,18 +494,18 @@ CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);                    -- schema、e
 - **各适配层**：
   - **Codex**：`open_thread`（`crates/agent_codex/src/driver.rs:1002`）里的 `config` 加 `mcp_servers` 和 `default_tools_approval_mode`；技能用 `skills/extraRoots/set`。
   - **Claude**：`command()`（`crates/agent_claude/src/lib.rs:331`）加 `--mcp-config`、`--plugin-dir`、`--allowedTools`。
-  - **Pi**：`command()`（`crates/agent_pi/src/adapter.rs:159`）加 `--skill`；MCP 由 `assets/peregrine-extension.ts` 读环境变量里的清单路径，调用 `pi.registerMcpServer`。
+  - **Pi**：`command()`（`crates/agent_pi/src/adapter.rs:159`）加 `--skill`；MCP 由 `assets/dolina-extension.ts` 读环境变量里的清单路径，调用 `pi.registerMcpServer`。
   - **ACP**：`session/new`、`session/load`、`session/resume` 的 `mcpServers`（现在是 `[]`，见 `crates/agent_acp/src/driver.rs:1443`）。
-- **会话启动**：`crates/peregrine/src/session.rs:1638` 组装 `Launch` 前，调用 `peregrine_ext::resolve(project, session_overrides)` 算出生效清单，并生成 `ext/`。
+- **会话启动**：`crates/dolina/src/session.rs:1638` 组装 `Launch` 前，调用 `dolina_ext::resolve(project, session_overrides)` 算出生效清单，并生成 `ext/`。
 - **新 crate**：
 
   | crate | 内容 | 依赖 |
   |---|---|---|
-  | `peregrine_ext` | 库的读写、扫描各来源、生效范围、插件安装和更新、市场同步、生成 `ext/` | `serde_json`、`toml`、`notify`、`ignore` |
-  | `peregrine_mcp` | 中枢、`--mcp-bridge`、合并模式、调用日志，内置的 `peregrine-knowledge` 和 `peregrine-memory` | `rmcp`、`tokio` |
-  | `peregrine_kb` | 解析、切块、索引、检索、嵌入模型下载；记忆的存储、召回、提炼和整理 | `rusqlite`（bundled，含 FTS5）、`sqlite-vec`、`fastembed`、`blake3` |
+  | `dolina_ext` | 库的读写、扫描各来源、生效范围、插件安装和更新、市场同步、生成 `ext/` | `serde_json`、`toml`、`notify`、`ignore` |
+  | `dolina_mcp` | 中枢、`--mcp-bridge`、合并模式、调用日志，内置的 `dolina-knowledge` 和 `dolina-memory` | `rmcp`、`tokio` |
+  | `dolina_kb` | 解析、切块、索引、检索、嵌入模型下载；记忆的存储、召回、提炼和整理 | `rusqlite`（bundled，含 FTS5）、`sqlite-vec`、`fastembed`、`blake3` |
 
-- **密钥**：沿用 `crates/peregrine/src/model_config.rs` 里调用 `/usr/bin/security` 的钥匙串实现，服务名前缀 `peregrine.`；挪到 `peregrine_ext` 里供两边共用。
+- **密钥**：沿用 `crates/dolina/src/model_config.rs` 里调用 `/usr/bin/security` 的钥匙串实现，服务名前缀 `dolina.`；挪到 `dolina_ext` 里供两边共用。
 - **界面**：`settings.rs` 新增插件、MCP 服务、技能、知识库、记忆五个页面；对话输入框的扩展入口和时间线的「参考了…」放在 `pane/` 下。按原型 1:1 还原。
 
 ## 12. 分期和验收

@@ -180,7 +180,7 @@ fn encode(
         return Err(Error::Unauthorized);
     }
     let text = serde_json::to_string(&Envelope {
-        kind: "peregrine/parent-report/v1",
+        kind: "dolina/parent-report/v1",
         id,
         run: s.run,
         version: s.version,

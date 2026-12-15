@@ -290,7 +290,7 @@ impl ClaudeDriver {
             && let Some(agent) = input["subagent_type"].as_str()
             && let Some(display) = self.subagents.get(agent)
         {
-            normalized["peregrine_subagent"] = display.clone();
+            normalized["dolina_subagent"] = display.clone();
         }
         let locations = input["file_path"]
             .as_str()
@@ -402,7 +402,7 @@ impl ClaudeDriver {
         else {
             self.owed.push(
                 json!({"type":"control_response","response":{"subtype":"error","request_id":id,
-                "error":"Peregrine does not implement this host request"}}),
+                "error":"Dolina does not implement this host request"}}),
             );
             return;
         };
@@ -1208,7 +1208,9 @@ impl ChatDriver for ClaudeDriver {
     fn set_option(&self, option: &ChatOption) -> Result<Vec<Value>, Rejection> {
         match option {
             ChatOption::Mode(mode) if mode_name(*mode).is_some() => {}
-            ChatOption::Model(model) if model.provider == "claude" && !model.id.is_empty() => {}
+            ChatOption::Model(model)
+                if (model.provider == "claude" || model.provider == "dolina")
+                    && !model.id.is_empty() => {}
             _ => return Err(Rejection("Claude Code 不支持此选项".into())),
         }
         // Controls are sent from due() after the option is recorded.
@@ -1388,7 +1390,7 @@ mod tests {
         let done = tool(&driver);
         assert_eq!(done.status, ToolStatus::Done);
         assert_eq!(done.duration_ms, Some(95));
-        assert_eq!(done.input["peregrine_subagent"]["color"], "cyan");
+        assert_eq!(done.input["dolina_subagent"]["color"], "cyan");
         assert_eq!(done.output, "Tests passed");
     }
 

@@ -1,5 +1,5 @@
 //! Offline linker probe for locally generated test fixtures only. No window or model.
-use peregrine_desktop_sdk::desktop::{self, Entry, Exports};
+use dolina_desktop_sdk::desktop::{self, Entry, Exports};
 use std::ffi::{CStr, CString};
 
 unsafe extern "C" {

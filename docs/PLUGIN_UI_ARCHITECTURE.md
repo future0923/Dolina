@@ -1,4 +1,4 @@
-# Peregrine 插件自定义界面设计
+# Dolina 插件自定义界面设计
 
 2026-12-13 · 原生视图与独立进程页面。当前签名桌面包的验证范围为 macOS arm64，逐项结果见[验收记录](DESKTOP_PLUGIN_ACCEPTANCE.md)。[构建说明](../sdk/desktop/BUILD.md)面向发行方和作者，用户按[安装与更新](PLUGIN_DISTRIBUTION.md)操作。
 
@@ -6,11 +6,11 @@
 
 ## 0. 原生插件开发入口
 
-**自研插件优先用 Rust 写业务、用 GPUI 写页面。** 插件是独立 Rust crate，直接依赖 [peregrine_gpui](../crates/peregrine_gpui/src/lib.rs)。作者实现 `Render`，可以使用 `div()`、自定义组件、动画、焦点和事件回调。宿主注册入口并挂载 GPUI 实体。点击、滚动、展开和逐帧绘制都在本进程完成，无需 Node、MCP 或组件树序列化。测试执行器、远端服务和 Agent 工具可单独走进程协议。
+**自研插件优先用 Rust 写业务、用 GPUI 写页面。** 插件是独立 Rust crate，直接依赖 [dolina_gpui](../crates/dolina_gpui/src/lib.rs)。作者实现 `Render`，可以使用 `div()`、自定义组件、动画、焦点和事件回调。宿主注册入口并挂载 GPUI 实体。点击、滚动、展开和逐帧绘制都在本进程完成，无需 Node、MCP 或组件树序列化。测试执行器、远端服务和 Agent 工具可单独走进程协议。
 
 | 接入方式 | 插件控制什么 | 安装及更新 |
 |---|---|---|
-| 签名原生包 | 已审核的 Rust 模块提供服务视图或事项布局与适配器，直接使用与宿主相同的 GPUI 运行库 | 原生模块和服务或 Worker 组成一个 `.peregrine` 文件。ABI 相同且经审核后可独立安装、更新和回退，客户端无需重启 |
+| 签名原生包 | 已审核的 Rust 模块提供服务视图或事项布局与适配器，直接使用与宿主相同的 GPUI 运行库 | 原生模块和服务或 Worker 组成一个 `.dolina` 文件。ABI 相同且经审核后可独立安装、更新和回退，客户端无需重启 |
 | 独立进程插件 | 可以用 Rust、TS 等实现业务，返回受支持的页面节点，由宿主将其绘制成 GPUI 控件 | 在协议兼容范围内可独立安装和更新 |
 | 旧式静态组合 | 在组合程序入口显式登记原生页面、适配器或命令 | 已链接入口可启停。改动静态代码仍须重新构建并启动新版客户端 |
 
@@ -29,8 +29,8 @@
 | 谁做决定 | 具体职责 | 修改后发布什么 |
 |---|---|---|
 | 插件作者 | 页面结构、导航、列顺序、请求与计算、图表含义、按钮行为、空态文案、窄窗优先级 | 签名原生模块由发行方随插件包交付，独立进程页面随进程包交付 |
-| 宿主组件库 | 字体、主题、行高、交互反馈、焦点、无障碍、虚拟列表、图片解码和动画执行 | Peregrine |
-| 宿主平台 | 哪些入口可挂载、当前对话与项目、权限、密钥、调度、窗口、跨插件路由 | Peregrine |
+| 宿主组件库 | 字体、主题、行高、交互反馈、焦点、无障碍、虚拟列表、图片解码和动画执行 | Dolina |
+| 宿主平台 | 哪些入口可挂载、当前对话与项目、权限、密钥、调度、窗口、跨插件路由 | Dolina |
 | 用户 | 装什么、在哪些项目启用、哪些能力允许长期使用、哪些写操作逐次确认 | 本机设置 |
 
 独立进程模式采用「插件定义页面，宿主渲染原生组件」。允许把一组已有控件封装成插件自己的组件，例如 `DeviceTile`、`OrderEvidence`。这些组件在插件进程里展开，宿主收到的仍是通用组件。组件协议不加载第三方动态库，也不在页面执行 HTML、网页脚本或任意绘图代码。特别复杂的绘制需求按第 6 节处理。
@@ -39,11 +39,11 @@
 
 | 状态 | 能力 | 具体落点 |
 |---|---|---|
-| 已有 | Worker 登记侧栏页，宿主向它请求组件树，点击后 Worker 返回新树 | [接口定义](../crates/peregrine_plugin_api/src/ui.rs)、[页面进程](../crates/peregrine/src/plugins/worker_pages.rs)、[原生渲染器](../crates/peregrine/src/workspace/plugin_surface.rs) |
-| 已有 | 对话消息块、状态栏、输入框入口、事项来源各有注册与授权流程 | [M4 说明](PLUGIN_UI_M4.md)、[事项协议](../crates/peregrine_plugin_api/src/task_spec.rs) |
-| 工作区可用 | 独立客户端加载发行方签名的原生扩展。服务视图与事项布局按安装快照注册，切换版本无需重启 | [宿主加载器](../crates/peregrine/src/plugins/desktop.rs)、[模块入口](../crates/peregrine_gpui/src/desktop.rs)、[安装快照](../crates/peregrine/src/extensions/catalog.rs) |
-| 已有 | Test Lab 通过 `surface::Contribution` 提供报告树、设备、对比、卡片和设置。任务走已授权的本机服务 | [报告入口](../../peregrine-testlab/crates/testlab-ui/src/lib.rs)、[对比页](../../peregrine-testlab/crates/testlab-ui/src/comparison.rs) |
-| 已有 | 禅道通过 `task::Contribution` 将原生适配器和布局绑定到审核过的 Worker 事项来源。普通 Worker 可使用通用事项页面 | [禅道清单](../../peregrine-zentao/plugin/peregrine-plugin.json)、[插件布局](../../peregrine-zentao/ui/src/lib.rs)、[通用事项页](../crates/peregrine/src/workspace/task_page.rs) |
+| 已有 | Worker 登记侧栏页，宿主向它请求组件树，点击后 Worker 返回新树 | [接口定义](../crates/dolina_plugin_api/src/ui.rs)、[页面进程](../crates/dolina/src/plugins/worker_pages.rs)、[原生渲染器](../crates/dolina/src/workspace/plugin_surface.rs) |
+| 已有 | 对话消息块、状态栏、输入框入口、事项来源各有注册与授权流程 | [M4 说明](PLUGIN_UI_M4.md)、[事项协议](../crates/dolina_plugin_api/src/task_spec.rs) |
+| 工作区可用 | 独立客户端加载发行方签名的原生扩展。服务视图与事项布局按安装快照注册，切换版本无需重启 | [宿主加载器](../crates/dolina/src/plugins/desktop.rs)、[模块入口](../crates/dolina_gpui/src/desktop.rs)、[安装快照](../crates/dolina/src/extensions/catalog.rs) |
+| 已有 | Test Lab 通过 `surface::Contribution` 提供报告树、设备、对比、卡片和设置。任务走已授权的本机服务 | [报告入口](../../dolina-testlab/crates/testlab-ui/src/lib.rs)、[对比页](../../dolina-testlab/crates/testlab-ui/src/comparison.rs) |
+| 已有 | 禅道通过 `task::Contribution` 将原生适配器和布局绑定到审核过的 Worker 事项来源。普通 Worker 可使用通用事项页面 | [禅道清单](../../dolina-zentao/plugin/dolina-plugin.json)、[插件布局](../../dolina-zentao/ui/src/lib.rs)、[通用事项页](../crates/dolina/src/workspace/task_page.rs) |
 | 本地工作区 | 在 Worker 组件树中加入 `panel`、`columns`、`tabs`、`table`，配套 [TypeScript 类型](../sdk/typescript/index.d.ts) 和 [独立样例](../examples/plugins/scheduled-check/main.mjs) | 这是本文设计的一个小切片。尚未形成新版发布协议 |
 | 旧式静态示例 | 独立页面通过 `Registration::from_pages` 静态登记，GPUI 事件与视图状态留在插件内 | [原生页面](../examples/rust/native-project/src/lib.rs) |
 | 工作区可用 | 进程页面的分栏、树、指标、带版本的快照和节点替换，支持本机服务页面 | [Rust 服务](../examples/rust/project-lens/src/main.rs) |
@@ -81,13 +81,13 @@
 
 ### 2.1 可以直接试的例子
 
-[值班队列](../examples/plugins/scheduled-check/peregrine-plugin.json) 同时提供侧栏页面和定时任务。页面用离线数据展示「待处理」和「检查规则」，点击切换不会启动定时任务。仅对可信的本机示例执行以下命令。
+[值班队列](../examples/plugins/scheduled-check/dolina-plugin.json) 同时提供侧栏页面和定时任务。页面用离线数据展示「待处理」和「检查规则」，点击切换不会启动定时任务。仅对可信的本机示例执行以下命令。
 
 ```sh
-cargo build --locked -p peregrine
-node script/peregrine-plugin.mjs validate examples/plugins/scheduled-check
-node script/peregrine-plugin.mjs run examples/plugins/scheduled-check --trust-local-code view queue
-node script/peregrine-plugin.mjs run examples/plugins/scheduled-check --trust-local-code view queue rules
+cargo build --locked -p dolina
+node script/dolina-plugin.mjs validate examples/plugins/scheduled-check
+node script/dolina-plugin.mjs run examples/plugins/scheduled-check --trust-local-code view queue
+node script/dolina-plugin.mjs run examples/plugins/scheduled-check --trust-local-code view queue rules
 ```
 
 第一次查看 `tree.actions` 应只有 `rules`。切换后只有 `inbox`。把示例里的 `columns` 改成 `stack` 并去掉 `basis`，就会从响应式分栏变为纵向布局。已安装插件须重新审核更新，开发预览可以直接读取工作目录。CLI 验证消息和组件树，像素、焦点和动画另做原生验收。
@@ -157,15 +157,15 @@ flowchart LR
 | 打开「值班队列」 | 侧栏条目绑定的安装实例与 `view=queue` | 当前 Worker `ui.render` |
 | 点「检查规则」 | 当前页面树中有效的 `rules` | 当前 Worker `ui.action` |
 | 对话里说「跑一下回归」 | Agent 根据当前项目可见工具的说明和输入格式选工具，宿主复核权限 | MCP `tools/call` |
-| 计划到点 | 已保存的插件身份、任务版本、参数、授权摘要与项目 | Peregrine 的 `jobs.start` 扩展 |
+| 计划到点 | 已保存的插件身份、任务版本、参数、授权摘要与项目 | Dolina 的 `jobs.start` 扩展 |
 | 点运行记录的「打开报告」 | 记录中的提供方、项目、运行引用 | 目标设计中交给该插件登记的报告路由 |
 
-**通信方式与页面组件是两件事。** 本地子进程可以用标准输入输出交换逐行 JSON。请求编号用于配对一次问答，运行编号用于跟踪一次业务执行。MCP 定义工具发现和调用等约定。Worker 使用 Peregrine 自己的 SDK 协议。两者可以传递同样的页面数据。
+**通信方式与页面组件是两件事。** 本地子进程可以用标准输入输出交换逐行 JSON。请求编号用于配对一次问答，运行编号用于跟踪一次业务执行。MCP 定义工具发现和调用等约定。Worker 使用 Dolina 自己的 SDK 协议。两者可以传递同样的页面数据。
 
 ### 3.2 两种插件共用一套页面能力（提案）
 
 - Worker 继续使用 SDK。SDK 将组件、事件和局部更新编码为受校验的数据。既有 `render(host)` 和 `action(id, host)` 继续可用。
-- 已有本地服务的插件，如 Test Lab，可以在同一个包里声明由本包的某个本地服务提供页面。宿主在已有连接上协商私有的 `peregrine/ui/*` 方法。它们不加入 Agent 的工具列表，也不占用模型上下文。
+- 已有本地服务的插件，如 Test Lab，可以在同一个包里声明由本包的某个本地服务提供页面。宿主在已有连接上协商私有的 `dolina/ui/*` 方法。它们不加入 Agent 的工具列表，也不占用模型上下文。
 - 第一阶段保留每包一种执行模式。声明式插件无需为了自定义页面再装一个 Worker 包，也不要求插件维护第二个常驻进程。现有只提供标准工具的第三方 MCP 服务不会自动获得挂载页面的权限。
 - 所有页面响应在进入 GPUI 前经过同一个解码器和预算校验。消息返回了一个按钮，只代表用户有机会点击它。读取项目、执行任务、写入第三方系统仍要单独授权。
 
@@ -220,12 +220,12 @@ flowchart LR
 
 ## 5. 插件作者怎样写自己的页面（提案）
 
-希望达到的使用体验可以用一个数据库插件描述。作者决定工具窗口左边是连接树，右边上半部分是 SQL 编辑器，下半部分是结果表格。选中连接后加载库表，打开多个查询标签，按快捷键执行，在结果表上右键导出。Peregrine 只提供树、编辑器、分栏、表格、命令、项目和文件选择器。宿主代码里不出现 `SQL`、`ConnectionTree` 或数据库连接字符串格式。
+希望达到的使用体验可以用一个数据库插件描述。作者决定工具窗口左边是连接树，右边上半部分是 SQL 编辑器，下半部分是结果表格。选中连接后加载库表，打开多个查询标签，按快捷键执行，在结果表上右键导出。Dolina 只提供树、编辑器、分栏、表格、命令、项目和文件选择器。宿主代码里不出现 `SQL`、`ConnectionTree` 或数据库连接字符串格式。
 
 ### 5.1 Rust + GPUI 原生页面
 
 1. 服务插件在自己的 Rust crate 中定义 `surface::Contribution`。`accepts` 检查服务声明，`mount` 用 `cx.new` 创建 GPUI 实体，返回 `AnyView`。可附加对话卡片、底栏指示器和设置内容。事项插件用 `task::Contribution` 配对 `Layout` 与适配器，宿主持有连接输入框和写回确认。
-2. 在仓库根的 `desktop-module.json` 声明 crate 依赖和导出的 `surfaces` 或 `tasks`。使用发行方导出的 SDK 预编译模块，发行方审核后与服务目录一起签发。示例见 [Test Lab](../../peregrine-testlab/desktop-module.json) 和[禅道](../../peregrine-zentao/desktop-module.json)。
+2. 在仓库根的 `desktop-module.json` 声明 crate 依赖和导出的 `surfaces` 或 `tasks`。使用发行方导出的 SDK 预编译模块，发行方审核后与服务目录一起签发。示例见 [Test Lab](../../dolina-testlab/desktop-module.json) 和[禅道](../../dolina-zentao/desktop-module.json)。
 3. 用户选择成品并审核。启用后，服务页从挂载参数读取焦点、内容宽度、路由及项目上下文。调整窗口大小和普通重绘复用同一实体，插件通过 `cx.listener` 与 `cx.notify()` 处理局部状态。初始焦点留在容器，按钮获得焦点后由 GPUI 处理 Enter 和空格。
 4. 关闭页面、停用插件或项目上下文失效时，宿主释放页面引用。后台返回的数据先校验当前页面和安装快照。换包时允许重新挂载，不能假定旧实体、草稿或任务会自动迁移。
 
@@ -490,7 +490,7 @@ sequenceDiagram
 
 连接表单由插件声明字段。账号与凭据分开保存，插件页面只显示掩码和连接状态。会话缓存按安装身份、规范站点、账号和共享范围隔离。共享账号必须显式声明并经确认，不能因为项目名称相同而复用。过期时合并并发重登，断开后清除引用、会话和缓存。
 
-读取请求允许有界重试。新增缺陷、修改事项、附件上传等写操作，遇到超时先按回执或幂等键查询；没有可确认结果时显示待核对，不能直接再写一次。涉及跨域重定向时不得携带原站令牌。日志和页面事件不得包含密码、Cookie、令牌或带敏感参数的 URL。是否已满足这些条件需逐条按 [禅道实现记录](../../peregrine-zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md) 验证。
+读取请求允许有界重试。新增缺陷、修改事项、附件上传等写操作，遇到超时先按回执或幂等键查询；没有可确认结果时显示待核对，不能直接再写一次。涉及跨域重定向时不得携带原站令牌。日志和页面事件不得包含密码、Cookie、令牌或带敏感参数的 URL。是否已满足这些条件需逐条按 [禅道实现记录](../../dolina-zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md) 验证。
 
 ## 10. 渲染性能、故障与可观察性（提案）
 
@@ -514,10 +514,10 @@ sequenceDiagram
 
 | 插件模块 | 插件仓库维护 | 主应用提供 |
 |---|---|---|
-| [运行概览](../../peregrine-testlab/crates/testlab-ui/src/dashboard.rs)、规则与菜单 | 平台筛选、通过率、重跑条件、列表与规则文案 | 标签、表格、统计图、菜单、通用执行接口 |
-| [设备页](../../peregrine-testlab/crates/testlab-ui/src/fleet.rs)和探索卡 | 设备来源、租约、平台能力、选择与重置流程 | 响应式网格、图片、叠加标记、倒计时、宿主确认 |
-| [报告页](../../peregrine-testlab/crates/testlab-ui/src/lib.rs)、证据与对比 | 断言树、失败定位、跨端配对、差异判断、附件保留策略 | 树、分栏、对比、图片、日志、代码定位、历史导航 |
-| [运行卡](../../peregrine-testlab/crates/testlab-ui/src/run_card.rs)与底栏 | 业务进度分组、状态文案、可用操作 | 消息容器、通用状态订阅、通知、运行引用 |
+| [运行概览](../../dolina-testlab/crates/testlab-ui/src/dashboard.rs)、规则与菜单 | 平台筛选、通过率、重跑条件、列表与规则文案 | 标签、表格、统计图、菜单、通用执行接口 |
+| [设备页](../../dolina-testlab/crates/testlab-ui/src/fleet.rs)和探索卡 | 设备来源、租约、平台能力、选择与重置流程 | 响应式网格、图片、叠加标记、倒计时、宿主确认 |
+| [报告页](../../dolina-testlab/crates/testlab-ui/src/lib.rs)、证据与对比 | 断言树、失败定位、跨端配对、差异判断、附件保留策略 | 树、分栏、对比、图片、日志、代码定位、历史导航 |
+| [运行卡](../../dolina-testlab/crates/testlab-ui/src/run_card.rs)与底栏 | 业务进度分组、状态文案、可用操作 | 消息容器、通用状态订阅、通知、运行引用 |
 | 测试设置和工程选择 | 环境检查项、平台识别、工程映射 | 配置容器、授权、凭据、目录选择、项目上下文 |
 
 迁移使用原有运行数据库和报告 ID。先给插件提供新路由，再将旧引用交给兼容适配器。一次安装只显示一个入口。对比读取两条独立引用，基准和本次各带项目、插件、运行、用例、尝试、步骤与证据 ID。点击「问 Agent 这一步」将两项引用放回正确对话的草稿，用户确认后才发送。
@@ -526,29 +526,29 @@ sequenceDiagram
 
 ### 11.2 禅道
 
-保留 `taskSource` 的查询、候选、取详情与写回能力。插件声明事项类型、字段和操作，并通过 `Layout` 控制连接页提示与字段顺序、列表、分栏和详情。宿主保留输入控件、凭据、授权、写回确认和写入审计。签名包缺少匹配的适配器时停止请求。另用 [第二个事项提供方](../examples/plugins/incident-desk/peregrine-plugin.json) 检查新增事项类型与操作是否需要修改宿主。
+保留 `taskSource` 的查询、候选、取详情与写回能力。插件声明事项类型、字段和操作，并通过 `Layout` 控制连接页提示与字段顺序、列表、分栏和详情。宿主保留输入控件、凭据、授权、写回确认和写入审计。签名包缺少匹配的适配器时停止请求。另用 [第二个事项提供方](../examples/plugins/incident-desk/dolina-plugin.json) 检查新增事项类型与操作是否需要修改宿主。
 
 ### 11.3 可独立交付的代码归属
 
 ```text
-Peregrine
-  crates/peregrine_gpui           可信插件视图、主题、页面工厂
-  crates/peregrine_plugin_sdk     无窗口服务契约
-  crates/peregrine_plugin_api     组件、消息、能力、协议版本、预算
-  crates/peregrine/src/plugins    安装、注册、路由、调用、撤权
-  crates/peregrine/src/workspace  原生渲染、窗口、焦点、宿主确认
+Dolina
+  crates/dolina_gpui           可信插件视图、主题、页面工厂
+  crates/dolina_plugin_sdk     无窗口服务契约
+  crates/dolina_plugin_api     组件、消息、能力、协议版本、预算
+  crates/dolina/src/plugins    安装、注册、路由、调用、撤权
+  crates/dolina/src/workspace  原生渲染、窗口、焦点、宿主确认
   sdk/desktop                     共享桌面运行库、SDK 导出、模块编译与签发
   sdk/typescript                  Worker SDK、类型、兼容测试
 独立插件仓库
   Cargo.toml / src/lib.rs         原生插件注册和依赖
   desktop-module.json             原生模块构建描述，声明服务视图或事项贡献
-  peregrine-plugin.json           安装包清单，声明服务、Worker、权限和文件
+  dolina-plugin.json           安装包清单，声明服务、Worker、权限和文件
   ui/                             页面、卡片、业务组件、状态与路由
   services/                       业务请求、执行、持久化、事件投影
   tests/                          组件快照、动作序列、业务与迁移测试
 ```
 
-上图表示职责划分。实际目录见 [Test Lab](../../peregrine-testlab/README.md) 与[禅道](../../peregrine-zentao/README.md) 两个独立仓库。服务源码分别位于 [packages/plugin](../../peregrine-testlab/packages/plugin/) 和 [plugin](../../peregrine-zentao/plugin/)。签发时将各自的预编译视图、业务文件和清单组成独立安装包。执行器、报告迁移与插件市场分发可以分别上线。
+上图表示职责划分。实际目录见 [Test Lab](../../dolina-testlab/README.md) 与[禅道](../../dolina-zentao/README.md) 两个独立仓库。服务源码分别位于 [packages/plugin](../../dolina-testlab/packages/plugin/) 和 [plugin](../../dolina-zentao/plugin/)。签发时将各自的预编译视图、业务文件和清单组成独立安装包。执行器、报告迁移与插件市场分发可以分别上线。
 
 ## 12. 实施次序与退出条件
 
@@ -572,7 +572,7 @@ Peregrine
 
 - 开发模式计划提供组件检查器，显示节点 ID、组件来源、布局约束、最近补丁和可用动作。文件变化后只重载目标插件，开发目录与正式安装隔离。生产模式不提供自动执行未审核代码的文件监听。
 - 静态测试覆盖缺组件、未知字段、超深树、超大图、恶意路径、重复动作、已禁用操作和跨窗口消息。协议回放覆盖乱序、撤权、超时、失联、同名插件、进程重启和旧数据。
-- 原生验收在同一隔离窗口切换宽窄尺寸、明暗主题、减少动效、键盘和鼠标。逐一记录场景、触发、期望、实际、截图或录屏。既有 Test Lab 场景清单见 [UI 验收记录](../../peregrine-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md)。不能用组件树测试替代实机验收。
+- 原生验收在同一隔离窗口切换宽窄尺寸、明暗主题、减少动效、键盘和鼠标。逐一记录场景、触发、期望、实际、截图或录屏。既有 Test Lab 场景清单见 [UI 验收记录](../../dolina-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md)。不能用组件树测试替代实机验收。
 - 验证独立发布时固定宿主构建摘要，修改插件页的列顺序与动作，更新安装包并打开，记录前后宿主摘要一致。升级途中分别模拟未保存表单、测试运行、凭据到期、进程崩溃与数据库迁移失败。
 - 真实设备或模拟器覆盖 iOS 和 Android。真实模型只用于确认对话选工具、跨轮引用和诊断。调度、页面回放、组件校验和故障注入优先离线。禅道写入使用模拟服务，真实写入另经用户确认。
 

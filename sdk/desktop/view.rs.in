@@ -2,7 +2,7 @@ use gpui_kit::{
     AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled, Window, px,
     component::{button::Button, v_flex},
 };
-use peregrine_gpui::surface::{Contribution, Provider};
+use dolina_gpui::surface::{Contribution, Provider};
 use serde_json::json;
 
 const TITLE: &str = "Revision one";

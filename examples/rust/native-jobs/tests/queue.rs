@@ -1,5 +1,5 @@
 use native_jobs::{Queue, registration};
-use peregrine_plugin_sdk::commands::*;
+use dolina_plugin_sdk::commands::*;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -33,7 +33,7 @@ fn manifest_and_handlers_agree() {
     let tmp = tempfile::tempdir().unwrap();
     let mut cx = context(tmp.path());
     cx.origin = Origin::Agent;
-    let doc: Value = serde_json::from_str(include_str!("../plugin/peregrine-plugin.json")).unwrap();
+    let doc: Value = serde_json::from_str(include_str!("../plugin/dolina-plugin.json")).unwrap();
     let reg = registration(&[]);
     let jobs = doc["contributes"]["jobs"].as_array().unwrap();
     assert_eq!(jobs.len(), 1);
@@ -218,7 +218,7 @@ fn stdio_and_linked_results_agree_across_restart() {
         offer.clone().into_value()
     );
     let mut tool =
-        json!({"name":"queue_info","arguments":{},"_meta":{"peregrine/project":project}});
+        json!({"name":"queue_info","arguments":{},"_meta":{"dolina/project":project}});
     assert_eq!(
         rpc(home, "tools/call", tool.clone())["result"]["structuredContent"]["pending"],
         3
@@ -229,7 +229,7 @@ fn stdio_and_linked_results_agree_across_restart() {
         rpc(home, "jobs.lookup", params.clone())["result"]["state"],
         "missing"
     );
-    assert!(!home.join(".peregrine-native-jobs").exists());
+    assert!(!home.join(".dolina-native-jobs").exists());
     params["scope"] = json!(offer.scope);
     params["input"] = json!({"limit":5});
     let native = Queue

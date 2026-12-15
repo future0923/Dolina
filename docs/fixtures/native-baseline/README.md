@@ -2,6 +2,8 @@
 
 2026-12-12 离线基线。应用代码以本机工作区为准，提交号只标识当时的 HEAD。所有业务记录都是构造的测试数据。没有复制用户对话、密码、令牌、设备截图或业务仓库。
 
+更名后，`test.json` 的宿主标识和 `baseline.json` 的 `test` 摘要已同步为 Dolina 版本。其余摘要保留采样时的值。
+
 - `baseline.json` 记录拆分前的 SHA-256。`workspace` 对应根 Cargo.lock，`native` 对应原生目录示例 lib.rs。另三个键对应本目录中的同名 JSON 清单，分别来自 Test Lab、禅道和独立事项示例。保留清单用于解析和校验，安装文件用临时空实现代替。
 - `runs.sql` 取自旧版 Runs 的建表语句。每个项目分别执行此文件及一份 `project-N.sql`。两个项目故意使用相同名称、对话标题、请求键、步骤键和附件键，运行 ID 和对话 ID 各自独立。第二个项目保留计划来源。
 - `requests.json` 存旧工具请求、对话身份和已发送引用。第一个项目 iOS 失败、Android 通过，失败步骤的父级截图已清理。第二个项目双端通过，保留 1 像素 PNG 作为附件读取样本。金额以分为单位。
@@ -11,7 +13,7 @@
 
 ```sh
 script/test-native-plugins.sh
-node docs/fixtures/native-baseline/replay.mjs ../peregrine-testlab/packages/plugin
+node docs/fixtures/native-baseline/replay.mjs ../dolina-testlab/packages/plugin
 ```
 
 回放按原请求重复提交，校验返回原运行、冲突输入被拒、没有新增运行以及报告字段完全匹配。脚本不加载真实安装目录。仅在有意更新协议基线时给回放命令追加 `--record`，逐项审核两个报告的差异。新读者须通过原样本，不能用重新生成的预期掩盖兼容问题。

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Peregrine trusted Worker manifest",
+  "title": "Dolina trusted Worker manifest",
   "description": "The host additionally verifies file containment, byte limits, and duplicate command IDs.",
   "type": "object",
   "additionalProperties": false,
@@ -20,7 +20,7 @@
     "id": {
       "type": "string",
       "maxLength": 64,
-      "pattern": "^(?!peregrine\\.)[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
+      "pattern": "^(?!dolina\\.)[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
     },
     "name": {
       "type": "string",

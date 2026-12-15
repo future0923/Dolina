@@ -3,7 +3,7 @@ use gpui::{
     AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     Styled as _, TestSupportExt as _, Window, assets::IconName, component::v_flex, div, px,
 };
-use peregrine_gpui::{Host, Page, Plugin, gpui};
+use dolina_gpui::{Host, Page, Plugin, gpui};
 
 pub static PLUGIN: Plugin = Plugin {
     id: "native.summary",

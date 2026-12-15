@@ -77,7 +77,7 @@ fn preparation_selects_exact_outputs_counts_encoded_bytes_and_never_acknowledges
     assert_eq!(
         serde_json::from_str::<Value>(text)?,
         json!({
-            "kind":"peregrine/parent-report/v1","id":report.id(),
+            "kind":"dolina/parent-report/v1","id":report.id(),
             "run":plan.run,"version":1,"entries":expected
         })
     );

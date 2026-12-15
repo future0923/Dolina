@@ -9,11 +9,11 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-const qa = await mkdtemp(join(tmpdir(), "peregrine-plugin-dev-test-"));
+const qa = await mkdtemp(join(tmpdir(), "dolina-plugin-dev-test-"));
 const scratch = join(qa, "scratch");
 const source = join(qa, "package with spaces");
-const cli = fileURLToPath(new URL("./peregrine-plugin.mjs", import.meta.url));
-const env = { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch, PEREGRINE_DATA_DIR: join(qa, "app-data") };
+const cli = fileURLToPath(new URL("./dolina-plugin.mjs", import.meta.url));
+const env = { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch, DOLINA_DATA_DIR: join(qa, "app-data") };
 let watcher, closed, events = [], stderr = "";
 
 function command(args, ok = true) {
@@ -46,7 +46,7 @@ try {
   const bundle = join(qa, "worker.tar");
   const bundleAgain = join(qa, "worker-again.tar");
   const packed = JSON.parse(command(["pack", source, bundle]));
-  assert.deepEqual(packed.files, ["main.mjs", "peregrine-plugin.json", "sdk.d.mts", "sdk.mjs"]);
+  assert.deepEqual(packed.files, ["dolina-plugin.json", "main.mjs", "sdk.d.mts", "sdk.mjs"]);
   assert.deepEqual(packed.files, validated.files);
   assert.equal(packed.digest, validated.digest);
   command(["pack", source, bundleAgain]);
@@ -55,10 +55,10 @@ try {
   await mkdir(unpack);
   const extracted = spawnSync("tar", ["-xf", bundle, "-C", unpack], { encoding: "utf8" });
   assert.equal(extracted.status, 0, extracted.stderr);
-  assert.deepEqual(JSON.parse(command(["run", unpack, "--trust-local-code", "command", "hello", "{}"])).result, { message: "Hello, Peregrine" });
+  assert.deepEqual(JSON.parse(command(["run", unpack, "--trust-local-code", "command", "hello", "{}"])).result, { message: "Hello, Dolina" });
   console.log("OK scaffold, validation, deterministic allowlisted pack, and execution of the extracted Worker");
 
-  const manifestFile = join(source, "peregrine-plugin.json");
+  const manifestFile = join(source, "dolina-plugin.json");
   const entry = join(source, "main.mjs");
   const helper = join(source, "greeting.mjs");
   const manifest = JSON.parse(await readFile(manifestFile, "utf8"));
@@ -106,7 +106,7 @@ serve({commands:{async hello(_,host){
 
   // Announce readiness through the existing storage grant. No filesystem
   // permission outside the watcher's private state is required.
-  const states = (await readdir(scratch)).filter(name => name.startsWith("peregrine-worker-watch-"));
+  const states = (await readdir(scratch)).filter(name => name.startsWith("dolina-worker-watch-"));
   assert.equal(states.length, 1);
   const storage = join(scratch, states[0], manifest.id, "storage.json");
   await writeFile(entry, `import { serve } from './sdk.mjs';

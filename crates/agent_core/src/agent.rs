@@ -99,13 +99,118 @@ pub struct ExtensionSet {
     #[serde(skip)]
     pub runtime_search: bool,
     pub skill_instructions: Option<String>,
-    /// MCP servers in `mcp` whose permissions Peregrine enforces, including
+    /// MCP servers in `mcp` whose permissions Dolina enforces, including
     /// its bounded read-only tools. The agent need not ask a second time.
     #[serde(default)]
     pub approved_mcp: Vec<String>,
     /// The agent's own MCP servers (from its config file) turned off for this conversation.
     #[serde(default)]
     pub disabled_mcp: Vec<String>,
+    /// Process-scoped model/provider injection from Dolina's unified model catalog.
+    /// Skipped during serialization so API keys never land in conversation logs.
+    #[serde(skip)]
+    pub model_injection: Option<ModelInjection>,
+}
+
+/// Wire protocol spoken by a unified model provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WireApi {
+    OpenaiCompletions,
+    OpenaiResponses,
+    AnthropicMessages,
+    GoogleGenerativeAi,
+}
+
+impl WireApi {
+    pub fn pi_api(self) -> &'static str {
+        match self {
+            Self::OpenaiCompletions => "openai-completions",
+            Self::OpenaiResponses => "openai-responses",
+            Self::AnthropicMessages => "anthropic-messages",
+            Self::GoogleGenerativeAi => "google-generative-ai",
+        }
+    }
+}
+
+/// OpenRouter-compatible decimal USD per token. Keep the original strings so
+/// catalog refreshes never round tiny prices or confuse zero with unknown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenPricing {
+    pub prompt: String,
+    pub completion: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_cache_read: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_cache_write: Option<String>,
+}
+
+impl TokenPricing {
+    pub fn per_million(&self) -> Option<crate::ModelCost> {
+        fn rate(decimal: &str) -> Option<f64> {
+            let value = format!("{decimal}e6").parse::<f64>().ok()?;
+            (value.is_finite() && value >= 0.).then_some(value)
+        }
+        Some(crate::ModelCost {
+            input: rate(&self.prompt)?,
+            output: rate(&self.completion)?,
+            cache_read: self.input_cache_read.as_deref().and_then(rate).unwrap_or_default(),
+            cache_write: self.input_cache_write.as_deref().and_then(rate).unwrap_or_default(),
+        })
+    }
+}
+
+/// Minimal model metadata passed to an agent process at launch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InjectedModelDef {
+    pub id: String,
+    pub name: String,
+    pub context_window: u64,
+    pub max_tokens: u64,
+    pub image: bool,
+    pub reasoning: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<TokenPricing>,
+}
+
+/// One unified provider definition injected into a single agent process.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InjectedProvider {
+    pub id: String,
+    pub name: String,
+    /// Gateway root URL (used by Anthropic / Gemini) or direct provider base URL.
+    pub base_url: String,
+    /// OpenAI `/v1` base URL (same as `base_url` for direct OpenAI providers, `{url}/v1` for Magpie).
+    pub v1_url: String,
+    pub api: WireApi,
+    pub managed: bool,
+    #[serde(skip)]
+    pub api_key: Option<String>,
+    pub models: Vec<InjectedModelDef>,
+}
+
+impl std::fmt::Debug for InjectedProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InjectedProvider")
+            .field("id", &self.id)
+            .field("api", &self.api)
+            .field("models", &self.models.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Process-scoped model selection and provider catalog passed at agent launch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInjection {
+    pub provider_id: String,
+    pub model_id: String,
+    pub providers: Vec<InjectedProvider>,
+}
+
+impl ModelInjection {
+    pub fn active_provider(&self) -> Option<&InjectedProvider> {
+        self.providers.iter().find(|provider| provider.id == self.provider_id)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,7 +221,7 @@ pub struct McpLaunch {
 }
 
 impl McpLaunch {
-    /// How long an agent should wait on one call to a Peregrine MCP server:
+    /// How long an agent should wait on one call to a Dolina MCP server:
     /// up to ten minutes for the user to answer an approval question, then
     /// the call itself, which the bridge caps at a minute.
     pub const CALL_TIMEOUT_SECS: u64 = 660;

@@ -14,10 +14,10 @@ use serde_json::{Value, json};
 
 use crate::dialect::AcpDialect;
 
-/// The only ACP version Peregrine speaks.
+/// The only ACP version Dolina speaks.
 pub const PROTOCOL_VERSION: u64 = 1;
 /// Marks the content block that lists the other directories, so the chat shows only what the user wrote.
-const NOTE_META: &str = "peregrine/note";
+const NOTE_META: &str = "dolina/note";
 
 pub(crate) fn request(id: u64, method: &str, params: Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
@@ -27,14 +27,14 @@ fn reply(id: &Value, result: Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"result":result})
 }
 
-/// Files and terminals stay with the agent: Peregrine declares neither.
+/// Files and terminals stay with the agent: Dolina declares neither.
 pub(crate) fn initialize(id: u64) -> Value {
     request(
         id,
         "initialize",
         json!({
             "protocolVersion":PROTOCOL_VERSION,
-            "clientInfo":{"name":"peregrine","title":"Peregrine","version":env!("CARGO_PKG_VERSION")},
+            "clientInfo":{"name":"dolina","title":"Dolina","version":env!("CARGO_PKG_VERSION")},
             "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}
         }),
     )
@@ -164,7 +164,7 @@ enum Bootstrap {
     Failed,
 }
 
-/// A request Peregrine sent and waits on.
+/// A request Dolina sent and waits on.
 #[derive(Clone, Debug)]
 struct Call {
     method: String,
@@ -225,7 +225,7 @@ pub struct AcpDriver {
     /// Rebuilding from the local log, which holds no replayed history: every update counts,
     /// even in a stage that began after the handshake was logged elsewhere.
     restoring: bool,
-    /// The session's options are as Peregrine wants them; set once after the session opens.
+    /// The session's options are as Dolina wants them; set once after the session opens.
     configured: bool,
     startup_error: Option<String>,
     startup_needs_login: bool,
@@ -246,9 +246,10 @@ pub struct AcpDriver {
     session_mode: Option<String>,
     legacy_models: Option<ConfigOption>,
     want_model: Option<ModelInfo>,
+    reassert_model: bool,
     want_effort: Option<Effort>,
     pending: BTreeMap<String, Pending>,
-    /// Responses owed to the agent: refusals Peregrine makes on the user's behalf.
+    /// Responses owed to the agent: refusals Dolina makes on the user's behalf.
     owed: BTreeMap<String, Value>,
     /// Why the user declined, by request.
     reasons: BTreeMap<String, String>,
@@ -327,25 +328,25 @@ mod detached_tests {
         driver.bootstrap = Bootstrap::Ready;
         let update = |at, update| Record::In { at, frame: json!({"method":"session/update",
             "params":{"sessionId":"ses","update":update}}) };
-        let code = "const result = await tools[\"peregrine-computer\"].run_script({app:\"验收实例\", title:\"打开设置\", code:`yield pc.read()`});\nreturn result;";
+        let code = "const result = await tools[\"dolina-computer\"].run_script({app:\"验收实例\", title:\"打开设置\", code:`yield pc.read()`});\nreturn result;";
         let started = update(10, json!({"sessionUpdate":"tool_call","toolCallId":"call","name":"execute","title":"execute",
             "kind":"other","status":"pending","rawInput":{}}));
         let running = update(11, json!({"sessionUpdate":"tool_call_update","toolCallId":"call","status":"in_progress",
             "kind":"other","title":"execute","rawInput":{"code":code}}));
         let finished = update(12, json!({"sessionUpdate":"tool_call_update","toolCallId":"call","status":"completed",
             "content":[{"type":"content","content":{"type":"text","text":"Error: 第 2 步 type_text 失败"}}],
-            "rawOutput":{"metadata":{"toolCalls":[{"tool":"peregrine-computer.run_script","status":"error",
+            "rawOutput":{"metadata":{"toolCalls":[{"tool":"dolina-computer.run_script","status":"error",
                 "input":{"app":"验收实例","title":"打开设置","code":"yield pc.read()"}}]}}}));
         let tool = |driver: &AcpDriver| driver.tool_at("tool:call").unwrap();
         driver.apply(&started);
         assert_eq!(tool(&driver).name, "execute");
         driver.apply(&running);
-        assert_eq!((tool(&driver).name.as_str(), &tool(&driver).input), ("mcp__peregrine-computer__run_script", &json!({})));
+        assert_eq!((tool(&driver).name.as_str(), &tool(&driver).input), ("mcp__dolina-computer__run_script", &json!({})));
         driver.apply(&finished);
         assert_eq!(tool(&driver).input["title"], "打开设置");
         assert_eq!(tool(&driver).status, ToolStatus::Failed);
         let search = update(20, json!({"sessionUpdate":"tool_call","toolCallId":"other","name":"execute","status":"completed",
-            "rawInput":{"code":"return await search({namespace:\"peregrine-computer\"});"}}));
+            "rawInput":{"code":"return await search({namespace:\"dolina-computer\"});"}}));
         driver.apply(&search);
         assert_eq!(driver.tool_at("tool:other").unwrap().name, "execute");
     }
@@ -370,12 +371,12 @@ mod detached_tests {
             "content":[{"type":"content","content":{"type":"text","text":"Background started"}}]}));
         let child_text = update(30, json!({"sessionUpdate":"agent_message_chunk",
             "content":{"type":"text","text":"Verified"},"_meta":{"opencode/child-session":{"id":"ses_child"}}}));
-        let result = Record::In { at: 45, frame: json!({"method":"peregrine/opencode-subagent-result",
+        let result = Record::In { at: 45, frame: json!({"method":"dolina/opencode-subagent-result",
             "params":{"call":"call","child":"ses_child","outcome":"succeeded","text":"Verified result","duration_ms":24}}) };
         let tool = |driver: &AcpDriver| driver.tool_at("tool:call").unwrap();
         for record in [&launch, &started, &launched, &launched] { driver.apply(record); }
         assert_eq!(tool(&driver).status, ToolStatus::Running);
-        assert_eq!(tool(&driver).input["peregrine_subagent_started_at"], 20);
+        assert_eq!(tool(&driver).input["dolina_subagent_started_at"], 20);
         assert!(tool(&driver).output.is_empty());
         assert_eq!(driver.take_signals(), [Signal::RecoverOpenCodeSubagent {
             call: "call".into(), child: "ses_child".into(), parent: "ses_parent".into(), sent_at: 10,
@@ -390,7 +391,7 @@ mod detached_tests {
         assert_eq!(tool(&driver).status, ToolStatus::Done);
         assert_eq!(tool(&driver).duration_ms, Some(24));
         assert_eq!(tool(&driver).output, "Verified result");
-        assert_eq!(tool(&driver).input["peregrine_subagent"]["color"], "green");
+        assert_eq!(tool(&driver).input["dolina_subagent"]["color"], "green");
         let mut rebuilt = AcpDriver::new(&crate::OPENCODE_DIALECT, options());
         rebuilt.restore(None, &[vec![launch, started, launched, child_text, result]]);
         assert_eq!(tool(&rebuilt), tool(&driver));
@@ -408,15 +409,15 @@ mod detached_tests {
             Record::Out { at: 100, frame: driver.prompt(42, "/fixture PEAR", &[], &[]) },
             Record::Queue { at: 105, text: "next turn".into(), references: vec![], images: vec![] },
             Record::In { at: 110, frame: json!({"id":42,"result":{"stopReason":"end_turn"}}) },
-            Record::In { at: 115, frame: json!({"method":"peregrine/opencode-command-text",
+            Record::In { at: 115, frame: json!({"method":"dolina/opencode-command-text",
                 "params":{"call":41,"text":"stale"}}) },
-            Record::In { at: 120, frame: json!({"method":"peregrine/opencode-command-text",
+            Record::In { at: 120, frame: json!({"method":"dolina/opencode-command-text",
                 "params":{"call":42,"text":"exact"}}) },
-            Record::In { at: 150, frame: json!({"method":"peregrine/opencode-command-text",
+            Record::In { at: 150, frame: json!({"method":"dolina/opencode-command-text",
                 "params":{"call":42,"text":" partial"}}) },
-            Record::In { at: 200, frame: json!({"method":"peregrine/opencode-command-result",
+            Record::In { at: 200, frame: json!({"method":"dolina/opencode-command-result",
                 "params":{"call":42,"outcome":"succeeded","text":"exact reply"}}) },
-            Record::In { at: 201, frame: json!({"method":"peregrine/opencode-command-result",
+            Record::In { at: 201, frame: json!({"method":"dolina/opencode-command-result",
                 "params":{"call":42,"outcome":"succeeded","text":"duplicate"}}) },
         ];
         for record in &records[..3] { driver.apply(record); }
@@ -478,6 +479,7 @@ impl AcpDriver {
             session_mode: None,
             legacy_models: None,
             want_model: None,
+            reassert_model: false,
             want_effort: None,
             pending: BTreeMap::new(),
             owed: BTreeMap::new(),
@@ -653,7 +655,7 @@ impl AcpDriver {
             }
             other => {
                 if self.unknown.insert(other.to_owned()) {
-                    self.notice(Level::Info, format!("{} 发来了 Peregrine 还不认识的更新（{other}），已跳过。", self.dialect.name));
+                    self.notice(Level::Info, format!("{} 发来了 Dolina 还不认识的更新（{other}），已跳过。", self.dialect.name));
                 }
             }
         }
@@ -836,10 +838,10 @@ impl AcpDriver {
         if let Some(display) = role.and_then(|agent| self.extensions.subagent_display.get(agent)) {
             if !tool.input.is_object() { tool.input = json!({}); }
             tool.input["subagent_type"] = json!(role);
-            tool.input["peregrine_subagent"] = display.clone();
+            tool.input["dolina_subagent"] = display.clone();
             tool.input["prompt"] = raw.input["prompt"].clone();
             if let Some(started) = raw.background_started_at {
-                tool.input["peregrine_subagent_started_at"] = json!(started);
+                tool.input["dolina_subagent_started_at"] = json!(started);
             }
         }
         if let Some(status) = update["status"].as_str() {
@@ -865,7 +867,7 @@ impl AcpDriver {
         }
         // The ACP tool completes as soon as OpenCode starts the child session.
         if self.dialect.id == "opencode" && tool.status == ToolStatus::Done
-            && tool.input["peregrine_subagent"].is_object() && background["status"] == "running"
+            && tool.input["dolina_subagent"].is_object() && background["status"] == "running"
             && let (Some(child), Some(parent)) = (background["sessionID"].as_str(), session)
             && child != parent
         {
@@ -873,7 +875,7 @@ impl AcpDriver {
             let stored = self.raw.get_mut(&key).expect("stored tool call");
             stored.background_child = Some(child.into());
             stored.background_started_at = Some(at);
-            tool.input["peregrine_subagent_started_at"] = json!(at);
+            tool.input["dolina_subagent_started_at"] = json!(at);
             self.background_subagents.insert(child.into(), id.into());
             tool.output.clear();
             self.signals.push(Signal::RecoverOpenCodeSubagent {
@@ -916,7 +918,7 @@ impl AcpDriver {
         if let Some(option) = self.option("model") {
             let name = option.options.iter().find(|(value, _)| *value == option.current).map_or(&option.current, |(_, name)| name);
             let model = model_info(self.dialect, &option.current, name, efforts, current_effort);
-            if self.want_model.as_ref().is_none_or(|want| want.id == model.id) {
+            if !self.reassert_model && self.want_model.as_ref().is_none_or(|want| want.id == model.id) {
                 self.want_model = None;
                 self.state.model = Some(model);
             }
@@ -945,7 +947,7 @@ impl AcpDriver {
             return;
         }
         if method != "session/request_permission" {
-            // Peregrine declared no file system or terminal; never answer as if it had done the work.
+            // Dolina declared no file system or terminal; never answer as if it had done the work.
             self.owed.insert(key, json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not supported"}}));
             self.notice(Level::Warning, format!("{} 的请求暂不支持：{method}", self.dialect.name));
             return;
@@ -969,7 +971,7 @@ impl AcpDriver {
             let outcome = refusal.map_or_else(|| json!({"outcome":"cancelled"}), |(option, _)| json!({"outcome":"selected","optionId":option}));
             self.owed.insert(key, reply(id, json!({"outcome":outcome})));
             tool.status = ToolStatus::Denied;
-            tool.approval = Some(ApprovalOutcome::Denied { reason: "只读模式，Peregrine 已拒绝修改文件".into() });
+            tool.approval = Some(ApprovalOutcome::Denied { reason: "只读模式，Dolina 已拒绝修改文件".into() });
             self.upsert(&row_key, ItemKind::Tool(tool));
             return;
         }
@@ -1032,6 +1034,7 @@ impl AcpDriver {
             return;
         };
         let name = self.dialect.name;
+        if call.config.as_deref() == Some("model") { self.reassert_model = false; }
         if self.manual_compact == Some(id) {
             if let Some(error) = frame["error"]["message"].as_str() {
                 if self.state.compacting { self.fail_compaction(error); }
@@ -1082,6 +1085,12 @@ impl AcpDriver {
                 }
                 "session/set_config_option" | "session/set_mode" | "session/set_model" => {
                     let category = call.config.clone().unwrap_or_default();
+                    if !self.configured && category == "model"
+                        && self.want_model.as_ref().is_some_and(|m| m.provider == "dolina")
+                    {
+                        self.fail_start(format!("{name} 无法使用所选模型：{message}"));
+                        return;
+                    }
                     if !self.configured && category == "mode" {
                         self.fail_start(format!("{name} 无法切换到所选权限模式：{message}"));
                         return;
@@ -1108,7 +1117,7 @@ impl AcpDriver {
                 let version = result["protocolVersion"].as_u64();
                 if version != Some(PROTOCOL_VERSION) {
                     let version = version.map_or_else(|| "未知".to_owned(), |v| v.to_string());
-                    self.fail_start(format!("{name} 使用 ACP 协议版本 {version}，Peregrine 只支持版本 {PROTOCOL_VERSION}"));
+                    self.fail_start(format!("{name} 使用 ACP 协议版本 {version}，Dolina 只支持版本 {PROTOCOL_VERSION}"));
                     return;
                 }
                 let capabilities = &result["agentCapabilities"];
@@ -1212,6 +1221,19 @@ impl AcpDriver {
     }
 
     fn opened(&mut self, result: &Value) {
+        // OpenCode 2.4 can advertise the new config default on resume but
+        // still use the last message's provider. Explicitly select it once,
+        // awaiting the ACP acknowledgement before sending the next prompt.
+        if self.dialect.id == "opencode" && self.resume.is_some()
+            && let Some(route) = &self.extensions.model_injection
+        {
+            self.want_model = Some(ModelInfo {
+                provider: "dolina".into(),
+                id: format!("{}/{}", route.provider_id, route.model_id),
+                ..Default::default()
+            });
+            self.reassert_model = true;
+        }
         self.bootstrap = Bootstrap::Ready;
         self.state.provider_session_id.clone_from(&self.session);
         self.state.native_confirmed = true;
@@ -1233,7 +1255,7 @@ impl AcpDriver {
         self.sync_config();
     }
 
-    /// After the session opens, it takes messages once its options are Peregrine's.
+    /// After the session opens, it takes messages once its options are Dolina's.
     fn settle(&mut self) {
         if self.bootstrap == Bootstrap::Ready
             && !self.configured
@@ -1252,7 +1274,7 @@ impl AcpDriver {
         }
     }
 
-    /// Requests that bring the session's options to what Peregrine wants, skipping those in flight.
+    /// Requests that bring the session's options to what Dolina wants, skipping those in flight.
     fn config_frames(&self, first_id: u64) -> Vec<Value> {
         self.frames_for(self.state.mode, self.want_model.as_ref().map(|model| model.id.clone()), self.want_effort, first_id)
     }
@@ -1269,7 +1291,7 @@ impl AcpDriver {
         let mut frames = Vec::new();
         for (category, value) in wanted {
             let Some(value) = value else { continue };
-            if self.current(category).as_deref() == Some(value.as_str())
+            if (!(category == "model" && self.reassert_model) && self.current(category).as_deref() == Some(value.as_str()))
                 || self.calls.values().any(|call| call.config.as_deref() == Some(category))
             {
                 continue;
@@ -1357,18 +1379,18 @@ impl AcpDriver {
 
     fn received(&mut self, at: u64, frame: &Value) {
         match (frame["method"].as_str(), frame.get("id")) {
-            (Some("peregrine/opencode-compaction-unconfirmed"), None) if self.manual_compact.is_some() && self.state.compacting => {
+            (Some("dolina/opencode-compaction-unconfirmed"), None) if self.manual_compact.is_some() && self.state.compacting => {
                 self.fail_compaction("等待 OpenCode 的原生完成事件超时");
                 self.manual_compact = None;
             }
             (Some(method), Some(id)) => self.agent_request(method, id, &frame["params"], at),
             (Some("session/update"), None) => self.update(&frame["params"], at),
-            (Some("peregrine/gemini-subagent-result"), None) if self.dialect.id == "gemini" => {
+            (Some("dolina/gemini-subagent-result"), None) if self.dialect.id == "gemini" => {
                 let params = &frame["params"];
                 if let Some(id) = params["call"].as_str() {
                     let key = format!("tool:{id}");
                     if let Some(mut tool) = self.tool_at(&key)
-                        && tool.input["peregrine_subagent"].is_object() && tool.input["subagent_type"] == params["role"]
+                        && tool.input["dolina_subagent"].is_object() && tool.input["subagent_type"] == params["role"]
                         && tool.status == ToolStatus::Done && tool.output.is_empty()
                         && let Some(text) = params["text"].as_str()
                     {
@@ -1378,10 +1400,10 @@ impl AcpDriver {
                     }
                 }
             }
-            (Some("peregrine/opencode-subagent-result"), None) if self.dialect.id == "opencode" => {
+            (Some("dolina/opencode-subagent-result"), None) if self.dialect.id == "opencode" => {
                 self.subagent_result(&frame["params"]);
             }
-            (Some("peregrine/opencode-command-text"), None) => {
+            (Some("dolina/opencode-command-text"), None) => {
                 let params = &frame["params"];
                 if let Some(call) = self.detached.filter(|call| params["call"].as_u64() == Some(*call))
                     && !self.stop_requested && let Some(delta) = params["text"].as_str()
@@ -1401,7 +1423,7 @@ impl AcpDriver {
                     }
                 }
             }
-            (Some("peregrine/opencode-command-result"), None) => {
+            (Some("dolina/opencode-command-result"), None) => {
                 let params = &frame["params"];
                 if let Some(call) = self.detached.filter(|call| params["call"].as_u64() == Some(*call)) {
                     let succeeded = params["outcome"] == "succeeded";
@@ -1435,7 +1457,7 @@ impl AcpDriver {
     }
 
     // ---------------------------------------------------------------------
-    // Frames Peregrine sent
+    // Frames Dolina sent
     // ---------------------------------------------------------------------
 
     fn sent(&mut self, at: u64, frame: &Value) {
@@ -1694,6 +1716,7 @@ impl ChatDriver for AcpDriver {
                 self.calls.clear();
                 self.owed.clear();
                 self.session = None;
+                self.reassert_model = false;
                 self.config.clear();
                 self.session_mode = None;
                 self.legacy_models = None;
@@ -1947,9 +1970,12 @@ impl ChatDriver for AcpDriver {
         let valid = match option {
             ChatOption::Mode(mode) => self.dialect.mode_value(*mode).is_some(),
             ChatOption::Model(model) => {
-                model.provider == self.dialect.id
+                let allowed_provider = model.provider == self.dialect.id
+                    || (matches!(self.dialect.id, "opencode" | "gemini") && model.provider == "dolina");
+                allowed_provider
                     && !model.id.is_empty()
-                    && self.option("model").is_none_or(|config| config.options.iter().any(|(value, _)| *value == model.id))
+                    && (model.provider == "dolina"
+                        || self.option("model").is_none_or(|config| config.options.iter().any(|(value, _)| *value == model.id)))
             }
             ChatOption::Effort(level) => match self.option("thought_level") {
                 Some(config) => config.options.iter().any(|(value, _)| value == level.as_str()),

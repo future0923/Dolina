@@ -1,5 +1,5 @@
 //! One offline queue shared by the linked provider and the stdio executable.
-use peregrine_plugin_sdk::commands::*;
+use dolina_plugin_sdk::commands::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{

@@ -19,7 +19,7 @@ FIRST = ("请把左右两项队列配置的复核委派给不同成员。候选�
          "请核对每个队列建议的新数值和它们的总和，只输出一个 JSON 对象，仅含 left、right、total 三个整数字段。")
 PROMPTS = dict(queue_prompts())
 MEMBERS = (("left", "pi", "patch"), ("right", "codex", "tests"))
-KIND = "peregrine/parent-report/v1"
+KIND = "dolina/parent-report/v1"
 ANSWERS = {
     "select": {"tasks": ["right", "left"]},
     "sum": {"left": 5, "right": 5, "total": 10},

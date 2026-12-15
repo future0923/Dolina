@@ -35,7 +35,7 @@ pub(crate) fn fingerprint_with_length(
 
 fn digest(path: &Path, id: &str, data: &[u8]) -> [u8; 32] {
     let mut digest = Sha256::new();
-    digest.update(b"peregrine/pi-checkpoint/v1");
+    digest.update(b"dolina/pi-checkpoint/v1");
     for field in [path.as_os_str().as_encoded_bytes(), id.as_bytes(), data] {
         digest.update((field.len() as u64).to_be_bytes());
         digest.update(field);

@@ -334,7 +334,7 @@ fn cache_dir(project: &Path) -> Result<PathBuf> {
         Sha256::digest(project.as_os_str().as_encoded_bytes())
     );
     let dir = PathBuf::from(home)
-        .join("Library/Caches/Peregrine/isolated")
+        .join("Library/Caches/Dolina/isolated")
         .join(&key[..16]);
     fs::create_dir_all(&dir)?;
     Ok(dir.canonicalize()?)

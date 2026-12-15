@@ -164,8 +164,8 @@ impl Process {
     }
 }
 
-/// Peregrine started from inside another agent (a Codex Desktop shell, say)
-/// inherits that agent's per-session variables. Passed on, they make Peregrine's
+/// Dolina started from inside another agent (a Codex Desktop shell, say)
+/// inherits that agent's per-session variables. Passed on, they make Dolina's
 /// own agents sign their threads as the parent app and reach its tool pipes.
 /// The user's configuration (`CODEX_HOME`, keys, certificates) stays.
 fn host_session_var(key: &std::ffi::OsStr) -> bool {
@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn agent_child_receives_sigchld_from_its_subprocesses() {
-        const PROBE: &str = "PEREGRINE_SIGCHLD_TEST_CHILD";
+        const PROBE: &str = "DOLINA_SIGCHLD_TEST_CHILD";
         if std::env::var_os(PROBE).is_some() {
             let mut mask = 0;
             unsafe {

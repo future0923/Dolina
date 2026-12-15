@@ -40,7 +40,7 @@
 ```
 
 - `protocol` 只接受 `acp`。pi、Codex、Claude 是各自的私有协议，不能用数据描述，已有内置适配。
-- `command` 是裸命令名，按 `PATH` 查找，和内置 Agent 一样也可以用 `PEREGRINE_AGENT_<ID>_BIN` 覆盖。不能指向包内文件：声明式插件不带可执行代码。
+- `command` 是裸命令名，按 `PATH` 查找，和内置 Agent 一样也可以用 `DOLINA_AGENT_<ID>_BIN` 覆盖。不能指向包内文件：声明式插件不带可执行代码。
 - `modes` 可省略，省略时只有「询问」。`mode` 取 `ask`、`acceptEdits`、`bypass`，`value` 是 Agent 在 `session/setMode` 里用的值。不支持原生只读；只读对话沿用驱动现有做法：保持询问模式，拒绝所有写入。
 - `mark` 是列表里显示的一个字符，省略时取名称首字。颜色统一用中性色，不让插件自选。
 - 上限 8 个。ID 在已安装插件之间不能重复，也不能和内置 Agent 重名。
@@ -127,7 +127,7 @@ Worker 新增两项权限，和现有三项一样在安装时逐项确认，更�
 ### 4.5 失败与平台
 
 - `sandbox-exec` 不存在或沙箱启动失败时，Worker 不启动，插件卡片显示「无法启动沙箱」。不静默退回无沙箱运行。
-- 开发宿主（`peregrine-plugin run`/`watch`）同样在沙箱里运行，开发时就能发现越权。
+- 开发宿主（`dolina-plugin run`/`watch`）同样在沙箱里运行，开发时就能发现越权。
 - 苹果已把 `sandbox-exec` 标为弃用，但系统仍自带且可用。将来被移除时会落入上一条，插件停止运行而不是失去保护。
 - Linux、Windows 同样不退回：内核或系统不支持时，Worker 不启动并显示「无法启动沙箱」及原因。
 
@@ -137,7 +137,7 @@ Worker 新增两项权限，和现有三项一样在安装时逐项确认，更�
 
 ### 4.7 Linux
 
-Peregrine 以 `--plugin-sandbox <规则>` 重新启动自己，在这个进程里收紧权限，然后直接 `exec` Node。Worker 进程号不变，停止和退出照旧。
+Dolina 以 `--plugin-sandbox <规则>` 重新启动自己，在这个进程里收紧权限，然后直接 `exec` Node。Worker 进程号不变，停止和退出照旧。
 
 - Landlock 要求 ABI v3 或以上。系统运行库和配置、插件包、Node 可读，数据目录、临时目录和空设备可写。Node 和 ELF 加载器可执行，授权 `process` 后额外允许执行系统程序。
 - **网络：seccomp。** 没有 `network` 时，`socket()` 只允许 Unix 域，其余返回「权限不足」；Landlock 的网络规则要 6.7 内核，seccomp 在所有支持的内核上都能挡住 TCP、UDP 和 DNS。
@@ -147,7 +147,7 @@ Peregrine 以 `--plugin-sandbox <规则>` 重新启动自己，在这个进程�
 
 ### 4.8 Windows
 
-Peregrine 同样以 `--plugin-sandbox <规则>` 启动一个守护进程，由它在 **AppContainer** 里启动 Node 并等待退出。
+Dolina 同样以 `--plugin-sandbox <规则>` 启动一个守护进程，由它在 **AppContainer** 里启动 Node 并等待退出。
 
 - **文件** 每次启动将 `node.exe` 复制到本次运行的私有目录，保留系统安装目录原有权限。容器对包快照和 Node 副本有读取和执行权限，对插件数据目录和独立的 `scratch` 子目录有读写权限。`TEMP`、`TMP`、`TMPDIR` 均指向 `scratch`。
 - **网络：** 有 `network` 时给容器 `internetClient` 和 `privateNetworkClientServer` 能力，否则不给，连不出去。
@@ -160,7 +160,7 @@ Peregrine 同样以 `--plugin-sandbox <规则>` 启动一个守护进程，由�
 
 - macOS：本机真实 `sandbox-exec`。
 - Linux arm64 测试程序在宿主交叉编译，通过 Lima 在 Ubuntu 24.04 内核 6.8 上使用真实 Node 22.16 执行。
-- Windows x64 和 arm64 已链接独立测试程序，尚未在 Windows 运行。[验收说明](../crates/peregrine_sandbox/WINDOWS_QA.md)区分离线检查和联网检查。
+- Windows x64 和 arm64 已链接独立测试程序，尚未在 Windows 运行。[验收说明](../crates/dolina_sandbox/WINDOWS_QA.md)区分离线检查和联网检查。
 
 ## 5. B-6：自动化、改动与提交、交接
 
@@ -168,9 +168,9 @@ Peregrine 同样以 `--plugin-sandbox <规则>` 启动一个守护进程，由�
 
 | 内置插件 | 包含 | 关掉后 |
 |---|---|---|
-| `peregrine.automation` 自动化 | 侧栏「自动化」、计划调度 | 入口隐藏，计划不再触发，已有计划和记录保留 |
-| `peregrine.changes` 改动与提交 | 「改动」面板、提交弹窗、AI 生成提交说明 | 面板和提交按钮隐藏；Git 本身不受影响 |
-| `peregrine.handoff` 交接 | 会话菜单的「交接给…」 | 菜单项隐藏，已有交接记录照常显示 |
+| `dolina.automation` 自动化 | 侧栏「自动化」、计划调度 | 入口隐藏，计划不再触发，已有计划和记录保留 |
+| `dolina.changes` 改动与提交 | 「改动」面板、提交弹窗、AI 生成提交说明 | 面板和提交按钮隐藏；Git 本身不受影响 |
+| `dolina.handoff` 交接 | 会话菜单的「交接给…」 | 菜单项隐藏，已有交接记录照常显示 |
 
 开关在插件页，和其他内置插件一样。第三方扩展点挂在对应内置插件上：内置插件关掉时，相关第三方入口一起隐藏。
 

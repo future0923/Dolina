@@ -1,6 +1,6 @@
 //! The composed desktop executable enters its real automation runner without
 //! opening a window. Neither the project nor the profile outlive the test.
-use peregrine::CommandFixture;
+use dolina::CommandFixture;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -13,7 +13,7 @@ use std::{
 #[test]
 #[ignore = "requires an explicitly built and fingerprinted local service package"]
 fn runner_recovers_a_lost_reply_and_an_unstarted_slot() {
-    static SERVICE: peregrine_plugin_sdk::commands::Registration =
+    static SERVICE: dolina_plugin_sdk::commands::Registration =
         native_jobs::registration(&[env!("QUEUE_CHECK_FINGERPRINT")]);
     let package =
         std::env::var_os("QUEUE_CHECK_PACKAGE").expect("provide the reviewed service package");
@@ -28,9 +28,9 @@ fn runner_recovers_a_lost_reply_and_an_unstarted_slot() {
     let root = fixture.profile();
     let mut child = Command::new(env!("CARGO_BIN_EXE_queue-desktop"))
         .arg("--automation-runner")
-        .env("PEREGRINE_DATA_DIR", root)
+        .env("DOLINA_DATA_DIR", root)
         .env("HOME", root)
-        .env("PEREGRINE_NO_KEYCHAIN", "1")
+        .env("DOLINA_NO_KEYCHAIN", "1")
         .current_dir(root)
         .spawn()
         .unwrap();
@@ -71,7 +71,7 @@ fn runner_recovers_a_lost_reply_and_an_unstarted_slot() {
     );
     assert_ne!(runs[1]["job"]["handle"], accepted);
     assert!(
-        !root.join(".peregrine-native-jobs").exists(),
+        !root.join(".dolina-native-jobs").exists(),
         "unexpected stdio fallback"
     );
     assert!(root.join("native-data/services").is_dir());

@@ -43,9 +43,9 @@ async function registerSearch(ctx, directory) {
       if (previous !== state) revision = randomBytes(4).toString("hex")
       const update = previous && previous !== state ? "The environment changed. " : ""
       const advice = hint.tools.rg === "not_found" ? "No rg was found on this launch PATH. Prefer another search method. "
-        : hint.bundled ? "Peregrine 已提供 rg，启动路径已命中随包版本。以实际执行端权限为准。除非用户另有指定，Shell 默认用 rg -F 搜字面量、rg --files 找文件。查二进制先用 rg -a -F -b -o 定位，再限量读取附近字节。 "
+        : hint.bundled ? "Dolina 已提供 rg，启动路径已命中随包版本。以实际执行端权限为准。除非用户另有指定，Shell 默认用 rg -F 搜字面量、rg --files 找文件。查二进制先用 rg -a -F -b -o 定位，再限量读取附近字节。 "
         : hint.tools.rg === "candidate" ? "An rg candidate was found on this launch PATH. " : ""
-      const text = "Peregrine local launch PATH (" + hint.os + ") for the current request\n" +
+      const text = "Dolina local launch PATH (" + hint.os + ") for the current request\n" +
         JSON.stringify({ revision, ...hint.tools }) + "\n" + update +
         "Use only this revision. It supersedes earlier answers, including after resume. " + advice +
         "Only the launcher PATH was checked. Candidates are unverified. Respect actual tool permissions and prefer native search."
@@ -61,11 +61,11 @@ const maxBlocks = 128
 const maxCharacters = 128 * 1024
 
 export default Plugin.define({
-  id: "peregrine-command-stream",
+  id: "dolina-command-stream",
   async setup(ctx) {
-    const directory = process.env.PEREGRINE_OPENCODE_STREAM_DIR
+    const directory = process.env.DOLINA_OPENCODE_STREAM_DIR
     if (!directory) return
-    if (process.env.PEREGRINE_OPENCODE_RUNTIME === "1" && typeof ctx.session?.hook === "function") {
+    if (process.env.DOLINA_OPENCODE_RUNTIME === "1" && typeof ctx.session?.hook === "function") {
       try { await registerSearch(ctx, directory) } catch { /* keep the live event feed */ }
     }
     const request = join(directory, "request.json")

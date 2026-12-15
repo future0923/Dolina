@@ -1,6 +1,6 @@
 //! A standalone plugin fixture without access to the desktop application crate.
 use gpui_kit::{AppContext as _, Context, IntoElement, ParentElement as _, Render, Window, div};
-use peregrine_gpui::surface::Contribution;
+use dolina_gpui::surface::Contribution;
 
 const TITLE: &str = "Revision one";
 struct Screen;

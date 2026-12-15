@@ -3,15 +3,15 @@
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-const state = () => readFileSync(process.env.PEREGRINE_MOCK_OPENCODE_STATE, "utf8").trim();
+const state = () => readFileSync(process.env.DOLINA_MOCK_OPENCODE_STATE, "utf8").trim();
 if (process.argv.includes("--version")) {
     console.log(state() === "outdated" ? "1.14.0" : "2.4.4");
     process.exit(0);
 }
 if (!process.argv.includes("acp")) process.exit(2);
 
-const sessionId = state() === "overview" ? `ses_peregrine_ui_${process.pid}` : "ses_peregrine_ui";
-let mode = "peregrine-auto";
+const sessionId = state() === "overview" ? `ses_dolina_ui_${process.pid}` : "ses_dolina_ui";
+let mode = "dolina-auto";
 let prompt;
 let timers = [];
 const output = frame => console.log(JSON.stringify({ jsonrpc: "2.0", ...frame }));
@@ -19,9 +19,9 @@ const result = (id, value = {}) => output({ id, result: value });
 const update = value => output({ method: "session/update", params: { sessionId, update: value } });
 const config = () => [
     { id: "mode", category: "mode", currentValue: mode, options: [
-        { value: "peregrine-readonly", name: "Read-only" },
-        { value: "peregrine-auto", name: "Automatic" },
-        { value: "peregrine-bypass", name: "Bypass" },
+        { value: "dolina-readonly", name: "Read-only" },
+        { value: "dolina-auto", name: "Automatic" },
+        { value: "dolina-bypass", name: "Bypass" },
     ] },
     { id: "model", category: "model", currentValue: "mock/mock", options: [{ value: "mock/mock", name: "ACP UI Fixture" }] },
 ];

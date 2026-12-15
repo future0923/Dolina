@@ -21,7 +21,7 @@ fn adapter() -> &'static GenericAdapter {
         name: "Mock ACP".into(),
         command: "python3".into(),
         args: vec![script().display().to_string()],
-        bin_env: "PEREGRINE_AGENT_MOCK_TEST_BIN".into(),
+        bin_env: "DOLINA_AGENT_MOCK_TEST_BIN".into(),
         modes: vec![(PermissionMode::Bypass, "yolo".into()), (PermissionMode::Ask, "default".into())],
     })
 }
@@ -78,8 +78,8 @@ fn declared_modes_and_identity_come_from_the_spec() {
 #[test]
 fn bin_override_must_be_executable() {
     let adapter = GenericAdapter::leak(&GenericSpec {
-        id: "plugin:t/missing".into(), name: "Missing".into(), command: "peregrine-no-such-agent".into(), args: vec![],
-        bin_env: "PEREGRINE_AGENT_MISSING_TEST_BIN".into(), modes: vec![],
+        id: "plugin:t/missing".into(), name: "Missing".into(), command: "dolina-no-such-agent".into(), args: vec![],
+        bin_env: "DOLINA_AGENT_MISSING_TEST_BIN".into(), modes: vec![],
     });
     assert_eq!(adapter.locate(), None);
     assert_eq!(adapter.descriptor().modes.len(), 1, "an agent without declared modes only asks");
@@ -138,7 +138,7 @@ fn mock_agent_lists_models_chats_injects_mcp_and_restores() {
 
 /// The same adapter, declared like `examples/plugins/extra-agents`, against
 /// the real `opencode acp`: one short turn with OpenCode's free model (or
-/// `PEREGRINE_OPENCODE_ACP_MODEL`), in a fresh temporary project and a new session.
+/// `DOLINA_OPENCODE_ACP_MODEL`), in a fresh temporary project and a new session.
 #[test]
 #[ignore = "requires OpenCode on PATH with a configured model; makes one real model call"]
 fn real_opencode_acp_through_the_generic_adapter() {
@@ -147,7 +147,7 @@ fn real_opencode_acp_through_the_generic_adapter() {
         name: "OpenCode（ACP）".into(),
         command: "opencode".into(),
         args: vec!["acp".into()],
-        bin_env: "PEREGRINE_AGENT_OPENCODE_ACP_TEST_BIN".into(),
+        bin_env: "DOLINA_AGENT_OPENCODE_ACP_TEST_BIN".into(),
         modes: vec![],
     });
     let program = adapter.locate().expect("opencode on PATH");
@@ -158,7 +158,7 @@ fn real_opencode_acp_through_the_generic_adapter() {
     let mut spawn = adapter.command(&program, &launch);
     spawn.env.push(("OPENCODE_DISABLE_AUTOUPDATE".into(), "1".into()));
     // Only this process: the user's own default may be rate limited or paid.
-    let model = std::env::var("PEREGRINE_OPENCODE_ACP_MODEL").unwrap_or_else(|_| "opencode/big-pickle".into());
+    let model = std::env::var("DOLINA_OPENCODE_ACP_MODEL").unwrap_or_else(|_| "opencode/big-pickle".into());
     spawn.env.push(("OPENCODE_CONFIG_CONTENT".into(), serde_json::json!({ "model": model }).to_string()));
     let options = DriverOptions { title: None, resume: None, mode: PermissionMode::Ask };
     let mut runner = StageRunner::new(adapter.create_driver(options), None);

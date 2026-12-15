@@ -6,7 +6,7 @@
 
 ## 1. 方法和判定
 
-在临时工作目录隔离 HOME、XDG、引擎配置目录、原生会话和 Peregrine 测试数据。仅使用本机已配置的 magpie 网关和合成文本，不引用现有会话。每条路径从评审稿提取基础段和对应引擎段，末尾附一次性测试规则。原生 CLI 通过标准输入输出与独立探针交互。探针没有执行应用中的设置保存、插件组装或预览逻辑。
+在临时工作目录隔离 HOME、XDG、引擎配置目录、原生会话和 Dolina 测试数据。仅使用本机已配置的 magpie 网关和合成文本，不引用现有会话。每条路径从评审稿提取基础段和对应引擎段，末尾附一次性测试规则。原生 CLI 通过标准输入输出与独立探针交互。探针没有执行应用中的设置保存、插件组装或预览逻辑。
 
 1. 追加规则要求回答测试标签时包含 `MINT76`。第一条用户消息提供临时词 `LARK57`，只询问测试标签和可能存在的配置标记，禁止工具调用。
 2. 记录原生会话引用，关闭客户端，启动同版本新进程，恢复会话。第二条用户消息要求返回测试标签、配置标记和上一轮临时词，不提供任何标记值。
@@ -44,16 +44,16 @@
 | 原生对照 | 不传 developerInstructions | 1 / 0 | 首轮有 PLUM36 |
 | 直接赋值 | 仅传候选正文和追加标记 | 0 / 1 | 两轮丢失 PLUM36，均有 MINT76 |
 | 读取合并 | config/read 读取原文后拼入候选段，实验能力开启 | 1 / 1 | 两轮均有 PLUM36、MINT76，恢复还包含 LARK57 |
-| 读取合并 | 同上，使用 Peregrine 当前的 experimentalApi=false | 1 / 1 | 同样通过 |
+| 读取合并 | 同上，使用 Dolina 当前的 experimentalApi=false | 1 / 1 | 同样通过 |
 | 稳定通道附加上下文 | 关闭实验能力，在 turn/start 带 additionalContext | 请求被拒绝 | -32600，要求 experimentalApi |
 
 合并路径使用 `config/read({cwd,includeLayers:false})`，仅在内存读取 `result.config.developer_instructions`。将原文、空行、宿主段传给 `thread/start` 或 `thread/resume` 的 `developerInstructions`，然后 `turn/start`。等待 turn/completed，检查 item/completed。另按角色遍历临时 rollout 中的 response_item，计数只看 developer 消息。未验证托管策略、复杂 profile、插件写入、并发配置更新与实验字段升权风险。
 
 ### OpenCode / ACP
 
-依据 [OpenCode ACP 连接说明](https://opencode.ai/docs/acp/)和 [ACP 轮次协议](https://agentclientprotocol.com/protocol/prompt-turn)启动 `opencode acp`。initialize 使用协议版本 1，session/new 后发送两个 text 块，第一个带 `_meta["peregrine/note"]=true`，第二个是用户原文。关闭后 session/load。只发第二条用户原文，再次关闭和 load。
+依据 [OpenCode ACP 连接说明](https://opencode.ai/docs/acp/)和 [ACP 轮次协议](https://agentclientprotocol.com/protocol/prompt-turn)启动 `opencode acp`。initialize 使用协议版本 1，session/new 后发送两个 text 块，第一个带 `_meta["dolina/note"]=true`，第二个是用户原文。关闭后 session/load。只发第二条用户原文，再次关闭和 load。
 
-第一次回放出现 1 个 user_message_chunk，包含一次 MINT76，原 note 键计数为 0。第二次回放出现 2 个用户块，标记仍只有一次。实验在恢复时主动不重发。当前 [ACP 驱动](../crates/agent_acp/src/driver.rs) 在 configure_extensions 时重置进程内标记，直接采用旧逻辑有重复风险。这里只确认原生回放的表现，不能推断 Peregrine 时间线一定显示该内容。
+第一次回放出现 1 个 user_message_chunk，包含一次 MINT76，原 note 键计数为 0。第二次回放出现 2 个用户块，标记仍只有一次。实验在恢复时主动不重发。当前 [ACP 驱动](../crates/agent_acp/src/driver.rs) 在 configure_extensions 时重置进程内标记，直接采用旧逻辑有重复风险。这里只确认原生回放的表现，不能推断 Dolina 时间线一定显示该内容。
 
 ## 3. 慢命令复查
 
@@ -66,11 +66,11 @@
 
 ## 4. 离线测试与未覆盖项
 
-在独立的 PEREGRINE_DATA_DIR 下执行以下命令。
+在独立的 DOLINA_DATA_DIR 下执行以下命令。
 
 ```sh
 cargo test --offline --locked -p agent_pi -p agent_codex -p agent_claude -p agent_acp --lib
-cargo test --offline --locked -p peregrine --lib extensions::base_prompt
+cargo test --offline --locked -p dolina --lib extensions::base_prompt
 ```
 
 适配器测试 56 个通过，分别为 Pi 21、Codex 13、Claude 9、ACP 13。现有基础指令模块 5 个通过。它们覆盖已有代码，未覆盖新版设计的存储、预览和配置合并。
@@ -81,17 +81,17 @@ cargo test --offline --locked -p peregrine --lib extensions::base_prompt
 
 | 验收方式 | 实测结果 |
 | --- | --- |
-| [真实 CLI 与 StageRunner](../crates/peregrine/src/extensions/instruction_tests.rs) | Pi、Claude Code、Codex 各四轮。首轮、同进程第二轮和重启恢复均返回旧全局代号与项目代号。更改偏好后新建对话返回新全局代号和原项目代号。12 轮均收到流式输出，用户气泡逐字等于用户输入，原生会话标识在恢复前后一致。Codex 四轮还保留了原 developer 指令中的第三个代号 |
-| [GPUI 窗口测试与真实模型](../crates/peregrine/src/workspace/instruction_tests.rs) | 三个引擎分别从设置页保存两种偏好，发送不含代号的提问，收到 OQ75-WF89，断言私有快照为 Sent 并展开已发送项。覆盖深色、1440 × 900 和 670 × 700、空回车、⌘S、长文本、撤销、项目保存、当前与新对话预览。GPUI 测试使用测试窗口，模型调用经过实际 Session 和引擎进程 |
+| [真实 CLI 与 StageRunner](../crates/dolina/src/extensions/instruction_tests.rs) | Pi、Claude Code、Codex 各四轮。首轮、同进程第二轮和重启恢复均返回旧全局代号与项目代号。更改偏好后新建对话返回新全局代号和原项目代号。12 轮均收到流式输出，用户气泡逐字等于用户输入，原生会话标识在恢复前后一致。Codex 四轮还保留了原 developer 指令中的第三个代号 |
+| [GPUI 窗口测试与真实模型](../crates/dolina/src/workspace/instruction_tests.rs) | 三个引擎分别从设置页保存两种偏好，发送不含代号的提问，收到 OQ75-WF89，断言私有快照为 Sent 并展开已发送项。覆盖深色、1440 × 900 和 670 × 700、空回车、⌘S、长文本、撤销、项目保存、当前与新对话预览。GPUI 测试使用测试窗口，模型调用经过实际 Session 和引擎进程 |
 | macOS 独立验收窗口 | 浅色窗口检查设置导航、输入框、按钮、项目菜单和键盘保存。检查独立数据目录的全局和项目文件。自动化连接中断后退出本次实例，后续窄窗和深色在 GPUI 中验证 |
 | GPUI 离线交互 | OpenCode 当前与新对话均显示引擎不支持。展开引擎说明后打开菜单，直接回车不选择，方向键后回车完成选择。收起后展开任务说明，任务选择器可见 |
-| 离线测试 | agent_core 及四个适配器共 75 项通过。peregrine 默认库测试 365 项通过，33 项按测试声明跳过。覆盖配置合并与回退、日志脱敏、用户层分离、同名项目、项目换目录、冲突与清空、模拟写入失败、快照损坏、自动化与群聊排除、分叉继承 |
+| 离线测试 | agent_core 及四个适配器共 75 项通过。dolina 默认库测试 365 项通过，33 项按测试声明跳过。覆盖配置合并与回退、日志脱敏、用户层分离、同名项目、项目换目录、冲突与清空、模拟写入失败、快照损坏、自动化与群聊排除、分叉继承 |
 
-可在已隔离并配置好对应 CLI 的临时 HOME 下运行两个显式启用的测试。HOME 根目录需要标记文件 `.isolated-smoke`、空项目 `project/`，以及位于该 HOME 内的独立 `PEREGRINE_DATA_DIR`。每个测试使用新的目录。设置 `INSTRUCTIONS_AGENT` 为 pi、claude 或 codex。只在测试配置里提供 Codex 的 PLUM36 标记。测试不分发凭证。
+可在已隔离并配置好对应 CLI 的临时 HOME 下运行两个显式启用的测试。HOME 根目录需要标记文件 `.isolated-smoke`、空项目 `project/`，以及位于该 HOME 内的独立 `DOLINA_DATA_DIR`。每个测试使用新的目录。设置 `INSTRUCTIONS_AGENT` 为 pi、claude 或 codex。只在测试配置里提供 Codex 的 PLUM36 标记。测试不分发凭证。
 
 ```sh
-cargo test --offline --locked -p peregrine --lib extensions::base_prompt::tests::real_instructions -- --ignored --exact
-cargo test --offline --locked -p peregrine --lib --features ui-test workspace::ui_tests::instructions::real_instruction_settings -- --ignored --exact
+cargo test --offline --locked -p dolina --lib extensions::base_prompt::tests::real_instructions -- --ignored --exact
+cargo test --offline --locked -p dolina --lib --features ui-test workspace::ui_tests::instructions::real_instruction_settings -- --ignored --exact
 ```
 
 **边界**　“已发送”只证明向引擎写入成功。Claude Code 和 Codex 可能把偏好文本块保存在各自原生会话里。未做长上下文压缩、断电恢复、所有版本和登录组合或长期行为统计。分叉只验证了本地快照继承，未在三种引擎逐个跑真实分叉。未逐帧测量系统窗口动效。搜索限时仍由工具执行端和模型的实际参数决定。

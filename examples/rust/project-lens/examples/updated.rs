@@ -1,6 +1,6 @@
 // Second package used only by check-update.sh. Deliberately retain "refresh"
 // so a stale event can have both the same action and the same wire revision.
-use peregrine_plugin_api::{
+use dolina_plugin_api::{
     service::{self, Request},
     ui::{Node, Node::*},
 };

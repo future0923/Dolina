@@ -1,26 +1,28 @@
-# Peregrine 架构：多智能体
+# Dolina 架构：多智能体
 
-Peregrine 是一个桌面控制台：在同一个界面里驱动多种编程 Agent（pi、Codex、Claude Code，以及说 ACP 的 OpenCode、Gemini CLI、Kimi Code 等），管理它们的会话、审批、改动和并发。
+Dolina 是一个桌面控制台：在同一个界面里驱动多种编程 Agent（pi、Codex、Claude Code，以及说 ACP 的 OpenCode、Gemini CLI、Kimi Code 等），管理它们的会话、审批、改动和并发。
 
-这份文档定下目标架构和落地顺序。界面另见[统一原型](../design/peregrine-prototype.html)和[页面索引](../design/README.md)，按 AGENTS.md 的流程先审后做。
+这份文档定下目标架构和落地顺序。界面另见[统一原型](../design/dolina-prototype.html)和[页面索引](../design/README.md)，按 AGENTS.md 的流程先审后做。
+
+后续开发从[功能总清单与实施顺序](DELIVERY_PLAN.md)进入。详细方案见[代码变更与独立工作区](WORKSPACE_CHANGES.md)、[桌面协作与恢复](multi-agent/desktop-collaboration.md)和[工作区验收矩阵](WORKSPACE_ROADMAP.md)。
 
 **技术栈不变：** 应用全部用 Rust 实现，界面用 GPUI（`gpui-kit`）。Agent 运行层也是 Rust crate。统一原型（HTML）只用来设计和审核界面，不是实现。唯一的非 Rust 部分是加载进 pi 的扩展（pi 只接受 TypeScript 扩展），现在就是这样。
 
-设计参考了 [Antumi](https://github.com/flyhero/antumi) 的 core 架构（注册表、无 IO 的协议驱动、按阶段记日志、权限模式按语义统一），按 Peregrine 的规模做了取舍，见文末「不照搬的部分」。
+设计参考了 [Antumi](https://github.com/flyhero/antumi) 的 core 架构（注册表、无 IO 的协议驱动、按阶段记日志、权限模式按语义统一），按 Dolina 的规模做了取舍，见文末「不照搬的部分」。
 
 ## 1. 原则
 
 - **界面只认一套聊天模型。** 不管背后是哪个 Agent，界面拿到的都是同一种 `ChatItem`。Agent 之间的差别只在驱动和适配层里。
 - **只在注册处认名字。** 除了 Agent 注册表，代码里不出现 `if agent == Pi`。需要不同行为时，在 Agent 的说明数据里加字段，或在适配层里加方法，其余代码只问它们。
 - **协议驱动不做 IO。** 驱动只把收到的帧算成聊天条目，并告诉外层要发什么帧。进程、读写、日志都在外层。于是实时运行和从日志重放得到同样的界面，驱动可以用录好的帧做单元测试。
-- **会话归 Peregrine 管。** Peregrine 记下会话用了哪个 Agent、哪些项目、Agent 自己的会话 id。Agent 的原生会话只是会话的一个阶段，可以换 Agent、可以恢复、可以分叉。
+- **会话归 Dolina 管。** Dolina 记下会话用了哪个 Agent、哪些项目、Agent 自己的会话 id。Agent 的原生会话只是会话的一个阶段，可以换 Agent、可以恢复、可以分叉。
 - **启动命令是 argv 数组，从不经过 shell。**
 - **先单进程，留好拆分的边界。** Agent 运行层不依赖 GPUI，接口是「命令进、事件出」，以后可以原样搬进独立的后台进程。
 
 ## 2. 总体结构
 
 ```
-┌──────────────── peregrine（GPUI 界面）────────────────┐
+┌──────────────── dolina（GPUI 界面）────────────────┐
 │ 侧栏 / 分屏会话 / 总览 / 设置 → 智能体 / 审查面板          │
 │ Session 实体：持有一个 StageHandle，只渲染 ChatItem       │
 └──────────────────────┬────────────────────────────────┘
@@ -43,11 +45,11 @@ Peregrine 是一个桌面控制台：在同一个界面里驱动多种编程 Age
 | crate | 职责 |
 |---|---|
 | `agent_core` | 共用模型、两个 trait、Host、StageRunner、Store、环境检测、交接。不依赖 GPUI，也不依赖任何具体 Agent。 |
-| `agent_pi` | 由现在的 `pi_rpc` 演变：保留协议类型，`PiClient` 换成 `PiDriver`（无 IO）和 `PiAdapter`。Peregrine 的 pi 扩展也搬到这里。 |
+| `agent_pi` | 由现在的 `pi_rpc` 演变：保留协议类型，`PiClient` 换成 `PiDriver`（无 IO）和 `PiAdapter`。Dolina 的 pi 扩展也搬到这里。 |
 | `agent_codex` | `codex app-server` 的 JSON-RPC 驱动和适配层。 |
 | `agent_acp` | 通用 ACP 驱动。每个说 ACP 的 Agent 写一份 `AcpDialect` 和一个适配层。 |
 | `agent_claude` | `claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio`；从 CLI 握手读取模型和命令，使用 `--resume <uuid>` 续聊。 |
-| `peregrine` | 界面和注册表（`agents.rs`）。只通过 `agent_core` 的接口和 Agent 打交道。 |
+| `dolina` | 界面和注册表（`agents.rs`）。只通过 `agent_core` 的接口和 Agent 打交道。 |
 
 注册表用一个枚举 `AgentKind` 加穷尽的 `match`：新增一种 Agent，漏写说明数据、适配层或图标的地方都过不了编译。
 
@@ -119,7 +121,7 @@ pub struct Launch {
 
 ```rust
 pub trait ChatDriver: Send {
-    fn apply(&mut self, record: &Record);           // 收到的帧、发出的帧、Peregrine 的备注、进程退出
+    fn apply(&mut self, record: &Record);           // 收到的帧、发出的帧、Dolina 的备注、进程退出
     fn due(&mut self) -> Vec<Frame>;                // 现在该发的帧：握手、对未处理请求的默认回答
     fn ready(&self) -> bool;                        // 握手完成，可以发消息
     fn items(&self) -> &[ChatItem];
@@ -144,7 +146,7 @@ pub trait ChatDriver: Send {
 pub struct AcpDialect {
     pub name: &'static str,
     pub id_prefix: &'static str,                          // 写进请求 id 和日志，定下后不改
-    pub modes: &'static [(PermissionMode, &'static str)], // Peregrine 的模式 → 它的模式 id
+    pub modes: &'static [(PermissionMode, &'static str)], // Dolina 的模式 → 它的模式 id
     pub auth_method: Option<&'static str>,                // 启动后 authenticate 用的方法 id
     // 之后按需加：模式通知、工具命名、借权限请求发来的提问和计划、用量口径、会话丢失的错误……
 }
@@ -173,7 +175,7 @@ pub enum ChatItem {
 
 ## 5. 权限模式
 
-Peregrine 按语义定义一套模式，每个 Agent 只声明自己真有的，并用自己的叫法显示：
+Dolina 按语义定义一套模式，每个 Agent 只声明自己真有的，并用自己的叫法显示：
 
 | 模式 | 语义 | pi | Codex | Claude Code |
 |---|---|---|---|---|
@@ -183,7 +185,7 @@ Peregrine 按语义定义一套模式，每个 Agent 只声明自己真有的，
 | `AcceptEdits` | 改文件直接做，运行命令前问 | 执行命令前询问 | 自动 | 自动接受编辑 |
 | `Bypass` | 什么都不问 | 完全访问 | 全部放行 | 全部放行 |
 
-- pi 本身什么都不问，所以模式由 Peregrine 的 pi 扩展执行（现在已经是这样）：拦截工具调用，拒绝或转成审批。
+- pi 本身什么都不问，所以模式由 Dolina 的 pi 扩展执行（现在已经是这样）：拦截工具调用，拒绝或转成审批。
 - Codex 对应它的原生沙箱和审批策略（`read-only` + `never` / `workspace-write` + `on-request` / `danger-full-access` + `never`）。Codex 的「自动」在沙箱内直接运行，越界才会询问，不等同于 pi 的「执行命令前询问」。原生审批只能回复服务端给出的决定，不能编辑待审批的动作。
 - 切换 Agent 时，新 Agent 没有当前模式就退回它的默认模式，并在切换前显示出来。
 - 全局默认模式在设置里选；某个 Agent 没有这个模式时，新会话用它的默认模式并给出提示。
@@ -218,7 +220,7 @@ pub struct StageMeta {
 
 ### 存储
 
-放在 `~/Library/Application Support/Peregrine/`：
+放在 `~/Library/Application Support/Dolina/`：
 
 ```
 projects.json                       项目和它们的目录（第一个是主目录）
@@ -229,7 +231,7 @@ conversations/<id>/stages/<stage>.jsonl   阶段日志，每行一条 Record
 conversations/<id>/handoffs/<n>.md  交接文件
 ```
 
-`Record` 有这几种：`start`（进程启动）、`import`（原会话历史）、`in`（收到的帧）、`out`（发出的帧）、`note`（Peregrine 的备注）、`option`（切换了模式或模型）、`answer`（用户的审批和回答）、`exit`（进程退出码和 stderr 末尾）。
+`Record` 有这几种：`start`（进程启动）、`import`（原会话历史）、`in`（收到的帧）、`out`（发出的帧）、`note`（Dolina 的备注）、`option`（切换了模式或模型）、`answer`（用户的审批和回答）、`exit`（进程退出码和 stderr 末尾）。
 
 临时启动日志写在应用数据目录的 `stages/` 下；用户发消息后，该运行阶段的记录放进会话自己的 `stages/`，不受临时清理影响。Pi 的文本及思考增量、实时 token 数、工具输出尾部随原事件时间记录。恢复时优先读 Pi 原生活动分支，按工具调用 ID 补回审批，只为匹配的未完成回合补本地流式尾段；原生文件缺失时可读本地记录但不能续聊。原 Pi 会话文件不受索引和重放影响。
 
@@ -257,16 +259,16 @@ conversations/<id>/handoffs/<n>.md  交接文件
   - Claude Code：`--add-dir`。
   - ACP：按优先顺序，Agent 声明 `additionalDirectories` 时放进会话；否则用它的启动参数（Gemini `--include-directories`、Cursor `--add-dir`）；都没有时在首条消息前列出其余目录的绝对路径，这时不提供只读参考。
 - 只读参考项目由能拦截的驱动或扩展拒绝在其中编辑；拦不住的 Agent 不提供只读参考。
-- `@` 引用文件由 Peregrine 自己在所有目录里建索引：主目录的文件插入相对路径，其余插入绝对路径。
+- `@` 引用文件由 Dolina 自己在所有目录里建索引：主目录的文件插入相对路径，其余插入绝对路径。
 
 ## 8. 环境检测
 
 - 图形界面启动的程序拿不到用户 shell 的 PATH。启动时用登录 shell 读一次 PATH（`$SHELL -lc 'printf %s "$PATH"'`，限时），检测和启动 Agent 都用它。
 - 每个适配层负责：找可执行文件、限时问 `--version`、判断是否登录。
-  - pi：`PEREGRINE_PI_BIN`、程序旁边打包的 pi、PATH；登录看 pi 的 `auth.json` 或服务商的环境变量。
+  - pi：`DOLINA_PI_BIN`、程序旁边打包的 pi、PATH；登录看 pi 的 `auth.json` 或服务商的环境变量。
   - Codex：PATH，再找 ChatGPT.app 里带的 codex；登录读 `~/.codex/auth.json` 和 `config.toml`（ChatGPT 登录、API Key 或自定义服务商都算已登录）。
   - Claude Code：`claude auth status`。
-- 结果分三组：**已安装**（已就绪 / 需登录 / 需检查，可停用）、**可安装**（给出安装命令，可在终端里安装）、**暂未支持**（找到了命令但 Peregrine 还不能驱动）。
+- 结果分三组：**已安装**（已就绪 / 需登录 / 需检查，可停用）、**可安装**（给出安装命令，可在终端里安装）、**暂未支持**（找到了命令但 Dolina 还不能驱动）。
 - 启动时检测一次；设置页里可以「重新检测」。版本过旧时给出最低版本要求。
 
 ## 9. 并发和总览
@@ -287,7 +289,7 @@ conversations/<id>/handoffs/<n>.md  交接文件
 当前会话存储与 Codex 接入的执行清单、验收门槛见[实现步骤](IMPLEMENTATION_PLAN.md)。
 
 1. **抽出 `agent_core`，把 pi 迁过去。** 定义 `ChatItem`、两个 trait、StageRunner 和阶段日志；`pi_rpc` 改成 `agent_pi`；`Session` 改为只渲染 `ChatItem`。用户看到的行为不变，验收标准是 pi 的现有功能全部照旧，重放和实时一致。
-2. **会话归 Peregrine 管。** Store、导入已有 pi 会话、项目持久化、多目录项目、环境检测。
+2. **会话归 Dolina 管。** Store、导入已有 pi 会话、项目持久化、多目录项目、环境检测。
 3. **接 Codex。**
 4. **通用 ACP**，依次接 OpenCode、Gemini CLI、Kimi Code；再接 Claude Code。
 5. **移交、并发上限、总览。**
@@ -301,7 +303,7 @@ conversations/<id>/handoffs/<n>.md  交接文件
 
 ### 第二阶段：多目录项目
 
-- 命名项目和目录顺序保存到 Peregrine 应用数据目录的 `projects.json`；第一个目录是新对话的工作目录。额外目录由 Pi 启动时的附加系统说明传入，不改变权限策略。已有会话仍使用创建时的工作目录，不移动原始记录。
+- 命名项目和目录顺序保存到 Dolina 应用数据目录的 `projects.json`；第一个目录是新对话的工作目录。额外目录由 Pi 启动时的附加系统说明传入，不改变权限策略。已有会话仍使用创建时的工作目录，不移动原始记录。
 - 会话索引统一登记、打开和恢复 Pi 对话，也只读导入平铺与按目录分组的旧历史。按索引选择原生 Pi 会话并加载持久阶段日志；缺失或不匹配的恢复目标不自动切到新会话。
 - `@` 搜索是在本地后台建立的文件名索引，不读取文件内容。索引尊重忽略规则，并避免遍历隐藏文件、依赖目录和符号链接。主目录用相对引用，其他目录用绝对引用。
 
@@ -309,4 +311,4 @@ conversations/<id>/handoffs/<n>.md  交接文件
 
 - **三层进程**（界面 / core 服务 / 后台进程，中间走 WebSocket 和 Unix socket）：单人用的 Rust 桌面应用先不需要。保留「命令进、事件出」的边界，需要时再拆。
 - **协议版本协商、手机端、团队、任务看板、额度追踪、宠物**：和现在的目标无关。
-- **Antumi 的界面**：只借思路（Agent 选择锁定后改为移交、按 Agent 显示各自的模式名、环境检测分三组、有一个汇总所有会话的总览），视觉沿用 Peregrine 自己的统一原型。总览做成按进度排的看板，是 Peregrine 自己的设计。
+- **Antumi 的界面**：只借思路（Agent 选择锁定后改为移交、按 Agent 显示各自的模式名、环境检测分三组、有一个汇总所有会话的总览），视觉沿用 Dolina 自己的统一原型。总览做成按进度排的看板，是 Dolina 自己的设计。

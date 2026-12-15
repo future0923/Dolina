@@ -6,14 +6,14 @@ const phases = ["Initial launch", "Same process", "After a PATH contents change"
 const states = ["11111111", "11111111", "22222222", "33333333"].map((revision, i) => ({
   revision, rg: i === 2 ? "candidate" : "not_found", git: "candidate", grep: "candidate",
 }));
-const hint = i => "Peregrine local launch PATH (macos) for the current request\n" + JSON.stringify(states[i]);
+const hint = i => "Dolina local launch PATH (macos) for the current request\n" + JSON.stringify(states[i]);
 function request(i, context = hint(i)) {
   return {
     tools: [{ type: "function" }],
     messages: [
       { role: "system", content: [{ type: "text", text: context }] },
       { role: "assistant", content: JSON.stringify(states[0]) },
-      { role: "user", content: phases[i] + ". Read the current Peregrine local launch PATH snapshot." },
+      { role: "user", content: phases[i] + ". Read the current Dolina local launch PATH snapshot." },
     ],
   };
 }

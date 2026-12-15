@@ -57,6 +57,12 @@ static DESCRIPTOR: AgentDescriptor = AgentDescriptor {
 pub struct GeminiAdapter;
 pub static GEMINI: GeminiAdapter = GeminiAdapter;
 
+impl GeminiAdapter {
+    pub fn managed_home(root: &Path) -> PathBuf {
+        root.join("gemini-managed")
+    }
+}
+
 fn version_parts(version: &str) -> Option<((u64, u64, u64), bool)> {
     let version = version.trim().trim_start_matches('v').split('+').next()?;
     let (core, prerelease) = version.split_once('-').map_or((version, false), |(core, _)| (core, true));
@@ -84,8 +90,12 @@ fn auth_env(path: &Path) -> Vec<(String, String)> {
     environment.into_iter().collect()
 }
 
-fn spawn(program: &Path, cwd: PathBuf) -> Spawn {
-    let mut env = gemini_dir().map(|dir| auth_env(&dir.join(".env"))).unwrap_or_default();
+fn spawn(program: &Path, cwd: PathBuf, native: bool) -> Spawn {
+    let mut env = if native {
+        gemini_dir().map(|dir| auth_env(&dir.join(".env"))).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     env.push(("NO_BROWSER".into(), "true".into()));
     Spawn { program: program.into(), cwd, args: vec!["--acp".into(), "--approval-mode".into(), "default".into()], env }
 }
@@ -98,7 +108,7 @@ fn disabled_mcp_policy(dir: &Path, names: &[String]) -> io::Result<PathBuf> {
     names.sort();
     names.dedup();
     let rules = names.iter().map(|name| format!(
-        "[[rule]]\ntoolName = \"*\"\nmcpName = {}\ndecision = \"deny\"\npriority = 999\ndenyMessage = \"Turned off for this conversation in Peregrine.\"\n",
+        "[[rule]]\ntoolName = \"*\"\nmcpName = {}\ndecision = \"deny\"\npriority = 999\ndenyMessage = \"Turned off for this conversation in Dolina.\"\n",
         Value::from(name.as_str()),
     )).collect::<Vec<_>>().join("\n");
     let digest = rules.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
@@ -113,7 +123,7 @@ fn disabled_mcp_policy(dir: &Path, names: &[String]) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn metadata_home(original: Option<&Path>, home: &Path) -> io::Result<()> {
+fn metadata_home(original: Option<&Path>, home: &Path) -> io::Result<Value> {
     let target = home.join(".gemini");
     fs::create_dir(&target)?;
     let mut settings = json!({"general":{"enableAutoUpdate":false},"telemetry":{"enabled":false},"security":{"folderTrust":{"enabled":false}}});
@@ -137,7 +147,8 @@ fn metadata_home(original: Option<&Path>, home: &Path) -> io::Result<()> {
             }
         }
     }
-    fs::write(target.join("settings.json"), settings.to_string())
+    fs::write(target.join("settings.json"), settings.to_string())?;
+    Ok(settings)
 }
 
 pub(crate) fn model_catalog(dialect: &AcpDialect, session: &Value) -> Catalog {
@@ -181,7 +192,7 @@ impl AgentAdapter for GeminiAdapter {
     fn stop_grace(&self) -> Option<Duration> { Some(Duration::from_secs(3)) }
 
     fn locate(&self) -> Option<PathBuf> {
-        if let Some(path) = std::env::var_os("PEREGRINE_GEMINI_BIN") {
+        if let Some(path) = std::env::var_os("DOLINA_GEMINI_BIN") {
             let path = PathBuf::from(path);
             return agent_core::executable(&path).then_some(path);
         }
@@ -191,9 +202,21 @@ impl AgentAdapter for GeminiAdapter {
     fn catalog(&self, program: &Path) -> Result<Catalog, String> {
         let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
         let cwd = temp.path().join("project");
-        fs::create_dir(&cwd).and_then(|_| metadata_home(gemini_dir().as_deref(), temp.path()))
+        let settings = fs::create_dir(&cwd).and_then(|_| metadata_home(gemini_dir().as_deref(), temp.path()))
             .map_err(|error| format!("无法准备 Gemini CLI 探测：{error}"))?;
-        let mut spawn = spawn(program, cwd.clone());
+        let mut spawn = spawn(program, cwd.clone(), true);
+        // A stale OAuth preference alone can start an interactive flow even
+        // with NO_BROWSER. Never request interactive auth during discovery.
+        let dir = temp.path().join(".gemini");
+        let auth = settings["security"]["auth"]["selectedType"].as_str();
+        let has_env = AUTH_ENV.iter().any(|key| {
+            std::env::var_os(key).is_some() || spawn.env.iter().any(|(name, _)| name == key)
+        });
+        if !dir.join("oauth_creds.json").is_file() && !dir.join("google_accounts.json").is_file()
+            && (auth == Some("oauth-personal") || (auth.is_none() && !has_env))
+        {
+            return Ok(Catalog::default());
+        }
         spawn.env.push((HOME_ENV.into(), temp.path().to_string_lossy().into_owned()));
         let mut probe = Probe::open(DESCRIPTOR.label, &spawn, Duration::from_secs(25)).map_err(|error| error.message)?;
         match probe.call("session/new", json!({"cwd":cwd,"mcpServers":[]})) {
@@ -207,8 +230,25 @@ impl AgentAdapter for GeminiAdapter {
     }
 
     fn command(&self, program: &Path, launch: &Launch) -> Spawn {
-        let mut spawn = spawn(program, launch.cwd.clone());
-        if let Some(home) = &launch.extensions.gemini_home {
+        let injection = launch.extensions.model_injection.as_ref();
+        let mut spawn = spawn(program, launch.cwd.clone(), injection.is_none());
+        if let Some(selection) = injection {
+            let provider = selection.active_provider().expect("validated model injection");
+            // Suppress inherited Google/Vertex defaults, even for a keyless local
+            // gateway. Gemini requires a nonempty key in API-key mode.
+            spawn.env.extend([
+                ("GOOGLE_GENAI_USE_VERTEXAI".into(), "false".into()),
+                ("GOOGLE_GENAI_USE_GCA".into(), "false".into()),
+                ("GOOGLE_API_KEY".into(), String::new()),
+                ("GEMINI_CLI_AUTH_OVERRIDE".into(), "gemini-api-key".into()),
+                ("GOOGLE_GEMINI_BASE_URL".into(), provider.base_url.clone()),
+                ("GEMINI_API_KEY".into(), provider.api_key.clone().unwrap_or_else(|| "dolina-local".into())),
+            ]);
+            spawn.args.extend(["-m".into(), selection.model_id.clone()]);
+        }
+        let home = launch.extensions.gemini_home.clone()
+            .or_else(|| injection.map(|_| Self::managed_home(&agent_core::data_dir())));
+        if let Some(home) = home {
             spawn.env.push((HOME_ENV.into(), home.to_string_lossy().into_owned()));
         }
         for dir in &launch.extra_dirs {

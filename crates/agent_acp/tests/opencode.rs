@@ -9,7 +9,7 @@ use agent_core::{
 };
 use common::{Stage, read_fixture};
 
-/// Play a recording: every frame Peregrine sent must be one the driver asks for at that point.
+/// Play a recording: every frame Dolina sent must be one the driver asks for at that point.
 fn play(name: &str, resume: Option<&str>, mode: PermissionMode) -> (Stage, Vec<Record>) {
     let records = read_fixture(name);
     let mut stage = Stage::new(&OPENCODE_DIALECT, resume, mode);
@@ -188,9 +188,9 @@ fn history_a_load_replays_stays_out_of_the_log_and_the_chat() {
         id: "opencode",
         name: "OpenCode",
         modes: &[
-            (PermissionMode::ReadOnly, "peregrine-readonly"),
-            (PermissionMode::AcceptEdits, "peregrine-auto"),
-            (PermissionMode::Bypass, "peregrine-bypass"),
+            (PermissionMode::ReadOnly, "dolina-readonly"),
+            (PermissionMode::AcceptEdits, "dolina-auto"),
+            (PermissionMode::Bypass, "dolina-bypass"),
         ],
         auth_method: Some("opencode-login"),
         prefer_resume: false,
@@ -229,10 +229,10 @@ fn a_session_opencode_no_longer_has_is_reported_and_not_replaced() {
 }
 
 #[test]
-fn read_only_and_bypass_switch_to_peregrines_own_agents() {
+fn read_only_and_bypass_switch_to_dolinas_own_agents() {
     let (stage, records) = play("opencode-readonly.jsonl", None, PermissionMode::ReadOnly);
     assert!(records.iter().any(|record| matches!(record, Record::Out { frame, .. }
-        if frame["params"]["configId"] == "mode" && frame["params"]["value"] == "peregrine-readonly")));
+        if frame["params"]["configId"] == "mode" && frame["params"]["value"] == "dolina-readonly")));
     let tool = tools(&stage)[0];
     assert_eq!(tool.status, ToolStatus::Failed);
     assert!(!std::path::Path::new("/work/repo/notes.md").exists());
@@ -240,7 +240,7 @@ fn read_only_and_bypass_switch_to_peregrines_own_agents() {
 
     let (stage, records) = play("opencode-bypass.jsonl", None, PermissionMode::Bypass);
     assert!(records.iter().any(|record| matches!(record, Record::Out { frame, .. }
-        if frame["params"]["configId"] == "mode" && frame["params"]["value"] == "peregrine-bypass")));
+        if frame["params"]["configId"] == "mode" && frame["params"]["value"] == "dolina-bypass")));
     assert!(!records.iter().any(|record| matches!(record, Record::In { frame, .. } if frame["method"] == "session/request_permission")));
     assert_eq!(tools(&stage)[0].status, ToolStatus::Done);
     assert_replays("opencode-bypass.jsonl", &stage, None, PermissionMode::Bypass);
@@ -272,8 +272,8 @@ fn additional_directories_go_into_the_session() {
 fn real_free_model_recordings_replay_the_same() {
     let (stage, _) = play("opencode-free.jsonl", None, PermissionMode::AcceptEdits);
     let tool = tools(&stage)[0];
-    assert_eq!(tool.input["command"], "echo PEREGRINE_OK");
-    assert!(tool.output.contains("PEREGRINE_OK"));
+    assert_eq!(tool.input["command"], "echo DOLINA_OK");
+    assert!(tool.output.contains("DOLINA_OK"));
     assert!(matches!(tool.approval, Some(ApprovalOutcome::Allowed { .. })));
     assert_replays("opencode-free.jsonl", &stage, None, PermissionMode::AcceptEdits);
 
@@ -304,13 +304,13 @@ fn options_belong_to_opencode() {
     let frames = stage.driver.set_option(&ChatOption::Mode(PermissionMode::ReadOnly)).unwrap();
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0]["method"], "session/set_config_option");
-    assert_eq!(frames[0]["params"]["value"], "peregrine-readonly");
+    assert_eq!(frames[0]["params"]["value"], "dolina-readonly");
     let free = agent_core::ModelInfo { id: "opencode/big-pickle".into(), provider: "opencode".into(), ..Default::default() };
     let frames = stage.driver.set_option(&ChatOption::Model(free)).unwrap();
     assert_eq!(frames[0]["params"], serde_json::json!({"sessionId":SESSION,"configId":"model","value":"opencode/big-pickle"}));
 }
 
-/// Peregrine registers a conversation only on its first message, so the handshake is logged
+/// Dolina registers a conversation only on its first message, so the handshake is logged
 /// outside it and the conversation's own log starts mid-session. Restoring must still show it.
 #[test]
 fn a_conversation_whose_log_starts_after_the_handshake_restores_whole() {

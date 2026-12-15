@@ -7,8 +7,8 @@ import { copyFileSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileS
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-const sdkName = "peregrine_desktop_sdk";
-const publicCrates = new Set([sdkName, "peregrine_gpui", "peregrine_plugin_sdk"]);
+const sdkName = "dolina_desktop_sdk";
+const publicCrates = new Set([sdkName, "dolina_gpui", "dolina_plugin_sdk"]);
 const digest = file => createHash("sha256").update(readFileSync(file)).digest("hex");
 const run = (command, ...args) => execFileSync(command, args, { encoding: "utf8", maxBuffer: 32 << 20 }).trim();
 

@@ -1,4 +1,4 @@
-# Peregrine 搜索环境动态注入调研与接入方案
+# Dolina 搜索环境动态注入调研与接入方案
 
 2026-12-14 · macOS arm64 · 第 1–4 节保留独立协议调研和初始验收目标。[应用接入](#v12) · [OpenCode 模型对照](#opencode-model-comparison) · [OpenCode 验收](#opencode-acceptance) · [四个引擎的统一验收入口](#search-acceptance)
 
@@ -19,10 +19,10 @@
 
 ## 2. 真实验证方法
 
-- 直接运行与 Peregrine 同类的 CLI 协议，使用临时 HOME、工作目录、配置副本和全新会话。主验证均指定已配置的 magpie 网关和 qoder/dfmodel。只发送合成测试数据。没有向用户项目写入钩子或更改用户设置、信任或历史。
+- 直接运行与 Dolina 同类的 CLI 协议，使用临时 HOME、工作目录、配置副本和全新会话。主验证均指定已配置的 magpie 网关和 qoder/dfmodel。只发送合成测试数据。没有向用户项目写入钩子或更改用户设置、信任或历史。
 - 同一进程依次给出 candidate 和 not_found 两份状态，关闭进程，用同一原生会话恢复后给出 unknown。每次生成独立随机码，用户问题不含答案。检查实际模型回复、原生持久化和重放结果。用户消息中没有随机码与模型在回答中主动复述随机码是两件事。
 - 单独验证工具后续请求。Codex 和 Claude Code 在临时样本上通过局部 PATH 模拟 rg 不可用，真实命令返回 127，再单独执行 grep 返回 0。OpenCode 和 Gemini CLI 读取临时文本文件，第二次请求换成新码。状态由探针控制，验证传输时机。应用自动判定缺失、工具映射以及超时降级尚未接入验收。
-- 这轮没有做缓存命中率、长上下文压缩、Windows 或 Linux 真机、远程沙箱、OAuth 原厂账号、多项目并发或 UI 验收。未把独立协议测试算作 Peregrine 应用已上线。
+- 这轮没有做缓存命中率、长上下文压缩、Windows 或 Linux 真机、远程沙箱、OAuth 原厂账号、多项目并发或 UI 验收。未把独立协议测试算作 Dolina 应用已上线。
 
 ## 3. 各引擎实测
 
@@ -84,13 +84,13 @@
 
 **发送与降级**
 
-- [Session](../crates/peregrine/src/session.rs) 在发送前安排后台准备。冷缓存读取最多等待约 55 毫秒，发送流程为这项后台工作预留 80 毫秒。没有可用值时按引擎省略提示或使用 unknown。时间上限只针对准备工作，不代表整轮耗时。
+- [Session](../crates/dolina/src/session.rs) 在发送前安排后台准备。冷缓存读取最多等待约 55 毫秒，发送流程为这项后台工作预留 80 毫秒。没有可用值时按引擎省略提示或使用 unknown。时间上限只针对准备工作，不代表整轮耗时。
 - [OpenCode](../crates/agent_acp/src/opencode.rs) 在 2.4.5 及以上的 2.x 使用当前进程的临时插件。提交前原子发布快照，工具结束后异步更新。[插件](../crates/agent_acp/src/opencode_stream.mjs) 在每次主会话请求时读取有效数据，只追加过滤后的固定字段和说明。单次等待读取最多 60 毫秒，文件缺失、过期、会话不符或插件不可用就跳过。发送前等待解决了恢复时请求和文件写入顺序不确定的问题。工具后的异步刷新依然可能赶不上紧接着的请求。
 - [Claude Code](../crates/agent_claude/src/driver.rs) 在 UserPromptSubmit、PostToolUse 和 PostToolUseFailure 检查变化，过滤子代理、未知回调、不同会话和中断。符合条件的 Bash 126/127 诊断只触发重新检查。回调不修改审批结果。原生会话可保留附件及请求记录。
 - [Codex](../crates/agent_codex/src/driver.rs) 仅在空闲且有待提交的用户输入时，通过稳定接口发送 developer 项。未变化不重复发送。明确返回错误后本进程退回静态指令，2 秒内没收到确认则中止本次提交并恢复草稿，不自动重发。原生记录一旦追加不能撤回。执行中和 steer 不追加，主线程命令返回 126/127 时刷新本地缓存，待下轮再发送。两种保留历史的引擎在恢复进程或压缩后会重新提供状态。
 - [StageRunner](../crates/agent_core/src/stage.rs) 将内部确认、钩子载荷和回复与宿主会话日志分开。提示不拼入用户正文或设置页的稳定快照。模型仍可能在自己的输出里复述收到的内容。
 
-**应用级验收**　使用 [real_search_environment](../crates/peregrine/src/workspace/command_tests.rs) 通过 Peregrine 的 Session、StageRunner 和真实 CLI 运行。每个样本使用单独的临时 HOME、配置副本、项目、会话和 PATH。使用 magpie 网关配置的 qoder/dfmodel，Claude Code 在应用内回报的模型名为 default，测试配置和进程环境均指定 qoder/dfmodel。只检查模型是否能读到当前事实，测试不允许模型调用工具。
+**应用级验收**　使用 [real_search_environment](../crates/dolina/src/workspace/command_tests.rs) 通过 Dolina 的 Session、StageRunner 和真实 CLI 运行。每个样本使用单独的临时 HOME、配置副本、项目、会话和 PATH。使用 magpie 网关配置的 qoder/dfmodel，Claude Code 在应用内回报的模型名为 default，测试配置和进程环境均指定 qoder/dfmodel。只检查模型是否能读到当前事实，测试不允许模型调用工具。
 
 1. 首轮和第二轮都没有 rg。检查同一原生会话、原始用户文本、每轮唯一助手回复和工具调用数为零。
 2. 在临时 PATH 的 bin 目录创建名为 rg 的空文件，仅使元数据满足候选条件。等待 31 秒让未发现的缓存自然到期，不重启 CLI。
@@ -102,25 +102,25 @@ OpenCode 使用真实 CLI 和本地模拟服务逐轮核对请求体。四轮主
 
 OpenCode 最终用 8 位随机十六进制版本号区分快照。同一进程内只在工具字段变化时更新版本，重启重新生成。版本号与用户、项目、会话和路径指纹无关。诊断运行前三轮的版本和字段逐一匹配，恢复后的第四轮插件已发出新版本，模型却回答 ABSENT。另一次模型读回新版本但沿用了旧 rg 值。最终插件在结构化状态旁补充了对应的搜索建议。即使版本匹配，也要以真实工具结果为准。
 
-**离线与平台范围**　Peregrine 测试 415 项通过、73 项按标记跳过。核心库和四个适配器 86 项通过，Pi 与 OpenCode 的 Node 测试 10 项通过。核心库与适配器连同测试在 x86_64-pc-windows-msvc 和 x86_64-unknown-linux-gnu 通过 cargo check。真实模型验收仅在 macOS arm64 进行。未覆盖这两个目标系统的真机运行、远端执行、长上下文压缩后真实回复、所有服务商、缓存命中率或首字延迟。第 4 节的完整场景矩阵仍是回归目标。
+**离线与平台范围**　Dolina 测试 415 项通过、73 项按标记跳过。核心库和四个适配器 86 项通过，Pi 与 OpenCode 的 Node 测试 10 项通过。核心库与适配器连同测试在 x86_64-pc-windows-msvc 和 x86_64-unknown-linux-gnu 通过 cargo check。真实模型验收仅在 macOS arm64 进行。未覆盖这两个目标系统的真机运行、远端执行、长上下文压缩后真实回复、所有服务商、缓存命中率或首字延迟。第 4 节的完整场景矩阵仍是回归目标。
 
 ```sh
 cargo test -p agent_core -p agent_codex -p agent_claude -p agent_acp -p agent_pi --lib
 node --test crates/agent_pi/tests/*.test.mjs crates/agent_acp/tests/*.test.mjs
-cargo test -p peregrine --features ui-test --lib -- --test-threads=3
+cargo test -p dolina --features ui-test --lib -- --test-threads=3
 ```
 
 以上为最初的应用验收记录。四个引擎现在都通过[统一脚本](#search-acceptance)启动带 ignore 标记的 real_search_environment。脚本创建隔离 HOME、临时配置和会话，并核对每个实际请求。不要单独以 Rust 采集测试的退出状态判断注入或采纳是否通过。
 
 **最终判定**　Codex、Claude Code 的应用级四轮真实模型验收通过。OpenCode 动态发送已接入，真实模型稳定性验收未通过。工作区直接构建的版本在 qoder/dfmodel 第三轮发布了 candidate，模型却返回旧版本的 not_found。另一条已配置的 trae-cn/DeepSeek-V4-Flash 路由首轮返回 HTTP 429，等待 60 秒后停止本次验证。没有据此推断该模型的能力。动态信息仅作为搜索建议，不能用作授权、执行保证或修改用户会话的依据。
 
-中途隔离编辑模块的验证接口变更导致应用无法编译，曾用临时副本继续诊断。最终在[两处调用点](../crates/peregrine/src/workspace/delivery.rs)使用已有的 Verdict::passed() 取得已通过验证的补丁。工作区直接构建与回归均已恢复。没有修改隔离验证规则。
+中途隔离编辑模块的验证接口变更导致应用无法编译，曾用临时副本继续诊断。最终在[两处调用点](../crates/dolina/src/workspace/delivery.rs)使用已有的 Verdict::passed() 取得已通过验证的补丁。工作区直接构建与回归均已恢复。没有修改隔离验证规则。
 
 <a id="opencode-model-comparison"></a>
 
 ## 6. OpenCode 更换真实模型对照
 
-2026-12-14，macOS arm64。使用同一个 Peregrine 测试程序、OpenCode 插件和已配置的 Magpie 网关，每个模型单独建立临时 HOME 与原生会话。四轮合成问题和工具变化与第 5 节一致。通过仅绑定回环地址的临时转发程序，在真实调用时比对发往 Magpie 的请求与返回的流式正文。正常轮次原样转发请求体，没有用模拟答案。只核对快照枚举和短版本号，不记录凭证或完整请求。
+2026-12-14，macOS arm64。使用同一个 Dolina 测试程序、OpenCode 插件和已配置的 Magpie 网关，每个模型单独建立临时 HOME 与原生会话。四轮合成问题和工具变化与第 5 节一致。通过仅绑定回环地址的临时转发程序，在真实调用时比对发往 Magpie 的请求与返回的流式正文。正常轮次原样转发请求体，没有用模拟答案。只核对快照枚举和短版本号，不记录凭证或完整请求。
 
 | Magpie 路由 | 三个工具字段均正确 | 再要求版本号完全一致 | 差异 |
 | --- | --- | --- | --- |
@@ -140,7 +140,7 @@ DeepSeek-Flash 第二组使用全新隔离会话，四轮的工具和版本均�
 | 保留对话历史，将环境段从开头系统消息拆出，放到最后一个用户问题之前的独立 system 消息 | 旧版本 4a6588a7，candidate，错误 |
 | 原消息保持不变，仅改用 Magpie 的 auto/glm-5.3-flash 路由 | 当前版本 0edaaaf4，not_found，正确 |
 
-**判断**　错误出现时，Peregrine 经 OpenCode 发往 Magpie 的请求已经包含正确的新值，过期内容出现在网关返回的正文里。本次没有观察到应用漏发或重复注入。模型及路由对带历史的输入反应有差异，无法仅靠这个观测点拆分网关处理、上游会话复用与模型生成各自的作用。对照没有支持将系统段移到末尾的改动。保留当前注入位置，后续分别验收请求值和模型采纳情况，执行仍以工具实际返回为准。
+**判断**　错误出现时，Dolina 经 OpenCode 发往 Magpie 的请求已经包含正确的新值，过期内容出现在网关返回的正文里。本次没有观察到应用漏发或重复注入。模型及路由对带历史的输入反应有差异，无法仅靠这个观测点拆分网关处理、上游会话复用与模型生成各自的作用。对照没有支持将系统段移到末尾的改动。保留当前注入位置，后续分别验收请求值和模型采纳情况，执行仍以工具实际返回为准。
 
 <a id="opencode-acceptance"></a>
 
@@ -179,7 +179,7 @@ node dev/verify-opencode-search.mjs --model qoder/dfmodel
 
 ## 8. 四个引擎共用的分项验收
 
-[统一入口](../dev/verify-search.mjs)使用真实 Peregrine 会话和所选 CLI。[协议适配](../dev/search-protocols.mjs)仅用于隔离测试。四个引擎均沿用原来的注入渠道，没有为测试向用户问题添加工具值或版本号。
+[统一入口](../dev/verify-search.mjs)使用真实 Dolina 会话和所选 CLI。[协议适配](../dev/search-protocols.mjs)仅用于隔离测试。四个引擎均沿用原来的注入渠道，没有为测试向用户问题添加工具值或版本号。
 
 | 引擎 | 对照的请求内容 | 还需精确匹配的字段 |
 | --- | --- | --- |
@@ -222,4 +222,4 @@ node dev/verify-search.mjs opencode --model qoder/gmodel_latest
 | Codex | 4/4 | 4/4 | 4/4 | 4/4 |
 | Claude Code | 4/4 | 4/4 | 3/4 | 3/4，第二轮未得到匹配的工具字段和权限模式 |
 
-**Pi 的漏发**　修复前有一次真实请求在第三轮缺少环境段，按注入失败记录，当轮不评价模型。缓存过期以后，第一次读取会触发后台查询，立即重读仍可能得不到结果。[扩展](../crates/agent_pi/assets/peregrine-extension.ts)现在仅在首次返回零有效期时等待 10 毫秒再重读，保留原有 80 毫秒总时限、最多两次读取和失效保护。没有重试用户命令或模型请求。[针对延迟和失效的测试](../crates/agent_pi/tests/runtime-search.test.mjs)覆盖了此次修复。极慢的文件查询仍可能超时，此时宁可省略提示也不沿用旧值。
+**Pi 的漏发**　修复前有一次真实请求在第三轮缺少环境段，按注入失败记录，当轮不评价模型。缓存过期以后，第一次读取会触发后台查询，立即重读仍可能得不到结果。[扩展](../crates/agent_pi/assets/dolina-extension.ts)现在仅在首次返回零有效期时等待 10 毫秒再重读，保留原有 80 毫秒总时限、最多两次读取和失效保护。没有重试用户命令或模型请求。[针对延迟和失效的测试](../crates/agent_pi/tests/runtime-search.test.mjs)覆盖了此次修复。极慢的文件查询仍可能超时，此时宁可省略提示也不沿用旧值。

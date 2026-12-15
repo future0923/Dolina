@@ -53,6 +53,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dolina_plugin_sdk"
+version = "0.1.0"
+dependencies = [
+ "semver",
+ "serde_json",
+]
+
+[[package]]
 name = "errno"
 version = "0.3.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -117,7 +125,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "native-jobs"
 version = "0.1.0"
 dependencies = [
- "peregrine_plugin_sdk",
+ "dolina_plugin_sdk",
  "serde_json",
  "sha2",
  "tempfile",
@@ -128,14 +136,6 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-
-[[package]]
-name = "peregrine_plugin_sdk"
-version = "0.1.0"
-dependencies = [
- "semver",
- "serde_json",
-]
 
 [[package]]
 name = "proc-macro2"

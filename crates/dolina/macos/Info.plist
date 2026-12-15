@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Dolina</string>
+    <key>CFBundleDisplayName</key>
+    <string>Dolina</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.dolina.desktop</string>
+    <key>CFBundleExecutable</key>
+    <string>dolina</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>仅在你启用语音输入时录音，音频只在这台设备上转写，不上传。</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>在这台设备上将你录制的语音转为草稿文字，不上传录音，也不会自动发送。</string>
+</dict>
+</plist>

@@ -232,7 +232,7 @@ impl AgentAdapter for CodexAdapter {
     }
 
     fn locate(&self) -> Option<PathBuf> {
-        if let Some(override_path) = std::env::var_os("PEREGRINE_CODEX_BIN") {
+        if let Some(override_path) = std::env::var_os("DOLINA_CODEX_BIN") {
             let path = PathBuf::from(override_path);
             return agent_core::executable(&path).then_some(path);
         }
@@ -323,7 +323,19 @@ impl AgentAdapter for CodexAdapter {
     }
 
     fn command(&self, program: &Path, launch: &Launch) -> Spawn {
-        spawn(program, launch.cwd.clone())
+        let mut spec = spawn(program, launch.cwd.clone());
+        if let Some(injection) = &launch.extensions.model_injection
+            && let Some(provider) = injection.active_provider()
+        {
+            let key = provider
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .unwrap_or("no-key");
+            spec.env.push(("DOLINA_CODEX_API_KEY".into(), key.to_owned()));
+        }
+        spec
     }
 
     fn create_driver(&self, options: DriverOptions) -> Box<dyn ChatDriver> {

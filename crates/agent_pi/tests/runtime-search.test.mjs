@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import extension, { runtimeSearch, searchFailure } from "../assets/peregrine-extension.ts";
+import extension, { runtimeSearch, searchFailure } from "../assets/dolina-extension.ts";
 
 const local = { skip: !["darwin", "linux"].includes(process.platform) };
 const missing = { isError: true, structuredContent: {
@@ -30,7 +30,7 @@ function fixture(t) {
   };
   const calls = [];
   const ctx = { mode: "rpc", cwd: process.cwd(), ui: { select: async (name, options) => {
-    assert.equal(name, "peregrine-runtime:v1");
+    assert.equal(name, "dolina-runtime:v1");
     calls.push(options[0]);
     return JSON.stringify(reply);
   } } };
@@ -46,10 +46,10 @@ function fixture(t) {
     if (!result) return;
     assert.deepEqual(result.messages.slice(1), event.messages.slice(1));
     assert.deepEqual(result.messages[0].toolsAdded, event.messages[0].toolsAdded);
-    const { peregrine_runtime, ...sections } = result.messages[0].sections;
+    const { dolina_runtime, ...sections } = result.messages[0].sections;
     assert.deepEqual(sections, event.messages[0].sections);
-    if (raw) return peregrine_runtime;
-    return JSON.parse(peregrine_runtime.split("\n")[0].slice(peregrine_runtime.indexOf("{")));
+    if (raw) return dolina_runtime;
+    return JSON.parse(dolina_runtime.split("\n")[0].slice(dolina_runtime.indexOf("{")));
   };
   const state = { mode: "ask" };
   const runtime = runtimeSearch(pi, () => state.mode);
@@ -173,11 +173,11 @@ test("a missing tool differs from no matches, denial, arbitrary output and combi
 test("no new context handler is registered for frozen legacy sessions", t => {
   const old = { ...process.env };
   t.after(() => { process.env = old; });
-  process.env.PEREGRINE_RUNTIME_SEARCH = "0";
+  process.env.DOLINA_RUNTIME_SEARCH = "0";
   const hooks = {};
   extension({ on: (key, callback) => { hooks[key] = callback; }, registerCommand() {} });
   assert.equal(hooks.context_with_system, undefined);
-  assert.equal(process.env.PEREGRINE_RUNTIME_SEARCH, undefined);
+  assert.equal(process.env.DOLINA_RUNTIME_SEARCH, undefined);
 });
 
 

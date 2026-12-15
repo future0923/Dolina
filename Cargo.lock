@@ -2012,6 +2012,126 @@ dependencies = [
 ]
 
 [[package]]
+name = "dolina"
+version = "0.1.0"
+dependencies = [
+ "agent_acp",
+ "agent_claude",
+ "agent_codex",
+ "agent_core",
+ "agent_orchestration",
+ "agent_pi",
+ "async-channel",
+ "base64 0.22.1",
+ "chrono",
+ "core-foundation 0.10.1",
+ "core-foundation-sys",
+ "dirs 7.0.0",
+ "dolina_gpui",
+ "dolina_plugin_api",
+ "dolina_plugin_sdk",
+ "dolina_sandbox",
+ "dolina_update",
+ "env_logger",
+ "fastembed",
+ "flate2",
+ "form_urlencoded",
+ "getrandom 0.3.4",
+ "gpui-kit",
+ "hf-hub",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ignore",
+ "image",
+ "libloading",
+ "log",
+ "lopdf",
+ "quick-xml",
+ "regex",
+ "reqwest",
+ "ring",
+ "rquickjs",
+ "rusqlite",
+ "rustix",
+ "scraper",
+ "semver",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.10.9",
+ "shell-words",
+ "smallvec",
+ "smol",
+ "tar",
+ "tempfile",
+ "tokio",
+ "toml_edit 0.22.27",
+ "unicode-linebreak",
+ "uuid",
+ "windows 0.62.2",
+ "windows-registry 0.6.1",
+ "zbus 5.19.0",
+ "zip",
+]
+
+[[package]]
+name = "dolina_gpui"
+version = "0.1.0"
+dependencies = [
+ "dolina_plugin_sdk",
+ "gpui-kit",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "dolina_plugin_api"
+version = "0.1.0"
+dependencies = [
+ "semver",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dolina_plugin_sdk"
+version = "0.1.0"
+dependencies = [
+ "semver",
+ "serde_json",
+]
+
+[[package]]
+name = "dolina_sandbox"
+version = "0.1.0"
+dependencies = [
+ "landlock",
+ "libc",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dolina_update"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "reqwest",
+ "ring",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "dotenvy"
 version = "0.15.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4101,6 +4221,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4123,6 +4249,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -6190,123 +6317,6 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
-
-[[package]]
-name = "peregrine"
-version = "0.1.0"
-dependencies = [
- "agent_acp",
- "agent_claude",
- "agent_codex",
- "agent_core",
- "agent_orchestration",
- "agent_pi",
- "async-channel",
- "base64 0.22.1",
- "chrono",
- "core-foundation 0.10.1",
- "core-foundation-sys",
- "dirs 7.0.0",
- "env_logger",
- "fastembed",
- "flate2",
- "form_urlencoded",
- "getrandom 0.3.4",
- "gpui-kit",
- "hf-hub",
- "ignore",
- "image",
- "libloading",
- "log",
- "lopdf",
- "peregrine_gpui",
- "peregrine_plugin_api",
- "peregrine_plugin_sdk",
- "peregrine_sandbox",
- "peregrine_update",
- "quick-xml",
- "regex",
- "reqwest",
- "ring",
- "rquickjs",
- "rusqlite",
- "rustix",
- "scraper",
- "semver",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "sha2 0.10.9",
- "shell-words",
- "smallvec",
- "smol",
- "tar",
- "tempfile",
- "tokio",
- "toml_edit 0.22.27",
- "unicode-linebreak",
- "uuid",
- "windows 0.62.2",
- "windows-registry 0.6.1",
- "zbus 5.19.0",
- "zip",
-]
-
-[[package]]
-name = "peregrine_gpui"
-version = "0.1.0"
-dependencies = [
- "gpui-kit",
- "peregrine_plugin_sdk",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "peregrine_plugin_api"
-version = "0.1.0"
-dependencies = [
- "semver",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "peregrine_plugin_sdk"
-version = "0.1.0"
-dependencies = [
- "semver",
- "serde_json",
-]
-
-[[package]]
-name = "peregrine_sandbox"
-version = "0.1.0"
-dependencies = [
- "landlock",
- "libc",
- "seccompiler",
- "serde",
- "serde_json",
- "tempfile",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "peregrine_update"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "libc",
- "reqwest",
- "ring",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "perf-event-data"

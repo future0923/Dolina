@@ -6,7 +6,7 @@
 
 ## 先确定由谁保证执行
 
-假设用户要求「让审查员和测试员分别只读分析，两个结果都到齐再汇总」。让主模型看见两个角色，仍可能出现未调用、选错角色、重复调用、提前总结。建议由 Peregrine 锁定两个角色版本，创建两个独立任务并收集终态。即使两人都用 Codex，也走相同的流程。用户只是想让主模型自行找帮手时，才考虑放开原生委派。
+假设用户要求「让审查员和测试员分别只读分析，两个结果都到齐再汇总」。让主模型看见两个角色，仍可能出现未调用、选错角色、重复调用、提前总结。建议由 Dolina 锁定两个角色版本，创建两个独立任务并收集终态。即使两人都用 Codex，也走相同的流程。用户只是想让主模型自行找帮手时，才考虑放开原生委派。
 
 | 用户意图 | 由谁启动和收尾 | 结果依据 |
 |---|---|---|
@@ -19,7 +19,7 @@
 
 ## 本地接入现状
 
-以下按 [AgentDescriptor 和 ExtensionSet](../../crates/agent_core/src/agent.rs)、[阶段扩展组装](../../crates/peregrine/src/extensions/mod.rs) 和 [插件角色转换](../../crates/peregrine/src/extensions/claude_plugin.rs) 逐项核对。表中「主会话」也适用于未来宿主单独启动的子任务。现有插件导入受会话范围和插件开关限制，群聊不加载这些角色。
+以下按 [AgentDescriptor 和 ExtensionSet](../../crates/agent_core/src/agent.rs)、[阶段扩展组装](../../crates/dolina/src/extensions/mod.rs) 和 [插件角色转换](../../crates/dolina/src/extensions/claude_plugin.rs) 逐项核对。表中「主会话」也适用于未来宿主单独启动的子任务。现有插件导入受会话范围和插件开关限制，群聊不加载这些角色。
 
 | 引擎 | 主会话指令进入哪里 | 现有插件角色进入哪里 | 只读适用性与先决条件 |
 |---|---|---|---|
@@ -60,14 +60,14 @@
 
 **最容易出现错误的两处映射**如下。
 
-1. [权限规则](https://opencode.ai/docs/permissions/) 按顺序合并，最后匹配项生效，另有项目保存的授权和更高层策略。子角色不会自动继承父角色的所有限制。当前 [转换函数 `opencode`](../../crates/peregrine/src/extensions/claude_plugin.rs) 按 `tools` 生成 `edit` 和 `shell`，未逐项应用源角色 `readOnly` 与 `disallowedTools`。例如只声明 `disallowedTools: Write` 时，该函数仍可能输出 `edit: allow`。这是静态映射差异，最终动作还受运行策略影响。导入器应先计算有效权限，不能无损映射时阻止该运行方式。
-2. 工具的完成事件可仅表示派发成功。既往 2.4.5 测试（第 6.2 节）与 [本地 completed_subagent](../../crates/agent_acp/src/opencode.rs) 显示，需要核对子会话、父 ID、发送时刻之后唯一对应的用户回合及末尾 `idle.outcome`。当前 [Session 补查](../../crates/peregrine/src/session.rs) 最长尝试 300 秒。多个新回合、缺少终态和超时都不应直接放行下游，也不应自动再执行一遍。新增任务应保存可校验的回合关联，减少按时间匹配的歧义。
+1. [权限规则](https://opencode.ai/docs/permissions/) 按顺序合并，最后匹配项生效，另有项目保存的授权和更高层策略。子角色不会自动继承父角色的所有限制。当前 [转换函数 `opencode`](../../crates/dolina/src/extensions/claude_plugin.rs) 按 `tools` 生成 `edit` 和 `shell`，未逐项应用源角色 `readOnly` 与 `disallowedTools`。例如只声明 `disallowedTools: Write` 时，该函数仍可能输出 `edit: allow`。这是静态映射差异，最终动作还受运行策略影响。导入器应先计算有效权限，不能无损映射时阻止该运行方式。
+2. 工具的完成事件可仅表示派发成功。既往 2.4.5 测试（第 6.2 节）与 [本地 completed_subagent](../../crates/agent_acp/src/opencode.rs) 显示，需要核对子会话、父 ID、发送时刻之后唯一对应的用户回合及末尾 `idle.outcome`。当前 [Session 补查](../../crates/dolina/src/session.rs) 最长尝试 300 秒。多个新回合、缺少终态和超时都不应直接放行下游，也不应自动再执行一遍。新增任务应保存可校验的回合关联，减少按时间匹配的歧义。
 
 ## Gemini CLI
 
 [官方子智能体说明](https://geminicli.com/docs/core/subagents/) 支持按描述自动选择与输入开头指定角色。用户或项目 Markdown 可声明工具、模型、回合和时限。省略工具字段会继承父工具，空白的配置编辑器不能未经确认就解释为「允许全部」。策略可按 `subagent` 选择生效范围。[0.72.0 本地执行器](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/core/src/agents/local-executor.ts#L550-L735) 区分超时、外部中断和回合上限，部分终止路径还会尝试输出收尾信息。有文字返回仍可能超时。
 
-[当前接入](../../crates/peregrine/src/extensions/claude_plugin.rs) 用 `GEMINI_CLI_HOME` 指向阶段覆盖目录，将源角色工具名映射成 Gemini 工具。Unix 下仍链接原目录中的设置、凭据及历史等内容，因而该覆盖层只解决注入位置问题。独立验收须另用隔离目录和新会话，不能把这一层视为数据隔离。0.72 历史记录（第 6.4 节） 中 ACP 默认策略曾拒绝调用，独立配置精确允许测试角色后才验证通过，内部工具交互审批仍待验证。
+[当前接入](../../crates/dolina/src/extensions/claude_plugin.rs) 用 `GEMINI_CLI_HOME` 指向阶段覆盖目录，将源角色工具名映射成 Gemini 工具。Unix 下仍链接原目录中的设置、凭据及历史等内容，因而该覆盖层只解决注入位置问题。独立验收须另用隔离目录和新会话，不能把这一层视为数据隔离。0.72 历史记录（第 6.4 节） 中 ACP 默认策略曾拒绝调用，独立配置精确允许测试角色后才验证通过，内部工具交互审批仍待验证。
 
 **首轮约束**　保留宿主的结构化角色引用，避免把原始 `@名字` 直接转交 CLI 触发第二次委派。模型配置、角色发现、角色调用许可、内部工具权限必须逐项检查。当前没有足够证据承诺任意本地角色经 ACP 并发执行后可独立重连。
 
@@ -75,7 +75,7 @@
 
 [Pi 官方说明](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/README.md) 将子智能体交给扩展实现。[官方示例](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/examples/extensions/subagent/README.md) 有单任务、并行和链式调用，示例最多接收八项、同时运行四项。其 [实现](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/examples/extensions/subagent/index.ts#L440-L520) 为角色派生单独进程，并把取消信号传下去。这些上限和清理逻辑属于示例，不能当成内置保证。
 
-Peregrine 已经使用自己的 [Pi 扩展](../../crates/agent_pi/assets/peregrine-extension.ts)。只读模式以工具白名单为准，对新 MCP 工具默认阻止。建议初期把 Pi 用作独立只读执行者。若需作为主调度者，先验证协作工具调用者身份、项目和运行范围。受理任务涉及启动新执行者，不能仅按工具名称将整个服务列入只读例外。
+Dolina 已经使用自己的 [Pi 扩展](../../crates/agent_pi/assets/dolina-extension.ts)。只读模式以工具白名单为准，对新 MCP 工具默认阻止。建议初期把 Pi 用作独立只读执行者。若需作为主调度者，先验证协作工具调用者身份、项目和运行范围。受理任务涉及启动新执行者，不能仅按工具名称将整个服务列入只读例外。
 
 [Pi 1.7.0 RPC 命令](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/rpc-commands.md) 中断时会继续处理未清空的排队消息。[本地驱动](../../crates/agent_pi/src/driver.rs) 的停止测试已覆盖回应悬挂请求、`clear_queue`、`abort` 的顺序。新调度器应先冻结宿主派发，再清引擎队列并确认 `agent_settled` 或进程退出，核对目标回合与错误状态。只读最后一条助手文本可能得到上一次成功任务的答案。
 

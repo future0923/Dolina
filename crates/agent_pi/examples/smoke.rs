@@ -18,10 +18,10 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let cwd = PathBuf::from(args.next().expect("cwd"));
     let prompt = args.next().expect("prompt");
-    let program = PI.locate().expect("pi not found: set PEREGRINE_PI_BIN or put pi on PATH");
+    let program = PI.locate().expect("pi not found: set DOLINA_PI_BIN or put pi on PATH");
 
     let options = DriverOptions { title: None, resume: None, mode: DESCRIPTOR.default_mode };
-    let mut runner = StageRunner::new(PI.create_driver(options.clone()), Some(std::env::temp_dir().join("peregrine-smoke")));
+    let mut runner = StageRunner::new(PI.create_driver(options.clone()), Some(std::env::temp_dir().join("dolina-smoke")));
     let launch = Launch { cwd, resume: None, mode: options.mode, extra_dirs: Vec::new(), extensions: Default::default() };
     let output = runner.start(&PI.command(&program, &launch)).expect("start pi");
     runner.send(&UserMessage { text: prompt, follow_up: false, references: vec![], images: Vec::new() }).expect("send");

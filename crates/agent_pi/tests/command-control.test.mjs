@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import extension, { needsSearchLimit } from "../assets/peregrine-extension.ts";
+import extension, { needsSearchLimit } from "../assets/dolina-extension.ts";
 
 test("default deadline needs a plain local search and no user or tool deadline", { skip: process.platform === "win32" }, t => {
   const cwd = mkdtempSync(join(tmpdir(), "command-policy-"));
@@ -46,15 +46,15 @@ test("an existing Bash override is preserved and approval still edits the final 
     getAllTools: () => [{ name: "bash", sourceInfo: { path: "user-extension" } }],
     registerTool: () => assert.fail("overwrote custom bash"),
   };
-  process.env.PEREGRINE_COMMAND_CONTROL = "1";
-  process.env.PEREGRINE_APPROVAL = "ask";
+  process.env.DOLINA_COMMAND_CONTROL = "1";
+  process.env.DOLINA_APPROVAL = "ask";
   extension(pi);
   const ctx = { mode: "rpc", ui: { select: async () => JSON.stringify({ choice: "allow", command: "echo edited" }) } };
   await hooks.session_start({}, ctx);
   const event = { toolCallId: "a", toolName: "bash", input: { command: "echo initial" } };
   await hooks.tool_call(event, ctx);
   assert.equal(event.input.command, "echo edited");
-  assert.equal(process.env.PEREGRINE_COMMAND_CONTROL, undefined);
+  assert.equal(process.env.DOLINA_COMMAND_CONTROL, undefined);
 });
 
 test("only a matching private rg digest extends the simple search deadline policy", { skip: process.platform === "win32" }, async t => {
@@ -62,7 +62,7 @@ test("only a matching private rg digest extends the simple search deadline polic
   const cwd = mkdtempSync(join(tmpdir(), "command-policy-"));
   const env = { ...process.env };
   t.after(() => { process.env = env; rmSync(cwd, { recursive: true, force: true }); });
-  const bin = join(cwd, "peregrine-path");
+  const bin = join(cwd, "dolina-path");
   mkdirSync(bin);
   mkdirSync(join(cwd, "src"));
   const bytes = "fixture";

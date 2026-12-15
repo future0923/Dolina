@@ -1,6 +1,6 @@
 # Claude 插件兼容：命令、子 Agent、钩子
 
-路线图 P-10 中 Claude 插件部分的技术设计，属于 M5。P-10 的 Magpie 兼容清单和 Peregrine 自有市场见 [EXTENSION_ROADMAP.md](EXTENSION_ROADMAP.md#41-插件平台p)。插件安装和市场的现有行为见 [EXTENSIONS.md](EXTENSIONS.md) §9，清单和扩展点见 [PLUGIN_PLATFORM.md](PLUGIN_PLATFORM.md)。涉及界面的部分按 AGENTS.md 先补统一原型并交用户审核（§9）。
+路线图 P-10 中 Claude 插件部分的技术设计，属于 M5。P-10 的 Magpie 兼容清单和 Dolina 自有市场见 [EXTENSION_ROADMAP.md](EXTENSION_ROADMAP.md#41-插件平台p)。插件安装和市场的现有行为见 [EXTENSIONS.md](EXTENSIONS.md) §9，清单和扩展点见 [PLUGIN_PLATFORM.md](PLUGIN_PLATFORM.md)。涉及界面的部分按 AGENTS.md 先补统一原型并交用户审核（§9）。
 
 **M5 验收（路线图）：** Claude 插件的命令和子 Agent 能用；兼容清单里每个包都有自动测试。
 
@@ -8,15 +8,15 @@
 
 | 部分 | 现在的行为 | 位置 |
 |---|---|---|
-| 安装 Claude 插件 | 读 `.claude-plugin/plugin.json`、`skills/`、`.mcp.json` 和纯文本 `commands/`。读取预执行命令、`agents/` 和 `hooks/`，逐项列入安装清单 | [catalog.rs](../crates/peregrine/src/extensions/catalog.rs) |
-| 安装和更新确认 | 同一个确认清单：列出技能、MCP 命令或网址、斜杠命令和「跳过」项，更新时另列旧版里被替换的 MCP；确认后装入新的不可变快照 | `crates/peregrine/src/extensions/settings.rs:2489` |
-| 斜杠命令 | 宿主统一的斜杠入口：手动技能和原生清单的 `slashCommands` 在用户发送时展开；模板上限 8 KB，别名只许小写字母、数字、横线；和当前 Agent 原生命令同名时原生命令优先 | `crates/peregrine/src/plugins/declarative.rs:266`、`:138`、`:98` |
-| 每次对话的扩展目录 | 阶段目录 `ext/` 下生成 MCP 桥接配置和技能；Claude Code 对话另写一个 `peregrine-session` 插件，经 `--plugin-dir` 传入 | `crates/peregrine/src/extensions/mod.rs:742`、`crates/agent_claude/src/lib.rs:358` |
-| OpenCode 配置 | 经 `OPENCODE_CONFIG_CONTENT` 加入 Peregrine 的三档主 Agent；只读档 `subagent: deny`，自动档 `subagent: ask` | `crates/agent_acp/src/opencode.rs:147` |
+| 安装 Claude 插件 | 读 `.claude-plugin/plugin.json`、`skills/`、`.mcp.json` 和纯文本 `commands/`。读取预执行命令、`agents/` 和 `hooks/`，逐项列入安装清单 | [catalog.rs](../crates/dolina/src/extensions/catalog.rs) |
+| 安装和更新确认 | 同一个确认清单：列出技能、MCP 命令或网址、斜杠命令和「跳过」项，更新时另列旧版里被替换的 MCP；确认后装入新的不可变快照 | `crates/dolina/src/extensions/settings.rs:2489` |
+| 斜杠命令 | 宿主统一的斜杠入口：手动技能和原生清单的 `slashCommands` 在用户发送时展开；模板上限 8 KB，别名只许小写字母、数字、横线；和当前 Agent 原生命令同名时原生命令优先 | `crates/dolina/src/plugins/declarative.rs:266`、`:138`、`:98` |
+| 每次对话的扩展目录 | 阶段目录 `ext/` 下生成 MCP 桥接配置和技能；Claude Code 对话另写一个 `dolina-session` 插件，经 `--plugin-dir` 传入 | `crates/dolina/src/extensions/mod.rs:742`、`crates/agent_claude/src/lib.rs:358` |
+| OpenCode 配置 | 经 `OPENCODE_CONFIG_CONTENT` 加入 Dolina 的三档主 Agent；只读档 `subagent: deny`，自动档 `subagent: ask` | `crates/agent_acp/src/opencode.rs:147` |
 | Codex 配置 | `thread/start` 的 `config` 覆盖 `mcp_servers`，开场说明走 `developerInstructions` | `crates/agent_codex/src/driver.rs:1040` |
 | Gemini 配置 | 对话进程用用户自己的 Gemini 目录。只有列模型目录的探测进程用临时 `GEMINI_CLI_HOME` | `crates/agent_acp/src/gemini.rs:87`、`:197` |
 | 子 Agent 输出 | Claude Code 的 Agent/Task 调用和 OpenCode 的插件子 Agent 调用显示独立时间线条目。调用名称与配色信息随阶段记录重放 | `crates/agent_claude/src/driver.rs:632` |
-| 原生清单的 `subagents` | 保留名，清单里出现即拒绝 | `crates/peregrine/src/plugins/registry.rs:73` |
+| 原生清单的 `subagents` | 保留名，清单里出现即拒绝 | `crates/dolina/src/plugins/registry.rs:73` |
 
 ## 2. 官方插件实际用到的格式
 
@@ -81,7 +81,7 @@
 
 ## 5. 命令
 
-Claude 命令接入现有斜杠入口，命令名取 Markdown 文件名。含本机预执行命令的包需要勾选确认。带独立上下文、命令级钩子或禁止用户调用的命令列入「跳过」。升级前安装的插件需重新读取安装清单，才能纳入子 Agent、钩子和预执行命令。混合包优先使用 Peregrine 原生清单。
+Claude 命令接入现有斜杠入口，命令名取 Markdown 文件名。含本机预执行命令的包需要勾选确认。带独立上下文、命令级钩子或禁止用户调用的命令列入「跳过」。升级前安装的插件需重新读取安装清单，才能纳入子 Agent、钩子和预执行命令。混合包优先使用 Dolina 原生清单。
 
 ### 5.1 入口和名称
 
@@ -144,7 +144,7 @@ Claude 命令接入现有斜杠入口，命令名取 Markdown 文件名。含本
 
 ### 6.2 OpenCode
 
-在 `opencode_config` 里和 Peregrine 的三档主 Agent 一起加：
+在 `opencode_config` 里和 Dolina 的三档主 Agent 一起加：
 
 ```json
 { "agents": { "pr-review-toolkit-silent-failure-hunter": {
@@ -157,7 +157,7 @@ Claude 命令接入现有斜杠入口，命令名取 Markdown 文件名。含本
 - `permissions` 以自动档为底（`edit` allow、`shell` ask、`external_directory` ask），再加 `subagent` deny 防止嵌套。`tools` 里没有写文件类工具时 `edit` deny，没有 `Bash` 时 `shell` deny。
 - 只读档的主 Agent 已经 `subagent: deny`，只读对话里调不了子 Agent。
 
-**验证。** OpenCode 2.4.5 通过 `debug agents` 识别注入的子 Agent 和 `system` 内容。原生应用在「自动」和「全部放行」两档使用真实 Big Pickle 模型调用 `team-review-code-reviewer`，子 Agent 均返回 `PG_M5_CHILD_OK`。「全部放行」会话的原生记录确认主 Agent 为 `peregrine-bypass`，调用未发出审批请求。
+**验证。** OpenCode 2.4.5 通过 `debug agents` 识别注入的子 Agent 和 `system` 内容。原生应用在「自动」和「全部放行」两档使用真实 Big Pickle 模型调用 `team-review-code-reviewer`，子 Agent 均返回 `PG_M5_CHILD_OK`。「全部放行」会话的原生记录确认主 Agent 为 `dolina-bypass`，调用未发出审批请求。
 
 ACP 上的工具 `completed` 可以只代表子 Agent 已启动。此时用 OpenCode 返回的子会话 ID 关联输出，核对原生子会话的终止结果后再更新完成状态、耗时和结果。父回合提前结束时，仍继续追踪子会话。
 
@@ -180,7 +180,7 @@ ACP 上的工具 `completed` 可以只代表子 Agent 已启动。此时用 Open
 
 驱动按子线程 ID 跟踪调用。收到启动事件后用 `thread/read` 获取 `agentRole`，据此匹配安装清单里的名称和颜色。子线程的最终回复和完成事件更新自己的时间线条目。子线程发起的审批保留原请求 ID，并在标题中显示来源。停止对话时向仍在运行的子回合发送中断。
 
-**应用驱动验收（真实模型）。** 隔离会话使用 `gpt-6.2-astra`、只读沙箱。安装测试插件后，Peregrine 生成角色配置，模型调用 `verify-check`，子 Agent 返回只写在角色正文里的 `PG_CHILD_X917`。测试核对运行后的名称、颜色、完成状态和返回值，并从阶段日志重放核对同一条记录。
+**应用驱动验收（真实模型）。** 隔离会话使用 `gpt-6.2-astra`、只读沙箱。安装测试插件后，Dolina 生成角色配置，模型调用 `verify-check`，子 Agent 返回只写在角色正文里的 `PG_CHILD_X917`。测试核对运行后的名称、颜色、完成状态和返回值，并从阶段日志重放核对同一条记录。
 
 ### 6.4 Gemini
 
@@ -226,14 +226,14 @@ Pi 没有子 Agent。安装清单在子 Agent 行注明可用的 Agent，Pi 对�
 
 ### 7.1 宿主代跑
 
-宿主在普通单聊里处理两个事件。其余事件在安装清单标「仅 Claude Code 对话」。Peregrine 拦不到其他 Agent 自己的工具调用和结束判断，`PreToolUse`、`PostToolUse`、`Stop` 等没法照原意执行。
+宿主在普通单聊里处理两个事件。其余事件在安装清单标「仅 Claude Code 对话」。Dolina 拦不到其他 Agent 自己的工具调用和结束判断，`PreToolUse`、`PostToolUse`、`Stop` 等没法照原意执行。
 
 | Claude 事件 | 时机 | 结果怎么用 |
 |---|---|---|
-| `UserPromptSubmit` | 发送前，排在 Peregrine 自己的 `prompt.before` 钩子之后 | 退出码 0：标准输出作为附注随消息发给 Agent（`attach_notes`，时间线不显示）。退出码 2，或 JSON 输出 `decision: "block"`：不发送，草稿保留，显示 `reason` 或错误输出。JSON 的 `hookSpecificOutput.additionalContext` 同样作为附注。其他退出码：照常发送并提示钩子出错 |
+| `UserPromptSubmit` | 发送前，排在 Dolina 自己的 `prompt.before` 钩子之后 | 退出码 0：标准输出作为附注随消息发给 Agent（`attach_notes`，时间线不显示）。退出码 2，或 JSON 输出 `decision: "block"`：不发送，草稿保留，显示 `reason` 或错误输出。JSON 的 `hookSpecificOutput.additionalContext` 同样作为附注。其他退出码：照常发送并提示钩子出错 |
 | `SessionStart` | 启动 Agent 时，`source` 为 `startup` 或 `resume` | 标准输出或 `additionalContext` 加进本次的开场说明 |
 
-- **标准输入：** Claude 格式的 JSON，包括 `session_id`（Peregrine 会话 ID）、`cwd`、`hook_event_name`、`permission_mode`、`prompt` 或 `source`。`transcript_path` 给空字符串，Peregrine 没有 Claude 格式的对话记录。
+- **标准输入：** Claude 格式的 JSON，包括 `session_id`（Dolina 会话 ID）、`cwd`、`hook_event_name`、`permission_mode`、`prompt` 或 `source`。`transcript_path` 给空字符串，Dolina 没有 Claude 格式的对话记录。
 - **环境：** `CLAUDE_PLUGIN_ROOT`（快照路径）、`CLAUDE_PLUGIN_DATA`、`CLAUDE_PROJECT_DIR`（项目目录），不带模型密钥。工作目录是项目目录。
 - **超时：** 用钩子自己的 `timeout`。`UserPromptSubmit` 最长 60 秒，`SessionStart` 最长 30 秒，超时按出错处理，照常继续。
 - **`matcher`：** 这两个事件不使用，忽略。
@@ -256,13 +256,13 @@ Pi 没有子 Agent。安装清单在子 Agent 行注明可用的 Agent，Pi 对�
 
 2026-12-09 审核通过，保留「取消发送」。
 
-1. **安装和更新确认清单：** 预执行命令；子 Agent 行注明能在哪些 Agent 用；钩子分组（事件、命令原文、生效的 Agent、默认关闭）；变化标记；不沿用字段的提示。原型现有的插件条目见 `design/peregrine-prototype.html` 的 `commit-commands`、`pr-review-toolkit`。
+1. **安装和更新确认清单：** 预执行命令；子 Agent 行注明能在哪些 Agent 用；钩子分组（事件、命令原文、生效的 Agent、默认关闭）；变化标记；不沿用字段的提示。原型现有的插件条目见 `design/dolina-prototype.html` 的 `commit-commands`、`pr-review-toolkit`。
 2. **插件详情：** 钩子开关和打开时的本机运行提示，参照已有的「对话钩子 · 可单独关闭」。
 3. **时间线：** 子 Agent 调用的显示，包括进行中、完成和出错，接收 Claude Code、OpenCode、Codex、Gemini 的调用事件。
    每个子 Agent 在安装清单、插件详情和时间线里用同一个图标和颜色。图标按名称和 `description` 里的职责词匹配：错误类用 `Bug`，测试用 `FlaskConical`，类型用 `Braces`，注释用 `MessageSquareText`，简化和重构用 `Scissors`，安全用 `Shield`，审查用 `ScanEye`，探索和查找用 `Search`，都不匹配时用 `Bot`。颜色取 frontmatter 的 `color`（red、orange、yellow、green、blue、purple、pink、cyan），没写时按名称散列到这 8 种颜色之一。
 4. **发送：** 输入框上方显示检查托盘和拦截原因。「取消发送」终止正在运行的检查，草稿与附件保留。非拦截错误在时间线提示。
 
-审核入口见 [M5 Claude 插件兼容原型](../design/peregrine-prototype.html?claudecompat=install#claude-compat-install)。
+审核入口见 [M5 Claude 插件兼容原型](../design/dolina-prototype.html?claudecompat=install#claude-compat-install)。
 
 ## 10. 测试
 
@@ -282,7 +282,7 @@ Pi 没有子 Agent。安装清单在子 Agent 行注明可用的 Agent，Pi 对�
 - 钩子：用测试脚本覆盖标准输入、退出码 0 和 2、JSON 输出、超时。
 - 安装和更新：确认清单列出预执行命令和钩子命令并标出变化；钩子命令有增改时回到关闭。
 
-**逐包兼容测试。** 已固定到[官方仓库提交 `97d4867`](https://github.com/anthropics/claude-plugins-official/tree/97d48671a0c2549d39b604f82d76fbd4e73e9d6a/plugins)。[离线回归](../crates/peregrine/src/extensions/claude_compat_tests.rs)为每个包准备了最小夹具，默认运行；另以原仓库的 8 个包逐包安装验证。两组测试都不执行上游脚本、不调用模型，不代表逐包通过运行时验收。
+**逐包兼容测试。** 已固定到[官方仓库提交 `97d4867`](https://github.com/anthropics/claude-plugins-official/tree/97d48671a0c2549d39b604f82d76fbd4e73e9d6a/plugins)。[离线回归](../crates/dolina/src/extensions/claude_compat_tests.rs)为每个包准备了最小夹具，默认运行；另以原仓库的 8 个包逐包安装验证。两组测试都不执行上游脚本、不调用模型，不代表逐包通过运行时验收。
 
 | 包 | 原包导入结果（命令 / 子 Agent / 支持的钩子） | 覆盖与限制 |
 |---|---:|---|
@@ -298,8 +298,8 @@ Pi 没有子 Agent。安装清单在子 Agent 行注明可用的 Agent，Pi 对�
 重新核验时，使用干净的固定提交 checkout，不会联网更新其中的包：
 
 ```sh
-PEREGRINE_CLAUDE_PLUGIN_FIXTURES=/absolute/path/to/claude-plugins-official \
-  cargo test -p peregrine claude_compat_tests::official_packages -- --ignored --nocapture
+DOLINA_CLAUDE_PLUGIN_FIXTURES=/absolute/path/to/claude-plugins-official \
+  cargo test -p dolina claude_compat_tests::official_packages -- --ignored --nocapture
 ```
 
 **后续真实模型验证。** 在隔离目录继续验证兼容清单里的实际插件。Codex、Gemini 的测试角色已通过应用驱动和重放验收，见 §6.3、§6.4。
@@ -321,6 +321,6 @@ PEREGRINE_CLAUDE_PLUGIN_FIXTURES=/absolute/path/to/claude-plugins-official \
 | 问题 | 选项 | 倾向 |
 |---|---|---|
 | `@路径` | 原样保留 / 展开时附上文件 | 先原样保留，看实际效果 |
-| Pi 的子 Agent | 不支持 / 在 Peregrine 的 Pi 扩展里实现 | 先不支持 |
+| Pi 的子 Agent | 不支持 / 在 Dolina 的 Pi 扩展里实现 | 先不支持 |
 | Codex 的钩子 | 宿主代跑两个事件 / 映射到 Codex 自己的钩子配置（0.174 有 `PreToolUse`、`PostToolUse`、`SessionStart` 等事件） | M5 先代跑，之后评估映射 |
 | 原生清单开放 `subagents` | M5 / 之后 | Claude 格式稳定后，复用同一套存储和对话准备开放 |

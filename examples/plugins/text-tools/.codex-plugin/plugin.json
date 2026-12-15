@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Generate a URL-friendly slug from a title, entirely on this computer.",
   "interface": { "displayName": "Text Tools" },
-  "peregrine": {
+  "dolina": {
     "runtime": {
       "api": 1,
       "entry": "index.mjs",

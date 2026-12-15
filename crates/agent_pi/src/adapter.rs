@@ -1,4 +1,4 @@
-//! Finding pi, installing Peregrine's pi extension, and starting pi.
+//! Finding pi, installing Dolina's pi extension, and starting pi.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::driver::{PiDriver, mode_arg};
 use crate::protocol::{AvailableModels, Command, Frame, Response, SessionState, available_commands, parse_frame};
 
-const EXTENSION_SOURCE: &str = include_str!("../assets/peregrine-extension.ts");
+const EXTENSION_SOURCE: &str = include_str!("../assets/dolina-extension.ts");
 
 pub static DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     id: "pi",
@@ -43,7 +43,7 @@ impl PiAdapter {
         self.extension
             .get_or_init(|| {
                 install_extension()
-                    .inspect_err(|error| log::error!("could not install the Peregrine pi extension: {error}"))
+                    .inspect_err(|error| log::error!("could not install the Dolina pi extension: {error}"))
                     .ok()
             })
             .as_deref()
@@ -112,12 +112,12 @@ impl AgentAdapter for PiAdapter {
         crate::history::load(reference)
     }
 
-    /// Order: `PEREGRINE_PI_BIN`, a `pi` folder next to the executable (bundled
+    /// Order: `DOLINA_PI_BIN`, a `pi` folder next to the executable (bundled
     /// builds), then `PATH` (development, see `script/fetch-pi.sh`).
     fn locate(&self) -> Option<PathBuf> {
         let name = if cfg!(windows) { "pi.exe" } else { "pi" };
         let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Some(path) = std::env::var_os("PEREGRINE_PI_BIN") {
+        if let Some(path) = std::env::var_os("DOLINA_PI_BIN") {
             candidates.push(PathBuf::from(path));
         }
         if let Some(exe_dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
@@ -183,20 +183,81 @@ impl AgentAdapter for PiAdapter {
             args.push("--session".to_string());
             args.push(session.clone());
         }
-        let mut env = vec![("PEREGRINE_APPROVAL".to_string(), mode_arg(launch.mode).to_string())];
+        let mut env = vec![("DOLINA_APPROVAL".to_string(), mode_arg(launch.mode).to_string())];
+        if let Some(injection) = &launch.extensions.model_injection {
+            if !injection.provider_id.is_empty() && !injection.model_id.is_empty() {
+                args.extend([
+                    "--provider".to_string(),
+                    injection.provider_id.clone(),
+                    "--model".to_string(),
+                    injection.model_id.clone(),
+                ]);
+            }
+            if !injection.providers.is_empty() && self.extension().is_some() {
+                let mut specs = Vec::with_capacity(injection.providers.len());
+                for (index, provider) in injection.providers.iter().enumerate() {
+                    let key_env = provider
+                        .api_key
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|key| !key.is_empty())
+                        .map(|key| {
+                            let name = format!("DOLINA_PI_KEY_{index}");
+                            env.push((name.clone(), key.to_owned()));
+                            name
+                        });
+                    let base_url = match provider.api {
+                        agent_core::WireApi::OpenaiCompletions | agent_core::WireApi::OpenaiResponses => {
+                            &provider.v1_url
+                        }
+                        agent_core::WireApi::AnthropicMessages | agent_core::WireApi::GoogleGenerativeAi => {
+                            if provider.managed { &provider.v1_url } else { &provider.base_url }
+                        }
+                    };
+                    let api = if provider.managed {
+                        "openai-completions"
+                    } else {
+                        provider.api.pi_api()
+                    };
+                    let models: Vec<Value> = provider
+                        .models
+                        .iter()
+                        .map(|model| {
+                            serde_json::json!({
+                                "id": model.id,
+                                "name": if model.name.is_empty() { &model.id } else { &model.name },
+                                "reasoning": model.reasoning,
+                                "cost": model.pricing.as_ref().and_then(agent_core::TokenPricing::per_million),
+                                "input": if model.image { ["text", "image"].as_slice() } else { ["text"].as_slice() },
+                                "contextWindow": if model.context_window > 0 { model.context_window } else { 128_000 },
+                                "maxTokens": if model.max_tokens > 0 { model.max_tokens } else { 8_192 },
+                            })
+                        })
+                        .collect();
+                    specs.push(serde_json::json!({
+                        "id": provider.id,
+                        "baseUrl": base_url,
+                        "api": api,
+                        "apiKeyEnv": key_env,
+                        "models": models,
+                    }));
+                }
+                env.push(("DOLINA_PI_PROVIDERS".into(), Value::Array(specs).to_string()));
+            }
+        }
         if self.extension().is_some() {
-            env.push(("PEREGRINE_COMMAND_CONTROL".into(), "1".into()));
-            env.push(("PEREGRINE_RUNTIME_SEARCH".into(), if launch.extensions.runtime_search { "1" } else { "0" }.into()));
+            env.push(("DOLINA_COMMAND_CONTROL".into(), "1".into()));
+            env.push(("DOLINA_RUNTIME_SEARCH".into(), if launch.extensions.runtime_search { "1" } else { "0" }.into()));
         }
         if let Some(text) = &launch.extensions.user_preferences && self.extension().is_some() {
-            env.push(("PEREGRINE_USER_PREFERENCES".into(), text.clone()));
+            env.push(("DOLINA_USER_PREFERENCES".into(), text.clone()));
         }
         if !launch.extensions.mcp.is_empty() {
-            env.push(("PEREGRINE_SESSION_MCP".into(), agent_core::McpLaunch::as_map_with_timeout(&launch.extensions.mcp, "timeout").to_string()));
+            env.push(("DOLINA_SESSION_MCP".into(), agent_core::McpLaunch::as_map_with_timeout(&launch.extensions.mcp, "timeout").to_string()));
         }
         let approved = approved_mcp(&launch.extensions.approved_mcp, &pi_mcp_configs(&launch.cwd));
         if !approved.is_empty() {
-            env.push(("PEREGRINE_APPROVED_MCP".into(), Value::from(approved).to_string()));
+            env.push(("DOLINA_APPROVED_MCP".into(), Value::from(approved).to_string()));
         }
         Spawn {
             program: program.to_path_buf(),
@@ -211,7 +272,7 @@ impl AgentAdapter for PiAdapter {
     }
 }
 
-/// Pi's own MCP config files. A server defined there replaces the one Peregrine registers.
+/// Pi's own MCP config files. A server defined there replaces the one Dolina registers.
 fn pi_mcp_configs(cwd: &Path) -> Vec<PathBuf> {
     let agent_dir = std::env::var_os("PI_CODING_AGENT_DIR")
         .map(PathBuf::from)
@@ -219,7 +280,7 @@ fn pi_mcp_configs(cwd: &Path) -> Vec<PathBuf> {
     agent_dir.map(|dir| dir.join("mcp.json")).into_iter().chain([cwd.join(".pi").join("mcp.json")]).collect()
 }
 
-/// Servers whose write calls Peregrine already approves. A name that pi's own config
+/// Servers whose write calls Dolina already approves. A name that pi's own config
 /// also defines may point at another server, so pi keeps asking for it.
 /// Pi names MCP tools `mcp__<server>__<tool>`, with every character other than letters, digits and `_` replaced.
 fn normalize(name: &str) -> String {
@@ -249,7 +310,7 @@ fn approved_mcp(approved: &[String], configs: &[PathBuf]) -> Vec<String> {
 fn install_extension() -> std::io::Result<PathBuf> {
     let dir = agent_core::data_dir();
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join("peregrine-extension.ts");
+    let path = dir.join("dolina-extension.ts");
     if std::fs::read_to_string(&path).ok().as_deref() != Some(EXTENSION_SOURCE) {
         std::fs::write(&path, EXTENSION_SOURCE)?;
     }
@@ -272,11 +333,11 @@ mod tests {
             cwd: "/project".into(),
             resume: None,
             mode: PermissionMode::Ask,
-            extensions: ExtensionSet { instructions: Some("PEREGRINE BASE".into()), ..Default::default() },
+            extensions: ExtensionSet { instructions: Some("DOLINA BASE".into()), ..Default::default() },
         };
         let spawn = super::PI.command(std::path::Path::new("/bin/pi"), &launch);
         let at = spawn.args.iter().position(|arg| arg == "--append-system-prompt").expect("no prompt flag");
-        assert_eq!(spawn.args[at + 1], "PEREGRINE BASE", "{:?}", spawn.args);
+        assert_eq!(spawn.args[at + 1], "DOLINA BASE", "{:?}", spawn.args);
 
     }
 
@@ -296,11 +357,11 @@ mod tests {
         let project = fixture.path().join("project.json");
         fs::write(&user, r#"{"mcpServers":{"dev_ops":{"command":"x"}}}"#).unwrap();
         fs::write(&project, r#"{"mcpServers":{"fetch":{"command":"y"}}}"#).unwrap();
-        let approved = ["devops", "dev-ops", "fetch", "zentao", "peregrine"].map(String::from);
+        let approved = ["devops", "dev-ops", "fetch", "zentao", "dolina"].map(String::from);
         let missing = fixture.path().join("missing.json");
         assert_eq!(
             super::approved_mcp(&approved, &[user.clone(), project, missing]),
-            ["devops", "zentao", "peregrine"]
+            ["devops", "zentao", "dolina"]
         );
         fs::write(&user, "{not json").unwrap();
         assert!(super::approved_mcp(&approved, &[user]).is_empty());

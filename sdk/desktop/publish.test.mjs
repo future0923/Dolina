@@ -15,10 +15,10 @@ const fixture = t => {
 
 test('standalone scaffold refuses collisions and registers a callable MCP tool', t => {
   const folder=join(fixture(t),'notes');
-  for (const id of ['peregrine.test','../bad','foo','a.b";']) assert.throws(()=>run('new.mjs',id,folder));
+  for (const id of ['dolina.test','../bad','foo','a.b";']) assert.throws(()=>run('new.mjs',id,folder));
   run('new.mjs','acme.notes',folder);
   assert.throws(()=>run('new.mjs','acme.notes',folder));
-  const manifest=JSON.parse(readFileSync(join(folder,'service/peregrine-plugin.json')));
+  const manifest=JSON.parse(readFileSync(join(folder,'service/dolina-plugin.json')));
   const view=readFileSync(join(folder,'view.rs'),'utf8');
   assert.match(view, /plugin: "acme.notes"/);
   assert.match(view, /server: "acme_notes"/);
@@ -50,7 +50,7 @@ test('market staging never overwrites an existing index or publishes partial fil
   assert.equal(existsSync(output),false);
   put('acme.notes');
   run('market.mjs',output,file);
-  const [item]=JSON.parse(readFileSync(join(output,'.peregrine-plugin/marketplace.json'))).plugins;
+  const [item]=JSON.parse(readFileSync(join(output,'.dolina-plugin/marketplace.json'))).plugins;
   assert.equal(item.source.source,'desktop');
   assert.equal(readFileSync(join(output,item.source.path),'utf8'),'demo');
   assert.throws(()=>run('market.mjs',output,file));

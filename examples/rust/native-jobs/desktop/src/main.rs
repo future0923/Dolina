@@ -3,5 +3,5 @@ const APPROVED: &[&str] = &[env!("QUEUE_CHECK_FINGERPRINT")];
 
 fn main() {
     let commands = const { &[native_jobs::registration(APPROVED)] };
-    peregrine::run_with_commands(&[], &[], &[], commands);
+    dolina::run_with_commands(&[], &[], &[], commands);
 }

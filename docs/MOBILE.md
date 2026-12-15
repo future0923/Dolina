@@ -10,10 +10,10 @@
 | 中转 | 自建开源 `iroh-relay`，开发期用 n0 公共中转 | 无状态，可多台切换，443 端口 HTTPS，只转发密文。 |
 | 首发平台 | iOS | Android、鸿蒙后续单独验证。 |
 | 手机 App | [nsh](https://github.com/longbridge/nsh) 0.8.x（Rust 原生壳） | iOS 用 UIKit，Android 用原生 View，鸿蒙用社区 ArkUI 后端，不带 JS 引擎。 |
-| 共享协议 | Rust crate `peregrine_remote` | 桌面和手机共用配对、设备登记、协议和 iroh 客户端，不需要 UniFFI 生成 Swift 或 Kotlin 绑定。 |
-| 推送 | 独立服务 `peregrine-push` | Rust axum，接 APNs、鸿蒙 Push Kit，Android 用 UnifiedPush 或 FCM。正文只写哪个会话在等，不带代码和命令。 |
+| 共享协议 | Rust crate `dolina_remote` | 桌面和手机共用配对、设备登记、协议和 iroh 客户端，不需要 UniFFI 生成 Swift 或 Kotlin 绑定。 |
+| 推送 | 独立服务 `dolina-push` | Rust axum，接 APNs、鸿蒙 Push Kit，Android 用 UnifiedPush 或 FCM。正文只写哪个会话在等，不带代码和命令。 |
 | 运行位置 | Agent 全部在 Mac 上运行 | 手机只做查看、审批、回答、发消息和打断，会话记录和文件留在 Mac。 |
-| 桌面进程 | 首版沿用单进程 Host | 退出 Peregrine 或 Mac 睡眠时手机显示离线，等 Host 搬进后台进程后再解决。 |
+| 桌面进程 | 首版沿用单进程 Host | 退出 Dolina 或 Mac 睡眠时手机显示离线，等 Host 搬进后台进程后再解决。 |
 
 ## 未采用
 

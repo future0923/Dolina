@@ -194,7 +194,7 @@ impl StageRunner {
     fn start_inner(&mut self, spawn: &Spawn, launch: Option<&Launch>) -> std::io::Result<async_channel::Receiver<Output>> {
         // Pi uses the non-handshake entry point and opts in via its RPC extension.
         let search = launch.is_some_and(|l| l.extensions.runtime_search)
-            || spawn.env.iter().any(|(k, v)| k == "PEREGRINE_RUNTIME_SEARCH" && v == "1");
+            || spawn.env.iter().any(|(k, v)| k == "DOLINA_RUNTIME_SEARCH" && v == "1");
         let (process, output, runtime) = Process::spawn_stage(spawn, search)?;
         self.runtime_enabled = launch.is_some_and(|l| l.extensions.runtime_search);
         self.runtime = Some(runtime);

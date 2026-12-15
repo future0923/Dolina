@@ -443,7 +443,7 @@ QUESTION = "核查一笔合成订单是否超额退款。给出上限、实际�
 def generate(root):
     schema = load(Path(__file__).resolve().parent.parent / "bundle.schema.json")
     request = (
-        "生成 Peregrine 0.1 的一个 JSON 对象，仅输出 JSON。创建负责需求和测试的两个只读智能体及一个团队。需求给 Pi、测试给 Codex，"
+        "生成 Dolina 0.1 的一个 JSON 对象，仅输出 JSON。创建负责需求和测试的两个只读智能体及一个团队。需求给 Pi、测试给 Codex，"
         "两位只接收输入，不用任何工具，模型写 engine-default。让它们独立并行审查退款重试，并把两份结果都送回主对话，允许部分失败。"
         "需求角色只看 requirements 和 patch，测试角色只看 requirements 和 tests。任务、团队、工作流都使用英文短 id。成员版本与定义严格相同。"
         "finish.after 引用两个任务 ID。所有键必须符合以下 JSON Schema："

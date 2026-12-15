@@ -1,5 +1,13 @@
 # 本地 main 与插件改造集成核对
 
+### 2026-12-15 Dolina 独立插件适配
+
+主仓库、`../dolina-testlab` 和 `../dolina-zentao` 使用 `dolina-plugin.json`、`.dolina` 包和 `dolina_desktop_v1` 入口。开发时三个仓库放在同一父目录，宿主目录名为 `Dolina`。发行时先[构建配套客户端与 SDK](../sdk/desktop/BUILD.md)，再分别运行两个插件的 `script/package-desktop.sh`。普通 Cargo 构建不包含原生插件所需的共享运行库或验签公钥。
+
+- macOS arm64 本地签名构建。客户端校验两个包，未确认权限时拒绝安装，修改 Worker 后拒绝签名。隔离测试程序使用客户端的共享运行库同时加载两个原生模块，确认禅道会话适配器可创建、Test Lab 页面接受包中的服务声明，两个模块均拒绝不匹配的运行库实例。
+- 禅道 0.9.3 使用本机模拟站点测试会话、读取、单次确认写回、回执丢失和撤权。Test Lab 0.2.6 使用临时项目、真实 Playwright 和本机测试数据验证回放、报告和调度恢复。
+- 未调用模型、连接真实禅道或运行移动设备。本次未在用户配置中授权安装插件或逐页验收。下方记录只描述各自日期的构建。
+
 **2026-12-13 独立桌面版更新**　[客户端和两个外部插件的验收记录](DESKTOP_PLUGIN_ACCEPTANCE.md)以实际安装和升级结果为准。当前 macOS arm64 客户端只带共享运行库，Test Lab 和禅道的界面与各自的服务一起签发为独立插件包。下文按日期保留早期组合构建和随包安装的结果。
 
 ### 2026-12-13 本地提交检查点
@@ -14,7 +22,7 @@
 
 2026-12-12 · 基线 `0e82a1f`，实际测试对象为该提交加本机工作区。已在工作区改造，未切换分支或提交应用改动。
 
-**成品验收入口**　[安装、升级和回退](PLUGIN_DISTRIBUTION.md) · [Test Lab 团队共享](../../peregrine-testlab/docs/TEST_LAB_MYSQL.md) · [禅道连接、授权与写回](../../peregrine-zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md)。本节和下方按日期记录的实测优先于文末改造前的缺口清单。两个插件现有独立本地 Git 仓库，未设置远端。宿主的协议样例、冻结数据、组合测试与统一设计稿继续留在主仓库。
+**成品验收入口**　[安装、升级和回退](PLUGIN_DISTRIBUTION.md) · [Test Lab 团队共享](../../dolina-testlab/docs/TEST_LAB_MYSQL.md) · [禅道连接、授权与写回](../../dolina-zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md)。本节和下方按日期记录的实测优先于文末改造前的缺口清单。两个插件现有独立本地 Git 仓库，未设置远端。宿主的协议样例、冻结数据、组合测试与统一设计稿继续留在主仓库。
 
 ## 本轮实施顺序
 
@@ -23,10 +31,10 @@
 | 阶段 | 现有依据 | 下一份可核验的交付 | 当前缺口 |
 |---|---|---|---|
 | N0 兼容基线 | [冻结清单、SQL、报告和引用](fixtures/native-baseline/README.md) | 两个项目和两种 Rust 插件可离线重放 | 样本是合成数据，未迁移真实用户库 |
-| N1 注册与组合 | [无窗口 SDK](../crates/peregrine_plugin_sdk/src/lib.rs)、[独立组合包](../examples/rust/desktop/src/main.rs) | 空组合、单插件、双插件构建，注册校验和视图失效测试通过 | 后台服务首次激活与同 ID 数据切换仍待实现 |
+| N1 注册与组合 | [无窗口 SDK](../crates/dolina_plugin_sdk/src/lib.rs)、[独立组合包](../examples/rust/desktop/src/main.rs) | 空组合、单插件、双插件构建，注册校验和视图失效测试通过 | 后台服务首次激活与同 ID 数据切换仍待实现 |
 | N2 只读公共接口 | [项目、Git、快照与引用](PLUGIN_NATIVE_SDK.md#43-已实现的只读接口) 和独立插件读取器 | 已验证多仓库锁定、同次断言、截图与对比两侧的定位 | 在线一致快照已在隔离库验证。待做外部目录授权和读命令注册。视图通过服务读取报告，独立 Rust 读库路径另验 |
 | N3 执行公共接口 | Worker、MCP 和[受信任的 Rust 命令](PLUGIN_NATIVE_SDK.md#14-无窗口原生命令与计划任务) | 已接通原生命令、任务、菜单、卡片、草稿、设置、状态和事项凭据。独立示例验证来源、授权和后台恢复 | 原生服务须随发行组合编译，启用前还要审核安装快照。现有进程服务按原协议运行，迁移业务执行器需逐个验证 |
-| N4 Test Lab | 现有设备与报告功能、旧桌面验收 | 独立 testlab-ui 与现有服务组合。按 L4–L6 交接写者，核对 27 个场景及真实双端计划 | 独立 GPUI 插件已接入组合包，[桌面验收记录](../../peregrine-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md)包括 27 个场景、前台系统交互和 Appium 双端模拟器运行。隔离库已接入 Rust 写入，桌面退出后双端计划到点执行、前台接管及调度进程重启均已验证。正式库未切换 |
+| N4 Test Lab | 现有设备与报告功能、旧桌面验收 | 独立 testlab-ui 与现有服务组合。按 L4–L6 交接写者，核对 27 个场景及真实双端计划 | 独立 GPUI 插件已接入组合包，[桌面验收记录](../../dolina-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md)包括 27 个场景、前台系统交互和 Appium 双端模拟器运行。隔离库已接入 Rust 写入，桌面退出后双端计划到点执行、前台接管及调度进程重启均已验证。正式库未切换 |
 | N5 禅道 | Worker 1.9、模拟站点及第二来源 | 按 Z-A–Z-F 交付两个来源的互操作、凭据与写回回放 | 独立适配器与 GPUI 布局通过本机模拟站点和第二来源验证。未连接线上站点，未使用真实凭据 |
 | N6 清理与发布 | 已有 CLI 和进程包校验 | L7 移除专属路径，空组合构建、版本和数据回退演练 | 四种组合、服务包解包运行、冻结报告回放和旧库保护已验证。仍有旧清单兼容分支、增量逆向迁移和发布工作 |
 
@@ -37,13 +45,13 @@
 | 选择哪种插件、保留哪些安装包 | [平台](PLUGIN_PLATFORM.md) |
 | 成品安装、升级、权限复核与验收 | [分发与更新](PLUGIN_DISTRIBUTION.md) |
 | Node 版本选择、离线使用、下载与缓存 | [插件 Node 运行时](PLUGIN_NODE_RUNTIME.md) |
-| 团队用例、代码和编排的存储、权限和离线同步 | [团队共享](../../peregrine-testlab/docs/TEST_LAB_MYSQL.md) |
+| 团队用例、代码和编排的存储、权限和离线同步 | [团队共享](../../dolina-testlab/docs/TEST_LAB_MYSQL.md) |
 | Rust 源码 API、生命周期、能力与跨插件边界 | [原生 SDK](PLUGIN_NATIVE_SDK.md) |
 | 旧分支如何映射到公共能力 | [宿主核对表](PLUGIN_HOST_INTERFACES.md) |
 | GPUI 状态、进程组件协议、性能预算 | [界面架构](PLUGIN_UI_ARCHITECTURE.md) |
 | 计划授权、任务恢复、跨入口状态 | [任务协议](PLUGIN_JOBS.md) |
-| Test Lab 的业务决策与模块拆分 | [总体设计](../../peregrine-testlab/docs/TEST_LAB_DESIGN.md) 与 [实施规格](../../peregrine-testlab/docs/TEST_LAB_IMPLEMENTATION.md) |
-| 禅道的登录、事项和写回 | [禅道实现说明](../../peregrine-zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md) |
+| Test Lab 的业务决策与模块拆分 | [总体设计](../../dolina-testlab/docs/TEST_LAB_DESIGN.md) 与 [实施规格](../../dolina-testlab/docs/TEST_LAB_IMPLEMENTATION.md) |
+| 禅道的登录、事项和写回 | [禅道实现说明](../../dolina-zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md) |
 
 发生冲突时，现状以对应版本的源码、清单和可复现结果为准。未来行为按上表归口修订。早期 P、A–G、H、T、Z 编号为历史追溯依据，新增交付按 N0–N6 管理。每轮记录构建摘要、配置档、插件版本、模型方式、操作、实际结果与未覆盖范围。
 
@@ -51,7 +59,7 @@
 
 1. 分别构建空组合、只带 Test Lab、只带禅道、两者并存。空组合的检出目录不包含业务仓库。另用独立进程样例验证兼容。
 2. 旧库和历史消息回放、只读迁移、真实注册代次切换、撤权与回退均通过。比较记录总量、关键标识与附件摘要。旧版不得写入未知新模式。
-3. 使用新构建的实际 Peregrine 核对界面与交互。离线、模拟与真实模型分别记账。运行卡片无刷屏、测试回归不调用模型、定时任务不扩大授权。
+3. 使用新构建的实际 Dolina 核对界面与交互。离线、模拟与真实模型分别记账。运行卡片无刷屏、测试回归不调用模型、定时任务不扩大授权。
 4. 回滚方案记录最后兼容版本、切换前检查点和新增数据回放结果。任何结果未知的写操作均不得因切换被重复执行。
 
 ## 2026-12-13 随包插件桌面补验
@@ -60,10 +68,10 @@
 
 | 项目 | 桌面实测 |
 |---|---|
-| 全新安装 | 设置 → 插件 → 市场 → Peregrine 随包插件。确认 Test Lab 本机执行权限、禅道网络及可选入口后，同一进程内即可打开两页。Test Lab 0.2.3 与禅道 0.9.2 的 42 和 3 个文件分别对比随包源，内容及执行位一致。无额外 Node 下载 |
+| 全新安装 | 设置 → 插件 → 市场 → Dolina 随包插件。确认 Test Lab 本机执行权限、禅道网络及可选入口后，同一进程内即可打开两页。Test Lab 0.2.3 与禅道 0.9.2 的 42 和 3 个文件分别对比随包源，内容及执行位一致。无额外 Node 下载 |
 | 升级与恢复 | 旧验收档从界面执行 Test Lab 0.2.2 → 0.2.3 → 0.2.2 → 0.2.3，禅道 0.9.1 → 0.9.2。开关和生效范围保留，Worker 存储身份及已允许入口保留。禅道本地 Worker 无菜单回退 |
 | 禅道 | 回环模拟账号首次登录、普通刷新、强制会话失效后刷新，累计登录分别为 1、1、2 次。宽窗 4 条本人待办，窄窗打开任务 311 再返回。断开后无临时连接或凭据文件，没有提交写回。未验证真实站点及系统钥匙串 |
-| 测试 | 通过已安装服务的 MCP 接口执行 project_init 和 appium_prepare。在工作区点「全部回归」两轮，均为 4/4。Appium 进程使用客户端内置 Node 26.15.0，结束后两组进程和监听端口均已释放。详见[双端和报告复测](../../peregrine-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md#2026-12-13-随包运行时和报告宽度) |
+| 测试 | 通过已安装服务的 MCP 接口执行 project_init 和 appium_prepare。在工作区点「全部回归」两轮，均为 4/4。Appium 进程使用客户端内置 Node 26.15.0，结束后两组进程和监听端口均已释放。详见[双端和报告复测](../../dolina-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md#2026-12-13-随包运行时和报告宽度) |
 
 两轮运行使用相同的服务包，末次调整仅影响原生截图布局。重新打包后，挂载复制、卸载映像、深度签名、发行预检和三个 SHA-256 校验均通过。成品复开两轮报告，逐项检查第二轮截图与断点。最终本机签名 DMG 摘要为 `938d7b57297178641c0031dffecac6a1dde0b7baf3a4d6e48f3c6a97554c9d3a`。未发布或公证，未包含可选电脑控制驱动。
 
@@ -73,37 +81,37 @@
 
 | 验收项 | 结果 |
 |---|---|
-| 双插件成品 | Test Lab 0.2.3、禅道 0.9.2、Node 26.15.0、npm 11.21.3。只读挂载，复制至含空格路径，卸载映像后通过深度签名校验、三个产物 SHA-256 和[发行预检](../../peregrine-zentao/script/check-distribution.mjs)。PATH 仅含系统目录，找不到 node、npm、cargo、rustc |
+| 双插件成品 | Test Lab 0.2.3、禅道 0.9.2、Node 26.15.0、npm 11.21.3。只读挂载，复制至含空格路径，卸载映像后通过深度签名校验、三个产物 SHA-256 和[发行预检](../../dolina-zentao/script/check-distribution.mjs)。PATH 仅含系统目录，找不到 node、npm、cargo、rustc |
 | 安装和升级 | 成品 CLI 完成 Test Lab 0.2.2 → 0.2.3，上一版仍可读。故意要求 Node 99 被拒绝，当前和上一版均未改变。禅道无人确认安装被拒绝。独立 Worker 实际报告包内 Node 的绝对路径，没有新增下载缓存。用随包程序检查 MCP、36 个工具、团队配置绑定和解除 |
 | 宿主与协议 | 默认测试 316 项宿主、19 项插件协议通过，宿主另有 30 项默认忽略。单独运行 11 项真实 Worker 测试。Clippy 完成，仓库仍有告警。见[Node 选择与缓存](PLUGIN_NODE_RUNTIME.md) |
 | 多版本与恢复 | 真实下载官方 22.24.0 与 24.24.0，验证 npm、进程 PATH、配置档和可执行文件。两个 24 服务和沙箱 Worker 共用同一份程序，进程隔离。22 与 24 并存。不支持的升级失败后重开旧服务可用，升级和回退成功。成品命令行依次按 `24`、`>=24 <27`、`24` 启动三个 Worker，实际选中 24.24.0、随包 26.15.0、原缓存 24.24.0。首轮实测遇到一次传输中断，随后增加有时限的一次自动重试。单测模拟了中断后成功、连续两次失败和摘要不符不重试。缓存单测覆盖并发、损坏、未知目录、运行锁、停用、回退引用和回收。Linux 和 Windows 发行包仅验证提取，未在目标系统运行 |
-| 双插件矩阵 | [矩阵脚本](../../peregrine-zentao/script/check-runtime-matrix.sh)在官方 Node 24.24.0、26.15.0 下分别通过 Test Lab 53 项、禅道 2 项，均无跳过，含真实写入程序交接。Node 22 不满足这两个插件的声明。禅道登录复用、过期重登、断开、写回结果丢失和另一事项来源使用本机模拟站点 |
-| 计划和驱动 | 用 DMG 中的 Node、Test Lab 和宿主测试入口执行真实本地 Playwright 接口任务，恢复后复用同一任务，确认 Worker 取消和范围撤销。成品内安装脚本使用隔离的离线 npm 缓存，验证 Appium 4.1.0、XCUITest 13.9.1、UiAutomator2 10.7.1、跨项目复用、启动和退出。另用模拟设备标识和真实 Playwright 并行访问两个 Appium 服务的状态接口，检查端口释放。[移动测试范围](../../peregrine-testlab/docs/TEST_LAB_APPIUM_RUN.md) |
+| 双插件矩阵 | [矩阵脚本](../../dolina-zentao/script/check-runtime-matrix.sh)在官方 Node 24.24.0、26.15.0 下分别通过 Test Lab 53 项、禅道 2 项，均无跳过，含真实写入程序交接。Node 22 不满足这两个插件的声明。禅道登录复用、过期重登、断开、写回结果丢失和另一事项来源使用本机模拟站点 |
+| 计划和驱动 | 用 DMG 中的 Node、Test Lab 和宿主测试入口执行真实本地 Playwright 接口任务，恢复后复用同一任务，确认 Worker 取消和范围撤销。成品内安装脚本使用隔离的离线 npm 缓存，验证 Appium 4.1.0、XCUITest 13.9.1、UiAutomator2 10.7.1、跨项目复用、启动和退出。另用模拟设备标识和真实 Playwright 并行访问两个 Appium 服务的状态接口，检查端口释放。[移动测试范围](../../dolina-testlab/docs/TEST_LAB_APPIUM_RUN.md) |
 | 签名和独立更新 | [签名市场首轮](PLUGIN_MARKET_DESIGN.md#0-当前实现和复验)31 项通过，覆盖两种输入、授权、撤回、数据连续性与回退。仅测试构建有临时信任入口。另运行 [Project Lens 两项真实服务测试](../examples/rust/project-lens/README.md)，修复了不同实例版本号相同时旧动作被接受的问题。未改变现有原生 GPUI 插件的链接方式 |
 
 **升级顺序**　使用团队共享的部署先更新团队服务及其套件校验器，再安装新客户端、更新插件。旧工程不自动改写。新工程可按需授权准备驱动。旧客户端可能拒绝新的运行时字段。公开签名市场、正式签名公证及未完成的业务功能各自按对应设计继续验收。
 
 ## 2026-12-12 成品安装与团队使用验收
 
-发行组合由两个全新本地克隆和宿主工作区构建。Test Lab 为 `1d25ac1`，服务 0.2.2，禅道为 `600e2c4`，Worker 0.9.1。生产界面由组合入口静态注册。开发者执行构建，普通用户只拿一份 `Peregrine.dmg`。安装过程不下载 Git 仓库、不调用系统 Node 或编译器，也不用编辑插件。macOS arm64 验收映像的 SHA-256 为 `85796993863271469d0653b34134aaaf154ca292ea217870bcd35b3eeb9199d1`。
+发行组合由两个全新本地克隆和宿主工作区构建。Test Lab 为 `1d25ac1`，服务 0.2.2，禅道为 `600e2c4`，Worker 0.9.1。生产界面由组合入口静态注册。开发者执行构建，普通用户只拿一份 `Dolina.dmg`。安装过程不下载 Git 仓库、不调用系统 Node 或编译器，也不用编辑插件。macOS arm64 验收映像的 SHA-256 为 `85796993863271469d0653b34134aaaf154ca292ea217870bcd35b3eeb9199d1`。
 
 | 检查 | 实际结果 |
 |---|---|
 | 安装和启动 | 从只读映像复制应用，校验签名后卸载映像。从独立空配置启动，PATH 只含系统目录，禁用钥匙串、Xcode、npm 联网。实际点击市场的两个安装入口并按需审核。两项均显示已安装，侧栏当场出现。测试服务进程使用包内 Node。重启后再次打开测试页及禅道连接表单 |
 | 原路径升级 | 退出后以新包替换隔离目录中的客户端，在设置里检查来源、审核版本和权限。0.2.0 → 0.2.1 → 0.2.2 两次成功，禅道保持启用。升级后安装快照与封装目录逐文件一致。未更改用户当前应用或项目 |
 | 真实服务路径 | 使用升级后的安装快照、随包 Node 26.14.0 与 npm 11.21.3，通过 stdio MCP 查询历史、预览和取回另一成员的版本 1。按摘要准备依赖，使用已有隔离离线缓存。计划发现返回 checkout 编排，以该预设参数调用 run_start。服务将结果自动传回独立的本地 MySQL 8.4.13，另一成员读取并核对摘要和结构化断言 |
-| 实际报告 | 在升级后的 Peregrine 打开运行 `6bc99f71-7647-4d95-9787-69ebd922c383`。两条模板 API 用例均通过。点击恰好满足门槛的「试算优惠」与「订单实付」，预期和实际各为 1000 分和 4000 分。业务接口为回环模拟服务，没有修改 Demo Shop |
+| 实际报告 | 在升级后的 Dolina 打开运行 `6bc99f71-7647-4d95-9787-69ebd922c383`。两条模板 API 用例均通过。点击恰好满足门槛的「试算优惠」与「订单实付」，预期和实际各为 1000 分和 4000 分。业务接口为回环模拟服务，没有修改 Demo Shop |
 | 升级中发现的问题 | 随包 Node 载入模板 JSON 需要导入属性。已修正并补测试。旧的非空副本缺少准备依赖的路径，已通过 project_init 的摘要参数解决。取回本身不执行代码。不同宿主配置档的团队凭据、套件和运行库按配置隔离 |
 | 独立仓库回归 | 宿主 274 项通过，26 项默认忽略。Test Lab 全新克隆用 check-desktop.sh 执行 Rust 63 项及 Node 40 项，全部通过，包括另行运行的 Playwright 回放。MySQL 服务 14 项通过。check-package.sh 复验安装包、历史快照和计划恢复。禅道 Worker 和原生适配器使用隔离站点，包含凭据失效、逐次写回和切换测试 |
-| 测试边界 | 本组离线安装、模拟业务接口、真实 MySQL 与 Playwright 测试未调用模型或使用线上凭据。远端测试库另见[SQL 复验记录](../../peregrine-testlab/docs/TEST_LAB_MYSQL.md#6-2026-12-12-验收)。双端、27 场景、桌面切换和禅道逐次确认保留各自历史构建的记录。本次未重跑移动设备或线上禅道 |
+| 测试边界 | 本组离线安装、模拟业务接口、真实 MySQL 与 Playwright 测试未调用模型或使用线上凭据。远端测试库另见[SQL 复验记录](../../dolina-testlab/docs/TEST_LAB_MYSQL.md#6-2026-12-12-验收)。双端、27 场景、桌面切换和禅道逐次确认保留各自历史构建的记录。本次未重跑移动设备或线上禅道 |
 
 该磁盘映像是本机签名验收版，未公证，未捆绑可选电脑控制驱动。公网插件市场、正式签名和公证、线上团队服务及真实用户数据库迁移均不在本次试装结果中。
 
 ## 2026-12-12 N3 原生命令、授权与后台恢复
 
-[服务注册](../crates/peregrine/src/extensions/native_commands.rs)将受信任的 Rust 处理器静态链接到组合程序。安装、启用、项目范围、快照指纹、服务与工具声明均须匹配。没有注册的服务继续走原传输。已注册但不匹配时拒绝调用，不会在另一个进程补发。切换进程版与原生版或变更实现修订后，需先核对在途请求，再为新实现重新授权计划。
+[服务注册](../crates/dolina/src/extensions/native_commands.rs)将受信任的 Rust 处理器静态链接到组合程序。安装、启用、项目范围、快照指纹、服务与工具声明均须匹配。没有注册的服务继续走原传输。已注册但不匹配时拒绝调用，不会在另一个进程补发。切换进程版与原生版或变更实现修订后，需先核对在途请求，再为新实现重新授权计划。
 
-[宿主集成测试](../crates/peregrine/src/extensions/native_commands/tests.rs)使用隔离目录和无法执行工具的进程入口，核对以下行为。
+[宿主集成测试](../crates/dolina/src/extensions/native_commands/tests.rs)使用隔离目录和无法执行工具的进程入口，核对以下行为。
 
 | 调用场景 | 实际结果 |
 |---|---|
@@ -114,44 +122,44 @@
 
 离线验证包括无窗口 SDK 4 项、插件 API 15 项、[独立队列示例](../examples/rust/native-jobs/README.md) 3 项，均通过。宿主库测试 272 项通过，26 项按默认配置忽略，0 项失败。另按[后台恢复复现步骤](../examples/rust/native-jobs/README.md#复现后台恢复)运行 1 项真实调度进程测试，通过。进程找回已受理请求的原句柄，并对仅登记、尚未受理的时槽沿用原请求启动。第二项业务检查按预期失败，失败计数与句柄均符合断言。全程使用临时配置档，禁用钥匙串，未调用模型或启动桌面窗口。
 
-并行回归时，事项写回草稿的锁偶发延迟释放。Unix 子进程在 `fork` 和 `exec` 之间可能短暂持有复制的文件描述符。[写回锁](../crates/peregrine/src/task_sources/writeback.rs)现在在临界区结束时显式调用 `unlock`。[Unix 回归](../crates/peregrine/src/task_sources/writeback/tests.rs)保留一份复制的描述符，验证原持有者释放后可立即重新加锁，关闭旧副本也不会解除新持有者的锁。此项已计入宿主库测试。
+并行回归时，事项写回草稿的锁偶发延迟释放。Unix 子进程在 `fork` 和 `exec` 之间可能短暂持有复制的文件描述符。[写回锁](../crates/dolina/src/task_sources/writeback.rs)现在在临界区结束时显式调用 `unlock`。[Unix 回归](../crates/dolina/src/task_sources/writeback/tests.rs)保留一份复制的描述符，验证原持有者释放后可立即重新加锁，关闭旧副本也不会解除新持有者的锁。此项已计入宿主库测试。
 
 ## 2026-12-12 服务配套的原生界面
 
-[宿主适配器](../crates/peregrine/src/workspace/linked_surface.rs) 只发布注册且已安装、启用、范围匹配的界面。安装身份、服务名、项目和声明匹配后，[服务代理](../crates/peregrine/src/workspace/plugin_backend.rs) 提供只读调用、清单中的用户操作、运行进度和来源对话查询。独立界面提供原生 GPUI 视图、路由解码和同一次工具调用的卡片覆盖策略。旧引用仍可在唯一匹配时回跳，宿主保留调用失败和拒绝的记录。
+[宿主适配器](../crates/dolina/src/workspace/linked_surface.rs) 只发布注册且已安装、启用、范围匹配的界面。安装身份、服务名、项目和声明匹配后，[服务代理](../crates/dolina/src/workspace/plugin_backend.rs) 提供只读调用、清单中的用户操作、运行进度和来源对话查询。独立界面提供原生 GPUI 视图、路由解码和同一次工具调用的卡片覆盖策略。旧引用仍可在唯一匹配时回跳，宿主保留调用失败和拒绝的记录。
 
 隔离配置档，不调用模型。宿主常规库测试 234 项通过，24 项按默认配置忽略。GPUI SDK 6 项通过。单独运行的 Reader 示例没有测试报告声明，已在同一个 GPUI 测试窗口切换 1440 × 900 和 720 × 560，验证挂载、菜单初始 Enter 无动作、方向键后 Enter、导航和停用撤权。独立于报告插件的[文档预览任务](PLUGIN_NATIVE_SDK.md#12-普通服务的任务按钮与进度)通过本地模拟 stdio 服务验证。普通执行工具需要作业声明与匹配的项目授权，输入越界、未授权和撤权均不能写入。相邻工作区的 testlab-ui 开启 ui-test 后 24 项通过，独立发行组合构建成功。以下命令在两个仓库并列时执行。
 
 ```sh
-export PEREGRINE_NO_KEYCHAIN=1
-export PEREGRINE_DATA_DIR="$(mktemp -d /tmp/pg-linked-XXXXXXXX)"
-cargo test --offline -p peregrine -p peregrine_gpui --lib
-cargo test --offline -p peregrine --lib --features ui-test -- linked_service_mount_menu_routes --ignored
-cargo test --offline -p peregrine --lib --features ui-test -- service_review_space_toggles_acknowledgment_once --ignored
+export DOLINA_NO_KEYCHAIN=1
+export DOLINA_DATA_DIR="$(mktemp -d /tmp/pg-linked-XXXXXXXX)"
+cargo test --offline -p dolina -p dolina_gpui --lib
+cargo test --offline -p dolina --lib --features ui-test -- linked_service_mount_menu_routes --ignored
+cargo test --offline -p dolina --lib --features ui-test -- service_review_space_toggles_acknowledgment_once --ignored
 (
-  cd ../peregrine-testlab
-  CARGO_TARGET_DIR=../Peregrine/target cargo test --offline -p testlab-ui --features ui-test
-  CARGO_TARGET_DIR=../Peregrine/target cargo build --offline --locked --manifest-path desktop/Cargo.toml
+  cd ../dolina-testlab
+  CARGO_TARGET_DIR=../Dolina/target cargo test --offline -p testlab-ui --features ui-test
+  CARGO_TARGET_DIR=../Dolina/target cargo build --offline --locked --manifest-path desktop/Cargo.toml
 )
 ```
 
-界面范围以[27 个场景](../../peregrine-testlab/docs/TEST_LAB_IMPLEMENTATION.md#102-原型逐项对照)为准。[逐项记录](../../peregrine-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md)包含宽窄窗、动作、动效采样和验收边界。第一轮在离屏 NSWindow 验收，解锁后用可见的原生测试窗口复验。两轮均使用独立配置目录和隔离样本。安装和更新审核实测发现空格触发两次，移除了容器对确认框的重复按键处理。独立的确认框回归与宽窄窗口操作均已通过。
+界面范围以[27 个场景](../../dolina-testlab/docs/TEST_LAB_IMPLEMENTATION.md#102-原型逐项对照)为准。[逐项记录](../../dolina-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md)包含宽窄窗、动作、动效采样和验收边界。第一轮在离屏 NSWindow 验收，解锁后用可见的原生测试窗口复验。两轮均使用独立配置目录和隔离样本。安装和更新审核实测发现空格触发两次，移除了容器对确认框的重复按键处理。独立的确认框回归与宽窄窗口操作均已通过。
 
 普通桌面组合另验了系统选择器、保存面板和双端报告。由 Test Lab 的 MCP 服务使用预编译应用，在模拟器上运行两条用例。普通窗口打开当次数据库，核对接口、金额和截图，导出的两张原图和原始附件一致。此验收不涉及模型续聊、重新构建业务应用、切换写库进程或后台定时触发。
 
 ### 2026-12-12 N4 定时任务和数据库交接
 
-[双端定时回归实测](../../peregrine-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md#2026-12-12-后台调度与前台接管)单独记录两轮结果。测试使用隔离目录和本地预编译应用，未调用模型。19:34 在取得运行 ID 后停止并重启后台调度，19:44 在实际窗口内授权、启用、退出、重开，并从自动化历史跳入报告。每个时槽各 1 次运行、163 条事件、2 张原图。每个平台各创建一笔订单并回查成功。两个计划都已暂停。
+[双端定时回归实测](../../dolina-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md#2026-12-12-后台调度与前台接管)单独记录两轮结果。测试使用隔离目录和本地预编译应用，未调用模型。19:34 在取得运行 ID 后停止并重启后台调度，19:44 在实际窗口内授权、启用、退出、重开，并从自动化历史跳入报告。每个时槽各 1 次运行、163 条事件、2 张原图。每个平台各创建一笔订单并回查成功。两个计划都已暂停。
 
 - 宿主保存请求键、时间槽、授权与回执。前台异步取得调度锁，后台和前台使用同一份执行记录。启动前检查项目、插件和权限。任务标题随 MCP 启动请求传出，显示用的名称与计划身份分开。
-- Test Lab 保存名称快照、报告和附件。Rust 在项目锁内执行预定义写入操作，Node 子进程从只读连接查询。脚本 `../peregrine-testlab/script/check-desktop.sh` 在临时库验证旧报告、进程中断、重连、请求去重和保护性回退。见[存储说明](../../peregrine-testlab/crates/testlab-storage/README.md)。
+- Test Lab 保存名称快照、报告和附件。Rust 在项目锁内执行预定义写入操作，Node 子进程从只读连接查询。脚本 `../dolina-testlab/script/check-desktop.sh` 在临时库验证旧报告、进程中断、重连、请求去重和保护性回退。见[存储说明](../../dolina-testlab/crates/testlab-storage/README.md)。
 - N4 验收时使用源目录和专用的本机写入程序。N6 增加了包内程序和版本检查。未迁移真实用户数据或验证新写入向旧格式逆向迁移。原生 UI 仍由桌面组合包链接。
 
 ## 2026-12-12 N5 事项来源与逐次写回
 
 [本机桌面验收图集与动效采样](../target/testlab-acceptance/n6/zentao-native/index.html)
 
-[独立禅道模块](../../peregrine-zentao/README.md)提供适配器、会话和 GPUI 布局。宿主负责通用连接、草稿、视图授权、写回确认和导航。注册和边界见 [SDK §1.3](PLUGIN_NATIVE_SDK.md#13-已审核事项来源的适配器与-gpui-布局)。
+[独立禅道模块](../../dolina-zentao/README.md)提供适配器、会话和 GPUI 布局。宿主负责通用连接、草稿、视图授权、写回确认和导航。注册和边界见 [SDK §1.3](PLUGIN_NATIVE_SDK.md#13-已审核事项来源的适配器与-gpui-布局)。
 
 **升级行为。** 禅道 0.9.1 的连接表单只有地址、账号和密码。已安装的副本不会随工作区文件改变，需要更新并审核快照。缺少可信绑定的旧连接、切换适配器或失效的授权都需要重新连接，包括使用旧连接记录的其他来源。旧开关不会转换成永久批准。保留旧清单协议的其他来源继续执行各自的授权范围。
 
@@ -167,45 +175,45 @@ cargo test --offline -p peregrine --lib --features ui-test -- service_review_spa
 
 ## 2026-12-12 N6 本机服务包与兼容回归
 
-[本机桌面验收图集与动效回放](../target/testlab-acceptance/n6/testlab-service/index.html) · [操作与采样记录](../../peregrine-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md#2026-12-12-通用服务按钮与接口报告)
+[本机桌面验收图集与动效回放](../target/testlab-acceptance/n6/testlab-service/index.html) · [操作与采样记录](../../dolina-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md#2026-12-12-通用服务按钮与接口报告)
 
 - 宿主普通库测试 262 项通过、26 项默认忽略。另定向运行了写回丢失回执、自定义事项来源、会话生命周期、卡片切换和计划恢复。空组合、只带 Test Lab、只带禅道和双插件均可离线构建。另复制宿主必需源码到不含业务仓库的隔离目录验证了空组合构建。
 - [声明式 API 1.6](PLUGIN_PLATFORM.md) 允许本机服务通过根级 `executables` 列出 `bin/` 下的已声明程序。Worker 不接受该字段。宿主归档保留程序执行位，其他资源保持普通文件。作者工具的打包、解包、热重载、权限变更、异常恢复和退出清理测试通过。测试 Worker 用已授权的私有存储标记就绪，不在沙箱外写进程号。
-- [Test Lab 本机服务包](../../peregrine-testlab/README.md#本地服务包) 的写入器与执行器在启动时核对协议 2、所有权代次和操作表摘要。SQLite 版本和应用标记不受支持时阻止交接和写入。只读兼容内容可查。回滚遇到新增数据会保护性停止，禁止直接恢复旧快照。
+- [Test Lab 本机服务包](../../dolina-testlab/README.md#本地服务包) 的写入器与执行器在启动时核对协议 2、所有权代次和操作表摘要。SQLite 版本和应用标记不受支持时阻止交接和写入。只读兼容内容可查。回滚遇到新增数据会保护性停止，禁止直接恢复旧快照。
 - Test Lab 离线脚本通过 63 项 Rust 和 21 项 Node 测试，含真实本机 Playwright 进程和临时用例。另用 release 写入器在 macOS arm64 打包、解包，校验执行位和二进制内容，重新运行定时接口测试。交接前手动报告不变，计划重试复用同一运行，合计两条报告。冻结样本按原会话、原计划回放，错误计划和参数冲突被拒。独立安装目录的测试工程显式提供 Playwright 依赖。
-- [新版服务清单](../../peregrine-testlab/packages/plugin/peregrine-plugin.json)使用 `^1.6` 的通用工具和任务声明。GPUI 插件自行维护[平台和页面参数](../../peregrine-testlab/crates/testlab-ui/src/test-reports.json)，并检查 18 个工具和任务契约。[受信任的按钮和共享进度](PLUGIN_NATIVE_SDK.md#12-普通服务的任务按钮与进度)需要与已审核的同一插件服务配对。新包不声明 `testReports`，宿主保留旧包兼容分支。
+- [新版服务清单](../../dolina-testlab/packages/plugin/dolina-plugin.json)使用 `^1.6` 的通用工具和任务声明。GPUI 插件自行维护[平台和页面参数](../../dolina-testlab/crates/testlab-ui/src/test-reports.json)，并检查 18 个工具和任务契约。[受信任的按钮和共享进度](PLUGIN_NATIVE_SDK.md#12-普通服务的任务按钮与进度)需要与已审核的同一插件服务配对。新包不声明 `testReports`，宿主保留旧包兼容分支。
 - 本轮未重新运行 Appium 或真实模型，双端验收见 N4。未替换生产快照、分发签名安装包或迁移用户库。原生视图更新仍需重建桌面。新增行的无损反向回放和正式分发需另验。
 
-以下命令假设三个工作区并列、依赖已经下载，工作目录为 Peregrine。
+以下命令假设三个工作区并列、依赖已经下载，工作目录为 Dolina。
 
 ```sh
-export PEREGRINE_NO_KEYCHAIN=1
+export DOLINA_NO_KEYCHAIN=1
 export CARGO_TARGET_DIR="$PWD/target"
-export PEREGRINE_DATA_DIR="$(mktemp -d /private/tmp/pg-verify-XXXXXXXX)"
-touch "$PEREGRINE_DATA_DIR/isolated-test"
-cargo test --offline --locked -p peregrine --lib
-cargo build --offline --locked -p peregrine --bin peregrine
+export DOLINA_DATA_DIR="$(mktemp -d /private/tmp/pg-verify-XXXXXXXX)"
+touch "$DOLINA_DATA_DIR/isolated-test"
+cargo test --offline --locked -p dolina --lib
+cargo build --offline --locked -p dolina --bin dolina
 node script/test-plugin-dev.mjs
-(cd ../peregrine-zentao && script/check-sources.sh)
-(cd ../peregrine-testlab && script/check-desktop.sh && script/check-package.sh)
-cargo build --offline --locked --manifest-path ../peregrine-zentao/desktop/Cargo.toml
-cargo build --offline --locked --manifest-path ../peregrine-zentao/tests/combined/Cargo.toml
+(cd ../dolina-zentao && script/check-sources.sh)
+(cd ../dolina-testlab && script/check-desktop.sh && script/check-package.sh)
+cargo build --offline --locked --manifest-path ../dolina-zentao/desktop/Cargo.toml
+cargo build --offline --locked --manifest-path ../dolina-zentao/tests/combined/Cargo.toml
 ```
 
 ## 2026-12-12 N2 第一批只读接口
 
-以下结果使用隔离配置档、本地临时仓库、冻结的 SQL 样本及临时 Playwright 工程。没有调用模型、连接设备、写业务库或访问线上禅道。宿主单独构建不依赖相邻仓库。以下复验命令从 `Peregrine` 根目录执行，要求两个插件仓库与其并列，且本机已装 Node 与相应工作区依赖。迁出后的 Python 脚本只验证 Test Lab，禅道 Worker 由独立仓库的脚本验证。下表保留迁出前的实测结果。
+以下结果使用隔离配置档、本地临时仓库、冻结的 SQL 样本及临时 Playwright 工程。没有调用模型、连接设备、写业务库或访问线上禅道。宿主单独构建不依赖相邻仓库。以下复验命令从 `Dolina` 根目录执行，要求两个插件仓库与其并列，且本机已装 Node 与相应工作区依赖。迁出后的 Python 脚本只验证 Test Lab，禅道 Worker 由独立仓库的脚本验证。下表保留迁出前的实测结果。
 
 ```sh
 script/test-native-plugins.sh
-python3 ../peregrine-testlab/script/test-plugin-compat.py ../peregrine-testlab/packages/plugin
-(cd ../peregrine-zentao && script/check-worker.sh)
-export CARGO_TARGET_DIR="$PWD/target" PEREGRINE_NO_KEYCHAIN=1
-export PEREGRINE_DATA_DIR="$(mktemp -d /tmp/pg-native-XXXXXX)"
-cargo test --offline --locked --manifest-path ../peregrine-testlab/Cargo.toml
-cargo test --offline --locked --manifest-path ../peregrine-testlab/tests/native-host/Cargo.toml
-cargo test --offline --locked --manifest-path ../peregrine-testlab/tests/native-host/Cargo.toml --test playwright -- --ignored
-env -i PATH="$PATH" HOME="$PEREGRINE_DATA_DIR" TMPDIR="$PEREGRINE_DATA_DIR" GIT_CONFIG_NOSYSTEM=1 npm_config_offline=true npm --prefix ../peregrine-testlab test
+python3 ../dolina-testlab/script/test-plugin-compat.py ../dolina-testlab/packages/plugin
+(cd ../dolina-zentao && script/check-worker.sh)
+export CARGO_TARGET_DIR="$PWD/target" DOLINA_NO_KEYCHAIN=1
+export DOLINA_DATA_DIR="$(mktemp -d /tmp/pg-native-XXXXXX)"
+cargo test --offline --locked --manifest-path ../dolina-testlab/Cargo.toml
+cargo test --offline --locked --manifest-path ../dolina-testlab/tests/native-host/Cargo.toml
+cargo test --offline --locked --manifest-path ../dolina-testlab/tests/native-host/Cargo.toml --test playwright -- --ignored
+env -i PATH="$PATH" HOME="$DOLINA_DATA_DIR" TMPDIR="$DOLINA_DATA_DIR" GIT_CONFIG_NOSYSTEM=1 npm_config_offline=true npm --prefix ../dolina-testlab test
 ```
 
 | 核验对象 | 本轮结果 |
@@ -222,12 +230,12 @@ env -i PATH="$PATH" HOME="$PEREGRINE_DATA_DIR" TMPDIR="$PEREGRINE_DATA_DIR" GIT_
 
 ## 2026-12-12 N0 与 N1 复跑
 
-本轮未调用模型。以下按迁出后的目录列出复验命令，从 Peregrine 根目录执行。各脚本使用隔离的临时数据目录，禁用系统钥匙串。下表保留当时的结果。
+本轮未调用模型。以下按迁出后的目录列出复验命令，从 Dolina 根目录执行。各脚本使用隔离的临时数据目录，禁用系统钥匙串。下表保留当时的结果。
 
 ```sh
 script/test-native-plugins.sh
-python3 ../peregrine-testlab/script/test-plugin-compat.py ../peregrine-testlab/packages/plugin
-(cd ../peregrine-zentao && script/check-worker.sh)
+python3 ../dolina-testlab/script/test-plugin-compat.py ../dolina-testlab/packages/plugin
+(cd ../dolina-zentao && script/check-worker.sh)
 ```
 
 | 核验对象 | 实测结果 |
@@ -245,7 +253,7 @@ python3 ../peregrine-testlab/script/test-plugin-compat.py ../peregrine-testlab/p
 
 2026-12-12，本机工作区，离线隔离测试，未调用模型。
 
-- [可信原生页面](../examples/rust/native-project/README.md) 直接使用 GPUI。已在 Peregrine 的 GPUI 测试窗口从侧栏打开页面，确认没有创建进程页面后端。初始 Enter 不触发操作。1440 × 900 点击展开后，切到 720 × 560 保留展开，Enter 收起，空格展开。关闭插件移除入口，重新启用后创建新视图。移除项目附加目录后旧页失效。
+- [可信原生页面](../examples/rust/native-project/README.md) 直接使用 GPUI。已在 Dolina 的 GPUI 测试窗口从侧栏打开页面，确认没有创建进程页面后端。初始 Enter 不触发操作。1440 × 900 点击展开后，切到 720 × 560 保留展开，Enter 收起，空格展开。关闭插件移除入口，重新启用后创建新视图。移除项目附加目录后旧页失效。
 - [Rust 进程页面](../examples/rust/project-lens/README.md) 已用宿主工具校验、打包、解包，检查可执行权限。在临时目录安装后发起打开和折叠请求，核验项目范围、隐藏动作、旧版本事件与停用后的拒绝处理。
 - Mac 锁屏，未在真实桌面窗口验收这一轮的原生示例。以上结果不涵盖 Test Lab 和禅道的原生迁移或双端回归。
 
@@ -253,9 +261,9 @@ python3 ../peregrine-testlab/script/test-plugin-compat.py ../peregrine-testlab/p
 
 本次只改文档，使用本机离线检查，未调用模型或真实服务。
 
-- 将 [SDK §1 的 Rust 示例](PLUGIN_NATIVE_SDK.md#1-今天能写的插件) 提取到独立临时 crate，使用工作区锁定的依赖与本地 `peregrine_gpui` 执行 `cargo check --offline`，编译通过。设计伪代码不参与编译。
-- 从 [统一原型](../design/peregrine-prototype.html) 的 `TL_SCENES` 读取键和顺序，与 [实施规格 §10.2](../../peregrine-testlab/docs/TEST_LAB_IMPLEMENTATION.md#102-原型逐项对照) 逐项对照，共 27 个入口。此检查只验证清单覆盖。
-- 与本机相邻的 `peregrine-testlab/packages/plugin/peregrine-plugin.json` 0.1.0 对照，核对 28 项工具分类及 `contributes.jobs` 任务示例。后续更改插件版本需重做对照。
+- 将 [SDK §1 的 Rust 示例](PLUGIN_NATIVE_SDK.md#1-今天能写的插件) 提取到独立临时 crate，使用工作区锁定的依赖与本地 `dolina_gpui` 执行 `cargo check --offline`，编译通过。设计伪代码不参与编译。
+- 从 [统一原型](../design/dolina-prototype.html) 的 `TL_SCENES` 读取键和顺序，与 [实施规格 §10.2](../../dolina-testlab/docs/TEST_LAB_IMPLEMENTATION.md#102-原型逐项对照) 逐项对照，共 27 个入口。此检查只验证清单覆盖。
+- 与本机相邻的 `dolina-testlab/packages/plugin/dolina-plugin.json` 0.1.0 对照，核对 28 项工具分类及 `contributes.jobs` 任务示例。后续更改插件版本需重做对照。
 
 本次未复测应用窗口、模拟器或真实站点，未运行数据库迁移。下节起为之前的工作区记录。
 
@@ -269,7 +277,7 @@ python3 ../peregrine-testlab/script/test-plugin-compat.py ../peregrine-testlab/p
 | Worker 事项来源 | 禅道示例 0.7.0、API ^1.7 | 新版示例使用 ^1.9，支持自定义字段、操作与连接会话 |
 | 定时运行 | 只读 Agent 执行，Worker 可提供触发器与完成回调 | 已接入[直接执行插件任务](PLUGIN_JOBS.md)的本地实现，验收范围见下文 |
 
-[事项协议](../crates/peregrine_plugin_api/src/task_spec.rs)、[现有服务视图入口](../crates/peregrine/src/workspace/linked_surface.rs)及相关模块在核对时属于未跟踪文件。单独取修改过的已跟踪文件会漏掉模块。Test Lab 包在相邻目录，须独立保留版本和内容摘要。交付前应在干净目录用明确文件清单构建、安装两个插件并验证升级和旧数据读取。此次没有验证干净副本。
+[事项协议](../crates/dolina_plugin_api/src/task_spec.rs)、[现有服务视图入口](../crates/dolina/src/workspace/linked_surface.rs)及相关模块在核对时属于未跟踪文件。单独取修改过的已跟踪文件会漏掉模块。Test Lab 包在相邻目录，须独立保留版本和内容摘要。交付前应在干净目录用明确文件清单构建、安装两个插件并验证升级和旧数据读取。此次没有验证干净副本。
 
 ## 结构调整建议
 
@@ -277,9 +285,9 @@ python3 ../peregrine-testlab/script/test-plugin-compat.py ../peregrine-testlab/p
 
 | 顺序 | 改哪里 | 通过标准 |
 |---|---|---|
-| 1 | 对齐安装器、[CLI](../crates/peregrine/src/plugins/worker.rs)、清单和 SDK。按 execution 选择现有解析器，统一输出安装身份、版本、能力和权限信息 | Worker 与声明式包均可独立校验、打包、解包和复验。保留各自的权限限制。新 Worker 支持不自动等于市场已放行 |
-| 2 | 统一调用来源、项目和权限校验。将 [Broker](../crates/peregrine/src/extensions/bridge.rs) 的页面专用限制做成通用入口限制，保留用户点击、对话、计划各自的授权边界 | 两个不同项目运行同一插件，主目录与额外 Git 目录互不串用。计划不能调用只允许点击的动作 |
-| 3 | 把[底栏](../../peregrine-testlab/crates/testlab-ui/src/status.rs)、[运行卡](../../peregrine-testlab/crates/testlab-ui/src/run_card.rs)和计划历史接到同一个运行状态源 | 同时安装 Test Lab 与项目检查，按项目、安装身份、任务和运行 ID 区分。第二个插件也能显示。活动任务增量更新，多个界面共享订阅，终态停止，详情按需读取 |
+| 1 | 对齐安装器、[CLI](../crates/dolina/src/plugins/worker.rs)、清单和 SDK。按 execution 选择现有解析器，统一输出安装身份、版本、能力和权限信息 | Worker 与声明式包均可独立校验、打包、解包和复验。保留各自的权限限制。新 Worker 支持不自动等于市场已放行 |
+| 2 | 统一调用来源、项目和权限校验。将 [Broker](../crates/dolina/src/extensions/bridge.rs) 的页面专用限制做成通用入口限制，保留用户点击、对话、计划各自的授权边界 | 两个不同项目运行同一插件，主目录与额外 Git 目录互不串用。计划不能调用只允许点击的动作 |
+| 3 | 把[底栏](../../dolina-testlab/crates/testlab-ui/src/status.rs)、[运行卡](../../dolina-testlab/crates/testlab-ui/src/run_card.rs)和计划历史接到同一个运行状态源 | 同时安装 Test Lab 与项目检查，按项目、安装身份、任务和运行 ID 区分。第二个插件也能显示。活动任务增量更新，多个界面共享订阅，终态停止，详情按需读取 |
 | 4 | 迁移期间维护旧报告及事项兼容读取，原生业务页面移到插件 | 旧报告仍能定位，新增来源无须使用已有业务的专属字段 |
 
 [市场签名与审核](PLUGIN_MARKET_DESIGN.md)可独立推进。首批 Worker ^1.7 试点不覆盖禅道 ^1.9 和携带本地可执行服务的 Test Lab。保留 Worker 沙箱和本地 MCP 服务各自的执行边界。
@@ -303,7 +311,7 @@ python3 ../peregrine-testlab/script/test-plugin-compat.py ../peregrine-testlab/p
 
 ## 改造前验证
 
-- 离线运行 `cargo test --locked --offline -p peregrine -p peregrine_plugin_api`，宿主 225 项通过，协议 11 项通过。默认忽略 26 项。
+- 离线运行 `cargo test --locked --offline -p dolina -p dolina_plugin_api`，宿主 225 项通过，协议 11 项通过。默认忽略 26 项。
 - 额外执行上述忽略项中的 13 项，全部通过。11 项使用真实 Node Worker，覆盖安装更新、项目范围、撤权、卡片、扩展点、故障隔离等。2 项为独立临时数据目录中的事项来源测试，使用本机模拟禅道服务及示例插件，覆盖连接复用、过期重登、断开和自定义写回。使用模拟凭据，未连接真实禅道。
 - Test Lab 的 `npm test` 通过 6 项，含真实 Playwright 本地测试、队列取消、版本锁定及多 Git 目录选择。禅道 Node 测试 2 项通过。
 - 共 257 项通过，另有 13 项 Rust 测试本轮未执行。未调用真实模型、未做原生窗口及 iOS 和 Android 双端回归。离线结果不能证明这些链路已经通过。

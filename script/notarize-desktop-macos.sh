@@ -5,10 +5,10 @@ fail() { printf '%s\n' "$*" >&2; exit 2; }
 [[ $# == 3 && "$1" == --submit && -n "$3" ]] ||
   fail 'usage: notarize-desktop-macos.sh --submit RELEASE_DIRECTORY KEYCHAIN_PROFILE'
 dir="$(cd "$2" && pwd -P)"
-identity="${PEREGRINE_CODESIGN_IDENTITY:-}"
+identity="${DOLINA_CODESIGN_IDENTITY:-}"
 [[ -n "$identity" && "$identity" != - ]] || fail 'Developer ID Application identity required'
-app="$dir/Peregrine.app"
-image="$dir/Peregrine-notarized.dmg"
+app="$dir/Dolina.app"
+image="$dir/Dolina-notarized.dmg"
 [[ -d "$app" && ! -L "$app" && ! -e "$image" && ! -L "$image" ]] || fail 'Missing original app or output exists'
 codesign --verify --deep --strict "$app"
 info="$(codesign -dv --verbose=4 "$app" 2>&1)"
@@ -19,10 +19,10 @@ team="$(awk -F= '/^TeamIdentifier=/{print $2}' <<<"$info")"
 scratch="$(mktemp -d "$dir/.notary.XXXXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
 mkdir "$scratch/disk"
-ditto "$app" "$scratch/disk/Peregrine.app"
+ditto "$app" "$scratch/disk/Dolina.app"
 ln -s /Applications "$scratch/disk/Applications"
-archive="$scratch/Peregrine.dmg"
-hdiutil create -quiet -volname Peregrine -srcfolder "$scratch/disk" -format UDZO -fs HFS+ "$archive"
+archive="$scratch/Dolina.dmg"
+hdiutil create -quiet -volname Dolina -srcfolder "$scratch/disk" -format UDZO -fs HFS+ "$archive"
 codesign --timestamp --sign "$identity" "$archive"
 codesign --verify --strict "$archive"
 codesign -dv --verbose=4 "$archive" 2>&1 | grep -Fx "TeamIdentifier=$team" >/dev/null ||

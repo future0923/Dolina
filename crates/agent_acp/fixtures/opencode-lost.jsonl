@@ -1,6 +1,6 @@
 {"at":0,"cwd":"/work/repo","dir":"launch","extra_dirs":[],"resume":"ses_0001"}
 {"at":0,"dir":"start"}
-{"at":0,"dir":"out","frame":{"id":1,"jsonrpc":"2.0","method":"initialize","params":{"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"peregrine","title":"Peregrine","version":"0.1.0"},"protocolVersion":1}}}
+{"at":0,"dir":"out","frame":{"id":1,"jsonrpc":"2.0","method":"initialize","params":{"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"dolina","title":"Dolina","version":"0.1.0"},"protocolVersion":1}}}
 {"at":131,"dir":"in","frame":{"id":1,"jsonrpc":"2.0","result":{"_meta":{"steering":{"supported":true}},"agentCapabilities":{"_meta":{"opencode/child-session-updates":true},"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}}},"agentInfo":{"name":"OpenCode","version":"2.4.4"},"authMethods":[{"description":"Run `opencode auth login` in the terminal","id":"opencode-login","name":"Login with opencode"}],"protocolVersion":1}}}
 {"at":135,"dir":"out","frame":{"id":2,"jsonrpc":"2.0","method":"authenticate","params":{"methodId":"opencode-login"}}}
 {"at":135,"dir":"in","frame":{"id":2,"jsonrpc":"2.0","result":{}}}

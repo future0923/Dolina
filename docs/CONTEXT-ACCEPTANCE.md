@@ -1,6 +1,6 @@
 # 五个 Agent 的上下文与压缩验收
 
-2026-12-07，在同一个 macOS Peregrine 窗口里逐项操作。使用独立的应用数据目录、Agent 配置副本、项目和新会话，没有续写用户已有会话，也没有改动原配置。
+2026-12-07，在同一个 macOS Dolina 窗口里逐项操作。使用独立的应用数据目录、Agent 配置副本、项目和新会话，没有续写用户已有会话，也没有改动原配置。
 
 | Agent | 实际使用 | 原生窗口结果 |
 | --- | --- | --- |
@@ -15,7 +15,7 @@
 离线回归覆盖 Codex 占用与完成事件的先后顺序、Claude Code 原生完成边界、OpenCode 确认收到命令不等于完成、缺失值和真实零值的区分，以及 magpie 账本中不能归属给当前会话的请求。命令：
 
 ```sh
-cargo test --workspace --lib --bins --features peregrine/ui-test -- --test-threads=1
+cargo test --workspace --lib --bins --features dolina/ui-test -- --test-threads=1
 ```
 
 ## 运行态扫光
@@ -27,7 +27,7 @@ cargo test --workspace --lib --bins --features peregrine/ui-test -- --test-threa
 
 ## 自动压缩真实请求
 
-2026-12-07 补测。用隔离的 Agent 配置副本和空白会话，通过 Peregrine 的 GPUI 无头验收入口发真实请求（真实 CLI、真实模型，并使用应用的会话驱动和时间线；这轮没有另开 macOS 窗口）。只调整测试配置的原生压缩预算，不发手动压缩命令，也不拿生产默认窗口做满载测试。
+2026-12-07 补测。用隔离的 Agent 配置副本和空白会话，通过 Dolina 的 GPUI 无头验收入口发真实请求（真实 CLI、真实模型，并使用应用的会话驱动和时间线；这轮没有另开 macOS 窗口）。只调整测试配置的原生压缩预算，不发手动压缩命令，也不拿生产默认窗口做满载测试。
 
 | Agent | 实际触发和界面结果 |
 | --- | --- |
@@ -35,10 +35,10 @@ cargo test --workspace --lib --bins --features peregrine/ui-test -- --test-threa
 | Codex | 第 2 轮触发；收到 `contextCompaction` 完成事件，时间线显示 20.1k → 10.3k。后续模型回复的实时占用继续正常更新。 |
 | Claude Code | 第 3 轮触发；原生 `compact_boundary` 明确标记 `trigger: auto`，时间线显示 32.7k → 6.4k。另一个隔离会话未触发，没有误显示完成。 |
 | OpenCode | 收到 ACP `compaction_update` 的 `in_progress`、`completed`。一次第 2 轮触发，时间线显示 6.7k → —，随后回复上报约 5.6k；另一次更早触发，没有之前的占用读数，正确显示 — → —，随后用量正常更新。 |
-| Gemini CLI | 未计入通过：当前 ACP 不向 Peregrine 转发原生压缩事件，无法用这条链路验收“自动压缩完成”提示。 |
+| Gemini CLI | 未计入通过：当前 ACP 不向 Dolina 转发原生压缩事件，无法用这条链路验收“自动压缩完成”提示。 |
 
-回归入口是 `real_automatic_context_compaction`（默认跳过）。用配置了真实提供方和低压缩预算的全新隔离目录，设置 `PEREGRINE_AUTO_QA_AGENT`、`PEREGRINE_AUTO_QA_PROJECT`、`PEREGRINE_DATA_DIR` 和各 CLI 的独立数据目录，再运行：
+回归入口是 `real_automatic_context_compaction`（默认跳过）。用配置了真实提供方和低压缩预算的全新隔离目录，设置 `DOLINA_AUTO_QA_AGENT`、`DOLINA_AUTO_QA_PROJECT`、`DOLINA_DATA_DIR` 和各 CLI 的独立数据目录，再运行：
 
 ```sh
-cargo test --locked --offline -p peregrine --features ui-test real_automatic_context_compaction -- --ignored --nocapture
+cargo test --locked --offline -p dolina --features ui-test real_automatic_context_compaction -- --ignored --nocapture
 ```

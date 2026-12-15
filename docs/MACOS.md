@@ -4,17 +4,19 @@
 
 ```sh
 script/package-macos.sh
-open target/Peregrine.app
+open target/Dolina.app
 ```
 
-脚本默认构建 release 版本并进行本地签名。已有产物可用 `script/package-macos.sh target/debug/peregrine target/Peregrine.app` 打包。
+脚本默认构建 release 版本并进行本地签名。已有产物可用 `script/package-macos.sh target/debug/dolina target/Dolina.app` 打包。
 直接运行 Cargo 产物可以使用其他功能，但不会申请录音权限。
 
 ## 用主窗口里的 Agent 验收当前代码
 
-在仓库根目录运行 `script/run-acceptance-macos.sh`。它会构建当前代码，退出上一份专用验收实例，再打开「Peregrine 验收实例」。测试用的项目、会话和设置保存在 `target/acceptance/profile`，重新构建时保留。此配置关闭 Peregrine 的登录钥匙串读写。
+在仓库根目录运行 `script/run-acceptance-macos.sh`。它会退出上一份专用验收实例，构建当前代码，再打开「Dolina 验收实例」。测试用的项目、会话和设置保存在 `target/acceptance/dolina-profile`，重新构建时保留。此配置关闭 Dolina 的登录钥匙串读写。
 
-在使用新版电脑控制插件的**主窗口**新建单聊，发送「用电脑控制打开验收实例，点击新对话输入框，填入『输入测试』并保留草稿」。主窗口会按现有的应用授权设置询问是否允许操作「Peregrine 验收实例」。选择「仅本次允许」即可观察输入。主窗口中的「停止控制」仍可随时中断操作。
+正式应用使用 `~/Library/Application Support/Dolina` 和独立的钥匙串服务。首次启动不会迁移旧应用的数据，也不会扫描已有的 Pi 会话。只有显式设置 `DOLINA_IMPORT_PI_HISTORY=1` 启动时才会导入 Pi 会话索引。Magpie 使用 `~/.dolina/magpie.json`，其插件固定安装在 `~/.dolina/magpie-agent-dolina`。
+
+在使用新版电脑控制插件的**主窗口**新建单聊，发送「用电脑控制打开验收实例，点击新对话输入框，填入『输入测试』并保留草稿」。主窗口会按现有的应用授权设置询问是否允许操作「Dolina 验收实例」。选择「仅本次允许」即可观察输入。主窗口中的「停止控制」仍可随时中断操作。
 
 ## 验收
 
@@ -24,4 +26,4 @@ open target/Peregrine.app
 4. 若系统首选语言不支持端侧识别，显示失败状态，不回退到云端。录音最多等待 60 秒，转写最多等待 15 秒。
 
 语音由 Apple Speech 在设备上处理，不调用聊天模型，不把录音写入会话或文件。
-带 `ui-test` 功能构建的测试包可通过 `PEREGRINE_QA_VOICE=success`、`failure` 或 `denial` 验证界面状态；这些模拟模式不访问麦克风、不触发系统授权，不能代替端侧识别实测。
+带 `ui-test` 功能构建的测试包可通过 `DOLINA_QA_VOICE=success`、`failure` 或 `denial` 验证界面状态；这些模拟模式不访问麦克风、不触发系统授权，不能代替端侧识别实测。

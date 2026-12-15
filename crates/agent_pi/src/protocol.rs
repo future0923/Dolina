@@ -122,7 +122,7 @@ pub(crate) fn available_commands(data: &Value, include_project: bool) -> Option<
             return None;
         }
         let name = entry.get("name")?.as_str()?;
-        if name.is_empty() || name == "peregrine-approval" || name.contains(|ch: char| ch.is_whitespace() || ch == '/') {
+        if name.is_empty() || name == "dolina-approval" || name.contains(|ch: char| ch.is_whitespace() || ch == '/') {
             return None;
         }
         Some(agent_core::AgentCommand {
@@ -486,7 +486,7 @@ mod tests {
         let data = serde_json::json!({ "commands": [
             { "name": "skill:user-check", "sourceInfo": { "scope": "user" } },
             { "name": "skill:project-check", "sourceInfo": { "scope": "project" } },
-            { "name": "peregrine-approval", "source": "extension" }
+            { "name": "dolina-approval", "source": "extension" }
         ] });
         let names = |include_project| available_commands(&data, include_project).unwrap()
             .into_iter().map(|command| command.name).collect::<Vec<_>>();

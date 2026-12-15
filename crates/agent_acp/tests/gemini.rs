@@ -54,6 +54,26 @@ fn login_is_not_started_and_no_prompt_escapes_when_credentials_are_missing() {
 }
 
 #[test]
+fn rejected_unified_model_cannot_fall_back_to_the_native_default() {
+    let mut stage = Stage::new(&GEMINI_DIALECT, None, PermissionMode::Ask);
+    let option = ChatOption::Model(agent_core::ModelInfo {
+        provider: "dolina".into(), id: "test/first".into(), ..Default::default()
+    });
+    assert!(stage.driver.set_option(&option).unwrap().is_empty());
+    stage.record(Record::Setting { at: 0, option });
+    let call = open(&mut stage, None);
+    let mut session = metadata();
+    session["sessionId"] = json!(SESSION);
+    stage.input(result(&call, session));
+    let change = stage.pump().pop().unwrap();
+    assert_eq!(change["params"]["modelId"], "test/first");
+    stage.input(json!({"jsonrpc":"2.0","id":change["id"],"error":{"code":-32602,"message":"Unknown model"}}));
+    assert!(stage.driver.startup_error().is_some());
+    assert!(!stage.driver.ready());
+    assert!(stage.pump().is_empty());
+}
+
+#[test]
 fn legacy_model_switch_uses_the_advertised_id_and_commits_after_ack() {
     let mut stage = Stage::new(&GEMINI_DIALECT, Some(SESSION), PermissionMode::Ask);
     let call = open(&mut stage, Some(SESSION));

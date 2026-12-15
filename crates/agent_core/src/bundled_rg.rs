@@ -19,13 +19,13 @@ fn layout(exe: &Path, os: &str) -> Option<(PathBuf, &'static str)> {
         }
         "windows" => (dir.to_owned(), "pc-windows-msvc"),
         "linux" if dir.ends_with("bin") => (
-            dir.parent()?.join("libexec/peregrine"),
+            dir.parent()?.join("libexec/dolina"),
             "unknown-linux-musl",
         ),
         _ => return None,
     };
     let name = if os == "windows" { "rg.exe" } else { "rg" };
-    Some((root.join("peregrine-path").join(name), target))
+    Some((root.join("dolina-path").join(name), target))
 }
 
 impl BundledRg {
@@ -36,9 +36,9 @@ impl BundledRg {
         let pin = &pins["targets"][key];
         // Publisher signing changes the binary. Bind the resulting hash to the
         // host at compile time, never to an editable file next to the tool.
-        let (digest, size) = match option_env!("PEREGRINE_SIGNED_RG_SHA256") {
+        let (digest, size) = match option_env!("DOLINA_SIGNED_RG_SHA256") {
             Some(hash) if cfg!(any(target_os = "macos", windows)) => {
-                (hash, option_env!("PEREGRINE_SIGNED_RG_SIZE")?.parse().ok()?)
+                (hash, option_env!("DOLINA_SIGNED_RG_SIZE")?.parse().ok()?)
             }
             _ => (pin["sha256"].as_str()?, pin["size"].as_u64()?),
         };
@@ -108,18 +108,18 @@ mod tests {
         for (os, exe, expected) in [
             (
                 "macos",
-                "安装 A.app/Contents/MacOS/peregrine",
-                "安装 A.app/Contents/Resources/peregrine-path/rg",
+                "安装 A.app/Contents/MacOS/dolina",
+                "安装 A.app/Contents/Resources/dolina-path/rg",
             ),
             (
                 "windows",
-                "Peregrine/peregrine.exe",
-                "Peregrine/peregrine-path/rg.exe",
+                "Dolina/dolina.exe",
+                "Dolina/dolina-path/rg.exe",
             ),
             (
                 "linux",
-                "opt/bin/peregrine",
-                "opt/libexec/peregrine/peregrine-path/rg",
+                "opt/bin/dolina",
+                "opt/libexec/dolina/dolina-path/rg",
             ),
         ] {
             let (file, suffix) = layout(Path::new(exe), os).unwrap();
@@ -130,8 +130,8 @@ mod tests {
                 assert_eq!(pin["archive_sha256"].as_str().unwrap().len(), 64);
             }
         }
-        assert!(layout(Path::new("target/debug/peregrine"), "macos").is_none());
-        assert!(layout(Path::new("target/debug/peregrine"), "linux").is_none());
+        assert!(layout(Path::new("target/debug/dolina"), "macos").is_none());
+        assert!(layout(Path::new("target/debug/dolina"), "linux").is_none());
     }
 
     #[cfg(unix)]
@@ -142,7 +142,7 @@ mod tests {
         let root = temp.path().canonicalize().unwrap();
         let cwd = root.join("project");
         let bin = root.join("system");
-        let dir = root.join("测试 A.app/Contents/Resources/peregrine-path");
+        let dir = root.join("测试 A.app/Contents/Resources/dolina-path");
         for d in [&dir, &bin, &cwd] {
             fs::create_dir_all(d).unwrap();
         }

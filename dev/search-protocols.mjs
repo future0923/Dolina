@@ -23,7 +23,7 @@ export function configure(engine, env, model, token, port) {
     json(join(env.PI_CODING_AGENT_DIR, "settings.json"), { defaultModel: model, defaultProvider: "magpie" });
     json(join(env.PI_CODING_AGENT_DIR, "models.json"), { providers: { magpie: {
       name: "magpie", api: "openai-completions", baseUrl: root + "/v1", apiKey: token,
-      compat: { sendSessionAffinityHeaders: true }, models: [{ id: model, name: "Peregrine Probe", input: ["text"] }],
+      compat: { sendSessionAffinityHeaders: true }, models: [{ id: model, name: "Dolina Probe", input: ["text"] }],
     } } });
   } else if (engine === "codex") {
     env.CODEX_HOME = dir("codex");
@@ -48,7 +48,7 @@ export function configure(engine, env, model, token, port) {
       name: "magpie", package: "aisdk:@ai-sdk/openai-compatible",
       compatibility: { supportsPromptCacheKey: true },
       settings: { apiKey: token, baseURL: root + "/v1" },
-      models: { [model]: { name: "Peregrine Probe" } },
+      models: { [model]: { name: "Dolina Probe" } },
     };
     env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ model: "magpie/" + model, providers: { magpie: provider } });
     writeFileSync(join(dir(".config/opencode"), "opencode.json"), env.OPENCODE_CONFIG_CONTENT);

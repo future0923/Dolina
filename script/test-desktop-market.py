@@ -70,9 +70,9 @@ basicConstraints=critical,CA:TRUE
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            env.update(PEREGRINE_MARKET_TEST_REPO=str(repo),
-                       PEREGRINE_MARKET_TEST_URL=f"https://127.0.0.1:{server.server_port}/catalog",
-                       PEREGRINE_DATA_DIR=str(work / "profile"), PEREGRINE_NO_KEYCHAIN="1")
+            env.update(DOLINA_MARKET_TEST_REPO=str(repo),
+                       DOLINA_MARKET_TEST_URL=f"https://127.0.0.1:{server.server_port}/catalog",
+                       DOLINA_DATA_DIR=str(work / "profile"), DOLINA_NO_KEYCHAIN="1")
             name = "extensions::catalog::archive_tests::desktop_market_over_https"
             result = subprocess.run([binary, "--exact", name, "--ignored"], cwd=ROOT,
                                     env=env, stdout=subprocess.PIPE, text=True)
@@ -87,10 +87,10 @@ basicConstraints=critical,CA:TRUE
 
 if __name__ == "__main__":
     artifacts = subprocess.check_output([
-        "cargo", "test", "--offline", "-p", "peregrine", "--lib", "--no-run",
+        "cargo", "test", "--offline", "-p", "dolina", "--lib", "--no-run",
         "--message-format=json-render-diagnostics"
     ], cwd=ROOT, text=True)
     binary, = (item["executable"] for item in map(json.loads, artifacts.splitlines())
-               if item.get("executable") and item["target"]["name"] == "peregrine")
-    with tempfile.TemporaryDirectory(prefix="peregrine-market-") as d:
+               if item.get("executable") and item["target"]["name"] == "dolina")
+    with tempfile.TemporaryDirectory(prefix="dolina-market-") as d:
         check(Path(d).resolve(), binary)

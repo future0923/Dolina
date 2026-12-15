@@ -1,4 +1,4 @@
-//! Peregrine's index, independent of any agent's native history.
+//! Dolina's index, independent of any agent's native history.
 
 use std::fs::{self, File};
 use std::io::{self, BufReader, Write};
@@ -120,6 +120,9 @@ pub struct ConversationMeta {
     /// OpenCode has no persistent instruction snapshot. Missing on legacy chats.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opencode_runtime: bool,
+    /// Explicit Dolina route. Older records continue through their native agent.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub model_route: Option<(String,String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handoffs: Vec<Handoff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,6 +158,7 @@ impl ConversationMeta {
             automation: None,
             awaiting_first_prompt: false,
             opencode_runtime: false,
+            model_route: None,
             handoffs: Vec::new(),
             group: None,
             from_group: None,

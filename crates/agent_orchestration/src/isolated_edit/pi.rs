@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::{Error, Result};
 
-const CONFIG_KEY: &str = "PEREGRINE_ISOLATED_PI_KEY";
+const CONFIG_KEY: &str = "DOLINA_ISOLATED_PI_KEY";
 const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 
 const PROFILE: &str = r#"

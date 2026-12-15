@@ -1,4 +1,4 @@
-# Orca 与 T3 Code 给 Peregrine 的设计启示
+# Orca 与 T3 Code 给 Dolina 的设计启示
 
 2026-12-12 · 对照调研。核对 Orca 官网、[stablyai/orca 源码](https://github.com/stablyai/orca/tree/c17d0f285e896c1ae4ddf0b28091738056419239)和 [pingdotgg/t3code 主仓库](https://github.com/pingdotgg/t3code/tree/2eca90e084b14975f8f2aae2bf84c0ddd6bf690b)。下文 GitHub 链接固定到本次查阅的提交，Orca 官网会持续更新。仅静态核查，未安装或运行两款产品，未调用模型。
 
@@ -38,7 +38,7 @@
 
 **涉及写入的竞选规则。** 用户确认候选数和总预算。宿主保存比较所用的基线摘要、验收集版本和每个候选的产物摘要。先排除越权、缺失必需测试或基线不一致的候选，再展示测试结果、改动范围和残余风险。先完成只影响展示顺序。若要融合两个候选，建立新的集成任务，重新测试并审批。现有的 `all_settled` 只表达等待所有分支结束，不能单靠它实现评选。
 
-[Orca 工作树](https://orca.dev/docs/model/worktrees)能隔离文件副本。端口、共享服务、凭据和仓库外写入还要各自管控。Peregrine 的[合成 Git 实验](worktree-results.md)已经展示两个改不同文件的补丁都可单测通过，组合后却超出共享额度。建议无可验证的写入隔离时只交付方案，或明确改为串行。目标目录在并行期间发生变化时，保留候选等待重新比较。
+[Orca 工作树](https://orca.dev/docs/model/worktrees)能隔离文件副本。端口、共享服务、凭据和仓库外写入还要各自管控。Dolina 的[合成 Git 实验](worktree-results.md)已经展示两个改不同文件的补丁都可单测通过，组合后却超出共享额度。建议无可验证的写入隔离时只交付方案，或明确改为串行。目标目录在并行期间发生变化时，保留候选等待重新比较。
 
 ## 3. 如何处理审批、失联和迟到结果
 
@@ -46,19 +46,19 @@
 
 [Orca 的运行模型](https://orca.dev/docs/cli/orchestration#core-model)将 Run 用作持久化分组和协调人的收件箱，Task 管任务与依赖，Dispatch 代表一次具体执行。[报告结算源码](https://github.com/stablyai/orca/blob/c17d0f285e896c1ae4ddf0b28091738056419239/src/main/runtime/orchestration/db/dispatch-context/worker-report-settlement.ts#L75-L153)核对任务与派发的对应关系，处理冲突或过时的派发。[决策实现](https://github.com/stablyai/orca/blob/c17d0f285e896c1ae4ddf0b28091738056419239/src/main/runtime/orchestration/db/decision-gates/decision-gate-store.ts#L119-L168)保留首先生效的决定，重复相同决定可接受，冲突回答会失败，迟到超时也不能覆盖已处理的答案。
 
-在 Peregrine 应分别处理三类用户动作。
+在 Dolina 应分别处理三类用户动作。
 
 1. **回答业务问题。** 如补充退款验收规则。记录问题、输入、目标任务和有效期，只放行相关步骤。审查找到缺陷仍可算审查成功。
 2. **允许执行动作。** 如实际应用补丁。保留原生请求标识和来源，绑定动作、参数、目标与基线，基础权限不够时直接阻止。Orca 有可选的协调人代批配置，首版建议保留用户本人审批。T3 也按原生或宿主委派区分[审批归属](https://github.com/pingdotgg/t3code/blob/2eca90e084b14975f8f2aae2bf84c0ddd6bf690b/docs/user/subagents.md#L5-L19)。
 3. **确认收到报告。** 仅表明指定报告已被接收。不能将它当作同意修复、允许写入或认可候选。
 
-[Orca 对失联的说明](https://orca.dev/docs/cli/orchestration#when-a-worker-ends)明确提示，超时或无法验证存活状态时原工作仍可能继续。Peregrine 应继续占用对应名额，核对原生回合和外部副作用。停止请求、进程确认结束、工作区清理分别记录。
+[Orca 对失联的说明](https://orca.dev/docs/cli/orchestration#when-a-worker-ends)明确提示，超时或无法验证存活状态时原工作仍可能继续。Dolina 应继续占用对应名额，核对原生回合和外部副作用。停止请求、进程确认结束、工作区清理分别记录。
 
 ### 重启和外部副作用
 
 [T3 的架构说明](https://github.com/pingdotgg/t3code/blob/2eca90e084b14975f8f2aae2bf84c0ddd6bf690b/docs/internals/01_architecture.md#L30-L65)由拥有工作区的服务端决定并持久化状态。命令收据、状态和待执行动作在同一事务中写入，随后才执行外部动作。[提交实现](https://github.com/pingdotgg/t3code/blob/2eca90e084b14975f8f2aae2bf84c0ddd6bf690b/apps/server/src/orchestration-v2/EventSink.ts#L987-L1024)与[执行器恢复逻辑](https://github.com/pingdotgg/t3code/blob/2eca90e084b14975f8f2aae2bf84c0ddd6bf690b/apps/server/src/orchestration-v2/EffectWorker.ts#L936-L944)说明，外部动作已成功但保存结果失败时，只有明确可重放的类型才重新入队。模型回合结束与后续检查点保存也有独立状态。
 
-[T3 工作流](https://github.com/pingdotgg/t3code/blob/2eca90e084b14975f8f2aae2bf84c0ddd6bf690b/docs/user/workflows.md#L61-L90)另有启动去重、问题列表、并发池及失败策略。代码步骤与 Agent 步骤的重试策略不同，后者一般暂停等待人工恢复，离线启动失败有例外。服务端离线期间运行不会自行推进。[工作流执行接口](https://github.com/pingdotgg/t3code/blob/2eca90e084b14975f8f2aae2bf84c0ddd6bf690b/apps/server/src/workflows/WorkflowAgents.ts#L74-L101)用稳定的键关联步骤和回合。对 Peregrine，建议先落实下表，保留当前声明式流程，暂不引入可任意执行的 TypeScript 工作流。
+[T3 工作流](https://github.com/pingdotgg/t3code/blob/2eca90e084b14975f8f2aae2bf84c0ddd6bf690b/docs/user/workflows.md#L61-L90)另有启动去重、问题列表、并发池及失败策略。代码步骤与 Agent 步骤的重试策略不同，后者一般暂停等待人工恢复，离线启动失败有例外。服务端离线期间运行不会自行推进。[工作流执行接口](https://github.com/pingdotgg/t3code/blob/2eca90e084b14975f8f2aae2bf84c0ddd6bf690b/apps/server/src/workflows/WorkflowAgents.ts#L74-L101)用稳定的键关联步骤和回合。对 Dolina，建议先落实下表，保留当前声明式流程，暂不引入可任意执行的 TypeScript 工作流。
 
 | 中断点 | 恢复时先做什么 | 禁止默认执行 |
 |---|---|---|
@@ -71,13 +71,13 @@
 
 [T3 可移植交接](https://github.com/pingdotgg/t3code/blob/2eca90e084b14975f8f2aae2bf84c0ddd6bf690b/docs/user/portable-handoffs.md)优先保留当前请求与重要历史，对长对话限制预算，排除推理轨迹、原始工具状态和附件，并引用省略内容。[实现](https://github.com/pingdotgg/t3code/blob/2eca90e084b14975f8f2aae2bf84c0ddd6bf690b/apps/server/src/orchestration-v2/ContextHandoffService.ts#L374-L431)按预算选择历史。正在运行的后台工作仍然存在。
 
-建议 Peregrine 区分接管和分工。接管可携带用户目标、不可省略的约束、近期决定、原任务标识及未决动作。分工只携带该任务所需材料和明确允许的上游字段。需要回查时，每次重新核对当前接收者的访问权。关键材料超出预算则报告缺口，不能悄悄删掉约束。历史中的许可、命令文本和引用内容都不能自动变成新授权。
+建议 Dolina 区分接管和分工。接管可携带用户目标、不可省略的约束、近期决定、原任务标识及未决动作。分工只携带该任务所需材料和明确允许的上游字段。需要回查时，每次重新核对当前接收者的访问权。关键材料超出预算则报告缺口，不能悄悄删掉约束。历史中的许可、命令文本和引用内容都不能自动变成新授权。
 
 ## 5. 独立核心的本轮接入与待验收边界
 
-以下设计已进入独立工作树，见[受管执行与协作验收](managed-runtime.md)。对 Orca 和 T3 的判断取自上方资料。下面的本地验证只针对 Peregrine，桌面应用尚未接入。
+以下设计已进入独立工作树，见[受管执行与协作验收](managed-runtime.md)。对 Orca 和 T3 的判断取自上方资料。下面的本地验证只针对 Dolina，桌面应用尚未接入。
 
-| 可借鉴的机制 | Peregrine 的实现与限制 |
+| 可借鉴的机制 | Dolina 的实现与限制 |
 |---|---|
 | 同题多方案、人工选取 | [候选对照](../../crates/agent_orchestration/src/comparison.rs)采用同一基线及输入。显式择优模式下先看对照，定案后只交付胜出正文。临时 Git 工作树演示未执行自动写回 |
 | 并行开发的工作副本 | [Git 项目执行](project-runtime.md)仅复制批准的文件，独立验证成员提议与组合结果。重开后可核对审批和回收状态。源目录不写回 |

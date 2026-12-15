@@ -7,7 +7,7 @@ use agent_core::PermissionMode;
 pub struct AcpDialect {
     /// The agent's id in the registry: models it offers carry it as their provider.
     pub id: &'static str,
-    /// How the user knows the agent, in what Peregrine says of it.
+    /// How the user knows the agent, in what Dolina says of it.
     pub name: &'static str,
     /// The session mode the agent offers for each permission mode it has.
     pub modes: &'static [(PermissionMode, &'static str)],

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""A minimal `memory` MCP service for Peregrine.
+"""A minimal `memory` MCP service for Dolina.
 
-It implements the three tools Peregrine asks of a memory backend, answers in
+It implements the three tools Dolina asks of a memory backend, answers in
 the same line format as the built-in memory, and stores its memories in one
-JSON file. Peregrine spawns it with the conversation's project folder as the
+JSON file. Dolina spawns it with the conversation's project folder as the
 working directory, so \"project\" memories are keyed by that folder.
 
-`memory_context` is answered by Peregrine, not here.
+`memory_context` is answered by Dolina, not here.
 
-Store: --store PATH, then $PEREGRINE_MEMORY_EXAMPLE_STORE, then
-~/.peregrine-memory-example.json. A relative project key is never used; the
+Store: --store PATH, then $DOLINA_MEMORY_EXAMPLE_STORE, then
+~/.dolina-memory-example.json. A relative project key is never used; the
 store keeps absolute paths and stays valid when the plugin snapshot changes.
 """
 
@@ -32,8 +32,8 @@ def store_path():
         if index + 1 < len(args):
             return os.path.abspath(args[index + 1])
     return os.path.abspath(
-        os.environ.get("PEREGRINE_MEMORY_EXAMPLE_STORE")
-        or os.path.expanduser("~/.peregrine-memory-example.json")
+        os.environ.get("DOLINA_MEMORY_EXAMPLE_STORE")
+        or os.path.expanduser("~/.dolina-memory-example.json")
     )
 
 
@@ -346,7 +346,7 @@ def main():
                 reply(call_id, {
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "peregrine-example-memory", "version": "0.1.0"},
+                    "serverInfo": {"name": "dolina-example-memory", "version": "0.1.0"},
                     "instructions": "Memories kept by the example service. Search before asking the user something they may have said before; save what they ask to be remembered, and preferences, rules and corrections they state; forget what they say no longer holds.",
                 })
             elif method == "ping":

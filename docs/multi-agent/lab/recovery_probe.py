@@ -1,4 +1,4 @@
-"""State-machine counterexamples, not an implementation of Peregrine."""
+"""State-machine counterexamples, not an implementation of Dolina."""
 
 import os, sqlite3, subprocess, sys, tempfile
 from pathlib import Path

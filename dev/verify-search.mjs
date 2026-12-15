@@ -78,14 +78,14 @@ const server = createServer(async (req, res) => {
 });
 
 function testBinary() {
-  const output = execFileSync("cargo", ["test", "-p", "peregrine", "--features", "ui-test", "--lib",
+  const output = execFileSync("cargo", ["test", "-p", "dolina", "--features", "ui-test", "--lib",
     "--no-run", "--message-format=json-render-diagnostics"], {
     cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8", maxBuffer: 16 << 20,
     stdio: ["ignore", "pipe", "inherit"],
   });
   const binary = output.trim().split("\n").map(line => JSON.parse(line))
-    .find(row => row.target?.name === "peregrine" && row.profile?.test && row.executable)?.executable;
-  if (!binary) throw new Error("Missing Peregrine test binary");
+    .find(row => row.target?.name === "dolina" && row.profile?.test && row.executable)?.executable;
+  if (!binary) throw new Error("Missing Dolina test binary");
   return binary;
 }
 
@@ -93,8 +93,8 @@ function isolate(home, cli) {
   const env = {
     HOME: home, CFFIXED_USER_HOME: home, TMPDIR: join(home, "tmp"), LANG: "en_US.UTF-8",
     PATH: join(home, "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin",
-    PEREGRINE_DATA_DIR: join(home, "data"), ["PEREGRINE_" + engine.toUpperCase() + "_BIN"]: cli,
-    COMMAND_AGENT: engine, PEREGRINE_SEARCH_CAPTURE: "1",
+    DOLINA_DATA_DIR: join(home, "data"), ["DOLINA_" + engine.toUpperCase() + "_BIN"]: cli,
+    COMMAND_AGENT: engine, DOLINA_SEARCH_CAPTURE: "1",
     XDG_CONFIG_HOME: join(home, ".config"), XDG_CACHE_HOME: join(home, ".cache"),
     XDG_DATA_HOME: join(home, ".local/share"), XDG_STATE_HOME: join(home, ".local/state"),
   };
@@ -103,7 +103,7 @@ function isolate(home, cli) {
   }
   writeFileSync(join(home, ".isolated-smoke"), "");
   if (bundle) {
-    env.PEREGRINE_BUNDLE_TEST = bundle;
+    env.DOLINA_BUNDLE_TEST = bundle;
     // No background plugin repository clones in the temporary Codex home.
     if (engine === "codex") env.GIT_ALLOW_PROTOCOL = "file";
     const needle = "case_" + randomBytes(8).toString("hex");
@@ -121,20 +121,20 @@ function isolate(home, cli) {
   return env;
 }
 
-const cli = process.env["PEREGRINE_" + engine.toUpperCase() + "_BIN"] ?? execFileSync("which", [engine], { encoding: "utf8" }).trim();
+const cli = process.env["DOLINA_" + engine.toUpperCase() + "_BIN"] ?? execFileSync("which", [engine], { encoding: "utf8" }).trim();
 let binary = testBinary();
 const home = realpathSync(mkdtempSync(join(tmpdir(), "pg-search-")));
 try {
   if (bundle) {
     const mac = process.platform === "darwin";
     const target = ({arm64:"aarch64", x64:"x86_64"})[process.arch] + (mac ? "-apple-darwin" : "-unknown-linux-musl");
-    const root = join(home, "Peregrine Test.app");
+    const root = join(home, "Dolina Test.app");
     const staged = join(root, mac ? "Contents/MacOS" : "bin");
     mkdirSync(staged, { recursive: true });
     const stage = fileURLToPath(new URL("../script/package-rg.py", import.meta.url));
     if (bundle !== "missing") execFileSync("python3", [stage, target, root]);
-    copyFileSync(binary, join(staged, "peregrine"));
-    binary = join(staged, "peregrine");
+    copyFileSync(binary, join(staged, "dolina"));
+    binary = join(staged, "dolina");
   }
   server.listen(0, "127.0.0.1");
   await once(server, "listening");

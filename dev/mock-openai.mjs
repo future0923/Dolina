@@ -1,4 +1,4 @@
-// A tiny OpenAI-compatible chat endpoint for developing Peregrine without an API key.
+// A tiny OpenAI-compatible chat endpoint for developing Dolina without an API key.
 //
 //   node dev/mock-openai.mjs            # listens on 127.0.0.1:8787
 //
@@ -79,7 +79,7 @@ http
       const call = reviewFixture
         ? { name: shell, arguments: { command: reviewFixture } }
         : wantsFile
-        ? { name: "write", arguments: { path: "notes.md", content: "# Notes\n\n- written by pi\n- reviewed in Peregrine\n" } }
+        ? { name: "write", arguments: { path: "notes.md", content: "# Notes\n\n- written by pi\n- reviewed in Dolina\n" } }
         : { name: shell, arguments: { command: "echo hello from pi && pwd" } };
       for (const word of ["我先", "看一下", "当前目录。\n"]) {
         send(chunk({ role: "assistant", content: word }));

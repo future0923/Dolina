@@ -1,8 +1,8 @@
-# Peregrine 系统指令 v1.3
+# Dolina 系统指令 v1.3
 
 符合条件的新单聊使用 v1.3，旧对话沿用已保存的版本。预览和已发送记录只保留稳定指令。[搜索环境](RUNTIME_ENVIRONMENT.md)由各引擎单独更新。Pi 和 OpenCode 可在模型请求时读取，Claude Code 在提交和工具回调时核对，Codex 在下一轮开始前核对。详见[接入说明与验收](RUNTIME_INJECTION_RESEARCH.md#v12)。OpenCode 只接入了临时搜索信息，系统指令编辑与预览的支持范围保持不变。
 
-2026-12-14 · [统一原型](../design/peregrine-prototype.html#settings-instructions)及四个补充状态已通过审核。应用入口在[设置页](../crates/peregrine/src/instructions.rs)。实际发送的内置正文以[资源文件](../crates/peregrine/src/extensions/prompts)和[组合逻辑](../crates/peregrine/src/extensions/base_prompt.rs)为准。
+2026-12-14 · [统一原型](../design/dolina-prototype.html#settings-instructions)及四个补充状态已通过审核。应用入口在[设置页](../crates/dolina/src/instructions.rs)。实际发送的内置正文以[资源文件](../crates/dolina/src/extensions/prompts)和[组合逻辑](../crates/dolina/src/extensions/base_prompt.rs)为准。
 
 [调研与验收记录](SYSTEM_PROMPT_VALIDATION.md)分开记录了协议探针、应用测试和未覆盖项。下文保留八步实施计划及回归目标。当前支持 Pi、Claude Code 和 Codex 普通单聊。只有显式计划模式会选入专项指令，其他任务文案可以查看，尚未绑定自动识别或专用入口。
 
@@ -10,7 +10,7 @@
 
 - 设置 → 系统指令。全局指令用于独立对话和项目对话，项目指令用于所选项目。两者合并。每个范围独立编辑、保存、撤销，清空后保存会移除该范围的内容。草稿不发送。
 - **保存只影响新对话**。首次真正发出用户请求时固定版本。未发送的空白标签用最新设置。当前对话、重新打开、同一原生会话续聊都保留原版本。内置指令随应用更新，新版本也只用于新对话。
-- [预览](../design/peregrine-prototype.html#settings-instructions-preview)中的当前对话读实际发送记录，新对话按所选项目、当前引擎和同一任务重新计算。内置内容中的引擎和任务下拉框仅用于浏览。预览不会调用模型。
+- [预览](../design/dolina-prototype.html#settings-instructions-preview)中的当前对话读实际发送记录，新对话按所选项目、当前引擎和同一任务重新计算。内置内容中的引擎和任务下拉框仅用于浏览。预览不会调用模型。
 - 首版仅启用用户直接创建的单聊。群聊及成员、群聊转单聊、跨引擎交接、委派、隔离执行、自动化、提交信息生成和记忆提炼继续沿用专用指令。旧会话没有记录时显示“未记录”，不按今天的配置重建历史。分叉继承来源快照，无法确认继承时不补发。
 - 示例。项目 A 启动时使用全局 G1 和项目 A1。随后保存 G2、A2。当前预览和重启续聊仍为 G1 + A1。新建 A 用 G2 + A2，新建 B 用 G2 + B1，独立对话只用 G2。权限变更立即按引擎和宿主实际状态执行。
 
@@ -35,7 +35,7 @@
 
 ### 基础
 
-> 你在 Peregrine 中协助用户。使用用户的语言，遵守当前权限和项目约定。先分清用户要的是解释、讨论、设计、审核还是执行。用户认同方向或询问进度时，继续按原请求的范围工作。约定了先审核时，等用户明确批准实施。用户要求暂停时，停止自己启动的相关工作并说明状态。
+> 你在 Dolina 中协助用户。使用用户的语言，遵守当前权限和项目约定。先分清用户要的是解释、讨论、设计、审核还是执行。用户认同方向或询问进度时，继续按原请求的范围工作。约定了先审核时，等用户明确批准实施。用户要求暂停时，停止自己启动的相关工作并说明状态。
 
 > 能直接回答的问题直接回答。需要执行时，在授权范围内完成并验证。先查现有材料，只对会影响结果且无法查明的关键选择提问。遇到质疑时复核证据，区分事实、推断和未知。
 
@@ -89,8 +89,8 @@
 
 | 步骤 | 交付物与入口 | 通过条件 |
 | --- | --- | --- |
-| 1. 冻结范围 | 用会话用途枚举划分入口，在 [Session](../crates/peregrine/src/session.rs) 同时检查内存和持久化来源 | 新单聊有记录，群聊转单聊重启、自动化恢复、交接等均排除 |
-| 2. 对齐原型 | [设置入口](../design/peregrine-prototype.html#settings-instructions)、[项目](../design/peregrine-prototype.html#settings-instructions-project)、[预览](../design/peregrine-prototype.html#settings-instructions-preview) | 审核真实性标注、空态、加载失败和预算提示。原型未包含的状态先补稿再审 |
+| 1. 冻结范围 | 用会话用途枚举划分入口，在 [Session](../crates/dolina/src/session.rs) 同时检查内存和持久化来源 | 新单聊有记录，群聊转单聊重启、自动化恢复、交接等均排除 |
+| 2. 对齐原型 | [设置入口](../design/dolina-prototype.html#settings-instructions)、[项目](../design/dolina-prototype.html#settings-instructions-project)、[预览](../design/dolina-prototype.html#settings-instructions-preview) | 审核真实性标注、空态、加载失败和预算提示。原型未包含的状态先补稿再审 |
 | 3. 整理正文 | 每段独立资源，清单保存 id、版本、用途、引擎范围、摘要哈希 | 组合结果顺序固定。空段、重复来源、超预算和错误版本有单测 |
 | 4. 保存偏好 | 在应用数据目录保存全局记录及按项目稳定 ID 索引的记录 | 原子替换、仅本人可读、版本冲突不覆盖。清空、撤销、重启、同名项目和写盘失败都可验证 |
 | 5. 汇总上下文 | 在扩展解析完成后得到结构化片段，逐段记录来源、角色、版本、内容摘要和可用性 | 已禁用扩展不进入请求，不重复注入技能索引。动态能力有未知态 |
@@ -112,13 +112,13 @@
 
 ## 6. 根据实测修正接入方案
 
-[会话启动](../crates/peregrine/src/session.rs)时构建快照，按来源保存正文、角色、版本和摘要。[ExtensionSet](../crates/agent_core/src/agent.rs) 分开传递受信任的启动说明和用户偏好。用户偏好按 JSON 编码。Pi 在模型上下文中临时追加用户文本块，Claude Code 和 Codex 在首次请求的用户角色中追加独立文本块，可能保存在引擎原生会话中。Peregrine 的用户消息和发送日志保留原文。恢复时插件和技能仍按当前启用范围解析。当前对话预览展示首次发送时的记录。
+[会话启动](../crates/dolina/src/session.rs)时构建快照，按来源保存正文、角色、版本和摘要。[ExtensionSet](../crates/agent_core/src/agent.rs) 分开传递受信任的启动说明和用户偏好。用户偏好按 JSON 编码。Pi 在模型上下文中临时追加用户文本块，Claude Code 和 Codex 在首次请求的用户角色中追加独立文本块，可能保存在引擎原生会话中。Dolina 的用户消息和发送日志保留原文。恢复时插件和技能仍按当前启用范围解析。当前对话预览展示首次发送时的记录。
 
 | 通道 | 首版建议 | 失败与恢复 |
 | --- | --- | --- |
 | [Pi](../crates/agent_pi/src/adapter.rs) | 受信任内置段与已有启动说明共用一个追加参数。每次启动使用同一份会话快照 | 同进程后续消息不再携带。恢复用原 session 文件。Pi 的 timeout 是秒，工具未传时没有默认上限 |
 | [Claude](../crates/agent_claude/src/lib.rs) | 保留引擎默认提示词，启动与原生恢复传同一版追加内容 | 不主动关闭原生快照。当前模型超时按模型故障处理，未经用户选择不在产品中自动切模型 |
-| [Codex](../crates/agent_codex/src/driver.rs) | 使用相同 cwd 和配置上下文调用 `config/read`。提取有效的 `config.developer_instructions`，保留原文后追加一次宿主受信任段。新建与恢复都从来源重组，保持 `baseInstructions` 不变 | 读取失败、版本未知或不能确认配置来源时，不传新增覆盖字段。原生配置改变时尊重新的原生要求，仅冻结 Peregrine 自己的段。配置内容不写日志或预览。稳定通道不依赖 `additionalContext` |
+| [Codex](../crates/agent_codex/src/driver.rs) | 使用相同 cwd 和配置上下文调用 `config/read`。提取有效的 `config.developer_instructions`，保留原文后追加一次宿主受信任段。新建与恢复都从来源重组，保持 `baseInstructions` 不变 | 读取失败、版本未知或不能确认配置来源时，不传新增覆盖字段。原生配置改变时尊重新的原生要求，仅冻结 Dolina 自己的段。配置内容不写日志或预览。稳定通道不依赖 `additionalContext` |
 | [OpenCode / ACP](../crates/agent_acp/src/driver.rs) | 初版默认关闭普通文本模拟的系统指令。若另行批准首轮上下文方式，明确标为“随首条消息发送”，告知会进入原生用户历史 | 按原生会话 ID 持久化首发状态，不依赖进程内的 `extensions_announced`。恢复不重复发，状态不明时不补发。其他 ACP 客户端单独验收 |
 
 **界面状态。** 预览区区分“已发送”“将加入”“未配置”“无关联项目”“引擎不支持”“未记录”。已发送表示写入了引擎进程的输入通道，不能证明模型采纳。未发送的草稿和引擎私有配置不会出现在预览。预览中的环境事实仅包含引擎、系统、架构及工作区类型。

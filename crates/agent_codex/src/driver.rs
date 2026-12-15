@@ -21,7 +21,7 @@ pub(crate) fn initialize(id: u64) -> Value {
         id,
         "initialize",
         json!({
-            "clientInfo":{"name":"peregrine","title":"Peregrine","version":env!("CARGO_PKG_VERSION")},
+            "clientInfo":{"name":"dolina","title":"Dolina","version":env!("CARGO_PKG_VERSION")},
             "capabilities":{"experimentalApi":false}
         }),
     )
@@ -692,7 +692,7 @@ impl CodexDriver {
             // The app did not host these tools nor delegate auth. Never reply
             // as if the user had granted them.
             _ => {
-                self.request_errors.insert(key, json!({"id":id,"error":{"code":-32601,"message":"This request is not supported by Peregrine"}}));
+                self.request_errors.insert(key, json!({"id":id,"error":{"code":-32601,"message":"This request is not supported by Dolina"}}));
                 self.notice(Level::Warning, format!("Codex 请求暂不支持：{method}"));
                 return;
             }
@@ -702,7 +702,7 @@ impl CodexDriver {
                 key,
                 json!({"id":id,"error":{"code":-32602,"message":"No supported approval decision"}}),
             );
-            self.notice(Level::Warning, "Codex 没有提供 Peregrine 支持的审批决定。");
+            self.notice(Level::Warning, "Codex 没有提供 Dolina 支持的审批决定。");
             return;
         }
         let row_key = native_id
@@ -920,7 +920,7 @@ impl CodexDriver {
                 {
                     tool.input["subagent_type"] = json!(role);
                     if let Some(display) = self.extensions.subagent_display.get(role) {
-                        tool.input["peregrine_subagent"] = display.clone();
+                        tool.input["dolina_subagent"] = display.clone();
                     }
                     self.touch(row);
                 }
@@ -1241,8 +1241,8 @@ impl CodexDriver {
             for name in &self.extensions.disabled_mcp {
                 servers[name.as_str()] = json!({"command":"/usr/bin/true","enabled":false});
             }
-            // Peregrine enforces these servers' permissions itself, so Codex need not ask
-            // a second time. Codex sends that question as an MCP elicitation Peregrine
+            // Dolina enforces these servers' permissions itself, so Codex need not ask
+            // a second time. Codex sends that question as an MCP elicitation Dolina
             // cannot answer, which would reject every write call.
             for name in &self.extensions.approved_mcp {
                 if let Some(server) = servers.get_mut(name.as_str()) {
@@ -1253,6 +1253,33 @@ impl CodexDriver {
         }
         if !self.extensions.codex_agents.is_empty() {
             params["config"]["agents"] = json!(self.extensions.codex_agents);
+        }
+        if let Some(injection) = &self.extensions.model_injection
+            && let Some(provider) = injection.active_provider()
+        {
+            if params["config"].is_null() {
+                params["config"] = json!({});
+            }
+            params["config"]["model_provider"] = json!("dolina");
+            params["config"]["model_providers"] = json!({
+                "dolina": {
+                    "name": provider.name,
+                    "base_url": provider.v1_url,
+                    "wire_api": "responses",
+                    "env_key": "DOLINA_CODEX_API_KEY",
+                }
+            });
+            params["modelProvider"] = json!("dolina");
+            let model_id = self
+                .state
+                .model
+                .as_ref()
+                .map(|model| model.id.as_str())
+                .filter(|id| !id.is_empty())
+                .unwrap_or(injection.model_id.as_str());
+            if !model_id.is_empty() {
+                params["model"] = json!(model_id);
+            }
         }
         if let Some(resume) = &self.resume {
             params["threadId"] = json!(resume);
@@ -1653,7 +1680,10 @@ impl ChatDriver for CodexDriver {
     fn set_option(&self, option: &ChatOption) -> Result<Vec<Value>, Rejection> {
         match option {
             ChatOption::Mode(mode) if CODEX.descriptor().mode(*mode).is_some() => Ok(vec![]),
-            ChatOption::Model(model) if model.provider == "codex" && !model.id.is_empty() => {
+            ChatOption::Model(model)
+                if (model.provider == "codex" || model.provider == "dolina")
+                    && !model.id.is_empty() =>
+            {
                 Ok(vec![])
             }
             ChatOption::Effort(level)
@@ -1849,24 +1879,47 @@ mod tests {
     }
 
     #[test]
-    fn peregrine_approved_mcp_skips_codex_tool_approval() {
+    fn dolina_approved_mcp_skips_codex_tool_approval() {
         let mut driver = driver(None);
         driver.configure_extensions(&agent_core::ExtensionSet {
             mcp: vec![
-                agent_core::McpLaunch { name: "peregrine-computer".into(), command: "/app".into(), args: vec![] },
+                agent_core::McpLaunch { name: "dolina-computer".into(), command: "/app".into(), args: vec![] },
                 agent_core::McpLaunch { name: "fetch".into(), command: "/fetch".into(), args: vec![] },
             ],
-            approved_mcp: vec!["peregrine-computer".into()],
+            approved_mcp: vec!["dolina-computer".into()],
             ..Default::default()
         });
         let servers = &driver.open_thread()["params"]["config"]["mcp_servers"];
-        assert_eq!(servers["peregrine-computer"]["default_tools_approval_mode"], "approve");
+        assert_eq!(servers["dolina-computer"]["default_tools_approval_mode"], "approve");
         assert!(servers["fetch"].get("default_tools_approval_mode").is_none());
     }
 
     fn at() -> u64 {
         1_000
     }
+    #[test]
+    fn injected_slot_is_identical_on_start_and_resume() {
+        for resume in [None,Some(THREAD)] {
+            let mut d=driver(resume);
+            d.configure_extensions(&agent_core::ExtensionSet{
+                model_injection:Some(agent_core::ModelInjection{
+                    provider_id:"pg-test".into(),model_id:"upstream/id".into(),
+                    providers:vec![agent_core::InjectedProvider{id:"pg-test".into(),name:"Test".into(),
+                        api:agent_core::WireApi::OpenaiResponses,managed:false,
+                        api_key:Some("never-on-wire".into()),models:vec![],
+                        base_url:"https://example.org".into(),v1_url:"https://example.org/v1".into()}]
+                }),..Default::default()
+            });
+            let frame=d.open_thread();
+            assert_eq!(frame["method"],if resume.is_some(){"thread/resume"}else{"thread/start"});
+            let params=&frame["params"];
+            assert_eq!(params["modelProvider"],"dolina");
+            assert_eq!(params["model"],"upstream/id");
+            assert_eq!(params["config"]["model_providers"]["dolina"]["env_key"],"DOLINA_CODEX_API_KEY");
+            assert!(!frame.to_string().contains("never-on-wire"));
+        }
+    }
+
     fn driver(resume: Option<&str>) -> CodexDriver {
         CodexDriver::new(DriverOptions {
             title: None,
