@@ -24,6 +24,8 @@ mod handoff;
 mod host_queue;
 mod host_runs;
 #[cfg(target_os = "macos")]
+pub mod isolated_edit;
+#[cfg(target_os = "macos")]
 mod local_signer;
 mod managed;
 mod parent_report;

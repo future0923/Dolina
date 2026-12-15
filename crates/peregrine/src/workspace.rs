@@ -33,7 +33,10 @@ use session_menu::{MenuConversation, MenuPlace};
 
 mod automation;
 mod crew;
-pub(crate) use crew::{crew_cards, crew_chip, crew_chip_element, crew_has_cards, crew_locks};
+pub(crate) mod subagents;
+pub(crate) use crew::{CrewHit, crew_role_mark, crew_cards, crew_chip, crew_chip_element, crew_has_cards, crew_locks, crew_mark};
+#[cfg(target_os = "macos")]
+pub(crate) mod delivery;
 mod overview;
 mod organize;
 pub(crate) mod plugin_surface;
@@ -165,6 +168,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
 enum ReviewTab {
     Changes,
     Terminal,
+    Agents,
+    Member(u64,usize),
 }
 
 fn pane_widths(available: f32, shares: &[f32]) -> Vec<f32> {
@@ -241,6 +246,7 @@ pub struct Workspace {
     sidebar_open: bool,
     sidebar_peek: bool,
     review_open: bool,
+    review_wide: bool,
     sidebar_reveal: Reveal,
     sidebar_overlay_reveal: Reveal,
     review_reveal: Reveal,
@@ -248,6 +254,8 @@ pub struct Workspace {
     /// When a conversation first showed up in the sidebar, for its row's entrance.
     row_added: HashMap<EntityId, Instant>,
     review_tab: ReviewTab,
+    dock: subagents::Dock,
+    dock_focus: FocusHandle,
     review: Entity<ReviewPanel>,
     terminal_session: Option<EntityId>,
     terminal_scroll: ScrollHandle,
@@ -275,9 +283,34 @@ impl Workspace {
     fn new_with(window: &mut Window, cx: &mut Context<Self>, argument: Option<PathBuf>, fixture: Option<Vec<Project>>) -> Self {
         let handle = cx.entity().downgrade();
         cx.set_global(CurrentWorkspace(handle));
-        let review = cx.new(|_| ReviewPanel::new());
-        let review_subscription = cx.subscribe_in(&review, window, |_, _, event, window, cx| match event {
+        let review = cx.new(ReviewPanel::new);
+        let review_subscription = cx.subscribe_in(&review, window, |this, _, event, window, cx| match event {
             ReviewEvent::Message(message) => window.push_notification(message.clone(), cx),
+            ReviewEvent::Close => {
+                this.review_open = false;
+                this.review_wide = false;
+                if let Some(pane) = this.panes.get(this.focused) {
+                    pane.update(cx, |pane, cx| pane.focus_input(window, cx));
+                }
+                cx.notify();
+            }
+            ReviewEvent::Wide => {
+                this.review_wide = !this.review_wide;
+                cx.notify();
+            }
+            ReviewEvent::Notes(text) => {
+                if this.review_wide || this.review_overlays(this.pane_room(f32::from(window.viewport_size().width))) {
+                    this.review_wide = false;
+                    this.review_open = false;
+                    cx.notify();
+                }
+                if let Some(pane) = this.panes.get(this.focused) {
+                    pane.update(cx, |pane, cx| {
+                        pane.restore_draft(text, window, cx);
+                        pane.focus_input(window, cx);
+                    });
+                }
+            }
         });
         let appearance_subscription = cx.observe_window_appearance(window, |_, window, cx| {
             theme::system_appearance_changed(window.appearance(), cx);
@@ -325,12 +358,15 @@ impl Workspace {
             sidebar_open: true,
             sidebar_peek: false,
             review_open: false,
+            review_wide: false,
             sidebar_reveal: Reveal::new(true),
             sidebar_overlay_reveal: Reveal::new(false),
             review_reveal: Reveal::new(false),
             overview_badge_reveal: Reveal::new(false),
             row_added: HashMap::new(),
             review_tab: ReviewTab::Changes,
+            dock: Default::default(),
+            dock_focus: cx.focus_handle(),
             review,
             terminal_session: None,
             terminal_scroll: ScrollHandle::new(),
@@ -401,7 +437,7 @@ impl Workspace {
                 let recent = this.projects.iter().find(|project| project.cwd != home && project.cwd != chats && !project.config.hidden && project.cwd.is_dir());
                 if let (Some(session), Some(project)) = (this.initial_session.take(), recent) {
                     session.update(cx, |session, cx| {
-                        if session.items.is_empty() && !session.has_history() && session.group.is_none() && !store::is_chat_dir(&session.cwd) {
+                        if session.items.is_empty() && !session.has_history() && session.group.is_none() && !store::is_chat_dir(&session.cwd) && session.work_target == crate::session::WorkTarget::Direct {
                             session.cwd = project.cwd.clone();
                             session.extra_dirs = project.config.extra_dirs.clone();
                             session.refresh_branch(cx);
@@ -574,7 +610,8 @@ impl Workspace {
     }
 
     fn extra_dirs_for(&self, project: &Path, cwd: &Path) -> Vec<PathBuf> {
-        self.mention_roots(project).into_iter().filter(|dir| dir != cwd).collect()
+        self.mention_roots(project).into_iter()
+            .filter(|dir| dir != cwd && !(dir == project && crate::git::worktree::managed(cwd))).collect()
     }
 
     fn session_for(&self, cwd: PathBuf, cx: &mut Context<Session>) -> Session {
@@ -741,7 +778,9 @@ impl Workspace {
                     && session.agent != agent {
                     let _ = session.pick_agent(agent, cx);
                 }
+                session.work_target = crate::session::WorkTarget::Direct;
                 if session.cwd != cwd {
+                    session.branch = None;
                     session.cwd = cwd;
                     session.refresh_branch(cx);
                 }
@@ -869,9 +908,12 @@ impl Workspace {
             || !self.chat_slot(session, cx)
     }
 
-    pub(crate) fn should_queue_edit(session: &Entity<Session>, agent: AgentKind, cx: &App) -> bool {
+    // An edit is submitted inside Session::update. Use its current state directly
+    // throughout the scheduling check, including the shared queue.
+    pub(crate) fn should_queue_edit(session: &Session, cx: &Context<Session>) -> bool {
         let Some(workspace) = cx.try_global::<CurrentWorkspace>().and_then(|current| current.0.upgrade()) else { return false; };
-        let others = workspace.read(cx).open_sessions.iter().filter(|other| *other != session);
+        let workspace = workspace.read(cx);
+        let others = workspace.open_sessions.iter().filter(|other| other.entity_id() != cx.entity_id());
         let mut total = 0;
         let mut same = 0;
         for other in others {
@@ -879,12 +921,16 @@ impl Workspace {
             if state.scheduled_order().is_some() { return true; }
             if state.occupies_slot() {
                 total += 1;
-                same += usize::from(state.agent == agent);
+                same += usize::from(state.agent == session.agent);
             }
+        }
+        for agent in workspace.crew.calls.holding() {
+            total += 1;
+            same += usize::from(agent == session.agent);
         }
         if !cx.global::<AgentHost>().concurrency().can_start(total, same) { return true; }
         // Delegations and other conversations queued in the shared database count too.
-        !workspace.read(cx).chat_turn(session, cx)
+        !workspace.chat_turn(cx.entity_id(), session)
     }
 
     /// Delegated members hold slots too, so conversations and delegations share one limit.
@@ -1038,7 +1084,7 @@ impl Workspace {
         let pane = self.panes[index].clone();
         let (busy, title, cwd) = {
             let session = session.read(cx);
-            (session.status() != Status::Idle, session.title(), session.cwd.clone())
+            (session.status() != Status::Idle, session.title(), session.project().to_owned())
         };
         if !pane.update(cx, |pane, cx| pane.remove_tab(session, window, cx)) {
             return;
@@ -1143,7 +1189,7 @@ impl Workspace {
         let source_tabs = source.map(|index| self.panes[index].read(cx).tabs.len()).unwrap_or(0);
         let alone = source == Some(target) && source_tabs == 1;
         let content = if alone {
-            let cwd = session.read(cx).cwd.clone();
+            let cwd = session.read(cx).project().to_owned();
             cx.new(|cx| self.session_for(cwd, cx))
         } else {
             if let Some(source) = source {
@@ -1229,7 +1275,25 @@ impl Workspace {
         self.review_open = true;
         self.sidebar_peek = false;
         self.review_tab = if terminal || !changes_on() { ReviewTab::Terminal } else { ReviewTab::Changes };
+        self.dock.closed.retain(|tab| *tab != self.review_tab);
+        self.reveal_review_tab(cx);
+        if self.review_tab == ReviewTab::Terminal { self.review_wide = false; }
         cx.notify();
+    }
+
+    pub(crate) fn open_history_review(&mut self, source: WeakEntity<Session>, scope: crate::session::ChangeScope, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if !changes_on() { return; }
+        let Some(session) = source.upgrade() else { return; };
+        let Some(index) = self.panes.iter().position(|pane| pane.read(cx).active_session() == Some(&session)) else { return; };
+        if self.focused_session(cx).as_ref() != Some(&session) { self.focus_pane(index, false, window, cx); }
+        self.open_review(false, cx);
+        let cwd = session.read(cx).cwd.clone();
+        self.review.update(cx, |panel, cx| {
+            panel.set_session(Some(source));
+            panel.set_cwd(Some(cwd), cx);
+            panel.open_history(scope, path, cx);
+            panel.focus_panel(window, cx);
+        });
     }
 
     /// Open the changes tab and scroll it to one file's diff.
@@ -1240,6 +1304,7 @@ impl Workspace {
 
     pub fn toggle_review(&mut self, cx: &mut Context<Self>) {
         self.review_open = !self.review_open;
+        if !self.review_open { self.review_wide = false; }
         self.sidebar_peek = false;
         cx.notify();
     }
@@ -1289,7 +1354,18 @@ impl Workspace {
         if self.pane_of(session, cx).is_some() {
             return;
         }
-        session.update(cx, |session, cx| session.release_if_idle(cx));
+        session.update(cx, |session, cx| {
+            session.release_if_idle(cx);
+            // A rejected first prompt may have prepared a checkout without
+            // ever creating a conversation. Saved chats retain their checkout.
+            if session.can_pick_agent() && session.status() == Status::Idle
+                && matches!(session.work_target, crate::session::WorkTarget::Linked(_))
+                && let crate::session::WorkTarget::Linked(tree) = std::mem::take(&mut session.work_target)
+            {
+                session.cwd = tree.source.clone();
+                cx.background_spawn(async move { tree.discard_unused() }).detach();
+            }
+        });
         self.forget_if_idle(session, cx);
     }
 
@@ -1310,6 +1386,8 @@ impl Workspace {
     /// Drop a read, idle session without a tab from memory. It reloads via the index.
     fn forget_if_idle(&mut self, session: &Entity<Session>, cx: &mut Context<Self>) {
         let state = session.read(cx);
+        #[cfg(target_os = "macos")]
+        if state.isolated.as_ref().is_some_and(delivery::Run::busy) { return; }
         if state.status() != Status::Idle || state.has_process() || state.unread || state.failure().is_some() || state.follow_ups().next().is_some() {
             return;
         }
@@ -2126,66 +2204,6 @@ impl Workspace {
             }))
     }
 
-    fn render_review(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let change_count = self.review.read(cx).file_count();
-        let changes = changes_on();
-        let body = match self.review_tab {
-            ReviewTab::Changes if changes => div().flex_1().min_h_0().child(self.review.clone()).into_any_element(),
-            _ => self.render_terminal(cx),
-        };
-        let tab = |id: &'static str, label: &'static str, which: ReviewTab, count: Option<usize>| {
-            let on = self.review_tab == which || (!changes && which == ReviewTab::Terminal);
-            h_flex()
-                .id(id)
-                .h_full()
-                .gap(px(7.))
-                .text_size(px(14.))
-                .cursor_pointer()
-                .when(on, |this| this.text_color(color(theme::TEXT)).font_weight(FontWeight::MEDIUM).border_b_2().border_color(color(theme::ACCENT)))
-                .when(!on, |this| this.text_color(color(theme::MUTED)).hover(|style| style.text_color(color(theme::TEXT_2))))
-                .child(div().pt(px(if on { 2. } else { 0. })).child(label))
-                .when_some(count, |this, count| {
-                    this.child(
-                        div()
-                            .px(px(6.))
-                            .rounded(px(5.))
-                            .bg(color(theme::RAISED_2))
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(color(theme::MUTED))
-                            .child(count.to_string()),
-                    )
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.review_tab = which;
-                    cx.notify();
-                }))
-        };
-
-        v_flex()
-            .w(px(width))
-            .flex_none()
-            .h_full()
-            .bg(color(theme::PANEL))
-            .border_l_1()
-            .border_color(color(theme::LINE))
-            .child(
-                h_flex()
-                    .h(px(52.))
-                    .flex_none()
-                    .gap(px(18.))
-                    .pl(px(18.))
-                    .pr(px(10.))
-                    .border_b_1()
-                    .border_color(color(theme::LINE_SOFT))
-                    .when(changes, |bar| bar.child(tab("review-tab-changes", "改动", ReviewTab::Changes, Some(change_count))))
-                    .child(tab("review-tab-terminal", "终端", ReviewTab::Terminal, None))
-                    .child(window_drag_area(div().id("review-drag").flex_1().h_full()))
-                    .child(icon_button("close-review", Lucide::X, 28.).on_click(cx.listener(|this, _, _, cx| this.toggle_review(cx)))),
-            )
-            .child(body)
-    }
-
     /// Every command the focused conversation ran, with its output.
     fn render_terminal(&self, cx: &mut Context<Self>) -> AnyElement {
         use gpui_kit::TestSupportExt as _;
@@ -2579,6 +2597,7 @@ impl Render for Workspace {
 
 impl Workspace {
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.sync_agent_tabs(cx);
         self.recheck_plugin_page(cx);
         if self.crew.opened.is_some() {
             return self.render_crew(window, cx);
@@ -2610,10 +2629,12 @@ impl Workspace {
             self.sidebar_peek = false;
         }
         let sidebar_overlay = !sidebar_fits && self.sidebar_peek;
-        let review_overlay = self.review_overlays(room);
+        let review_overlay = self.review_wide || self.review_overlays(room);
         let preferred_review = (viewport * 0.44).floor().min(600.);
         let inline_room = room - if sidebar_inline { SIDEBAR_WIDTH } else { 0. };
-        let review_width = if review_overlay {
+        let review_width = if self.review_wide {
+            room.min(1180.)
+        } else if review_overlay {
             MIN_REVIEW_WIDTH.min(room)
         } else {
             preferred_review.min((inline_room - self.panes.len() as f32 * MIN_PANE_WIDTH).max(MIN_REVIEW_WIDTH))
@@ -2692,7 +2713,7 @@ impl Workspace {
                 this.child(
                     div().flex_none().h_full().w(px(shown_review_width)).overflow_hidden()
                         .when(review_overlay, |this| this.absolute().top_0().right_0().occlude().shadow(overlay_shadow(-12.)))
-                        .child(self.render_review(review_width, cx)),
+                        .child(self.render_review(review_width, window, cx)),
                 )
             })
             .child(
@@ -2729,6 +2750,6 @@ mod tests {
 #[path = "workspace/agent_tests.rs"]
 mod ui_tests;
 
-fn changes_on() -> bool {
+pub(crate) fn changes_on() -> bool {
     crate::plugins::worker::points::on(crate::plugins::worker::points::CHANGES)
 }

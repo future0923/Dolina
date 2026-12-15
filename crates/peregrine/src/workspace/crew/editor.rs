@@ -1,7 +1,7 @@
 //! 新建 / 编辑智能体 and 新建 / 编辑团队 dialogs (`.ma-modal`).
 
 use super::*;
-use crate::crew::{Access, Scope, Seat, Stage, Tools};
+use crate::crew::{Scope, Seat, Stage};
 use crate::group::Group;
 use super::ask::{Ask, Asking};
 use gpui_kit::component::dialog::DialogEntrance;
@@ -140,6 +140,19 @@ pub(super) fn model_label(role: &data::Role, cx: &App) -> String {
 // 新建 / 编辑智能体
 // ---------------------------------------------------------------------------
 
+/// Where the role form was opened from; it sets the title and the bottom note.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum Origin {
+    #[default]
+    Plain,
+    /// 用 AI 起草: titled 审核智能体草稿 until saved.
+    Draft,
+    /// 复制 on a project agent, naming the file it came from.
+    Copy(String),
+    /// 存为智能体 after a one-off delegation.
+    Keep,
+}
+
 pub(super) struct RoleEditor {
     owner: WeakEntity<Workspace>,
     focus: FocusHandle,
@@ -150,10 +163,11 @@ pub(super) struct RoleEditor {
     engines: Vec<(AgentKind, Vec<agent_core::ModelInfo>)>,
     engine: usize,
     model: usize,
-    slots: [Slot; 5],
+    slots: [Slot; 3],
+    /// 更多设置 is expanded.
+    more: bool,
     error: Option<SharedString>,
-    /// Opened from 用 AI 起草: titled 审核智能体草稿 until saved.
-    generated: bool,
+    origin: Origin,
     /// The last 试跑样例 reply, or the run in progress.
     trial: Option<SharedString>,
     ask: Option<Ask>,
@@ -168,25 +182,20 @@ impl Asking for RoleEditor {
 impl RoleEditor {
     fn engine_models(&self) -> &[agent_core::ModelInfo] { self.engines.get(self.engine).map_or(&[], |(_, models)| models) }
 
-    /// The form as a role; 什么时候使用 falls back to the start of the instructions.
-    fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<data::Role> {
+    /// The form as a role; an empty 什么时候调用 is filled in on save.
+    fn read(&mut self, cx: &mut Context<Self>) -> Option<data::Role> {
         let mut role = self.role.clone();
         role.name = self.name.read(cx).value().trim().to_owned();
-        role.desc = self.desc.read(cx).value().trim().to_owned();
+        role.desc = if role.auto { self.desc.read(cx).value().trim().to_owned() } else { String::new() };
         role.task = self.task.read(cx).value().trim().to_owned();
-        if role.name.is_empty() || role.task.is_empty() { self.fail("请填写名称和角色指令。", cx); return None; }
-        if role.desc.is_empty() {
-            role.desc = role.task.chars().take(48).collect();
-            let desc = role.desc.clone();
-            self.desc.update(cx, |input, cx| input.set_value(desc, window, cx));
-        }
+        if role.name.is_empty() || role.task.is_empty() { self.fail("请填写名称和负责什么。", cx); return None; }
         Some(role)
     }
 
     /// 试跑样例: the role, as edited, answers once without any material.
     fn test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.ask.is_some() { return; }
-        let Some(role) = self.read(window, cx) else { return };
+        let Some(role) = self.read(cx) else { return };
         let Some((agent, models)) = self.engines.get(self.engine) else { return self.fail("没有可用的引擎。", cx); };
         let agent = *agent;
         let model = models.get(self.model).cloned();
@@ -217,11 +226,11 @@ impl RoleEditor {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut role) = self.read(window, cx) else { return };
+        let Some(mut role) = self.read(cx) else { return };
         if role.name.chars().count() > data::NAME_MAX || role.desc.chars().count() > data::NAME_MAX {
-            return self.fail("名称和使用说明最多 50 字。", cx);
+            return self.fail("名称和什么时候调用最多 50 字。", cx);
         }
-        if role.task.chars().count() > data::TASK_MAX { return self.fail("角色指令最多 1800 字。", cx); }
+        if role.task.chars().count() > data::TASK_MAX { return self.fail("负责什么最多 1800 字。", cx); }
         let Some((agent, _)) = self.engines.get(self.engine) else { return self.fail("没有可用的引擎。", cx); };
         role.engine = agent.descriptor().id.to_owned();
         match self.engine_models().get(self.model) {
@@ -248,57 +257,79 @@ impl RoleEditor {
         self.error = Some(error.into());
         cx.notify();
     }
+
+    fn title(&self) -> &'static str {
+        match &self.origin {
+            Origin::Copy(_) => "复制为我的智能体",
+            Origin::Keep => "存为智能体",
+            _ if self.role.version > 0 => "编辑智能体",
+            Origin::Draft => "审核智能体草稿",
+            Origin::Plain => "新建智能体",
+        }
+    }
 }
 
 impl Render for RoleEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
-        let set = move |apply: fn(&mut RoleEditor, usize), index: usize, cx: &mut App| {
-            this.update(cx, |editor, cx| { apply(editor, index); editor.error = None; cx.notify(); }).ok();
+        let set = move |apply: Box<dyn Fn(&mut RoleEditor)>, cx: &mut App| {
+            this.update(cx, |editor, cx| { apply(editor); editor.error = None; cx.notify(); }).ok();
         };
-        let engine_labels: Vec<SharedString> = self.engines.iter().map(|(agent, _)| agent.setup().name.into()).collect();
-        let models = self.engine_models();
-        let model_labels: Vec<SharedString> = if models.is_empty() { vec!["默认模型".into()] } else { models.iter().map(model_title).collect() };
+        let groups: Vec<(SharedString, Vec<SharedString>)> = self.engines.iter().map(|(agent, models)| {
+            let engine = agent.setup().name;
+            let labels = if models.is_empty() { vec![format!("默认模型 · {engine}").into()] }
+                else { models.iter().map(|model| format!("{} · {engine}", model_title(model)).into()).collect() };
+            (engine.into(), labels)
+        }).collect();
         let pick = set.clone();
-        let engine = select("crew-role-engine", engine_labels, self.engine, self.engines.is_empty(), &self.slots[0],
-            move |index, _, cx| pick(|editor, index| { editor.engine = index; editor.model = 0; }, index, cx));
+        let model = grouped_select("crew-role-model", groups, (self.engine, self.model), &self.slots[0],
+            move |(engine, model), _, cx| pick(Box::new(move |editor| { editor.engine = engine; editor.model = model; }), cx));
+        let sight = data::Sight::of(&self.role);
         let pick = set.clone();
-        let model = select("crew-role-model", model_labels, self.model, models.is_empty(), &self.slots[1],
-            move |index, _, cx| pick(|editor, index| editor.model = index, index, cx));
+        let see = select("crew-role-see", data::Sight::ALL.iter().map(|sight| sight.label().into()).collect(),
+            data::Sight::ALL.iter().position(|item| *item == sight).unwrap_or(0), false, &self.slots[1],
+            move |index, _, cx| pick(Box::new(move |editor| data::Sight::ALL[index].apply(&mut editor.role)), cx));
         let pick = set.clone();
         let scope = select("crew-role-scope", Scope::ALL.iter().map(|scope| scope.label().into()).collect(),
             Scope::ALL.iter().position(|scope| *scope == self.role.scope).unwrap_or(0), false, &self.slots[2],
-            move |index, _, cx| pick(|editor, index| editor.role.scope = Scope::ALL[index], index, cx));
-        let pick = set.clone();
-        let access = select("crew-role-access", Access::ALL.iter().map(|access| access.label().into()).collect(),
-            Access::ALL.iter().position(|access| *access == self.role.access).unwrap_or(0), false, &self.slots[3],
-            move |index, _, cx| pick(|editor, index| {
-                editor.role.access = Access::ALL[index];
-                if editor.role.access == Access::Input { editor.role.tools = Tools::None; }
-            }, index, cx));
-        let pick = set.clone();
-        let tools = select("crew-role-tools", Tools::ALL.iter().map(|tools| tools.label().into()).collect(),
-            Tools::ALL.iter().position(|tools| *tools == self.role.tools).unwrap_or(0), self.role.access == Access::Input, &self.slots[4],
-            move |index, _, cx| pick(|editor, index| editor.role.tools = Tools::ALL[index], index, cx));
+            move |index, _, cx| pick(Box::new(move |editor| editor.role.scope = Scope::ALL[index]), cx));
+        let auto = self.role.auto;
+        let flip = set.clone();
         let memory = self.role.memory;
-        let toggle = set.clone();
+        let remember = set.clone();
+        let more = self.more;
+        let open = set.clone();
+        let summary = format!("{} · {}", self.role.scope.label(), if memory { "读取项目记忆" } else { "不读记忆" });
+        let detail = v_flex().flex_none().rounded(px(14.)).border_1().border_color(color(theme::LINE)).bg(color(theme::MAIN)).overflow_hidden()
+            .child(ends(h_flex(), true, !more).id("crew-role-more").test_support().w_full().gap(px(12.)).px(px(16.)).py(px(13.))
+                .tab_index(0).role(Role::Button).aria_label("更多设置").aria_expanded(more).cursor_pointer()
+                .hover(|style| style.bg(color(theme::HOVER))).focus_visible(|style| style.bg(color(theme::HOVER)))
+                .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).text_size(px(13.5)).child("更多设置"))
+                .child(small(summary))
+                .child(Icon::new(if more { Lucide::ChevronUp } else { Lucide::ChevronDown }).size(px(14.)).flex_none().text_color(color(theme::MUTED)))
+                .on_click(move |_, _, cx| open(Box::new(|editor| editor.more = !editor.more), cx)))
+            .when(more, |detail| detail.child(v_flex().gap(px(15.)).px(px(16.)).pt(px(2.)).pb(px(16.))
+                .child(field("可见范围", scope))
+                .child(check("crew-role-memory", memory, "允许读取本项目已确认的记忆",
+                    move |_, cx| remember(Box::new(|editor| editor.role.memory = !editor.role.memory), cx)))));
         let editing = self.role.version > 0;
+        let bottom = match (&self.trial, &self.origin) {
+            (Some(trial), _) => Some(note(trial.clone(), false, Lucide::FlaskConical)),
+            (None, Origin::Copy(file)) => Some(note(format!("复制自 {file}。保存后成为你的智能体，之后改文件不会影响它。"), false, Lucide::Shield)),
+            (None, _) if editing => Some(note("保存为新版本。已有团队和历史记录继续使用原版本。", false, Lucide::Shield)),
+            _ => None,
+        };
         let body = v_flex()
             .child(field("名称", line_input(&self.name, "名称", window, cx)))
-            .child(field("什么时候使用", line_input(&self.desc, "什么时候使用", window, cx)))
-            .child(field("角色指令", area_input(&self.task, "角色指令", "描述职责、限制和交付要求", 4., window, cx)))
-            .child(duo(field("引擎", engine), field("模型", model), window))
-            .child(duo(field("可见范围", scope), field("材料权限", access), window))
-            .child(field("允许使用的工具", tools))
-            .child(v_flex()
-                .child(check("crew-role-memory", memory, "允许读取本项目已确认的记忆",
-                    move |_, cx| toggle(|editor, _| editor.role.memory = !editor.role.memory, 0, cx)))
-                .child(small("不写入文件 · 不运行命令 · 不允许继续委派")))
-            .map(|body| match &self.trial {
-                Some(trial) => body.child(note(trial.clone(), false, Lucide::FlaskConical)),
-                None => body.when(editing, |body| body.child(note("保存为新版本。已有团队和历史记录继续使用原版本。", false, Lucide::Shield))),
-            });
-        let title = if editing { "编辑智能体" } else if self.generated { "审核智能体草稿" } else { "新建智能体" };
+            .child(field("负责什么", area_input(&self.task, "负责什么", "例如：对照验收条件检查代码，指出不一致的地方，并写明证据位置", 5., window, cx)))
+            .child(duo(field("模型", model), field("能看什么", see), window))
+            .child(small(format!("{} · 不写文件、不运行命令、不继续委派", sight.hint())).mt(px(-8.)))
+            .child(v_flex().gap(px(8.))
+                .child(check("crew-role-auto", auto, "主 Agent 干活时可以自动调用它",
+                    move |_, cx| flip(Box::new(|editor| editor.role.auto = !editor.role.auto), cx)))
+                .when(auto, |stack| stack.child(field("什么时候调用", line_input(&self.desc, "什么时候调用", window, cx)))))
+            .child(detail)
+            .children(bottom);
         let testing = self.ask.is_some();
         let label = if editing { format!("保存为 v{}", self.role.version + 1) } else { "保存".into() };
         let footer = h_flex()
@@ -309,7 +340,7 @@ impl Render for RoleEditor {
             .child(action("crew-role-cancel", "取消", None, Kind::Ghost, false).on_click(|_, window, cx| window.close_dialog(cx)))
             .child(action("crew-role-save", label, None, Kind::Primary, false)
                 .on_click(cx.listener(|editor, _, window, cx| editor.save(window, cx))));
-        frame_scrolled("crew-role-editor", title, &self.focus, body, self.error.clone(), footer, Some(&self.scroll), window)
+        frame_scrolled("crew-role-editor", self.title(), &self.focus, body, self.error.clone(), footer, Some(&self.scroll), window)
     }
 }
 
@@ -322,19 +353,22 @@ impl Workspace {
         let Some(library) = &self.crew.library else { return; };
         let role = match &id {
             Some(id) => match library.newest_role(id) { Some(role) => role.clone(), None => return },
-            None => data::Role { id: data::new_id(), engine: "pi".into(), ..Default::default() },
+            None => data::Role { id: data::new_id(), engine: "pi".into(), auto: true, ..Default::default() },
         };
-        self.open_role(role, false, window, cx);
+        self.open_role(role, Origin::Plain, window, cx);
     }
 
-    /// The role form for `role`; `generated` titles it 审核智能体草稿.
-    pub(super) fn open_role(&mut self, role: data::Role, generated: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// The role form for `role`. Copies and drafts start a new role at v0.
+    pub(super) fn open_role(&mut self, mut role: data::Role, origin: Origin, window: &mut Window, cx: &mut Context<Self>) {
         if self.crew.library.is_none() { return; }
+        if origin != Origin::Plain { role.id = data::new_id(); role.version = 0; }
         let owner = cx.entity().downgrade();
         let fresh = role.name.is_empty();
+        let derived = role.version == 0 || role.desc == role.task.chars().take(48).collect::<String>();
         let view = cx.new(|cx| {
             let name = cx.new(|cx| InputState::new(window, cx).placeholder("例如，需求审查员").default_value(role.name.clone()));
-            let desc = cx.new(|cx| InputState::new(window, cx).placeholder("让主 Agent 知道什么时候找它").default_value(role.desc.clone()));
+            let shown = if derived { String::new() } else { role.desc.clone() };
+            let desc = cx.new(|cx| InputState::new(window, cx).placeholder("留空时根据「负责什么」自动生成").default_value(shown));
             let task = cx.new(|cx| TextareaState::new(window, cx));
             task.update(cx, |task, cx| task.set_value(role.task.clone(), window, cx));
             let engines = engines(&role.engine, cx);
@@ -342,8 +376,8 @@ impl Workspace {
             let model = engines.get(engine).and_then(|(_, models)| models.iter()
                 .position(|model| model.id == role.model && (role.provider.is_empty() || model.provider == role.provider))).unwrap_or(0);
             let subscriptions = vec![cx.subscribe(&name, refresh_role), cx.subscribe(&desc, refresh_role), cx.subscribe(&task, refresh_role)];
-            RoleEditor { owner, focus: cx.focus_handle(), role, name, desc, task, engines, engine, model,
-                slots: std::array::from_fn(|_| Slot::new(cx)), error: None, generated, trial: None, ask: None, scroll: ScrollHandle::new(), _subscriptions: subscriptions }
+            RoleEditor { owner, focus: cx.focus_handle(), role, name, desc, task, engines, engine, model, more: false,
+                slots: std::array::from_fn(|_| Slot::new(cx)), error: None, origin, trial: None, ask: None, scroll: ScrollHandle::new(), _subscriptions: subscriptions }
         });
         let focus = if fresh { view.read(cx).name.read(cx).focus_handle(cx) } else { view.read(cx).focus.clone() };
         open(view, 552., focus, window, cx);

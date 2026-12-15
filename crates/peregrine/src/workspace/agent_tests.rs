@@ -429,6 +429,11 @@ pub(super) fn wait_loopback(window: &mut VisualTestContext, name: &str, ready: i
     wait_for(window, name, Duration::from_secs(90), ready)
 }
 
+/// Real model turns that edit and test code can take minutes.
+pub(super) fn wait_model(window: &mut VisualTestContext, name: &str, ready: impl FnMut(&mut VisualTestContext) -> bool) {
+    wait_for(window, name, Duration::from_secs(420), ready)
+}
+
 fn wait_for(window: &mut VisualTestContext, name: &str, limit: Duration, mut ready: impl FnMut(&mut VisualTestContext) -> bool) {
     let until = Instant::now() + limit;
     loop {
@@ -830,6 +835,8 @@ fn conversation_leases_follow_the_shared_slots(cx: &mut TestAppContext) {
         let second = workspace.read(cx).focused_session(cx).unwrap();
         assert_ne!(second, first);
         assert!(!workspace.read(cx).chat_slot(&second, cx), "the only slot is taken");
+        // Resending an edit checks scheduling inside the active Session update.
+        assert!(second.update(cx, |s, cx| Workspace::should_queue_edit(s, cx)));
         first.update(cx, |state, cx| state.apply_records_for_test(&[
             Record::Exit { at: 2, code: Some(0), stderr: String::new() },
         ], false, cx));
@@ -839,6 +846,7 @@ fn conversation_leases_follow_the_shared_slots(cx: &mut TestAppContext) {
             assert!(!w.crew.runs.holds_chat(&key), "an idle conversation lets go");
         });
         assert!(workspace.read(cx).chat_slot(&second, cx), "the next conversation may start");
+        assert!(!second.update(cx, |s, cx| Workspace::should_queue_edit(s, cx)));
     });
 }
 
@@ -1995,6 +2003,671 @@ fn wait_real(
         std::thread::sleep(Duration::from_millis(12));
     }
     panic!("runtime did not return expected marker {marker}: {deadline_result:?}");
+}
+
+fn open_session_review_from_card(window: &mut Window, cx: &mut App) {
+    // A transient top-right notification can intercept the pointer in the
+    // test window, whose clock advances independently of the real model.
+    window.clear_notifications(cx);
+    window.render_frame(cx);
+    assert!(window.try_find("session-net-changes").is_none());
+    assert!(window.find("card-review").visible());
+    window.click("card-review", cx);
+}
+
+#[gpui_kit::test]
+#[ignore = "requires an isolated pagination fixture and a configured real Pi model"]
+fn real_pi_reviews_and_reverts_two_pagination_fixes(cx: &mut TestAppContext) {
+    use crate::session::ChangeScope;
+    use std::process::Command;
+
+    cx.executor().allow_parking();
+    let project = PathBuf::from(std::env::var_os("PEREGRINE_REVIEW_QA").unwrap())
+        .canonicalize()
+        .unwrap();
+    let root = project.parent().unwrap();
+    assert!(
+        root.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("real-review.")
+    );
+    assert!(project.join(".git/index").is_file());
+    for name in [
+        "HOME",
+        "PEREGRINE_DATA_DIR",
+        "PI_CODING_AGENT_DIR",
+        "PI_CODING_AGENT_SESSION_DIR",
+    ] {
+        let folder = PathBuf::from(std::env::var_os(name).unwrap())
+            .canonicalize()
+            .unwrap();
+        assert!(folder.starts_with(root), "{name} must be isolated");
+    }
+    let mut existing = store::conversation_store().list().unwrap().conversations;
+    assert!(
+        existing.len() <= 1
+            && existing
+                .iter()
+                .all(|record| record.project == project && record.agent == "pi")
+    );
+    let index = std::fs::read(project.join(".git/index")).unwrap();
+    let tests_pass = || {
+        Command::new("python3")
+            .args(["-m", "unittest"])
+            .current_dir(&project)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert_eq!(
+        tests_pass(),
+        !existing.is_empty(),
+        "unexpected fixture state"
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply_test(cx);
+        cx.bind_keys(key_bindings());
+        cx.bind_keys(crate::pane::key_bindings());
+        let runtime = AgentRuntime::probe(AgentKind::Pi);
+        assert_eq!(runtime.status, AgentStatus::Ready, "{:?}", runtime.error);
+        assert_ne!(runtime.default_model.as_ref().unwrap().id, "mock");
+        cx.set_reduce_motion(true);
+        let mut host = AgentHost::fixture();
+        host.replace(AgentKind::Pi, runtime);
+        cx.set_global(host);
+    });
+
+    let (mut window, workspace) = fixture_window(cx, &project);
+    window.simulate_resize(gpui_kit::size(px(1840.), px(900.)));
+    let session = window.update(|window, cx| {
+        if let Some(saved) = existing.pop() {
+            workspace.update(cx, |workspace, cx| workspace.open_stored(&SessionSummary::from_record(saved), window, cx));
+        } else {
+            window.input("请先用 read 读取 pagination.py，再用 edit 把页末上限从 len(items) - 1 修正为 len(items)。只修改这个文件。只使用 read 和 edit，我会亲自运行测试。完成后简短说明。", cx);
+            window.press("enter", cx);
+        }
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        assert_eq!(session.read(cx).agent, AgentKind::Pi);
+        session
+    });
+    wait_loopback(&mut window, "first real review turn", |window| {
+        window.update(|_, cx| {
+            let state = session.read(cx);
+            assert!(
+                state.pending().is_none(),
+                "unexpected approval in the isolated edit"
+            );
+            assert!(state.last_error().is_none(), "{:?}", state.last_error());
+            !state.loading && state.status() == Status::Idle && !state.review_sources().is_empty()
+        })
+    });
+    assert!(tests_pass());
+    let (first, finished) = window.update(|window, cx| {
+        let sources = session.read(cx).review_sources();
+        assert!((1..=2).contains(&sources.len()));
+        let first = sources.last().unwrap().0;
+        assert_eq!(
+            session.read(cx).review_source(first).0[0].path,
+            "pagination.py"
+        );
+        open_session_review_from_card(window, cx);
+        (first, sources.len() == 2)
+    });
+    let negative_passes = || {
+        Command::new("python3")
+            .args([
+                "-c",
+                "from pagination import page; assert page([1,2,3,4,5], -2, 2) == [1,2]",
+            ])
+            .current_dir(&project)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let first_fix = (!finished).then(|| std::fs::read(project.join("pagination.py")).unwrap());
+    let note = "请同时处理负数 offset：按 0 开始分页，页末也按这个修正后的起点计算。只修改 pagination.py，并在 test_pagination.py 补一个负数 offset 回归测试。不要运行命令，我会亲自跑测试。";
+    if !finished {
+        window.executor().advance_clock(Duration::from_millis(350));
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("review-history").visible());
+            let comment = window.find("review-comment-0-0-0").bounds().center();
+            window.simulate_mouse_move(comment, cx);
+            window.render_frame(cx);
+            window.click("review-comment-0-0-0", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("save-review-note").is_some(),
+                "comment dialog did not open"
+            );
+            window.input(note, cx);
+            window.click("save-review-note", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("send-history-notes", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            let pane = workspace.read(cx).panes[0].read(cx);
+            assert!(pane.draft_text_for_test(cx).starts_with(note));
+            window.press("enter", cx);
+        });
+        wait_loopback(&mut window, "second real review turn", |window| {
+            window.update(|_, cx| {
+                let state = session.read(cx);
+                assert!(
+                    state.pending().is_none(),
+                    "unexpected approval in the isolated edit"
+                );
+                assert!(state.last_error().is_none(), "{:?}", state.last_error());
+                state.status() == Status::Idle && state.review_sources().len() == 2
+            })
+        });
+    }
+    assert!(tests_pass());
+    assert!(negative_passes());
+    let final_fix = std::fs::read(project.join("pagination.py")).unwrap();
+    let second = window.update(|window, cx| {
+        let state = session.read(cx);
+        let sources = state.review_sources();
+        let (second, title) = &sources[0];
+        assert_eq!(title.as_ref(), crate::store::first_line(note));
+        let second = *second;
+        let net = state.review_source(ChangeScope::Session).0;
+        assert_eq!(
+            net.iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            ["pagination.py", "test_pagination.py"]
+        );
+        assert_eq!(state.review_source(second).0.len(), 2);
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_history_review(session.downgrade(), second, None, window, cx)
+        });
+        window.render_frame(cx);
+        assert!(window.find("review-source-tabs").visible());
+        window.click("revert-history", cx);
+        second
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+        assert_eq!(
+            std::fs::read(project.join("pagination.py")).unwrap(),
+            final_fix
+        );
+        window.click("confirm-review-revert", cx);
+    });
+    if let Some(first_fix) = first_fix {
+        assert_eq!(
+            std::fs::read(project.join("pagination.py")).unwrap(),
+            first_fix
+        );
+    }
+    assert!(tests_pass());
+    assert!(!negative_passes());
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(session.read(cx).can_restore_review(second));
+        window.click("restore-history", cx);
+    });
+    assert_eq!(
+        std::fs::read(project.join("pagination.py")).unwrap(),
+        final_fix
+    );
+    assert!(
+        std::fs::read(project.join(".git/index")).unwrap() == index,
+        "review changed the Git index"
+    );
+    assert!(tests_pass());
+    assert!(negative_passes());
+
+    let saved = store::conversation_store()
+        .list()
+        .unwrap()
+        .conversations
+        .pop()
+        .unwrap();
+    assert!(saved.resume.is_some());
+    assert_eq!(saved.project, project);
+    window.update(|window, cx| {
+        session.update(cx, |state, cx| state.release_if_idle(cx));
+        window.remove_window();
+    });
+    drop(workspace);
+    window.run_until_parked();
+    let (mut reopened, workspace) = fixture_window(cx, &project);
+    let restored = reopened.update(|window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_stored(&SessionSummary::from_record(saved), window, cx)
+        });
+        workspace.read(cx).focused_session(cx).unwrap()
+    });
+    wait_loopback(&mut reopened, "reopened real review history", |window| {
+        window.update(|_, cx| {
+            let state = restored.read(cx);
+            !state.loading && state.review_sources().len() == 2
+        })
+    });
+    reopened.update(|window, cx| {
+        let state = restored.read(cx);
+        assert_eq!(state.review_sources()[0].1.as_ref(), crate::store::first_line(note));
+        assert_eq!(state.review_source(first).0.len(), 1);
+        assert_eq!(state.review_source(second).0.len(), 2);
+        assert_eq!(state.review_source(ChangeScope::Session).0.len(), 2);
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_history_review(restored.downgrade(), first, None, window, cx)
+        });
+    });
+    eprintln!(
+        "Real Pi: two review rounds, one batched note, revert/restore and review reopen passed"
+    );
+}
+
+#[gpui_kit::test]
+fn worktree_is_a_one_time_choice_above_the_composer(cx: &mut TestAppContext) {
+    use crate::session::WorkTarget;
+    palette_host(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut window, workspace) = fixture_window(cx, tmp.path());
+    window.simulate_resize(gpui_kit::size(px(900.), px(560.)));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("work-target").is_none());
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        session.update(cx, |s, cx| {
+            s.branch = Some("main".into());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.input("保留这条草稿", cx);
+        window.click("work-target", cx);
+        window.press("enter", cx);
+        assert!(matches!(session.read(cx).work_target, WorkTarget::Direct));
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        assert!(matches!(session.read(cx).work_target, WorkTarget::New));
+        window.render_frame(cx);
+        assert_eq!(
+            workspace.read(cx).panes[0].read(cx).draft_text_for_test(cx),
+            "保留这条草稿"
+        );
+        window.click("work-target", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        assert!(matches!(session.read(cx).work_target, WorkTarget::Direct));
+        session.update(cx, |s, cx| s.set_group_mode(true, cx));
+        window.render_frame(cx);
+        assert!(window.try_find("work-target").is_none());
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+#[ignore = "requires an isolated pagination fixture and a configured real Pi gateway"]
+fn real_pi_normal_worktree_chat(cx: &mut TestAppContext) {
+    real_worktree_chat(cx, AgentKind::Pi);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+#[ignore = "requires an isolated pagination fixture and a configured real Codex gateway"]
+fn real_codex_normal_worktree_chat(cx: &mut TestAppContext) {
+    real_worktree_chat(cx, AgentKind::Codex);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+#[ignore = "requires an isolated pagination fixture and PEREGRINE_WORKTREE_AGENT"]
+fn real_cli_normal_worktree_chat(cx: &mut TestAppContext) {
+    let agent = AgentKind::from_id(&std::env::var("PEREGRINE_WORKTREE_AGENT").unwrap()).unwrap();
+    assert!(matches!(
+        agent,
+        AgentKind::Claude | AgentKind::OpenCode | AgentKind::Gemini
+    ));
+    real_worktree_chat(cx, agent);
+}
+
+#[cfg(target_os = "macos")]
+fn real_worktree_chat(cx: &mut TestAppContext, agent: AgentKind) {
+    use crate::session::{ChangeScope, WorkTarget};
+    use std::fs;
+    use std::process::Command;
+    let project = PathBuf::from(std::env::var_os("PEREGRINE_REVIEW_QA").unwrap())
+        .canonicalize()
+        .unwrap();
+    let root = project.parent().unwrap();
+    assert!(
+        root.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("real-review.")
+    );
+    let extra: &[&str] = match agent {
+        AgentKind::Pi => &["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"],
+        AgentKind::Codex => &["CODEX_HOME"],
+        AgentKind::Claude => &["CLAUDE_CONFIG_DIR"],
+        AgentKind::OpenCode => &[
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+        ],
+        AgentKind::Gemini => &[],
+        _ => unreachable!(),
+    };
+    for key in ["HOME", "PEREGRINE_DATA_DIR", "CFFIXED_USER_HOME"]
+        .into_iter()
+        .chain(extra.iter().copied())
+    {
+        assert!(
+            PathBuf::from(std::env::var_os(key).unwrap())
+                .canonicalize()
+                .unwrap()
+                .starts_with(root)
+        );
+    }
+    let tools = match agent {
+        AgentKind::Codex => "可用 cat 读取文件，用 apply_patch 编辑。",
+        AgentKind::Gemini => "只用 read_file 和 replace 工具。",
+        _ => "请先用 read 直接读取 pagination.py，再用 edit 修改，不要用 bash 或其他工具。",
+    };
+    let code = project.join("pagination.py");
+    let original = fs::read(&code).unwrap();
+    let index = fs::read(project.join(".git/index")).unwrap();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply_test(cx);
+        cx.bind_keys(key_bindings());
+        cx.bind_keys(crate::pane::key_bindings());
+        let runtime = AgentRuntime::probe(agent);
+        assert_eq!(runtime.status, AgentStatus::Ready, "{:?}", runtime.error);
+        assert!(
+            runtime
+                .default_model
+                .as_ref()
+                .is_none_or(|m| m.id != "mock")
+        );
+        cx.set_reduce_motion(true);
+        let mut host = AgentHost::fixture();
+        host.replace(agent, runtime);
+        cx.set_global(host);
+    });
+    let (mut window, workspace) = fixture_window(cx, &project);
+    window.simulate_resize(gpui_kit::size(px(1840.), px(900.)));
+    wait_loopback(&mut window, "branch choice", |window| {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find("work-target")
+                .is_some_and(|item| item.visible())
+        })
+    });
+    let session = window.update(|window,cx|{
+        let session=workspace.read(cx).focused_session(cx).unwrap();
+        if session.read(cx).agent != agent {
+            session.update(cx, |s, cx| s.pick_agent(agent, cx).unwrap());
+            window.render_frame(cx);
+        }
+        assert_eq!(session.read(cx).agent, agent);
+        if agent == AgentKind::Claude {
+            session.update(cx, |s,cx| s.set_approval(PermissionMode::AcceptEdits, cx));
+        }
+
+        window.input(&format!("请读取 pagination.py，把页末上限从 len(items) - 1 修正为 len(items)。{tools}只改这个文件，不运行测试。完成后简短说明。"),cx);
+        window.click("work-target",cx);
+        window.press("down",cx);
+        window.press("down",cx);
+        window.press("enter",cx);
+        session
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(session.read(cx).work_target, WorkTarget::New));
+        window.press("enter", cx);
+    });
+    let wait_turn = |window: &mut VisualTestContext, session: &Entity<Session>, count: usize| {
+        wait_model(window, "normal worktree edit", |window| {
+            window.update(|window, cx| {
+                window.render_frame(cx);
+                let state = session.read(cx);
+                assert!(state.isolated.is_none());
+                assert!(window.try_find("isolated-run").is_none());
+                assert!(state.last_error().is_none(), "{:?}", state.last_error());
+                if let Some(crate::session::Pending::Approval { item_id, tool }) = state.pending() {
+                    if agent == AgentKind::Pi
+                        && tool.name == "bash"
+                        && tool.input["command"] == "ls"
+                    {
+                        session.update(cx, |s, cx| {
+                            assert!(s.answer_approval(
+                                item_id,
+                                agent_core::ApprovalChoice::Allow,
+                                None,
+                                "QA ls".into(),
+                                cx
+                            ))
+                        });
+                        return false;
+                    }
+                    assert_eq!(
+                        agent,
+                        AgentKind::Gemini,
+                        "unexpected approval for {}",
+                        tool.name
+                    );
+                    assert_eq!(tool.kind, Some(agent_core::ToolKind::Edit));
+                    let path = tool.input["path"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| tool.diffs.first().and_then(|d| d.path.to_str()))
+                        .or_else(|| tool.locations.first().and_then(|l| l.path.to_str()))
+                        .expect("missing Gemini edit path");
+                    assert_eq!(state.cwd.join(path), state.cwd.join("pagination.py"));
+                    session.update(cx, |s, cx| {
+                        assert!(s.answer_approval(
+                            item_id,
+                            agent_core::ApprovalChoice::Allow,
+                            None,
+                            "QA pagination.py".into(),
+                            cx
+                        ))
+                    });
+                    return false;
+                }
+                assert!(
+                    state.pending().is_none(),
+                    "unexpected question for {agent:?}"
+                );
+                if state.status() == Status::Idle
+                    && state.items.iter().any(|item| {
+                        matches!(
+                            &item.kind,
+                            ItemKind::Assistant {
+                                streaming: false,
+                                ..
+                            }
+                        )
+                    })
+                    && !state.cwd.join("pagination.py").is_file()
+                {
+                    panic!("checkout missing for {agent:?}");
+                }
+                state.status() == Status::Idle
+                    && state.review_sources().len() >= count
+                    && state
+                        .items
+                        .iter()
+                        .filter(|it| {
+                            matches!(
+                                &it.kind,
+                                ItemKind::Assistant {
+                                    streaming: false,
+                                    ..
+                                }
+                            )
+                        })
+                        .count()
+                        >= count
+            })
+        });
+    };
+    wait_turn(&mut window, &session, 1);
+    let saved = window.update(|window, cx| {
+        window.render_frame(cx);
+        let state = session.read(cx);
+        assert!(window.try_find("work-target").is_none());
+        assert_eq!(state.project(), project);
+        assert_ne!(state.cwd, project);
+        assert!(state.cwd.join(".git").is_file());
+        assert!(
+            state
+                .branch
+                .as_ref()
+                .unwrap()
+                .starts_with("peregrine/task-")
+        );
+        assert_eq!(
+            state.review_source(ChangeScope::Session).0[0].path,
+            "pagination.py"
+        );
+        let saved = store::conversation_store()
+            .load(state.conversation_id().unwrap())
+            .unwrap();
+        assert_eq!(saved.cwd, state.cwd);
+        assert!(saved.resume.is_some());
+        assert_eq!(saved.project, project);
+        open_session_review_from_card(window, cx);
+        saved
+    });
+    wait_loopback(&mut window, "ordinary review", |window| {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            workspace.read(cx).review.read(cx).cwd() == Some(saved.cwd.as_path())
+                && window
+                    .try_find("review-source-tabs")
+                    .is_some_and(|item| item.visible())
+        })
+    });
+    assert_eq!(fs::read(&code).unwrap(), original);
+    assert!(
+        Command::new("python3")
+            .args(["-B", "-m", "unittest"])
+            .current_dir(&saved.cwd)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    window.update(|window, cx| {
+        session.update(cx, |s, cx| s.release_if_idle(cx));
+        window.remove_window();
+    });
+    drop(workspace);
+    window.run_until_parked();
+    let (mut window, workspace) = fixture_window(cx, &project);
+    let reopened = window.update(|window, cx| {
+        workspace.update(cx, |w, cx| {
+            w.open_stored(&SessionSummary::from_record(saved.clone()), window, cx)
+        });
+        workspace.read(cx).focused_session(cx).unwrap()
+    });
+    wait_loopback(&mut window, "worktree history", |window| {
+        window.update(|_, cx| {
+            !reopened.read(cx).loading && !reopened.read(cx).review_sources().is_empty()
+        })
+    });
+    window.update(|window,cx| {
+        assert_eq!(reopened.read(cx).cwd,saved.cwd);
+        assert_eq!(reopened.read(cx).agent, agent);
+        if agent == AgentKind::Claude {
+            reopened.update(cx, |s,cx| s.set_approval(PermissionMode::AcceptEdits, cx));
+        }
+        assert!(!reopened.read(cx).extra_dirs.contains(&project));
+        window.render_frame(cx);
+        assert!(window.try_find("work-target").is_none());
+        let pane=workspace.read(cx).panes[0].clone();
+        pane.update(cx,|pane,cx|pane.focus_input(window,cx));
+        window.render_frame(cx);
+
+        window.input(&format!("{tools}给 pagination.py 里的 page 函数增加一行注释，内容是 # keep the final item 。不要改逻辑，不运行测试。"),cx);
+        window.render_frame(cx);
+        window.click("send",cx);
+    });
+    wait_turn(&mut window, &reopened, 2);
+    assert!(
+        fs::read_to_string(saved.cwd.join("pagination.py"))
+            .unwrap()
+            .contains("keep the final item")
+    );
+    assert_eq!(fs::read(&code).unwrap(), original);
+    assert_eq!(fs::read(project.join(".git/index")).unwrap(), index);
+    let revised = fs::read(saved.cwd.join("pagination.py")).unwrap();
+    window.update(|window, cx| {
+        reopened.update(cx, |s, cx| {
+            let latest = s.review_sources()[0].0;
+            s.apply_review(latest, None, false, cx);
+            assert!(s.can_restore_review(latest));
+            assert!(
+                !fs::read_to_string(s.cwd.join("pagination.py"))
+                    .unwrap()
+                    .contains("keep the final item")
+            );
+            s.apply_review(latest, None, true, cx);
+            assert_eq!(fs::read(s.cwd.join("pagination.py")).unwrap(), revised);
+        });
+        workspace.update(cx, |w, cx| {
+            let pane = w.panes[0].entity_id();
+            w.close_other_tabs(pane, &reopened, window, cx);
+            w.split(pane, reopened.clone(), Side::Right, window, cx);
+            assert_eq!(
+                w.panes[1].read(cx).active_session().unwrap().read(cx).cwd,
+                project
+            );
+            w.close_active_tab(window, cx);
+            w.close_tab(pane, &reopened, window, cx);
+            let fresh = w.focused_session(cx).unwrap();
+            assert_eq!(fresh.read(cx).cwd, project);
+            assert!(fresh.read(cx).work_target == WorkTarget::Direct);
+        });
+    });
+    assert_eq!(fs::read(&code).unwrap(), original);
+    assert_eq!(fs::read(project.join(".git/index")).unwrap(), index);
+    let list = Command::new("git")
+        .args(["worktree", "list", "--porcelain"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(list.stdout)
+            .unwrap()
+            .matches("worktree ")
+            .count(),
+        2
+    );
 }
 
 #[gpui_kit::test]

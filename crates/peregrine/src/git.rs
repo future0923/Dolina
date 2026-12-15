@@ -7,14 +7,14 @@ use std::process::{Command, Stdio};
 /// Untracked files larger than this are listed without content.
 const MAX_UNTRACKED_BYTES: u64 = 256 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LineKind {
     Context,
     Added,
     Removed,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DiffLine {
     pub kind: LineKind,
     pub text: String,
@@ -22,7 +22,7 @@ pub struct DiffLine {
     pub new_number: Option<u32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Hunk {
     pub header: String,
     pub lines: Vec<DiffLine>,
@@ -31,7 +31,7 @@ pub struct Hunk {
     raw: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FileStatus {
     Modified,
     Added,
@@ -40,7 +40,7 @@ pub enum FileStatus {
     Untracked,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FileDiff {
     pub path: String,
     pub status: FileStatus,
@@ -54,6 +54,9 @@ pub struct FileDiff {
     staged_header: Option<String>,
 }
 
+pub(crate) mod snapshots;
+pub(crate) mod worktree;
+
 impl FileDiff {
     pub fn staged_without_hunks(&self) -> bool {
         self.staged_header.is_some() && !self.hunks.iter().any(|hunk| hunk.staged)
@@ -64,7 +67,7 @@ impl FileDiff {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Changes {
     pub files: Vec<FileDiff>,
     pub staged_files: usize,
@@ -94,7 +97,15 @@ fn git(cwd: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(cwd)
-        .args(["-c", "core.quotepath=false", "-c", "color.ui=false"])
+        // A GUI started from a Git hook must still use the selected checkout.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        .env_remove("GIT_NAMESPACE")
+        .args(["-c", "core.quotepath=false", "-c", "color.ui=false", "-c", "diff.autoRefreshIndex=false"])
         .stdin(Stdio::null());
     command
 }
@@ -137,10 +148,11 @@ fn apply(cwd: &Path, args: &[&str], patch: &str) -> Result<(), String> {
 }
 
 pub fn is_repository(cwd: &Path) -> bool {
-    run(cwd, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|out| out.trim() == "true")
+    worktree::validate(cwd).is_ok() && run(cwd, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|out| out.trim() == "true")
 }
 
 pub fn branch(cwd: &Path) -> Option<String> {
+    worktree::validate(cwd).ok()?;
     run(cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
         .ok()
         .map(|out| out.trim().to_string())
@@ -148,6 +160,7 @@ pub fn branch(cwd: &Path) -> Option<String> {
 }
 
 pub fn changes(cwd: &Path) -> Result<Changes, String> {
+    let cwd = worktree::review_root(cwd)?;
     let diff = run(cwd, &["diff", "--no-ext-diff", "--no-color", "-U3"])?;
     let mut files = parse_diff(&diff);
 
@@ -303,6 +316,15 @@ fn hunk_patch(file: &FileDiff, hunk: &Hunk) -> String {
     format!("{}{}", file.header, hunk.raw)
 }
 
+pub(crate) fn review_patch<'a>(files: impl Iterator<Item = &'a FileDiff>) -> String {
+    let mut patch = String::new();
+    for file in files.filter(|file| !file.binary && !file.header.is_empty()) {
+        patch.push_str(&file.header);
+        for hunk in &file.hunks { patch.push_str(&hunk.raw); }
+    }
+    patch
+}
+
 pub fn toggle_stage_hunk(cwd: &Path, file: &FileDiff, hunk: &Hunk) -> Result<(), String> {
     if hunk.staged {
         let header = file.staged_header.as_deref().ok_or("没有此改动块的暂存记录")?;
@@ -375,6 +397,7 @@ pub struct CommitScope {
 }
 
 pub fn commit_scope(cwd: &Path) -> Result<CommitScope, String> {
+    let cwd = worktree::review_root(cwd)?;
     let reference = run(cwd, &["symbolic-ref", "--quiet", "HEAD"])
         .map_err(|_| "当前不在分支上，无法确认提交目标".to_owned())?;
     let branch = reference.trim().strip_prefix("refs/heads/").ok_or("当前不在本地分支上")?.to_owned();
@@ -419,6 +442,7 @@ pub fn commit_examples(cwd: &Path) -> String {
 }
 
 pub fn commit_checked(cwd: &Path, scope: &CommitScope, message: &str) -> Result<String, String> {
+    let cwd = worktree::review_root(cwd)?;
     let now = commit_scope(cwd)?;
     if (now.branch, now.head, now.tree, now.staged) != (scope.branch.clone(), scope.head.clone(), scope.tree.clone(), scope.staged) {
         return Err("分支或提交范围已变化，请重新打开提交弹窗核对".into());
@@ -434,6 +458,7 @@ pub fn commit_checked(cwd: &Path, scope: &CommitScope, message: &str) -> Result<
 }
 
 pub fn push_commit(cwd: &Path, branch: &str, hash: &str) -> Result<(), String> {
+    let cwd = worktree::review_root(cwd)?;
     output(git(cwd).env("GIT_TERMINAL_PROMPT", "0")
         .args(["push", "origin", &format!("{hash}:refs/heads/{branch}")])).map(drop)
 }

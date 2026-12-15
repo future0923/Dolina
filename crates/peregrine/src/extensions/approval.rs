@@ -429,6 +429,16 @@ impl Gate {
         self.shared.state.lock().map(|mut state| std::mem::take(&mut state.events)).unwrap_or_default()
     }
 
+    /// Captures this turn only. Stopping the parent invalidates the request.
+    pub(crate) fn member_permission(&self) -> Option<crate::crew::development::scratch::Permit> {
+        let shared = self.shared.clone();
+        let epoch = shared.state.lock().ok()?.epoch?;
+        Some(Box::new(move |commands| {
+            matches!(shared.ask_about(epoch, crate::crew::call::SERVER.into(), "子智能体独立测试".into(),
+                serde_json::json!({"隔离目录内分别执行":commands}),None,None,None), Ok(Decision::Once))
+        }))
+    }
+
     /// Ask the way a bridge call would, from another thread; the handle yields the answer.
     #[cfg(test)]
     pub(crate) fn ask_for_test(&self, server: &str, tool: &str, project: Option<String>) -> std::thread::JoinHandle<Outcome> {

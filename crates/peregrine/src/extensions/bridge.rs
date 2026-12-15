@@ -76,6 +76,15 @@ pub(crate) enum Target {
         read_only: bool,
     },
     Tasks(crate::task_sources::AgentSource),
+    /// 主 Agent 自动调用: calls go back to the window that started the conversation.
+    Crew {
+        endpoint: crate::crew::call::Endpoint,
+        conversation: String,
+        #[serde(default)]
+        development: bool,
+        #[serde(default = "crew_roles_default")]
+        roles: bool,
+    },
 }
 
 enum Wire {
@@ -1381,6 +1390,9 @@ struct Bridge {
     computer: super::computer::Control,
 }
 
+// Older staged bridges only supported saved roles.
+fn crew_roles_default() -> bool { true }
+
 fn tool(
     name: &str,
     description: &str,
@@ -1782,6 +1794,22 @@ impl Bridge {
                 tool("propose_schedule","Create a paused draft using a listed preset. Local HH:MM, weekdays or daily or weekly (Monday=1). Only the user can authorize and enable it.",&["name","time","repeat","preset"],json!({"name":string,"time":string,"repeat":{"enum":["daily","weekdays","weekly"],"type":"string"},"weekday":{"type":"integer","minimum":1,"maximum":7},"preset":string}),false)
             ]),
             Target::Tasks(source) => Ok(source.tools()),
+            Target::Crew { development, roles, .. } => {
+                let mut tools = Vec::new();
+                if *roles {
+                    tools.push(tool("list_agents", "List the user's Peregrine agents you may call, and when each one helps.", &[], json!({}), true));
+                    tools.push(tool("call_agent", "Hand a read-only subtask to one of the user's Peregrine agents and wait for its answer. It cannot edit files or run commands.",
+                        &["name", "task"], json!({"name": string, "task": string}), true));
+                }
+                if *development {
+                    tools.push(tool(crate::crew::development::HISTORY, "列出当前项目可参与开发的自建智能体及本对话之前的开发成员，返回续接用 key。", &[], json!({}),true));
+                    tools.push(tool(crate::crew::development::FOLLOW_UP, crate::crew::development::FOLLOW_UP_HELP,
+                        &["action","task"], json!({"action":{"type":"string","enum":["add","repair"]},"task":string,"path":string,"role":string,"tests":{"type":"boolean"}}), true));
+                    tools.push(tool(crate::crew::development::TOOL, crate::crew::development::INSTRUCTIONS,
+                        &["goal", "tasks"], json!({"goal": string, "tasks": {"type":"array","items":string,"minItems":1,"maxItems":3},"roles":{"type":"array","items":string,"maxItems":3},"resume":string,"tests":{"type":"boolean"}}), true));
+                }
+                Ok(tools)
+            }
             Target::Images { .. } => Ok(super::images::tools()),
             Target::Computer { root, grant, .. } if !grant.current(root) => Ok(vec![]),
             Target::Computer { .. } => Ok(super::computer::tools()),
@@ -1897,6 +1925,15 @@ impl Bridge {
         match &self.config {
             Target::Schedules{root,project,providers}=>text(super::jobs::proposal(root,project,providers,name,args)?),
             Target::Tasks(source) => source.call(name, args),
+            Target::Crew { endpoint, conversation, development, roles } => {
+                if !match name {
+                    crate::crew::development::TOOL | crate::crew::development::FOLLOW_UP | crate::crew::development::HISTORY => *development,
+                    "list_agents" | "call_agent" => *roles,
+                    _ => false,
+                } { return Err("当前会话不支持此协作工具".into()); }
+                let answer = crate::crew::call::call(endpoint, conversation, name, args)?;
+                Ok(json!({"content":[{"type":"text","text":answer}]}))
+            }
             Target::Images { project, .. } if name == "view_image" => super::images::view(project, args),
             Target::Computer { root, grant, gate } => {
                 if !grant.current(root) {
@@ -2139,6 +2176,9 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
                 if let Target::Tasks(source) = &service.config {
                     result["instructions"] = json!(source.instructions());
                 }
+                if matches!(service.config, Target::Crew { roles: true, .. }) {
+                    result["instructions"] = json!("用 call_agent 把只读子任务交给用户的智能体；先用 list_agents 查看有哪些。");
+                }
                 Ok(result)
             }
             Some("ping") => Ok(json!({})),
@@ -2157,6 +2197,7 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
                             (root.as_path(), Origin::Tool),
                         Target::Schedules{root,..}=>(root.as_path(), Origin::Tool),
                         Target::Tasks(source) => (source.data_root(), Origin::Tool),
+                        Target::Crew { .. } => return result,
                     };
                     images::record(root, origin, &mut result);
                     result
@@ -2184,6 +2225,25 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_roles_and_parallel_development_are_independent_capabilities() {
+        use crate::crew::{call::Endpoint, development::TOOL};
+        for (roles, development) in [(true, false), (false, true), (true, true), (false, false)] {
+            let config = Target::Crew {
+                endpoint: Endpoint { address: "127.0.0.1:0".parse().unwrap(), ticket: String::new() },
+                conversation: "fixture".into(), roles, development,
+            };
+            let mut bridge = Bridge { config, connections: BTreeMap::new(), computer: Default::default() };
+            let tools = bridge.tools().unwrap();
+            for (name, enabled) in [("list_agents", roles), ("call_agent", roles), (TOOL, development), (crate::crew::development::HISTORY, development), (crate::crew::development::FOLLOW_UP, development), ("unknown", false)] {
+                assert_eq!(tools.iter().any(|t| t["name"] == name), enabled);
+                if !enabled {
+                    assert_eq!(bridge.call(name, &json!({})).unwrap_err(), "当前会话不支持此协作工具");
+                }
+            }
+        }
+    }
 
     #[cfg(unix)]
     #[test]

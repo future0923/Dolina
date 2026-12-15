@@ -71,7 +71,14 @@ http
       if (prompt.includes("[qa:think]")) await think(send);
       const wantsFile = prompt.includes("文件");
       const shell = tools.includes("bash") || !tools.includes("shell") ? "bash" : "shell";
-      const call = wantsFile
+      const reviewFixture = prompt.includes("[qa:review-one]")
+        ? "printf 'fn grid() { new_grid(); }\\n' > grid.rs; printf 'fn small() {}\\n' > small.rs; printf 'row\\n%.0s' {1..42} > cache.rs; printf 'line\\n' > layout.rs; printf 'test\\n' > test.rs"
+        : prompt.includes("[qa:review-two]")
+          ? "printf 'fn grid() { cached_grid(); }\\n' > grid.rs; printf 'fn viewport() {}\\n' > viewport.rs"
+          : null;
+      const call = reviewFixture
+        ? { name: shell, arguments: { command: reviewFixture } }
+        : wantsFile
         ? { name: "write", arguments: { path: "notes.md", content: "# Notes\n\n- written by pi\n- reviewed in Peregrine\n" } }
         : { name: shell, arguments: { command: "echo hello from pi && pwd" } };
       for (const word of ["我先", "看一下", "当前目录。\n"]) {

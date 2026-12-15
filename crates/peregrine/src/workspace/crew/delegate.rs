@@ -411,3 +411,69 @@ pub(crate) fn crew_locks(role: &data::Role, narrow: bool, cx: &App) -> (AnyEleme
         .min_w_0().child(div().min_w_0().truncate().child(model_name)).child(Icon::new(Lucide::Lock).size(px(12.)));
     (engine.into_any_element(), mode.into_any_element(), model.into_any_element())
 }
+
+/// How a 交给智能体 row in the `@` menu is marked.
+#[derive(Clone)]
+pub(crate) enum CrewMark { Role(data::Glyph, data::Hue), File(String, String, Option<String>), Engine(AgentKind) }
+
+/// One 交给智能体 row in the `@` menu: picking it puts `role` on the draft.
+#[derive(Clone)]
+pub(crate) struct CrewHit {
+    pub role: data::Role,
+    pub name: String,
+    pub sub: String,
+    pub mark: CrewMark,
+}
+
+/// The `.ca-mark.sm` before a 交给智能体 row.
+pub(crate) fn crew_mark(mark: &CrewMark) -> AnyElement {
+    match mark {
+        CrewMark::Role(icon, tint) => h_flex().size(px(20.)).flex_none().justify_center().rounded(px(6.)).bg(alpha(hue(*tint), 0.14))
+            .child(Icon::new(glyph(*icon)).size(px(12.)).text_color(color(hue(*tint)))).into_any_element(),
+        CrewMark::File(name, desc, tint) => crate::extensions::settings::claude_ui::mark(name, desc, tint.as_deref(), true).into_any_element(),
+        CrewMark::Engine(agent) => crate::agents::mark(agent.setup(), 16.).into_any_element(),
+    }
+}
+
+/// A 临时找 role: the message itself is the task, read-only, never saved.
+fn temp_role(agent: AgentKind) -> data::Role {
+    let task = "按这条消息完成一次只读检查。".to_owned();
+    data::Role { id: data::new_id(), name: format!("临时 · {}", agent.setup().name), desc: task.clone(), task, hue: data::Hue::Slate,
+        engine: agent.descriptor().id.to_owned(), temp: true, ..Default::default() }
+}
+
+impl Workspace {
+    /// 交给智能体 rows for `@query` in `session`: saved agents, project agents, then 临时找 another engine.
+    pub(crate) fn crew_mention_hits(&self, session: &Entity<Session>, query: &str, cx: &App) -> Vec<CrewHit> {
+        let state = session.read(cx);
+        if state.group.is_some() { return vec![]; }
+        let project = state.project().to_path_buf();
+        let query = query.to_lowercase();
+        let hit = |text: &str| query.is_empty() || text.to_lowercase().contains(&query);
+        let mine: Vec<CrewHit> = self.crew.library.as_ref().map(|library| library.roles().into_iter()
+            .filter(|role| offered(role, &project) && (hit(&role.name) || hit(&role.desc)))
+            .map(|role| CrewHit { role: role.clone(), name: role.name.clone(), sub: role.desc.clone(), mark: CrewMark::Role(role.glyph, role.hue) })
+            .collect()).unwrap_or_default();
+        let files: Vec<CrewHit> = data::project::load(&project).into_iter().filter(|agent| hit(&agent.name) || hit(&agent.desc))
+            .map(|agent| CrewHit { role: claude_role(&agent, cx), name: agent.name.clone(), sub: agent.file.clone(),
+                mark: CrewMark::File(agent.name.clone(), agent.desc.clone(), agent.color.clone()) })
+            .collect();
+        let mut hits: Vec<CrewHit> = if query.is_empty() {
+            mine.first().into_iter().chain(mine.last().filter(|_| mine.len() > 1)).chain(files.first()).cloned().collect()
+        } else {
+            mine.into_iter().chain(files).take(4).collect()
+        };
+        let host = cx.global::<AgentHost>();
+        hits.extend(AgentKind::all().into_iter()
+            .filter(|agent| !agent.is_plugin() && host.usable(*agent))
+            .filter(|agent| if query.is_empty() { *agent != state.agent } else { hit(agent.descriptor().id) || hit(agent.setup().name) })
+            .map(|agent| CrewHit { role: temp_role(agent), name: format!("临时找 {}", agent.setup().name), sub: "用这条消息当任务，换个模型看看".into(),
+                mark: CrewMark::Engine(agent) }));
+        hits
+    }
+
+    /// Picking a 交给智能体 row: the role goes on the draft as a one-member delegation.
+    pub(crate) fn crew_mention_pick(&mut self, session: &Entity<Session>, role: data::Role, window: &mut Window, cx: &mut Context<Self>) {
+        self.crew_attach(session, Draft { plan: Plan::roles(vec![role], false), trial: false }, window, cx);
+    }
+}

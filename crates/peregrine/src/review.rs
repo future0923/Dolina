@@ -24,6 +24,9 @@ use crate::session::Session;
 use crate::theme::{self, color};
 use crate::widgets::entrance;
 
+mod history;
+pub(crate) use history::render_turn_changes;
+
 /// Files with more changed lines start collapsed.
 const AUTO_EXPAND_LINES: usize = 400;
 /// Upper bound on diff lines drawn per file.
@@ -37,6 +40,9 @@ const FILE_HEADER_HEIGHT: f32 = 38.;
 
 pub enum ReviewEvent {
     Message(SharedString),
+    Close,
+    Wide,
+    Notes(SharedString),
 }
 
 /// What a `reviewProviders` plugin said about the changes about to be committed.
@@ -72,12 +78,15 @@ pub struct ReviewPanel {
     reviewer_revision: u64,
     notes: Option<Notes>,
     runs: u64,
+    history: history::ReviewHistory,
+    saved_history: HashMap<gpui_kit::EntityId, history::ReviewHistory>,
+    focus: gpui_kit::FocusHandle,
 }
 
 impl EventEmitter<ReviewEvent> for ReviewPanel {}
 
 impl ReviewPanel {
-    pub fn new() -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         ReviewPanel {
             cwd: None,
             session: None,
@@ -94,6 +103,9 @@ impl ReviewPanel {
             reviewer_revision: crate::extensions::library_change(),
             notes: None,
             runs: 0,
+            history: history::ReviewHistory::default(),
+            saved_history: HashMap::new(),
+            focus: cx.focus_handle(),
         }
     }
 
@@ -110,6 +122,15 @@ impl ReviewPanel {
     }
 
     pub fn set_session(&mut self, session: Option<WeakEntity<Session>>) {
+        if self.session != session {
+            let previous = std::mem::take(&mut self.history);
+            if let Some(old) = self.session.as_ref().and_then(WeakEntity::upgrade) {
+                self.saved_history.insert(old.entity_id(), previous);
+            }
+            if let Some(new) = session.as_ref().and_then(WeakEntity::upgrade)
+                && let Some(history) = self.saved_history.remove(&new.entity_id())
+            { self.history = history; }
+        }
         self.session = session;
     }
 
@@ -171,6 +192,17 @@ impl ReviewPanel {
 
     /// Expand `path`, scroll its diff into view and flash its header.
     pub fn jump_to(&mut self, path: &str, cx: &mut Context<Self>) {
+        if let Some(session) = self.session.as_ref().and_then(WeakEntity::upgrade) {
+            let scope = crate::session::ChangeScope::Session;
+            let found = session.read(cx).review_source(scope).0.iter().find(|file| {
+                file.path == path || path.ends_with(&format!("/{}", file.path))
+            }).map(|file| file.path.clone());
+            if let Some(found) = found {
+                self.open_history(scope, Some(found), cx);
+                return;
+            }
+        }
+        self.show_worktree(cx);
         // Tool calls may name a file by an absolute or cwd-relative path, git by a repository-relative one.
         let found = self.changes.files.iter().find(|file| {
             file.path == path || path.ends_with(&format!("/{}", file.path)) || file.path.ends_with(&format!("/{path}"))
@@ -350,7 +382,7 @@ impl ReviewPanel {
             return;
         };
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { operation(&cwd) }).await;
+            let result = cx.background_spawn(async move { operation(git::worktree::review_root(&cwd)?) }).await;
             this.update(cx, |this, cx| {
                 match result {
                     Ok(message) if !message.is_empty() => cx.emit(ReviewEvent::Message(message.into())),
@@ -637,6 +669,7 @@ fn diff_colors(line: &str) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
 
 impl Render for ReviewPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(history) = self.render_history(cx) { return history; }
         self.step_jump(window, cx);
         if self.reviewer_revision != crate::extensions::library_change() {
             self.reviewers.clear();
@@ -758,7 +791,17 @@ impl Render for ReviewPanel {
             );
 
         v_flex()
+            .id("working-tree-review")
+            .track_focus(&self.focus)
             .size_full()
+            .children(self.render_review_tabs(cx))
+            .when(self.has_review_tabs(), |panel| panel.child(h_flex().h(px(48.)).px(px(10.)).gap(px(6.)).flex_none()
+                .child(Button::new("review-back-to-session").ghost().small().label("本次会话").on_click(cx.listener(|panel, _, _, cx| {
+                    panel.open_history(crate::session::ChangeScope::Session, None, cx);
+                })))
+                .child(div().flex_1())
+                .child(Button::new("close-worktree-review").ghost().xsmall().icon(Icon::new(Lucide::X)).tooltip("关闭审查")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ReviewEvent::Close))))))
             .child(summary)
             .when_some(self.error.clone(), |this, error| {
                 this.child(div().px_4().py_2().text_size(px(12.)).text_color(color(theme::REMOVED)).child(error))
@@ -788,6 +831,7 @@ impl Render for ReviewPanel {
                     .children(sticky_file),
             )
             .when(self.is_repository, |this| this.child(footer))
+            .into_any_element()
     }
 }
 

@@ -105,7 +105,7 @@ fn one() -> u8 { 1 }
 fn yes() -> bool { true }
 
 fn blank(seat: Seat, step: usize) -> Job {
-    Job { seat, step, state: State::Later, attempt: 0, out: String::new(), note: String::new(), conversation: None, risk: None, started: 0, took: None, lease: None }
+    Job { id: crate::crew::new_id(), seat, step, state: State::Later, attempt: 0, out: String::new(), note: String::new(), conversation: None, risk: None, started: 0, took: None, lease: None }
 }
 
 /// What the user put on the draft: a team, or roles they picked.
@@ -196,6 +196,8 @@ impl State {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Job {
+    #[serde(default)]
+    pub id: String,
     pub seat: Seat,
     pub step: usize,
     #[serde(default)]
@@ -255,6 +257,8 @@ pub struct Run {
     #[serde(default)]
     pub files: Vec<PathBuf>,
     pub plan: Plan,
+    #[serde(default)]
+    step_ids: Vec<String>,
     pub jobs: Vec<Job>,
     #[serde(default)]
     pub step: usize,
@@ -289,7 +293,8 @@ impl Run {
         };
         let lead = auto.then(|| blank(Seat::new(Role::default(), String::new(), true), 0));
         let origin = conversation.map(|id| id.to_string()).unwrap_or_default();
-        Self { id: crate::crew::new_id(), conversation, origin, project, anchor, text, files, plan, jobs, step: 0, round: 1, wait: false,
+        let step_ids = plan.steps.iter().map(|_| crate::crew::new_id()).collect();
+        Self { id: crate::crew::new_id(), conversation, origin, project, anchor, text, files, plan, step_ids, jobs, step: 0, round: 1, wait: false,
             stopping: false, stopped: false, candidates, lead, created: now, log: vec![], delivered: false }
     }
 
@@ -322,9 +327,23 @@ impl Run {
     /// The operation id of one attempt, unique within the run.
     pub fn operation(&self, job: Option<usize>, attempt: u32) -> String {
         match job {
-            Some(index) => format!("{}/{index}/{attempt}", self.id),
+            Some(index) => {
+                let job = &self.jobs[index];
+                if job.id.len() < 32 && job.id.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return format!("{}/{}/{attempt}", self.id, job.id);
+                }
+                format!("{}/{}/{}/{attempt}", self.id, self.step_ids[job.step], job.id)
+            }
             None => format!("{}/lead/{attempt}", self.id),
         }
+    }
+
+    fn restore_ids(&mut self) {
+        self.step_ids.resize_with(self.plan.steps.len(), crate::crew::new_id);
+        for (index, job) in self.jobs.iter_mut().enumerate() {
+            if job.id.is_empty() { job.id = index.to_string(); }
+        }
+        if let Some(lead) = &mut self.lead && lead.id.is_empty() { lead.id = "lead".into(); }
     }
 
     pub fn job_mut(&mut self, job: Option<usize>) -> Option<&mut Job> {
@@ -598,6 +617,17 @@ pub fn prompt(run: &Run, index: usize) -> String {
     out
 }
 
+/// The message a member receives when the main agent calls it while it works.
+pub fn call_prompt(role: &Role, task: &str) -> String {
+    let scope = match role.access {
+        Access::Input => "只依据下面的任务作答，不要浏览任务里没有提到的文件。",
+        Access::Snapshot => "可以只读查看当前项目，不要修改任何东西。",
+    };
+    format!("你是「{}」。主 Agent 正在工作，它把一项只读子任务交给你，你的回答会原样交还给它。\n\n## 角色指令\n{}\n\n## 主 Agent 的任务\n{}\n\n\
+        ## 要求\n- {scope}\n- 不写入文件，不运行会改变状态的命令，不再委派给其他智能体。\n- 直接给出结论、证据位置和仍需核实的事项，简洁回答。\n",
+        role.name, role.task.trim(), task.trim())
+}
+
 /// The question the main agent answers in 自主调度: whom to call, if anyone.
 pub fn lead_prompt(run: &Run) -> String {
     let mut out = format!("你是主 Agent。可以从候选成员里挑选最多 {} 位执行下面的任务，也可以不调用任何成员，自己回答。\n\n## 任务\n{}\n\n## 候选成员\n",
@@ -672,7 +702,8 @@ impl Journal {
         let mut unreadable = 0;
         for record in records {
             match serde_json::from_str::<Run>(&record.body) {
-                Ok(run) if run.id == record.id => {
+                Ok(mut run) if run.id == record.id => {
+                    run.restore_ids();
                     journal.saved.insert(run.id.clone(), record.body);
                     journal.runs.push(run);
                 }
@@ -694,6 +725,7 @@ impl Journal {
         for mut run in legacy.runs {
             if self.runs.iter().any(|known| known.id == run.id) { continue; }
             if run.origin.is_empty() { run.origin = run.conversation.map(|id| id.to_string()).unwrap_or_default(); }
+            run.restore_ids();
             self.runs.push(run);
         }
         self.runs.sort_by_key(|run| run.created);
@@ -859,6 +891,25 @@ mod tests {
     }
 
     fn run(plan: Plan) -> Run { Run::new(plan, "审查退款重试".into(), vec![], PathBuf::from("/tmp"), None, 0, 1) }
+
+    #[test]
+    fn operation_identity_survives_member_reordering_and_legacy_restore() {
+        let mut run = run(Plan::roles(vec![role("甲", "pi"), role("乙", "codex")], false));
+        let operation = run.operation(Some(0), 1);
+        run.jobs.swap(0, 1);
+        assert_eq!(run.operation(Some(1), 1), operation);
+        assert_ne!(run.operation(Some(1), 2), operation);
+        let data = serde_json::to_string(&run).unwrap();
+        let restored: Run = serde_json::from_str(&data).unwrap();
+        assert_eq!(restored.operation(Some(1), 1), operation);
+
+        run.jobs.iter_mut().for_each(|job| job.id.clear());
+        run.step_ids.clear();
+        run.restore_ids();
+        assert_eq!(run.operation(Some(1), 2), format!("{}/1/2", run.id));
+        run.jobs.swap(0, 1);
+        assert_eq!(run.operation(Some(0), 2), format!("{}/1/2", run.id));
+    }
 
     #[test]
     fn assigned_members_share_the_limit_and_finish_in_order() {

@@ -162,7 +162,7 @@ impl Session {
                     return;
                 }
                 session.apply_message_revision(revision, mode, model, effort, cx);
-                let queue = crate::workspace::Workspace::should_queue_edit(&cx.entity(), agent, cx);
+                let queue = crate::workspace::Workspace::should_queue_edit(session, cx);
                 let draft_files = std::mem::replace(&mut session.draft_attachments, files.clone());
                 let accepted = session.submit(text.clone(), Submission::Send, project, queue, cx);
                 session.draft_attachments = draft_files;
@@ -196,6 +196,7 @@ impl Session {
         self.appended_rows = 0;
         self.rows.clear();
         self._subscriptions.clear();
+        let old_turns = self.team_turns();
         let old_count = self.items.len() + usize::from(self.gate);
         self.items.clear();
         self.gate = false;
@@ -210,6 +211,13 @@ impl Session {
         driver.apply(&Record::Setting { at: agent_core::now_ms(), option: ChatOption::Effort(effort) });
         self.runner = StageRunner::new(driver, self.record.as_ref().map(|meta| store::conversation_store().active_stages(meta)));
         self.sync_rows(None, cx);
+        let turns = self.team_turns();
+        let mut teams = std::mem::take(&mut self.development_log);
+        for (call, old) in old_turns {
+            if let Some(&user) = turns.get(&call) && let Some(team) = teams.remove(&old) {
+                self.development_log.insert(user, team);
+            }
+        }
         self.scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx));
     }
 }

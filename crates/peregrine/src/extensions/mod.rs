@@ -825,6 +825,14 @@ pub(crate) fn memory_provider(
         })
 }
 
+/// Only a live desktop session has a window to handle crew calls. Standalone
+/// launches must not inherit another workspace's listener or instructions.
+pub(crate) enum Resolution {
+    Preview,
+    Launch { crew: Option<crate::crew::call::Endpoint>, development: bool },
+}
+
+#[cfg(test)]
 pub(crate) fn resolve(
     root: &Path,
     project: &Path,
@@ -835,11 +843,12 @@ pub(crate) fn resolve(
     conversation: &str,
     extra_dirs: &[PathBuf],
 ) -> Result<(ExtensionSet, Option<Stage>)> {
-    resolve_inner(root, project, agent, read_only, group, overrides, conversation, extra_dirs, false)
+    resolve_for(root, project, agent, read_only, group, overrides, conversation, extra_dirs,
+        Resolution::Launch { crew: None, development: false })
 }
 
 pub(crate) fn preview_instructions(root: &Path, project: &Path, agent: &str, read_only: bool) -> Result<ExtensionSet> {
-    resolve_inner(root, project, agent, read_only, false, &Overrides::default(), "", &[], true).map(|(set, _)| set)
+    resolve_for(root, project, agent, read_only, false, &Overrides::default(), "", &[], Resolution::Preview).map(|(set, _)| set)
 }
 
 fn skill_line(skill: &Skill) -> String {
@@ -850,9 +859,9 @@ fn skill_prompt(lines: &[String]) -> String {
     format!("Read the corresponding SKILL.md before using a listed skill.\n\n{}", lines.join("\n"))
 }
 
-fn resolve_inner(
+pub(crate) fn resolve_for(
     root: &Path, project: &Path, agent: &str, read_only: bool, group: bool, overrides: &Overrides,
-    conversation: &str, extra_dirs: &[PathBuf], preview: bool,
+    conversation: &str, extra_dirs: &[PathBuf], resolution: Resolution,
 ) -> Result<(ExtensionSet, Option<Stage>)> {
     let read_only = read_only || group;
     let library = Library::load(root)?;
@@ -937,7 +946,7 @@ fn resolve_inner(
         ..Default::default()
     };
     // Preview must not create a stage, start approval services or copy skill trees.
-    if preview {
+    if matches!(resolution, Resolution::Preview) {
         let lines = skills.map(skill_line).collect::<Vec<_>>();
         set.skill_instructions = (!lines.is_empty()).then(|| skill_prompt(&lines));
         return Ok((set, None));
@@ -957,7 +966,9 @@ fn resolve_inner(
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(stage.path(), fs::Permissions::from_mode(0o700)).map_err(err)?;
     }
-    let gate = if services.is_empty() && !contributed.servers.iter().any(|server| server.gated) {
+    let member_tests = !group && !read_only && !overrides.mcp_off.contains(crate::crew::call::SERVER)
+        && matches!(&resolution, Resolution::Launch { crew:Some(_),development:true,.. });
+    let gate = if !member_tests && services.is_empty() && !contributed.servers.iter().any(|server| server.gated) {
         None
     } else {
         Some(approval::Gate::with_broker((!services.is_empty()).then(|| {
@@ -986,6 +997,30 @@ fn resolve_inner(
     if !group {
         expose(images::SERVER.into(), bridge::Target::Images { root: root.to_owned(), project: project.clone() })?;
         approved.push(images::SERVER.into());
+    }
+    if !group && let Resolution::Launch { crew: Some(endpoint), development, .. } = resolution {
+        let crew = crate::crew::Library::load(&crate::host::data_dir()).unwrap_or_default();
+        let roles = crate::crew::call::callable(crew.roles(), &project);
+        let server = crate::crew::call::SERVER;
+        let development = development && !read_only;
+        if (development || !roles.is_empty()) && !overrides.mcp_off.contains(server)
+            && !services.iter().any(|s| same_server(&s.name, server))
+            && !contributed.servers.iter().any(|s| same_server(&s.name, server)) {
+            let mut notes = set.instructions.take().into_iter().collect::<Vec<_>>();
+            if !roles.is_empty() { notes.push(crate::crew::call::instructions(&roles)); }
+            if development {
+                notes.push(crate::crew::development::INSTRUCTIONS.into());
+                let developers=roles.iter().copied().filter(|role|crate::crew::call::developer(role)).collect::<Vec<_>>();
+                if !developers.is_empty() {
+                    notes.push(format!("可用于 develop_parallel 的专业成员（按职责自动填入 roles）：\n{}",crate::crew::call::roster(&developers)));
+                }
+            }
+            set.instructions = Some(notes.join("\n\n"));
+            expose(server.into(), bridge::Target::Crew {
+                endpoint, conversation: conversation.to_owned(), development, roles: !roles.is_empty(),
+            })?;
+            approved.push(server.into());
+        }
     }
     let schedules = "peregrine-automation";
     if !read_only && !overrides.mcp_off.contains(schedules)

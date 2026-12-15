@@ -5,6 +5,8 @@
 //! the first row of the run draws the whole group and the others draw nothing.
 
 mod command_watch;
+mod subagents;
+pub(crate) use subagents::{team_row, team_step, proposal_row, member_row, relay_row, Relay};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -406,7 +408,8 @@ pub fn render_row(session: &Entity<Session>, index: usize, narrow: bool, window:
         (hidden, display, fork_note, conversation.fork_origin().is_some_and(|origin| origin.inherited_turns == 0))
     };
     let tail = session.read(cx).turn_tail(index).map(|tail| turn_tail(session, tail, cx));
-    if hidden && fork_note.is_none() && tail.is_none() {
+    let changes = crate::review::render_turn_changes(session, index, cx);
+    if hidden && fork_note.is_none() && tail.is_none() && changes.is_none() {
         return div().into_any_element();
     }
     let (is_last, born, starts_turn, leaving) = {
@@ -446,6 +449,7 @@ pub fn render_row(session: &Entity<Session>, index: usize, narrow: bool, window:
     row.when(!hidden, |row| row.child(render_item(session, index, display, narrow, window, cx)))
         .when(!hidden, |row| row.children(command_watch::cue(session, index, narrow, window, cx)))
         .when_some(recall, |row, recall| row.child(div().mt(px(10.)).child(recall)))
+        .children(changes)
         .when_some(tail, |row, tail| row.child(div().when(!hidden, |this| this.mt(px(10.))).child(tail)))
         .when_some(note, |row, note| row.child(note.mt(px(if hidden { 0. } else { 10. }))))
         .into_any_element()
@@ -514,6 +518,9 @@ fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, na
                     return card;
                 }
                 return tool_row(session,id,&tool,expand,step_kind(&tool.name),&[&tool],fold,window,cx);
+            }
+            if let Some((name, task)) = crew_call(tool) {
+                return crew_step(session, item, tool, &name, &task, fold, window, cx);
             }
             if let Some(name) = tool.input["peregrine_subagent"]["name"].as_str()
                 .or_else(|| (matches!(tool.name.as_str(), "Agent" | "Task")).then(|| tool.input["subagent_type"].as_str()).flatten())
@@ -1205,13 +1212,15 @@ fn browse_step(session: &Entity<Session>, id: u64, open: bool, fold: Fold, membe
         _ => file_name(&arg(tool, "path")),
     };
     let chips: Vec<String> = members.iter().take(3).map(|tool| chip_text(tool)).collect();
+    let wrap = session.read(cx).link.is_some();
     let font = mono(cx);
     let head = tool_header(id, running, open, session, move |lit| {
         step_contents(lit)
             .child(icon(Lucide::Eye).size(px(16.)).text_color(step_tint(lit, theme::FAINT)))
             .child(div().flex_none().child(title.clone()))
-            .child(h_flex().min_w_0().overflow_hidden().gap(px(6.)).font_family(font.clone()).children(chips.iter().cloned().map(|text| {
+            .child(h_flex().min_w_0().overflow_hidden().gap(px(6.)).when(wrap, |row| row.flex_wrap().gap_y(px(3.))).font_family(font.clone()).children(chips.iter().cloned().map(|text| {
                 div().flex_none().px(px(7.)).py(px(1.)).rounded(px(5.)).bg(color(theme::RAISED))
+                    .when(wrap, |chip| chip.max_w_full().whitespace_nowrap().overflow_hidden().text_ellipsis())
                     .text_color(step_tint(lit, theme::TEXT_2)).text_size(px(12.)).child(text)
             })))
             .child(chevron(true, fold.angle).text_color(step_tint(lit, theme::FAINT)))
@@ -1449,6 +1458,80 @@ fn other_step(session: &Entity<Session>, id: u64, tool: &Tool, expanded: bool, f
         let body = step_body(vec![div().font_family(mono(cx)).text_size(px(12.5)).line_height(relative(1.75))
             .text_color(color(theme::MUTED)).child(contents.clone()).into_any_element()]);
         fold.text(body, contents, 12.5, 12.5 * 1.75, Some(mono(cx)))
+    });
+    v_flex().w_full().child(head).children(body).into_any_element()
+}
+
+/// `(agent, task)` when `tool` is the main agent calling one of the user's agents.
+fn crew_call(tool: &Tool) -> Option<(String, String)> {
+    let (server, method, args) = mcp_identity(tool)?;
+    if !matches!(server, "peregrine-crew" | "peregrine_crew") || method != "call_agent" { return None; }
+    Some((args["name"].as_str()?.trim().to_owned(), args["task"].as_str().unwrap_or_default().trim().to_owned()))
+}
+
+/// 主 Agent 自动调用: one call as a `.ca-step`, numbered when the same agent is called again.
+#[allow(clippy::too_many_arguments)]
+fn crew_step(session: &Entity<Session>, item: &Item, tool: &Tool, name: &str, task: &str, fold: Fold, window: &mut Window, cx: &App) -> AnyElement {
+    let id = item.id;
+    let open = item.expanded;
+    let round = 1 + session.read(cx).items.iter().take_while(|other| other.id != id)
+        .filter(|other| matches!(&other.kind, ItemKind::Tool(other) if crew_call(other).is_some_and(|(other, _)| other == name))).count();
+    let role = crate::workspace::Workspace::crew_role_named(name, cx);
+    let running = matches!(tool.status, ToolStatus::Running | ToolStatus::Pending);
+    let failed = matches!(tool.status, ToolStatus::Failed | ToolStatus::Denied | ToolStatus::Stopped);
+    let timing = if running {
+        if !cx.reduce_motion() { window.request_animation_frame(); }
+        item.born.map_or_else(|| "运行中".into(), |born| format_ms(born.elapsed().as_millis() as u64))
+    } else {
+        match tool.status {
+            ToolStatus::Done => tool.duration_ms.map_or("✓ 已完成".into(), |ms| format!("✓ {}", format_ms(ms))),
+            ToolStatus::Denied => "已拒绝".into(),
+            ToolStatus::Stopped => "已停止".into(),
+            ToolStatus::AwaitingApproval => "待审批".into(),
+            _ => "出错".into(),
+        }
+    };
+    let shade = match tool.status {
+        ToolStatus::Done => theme::GREEN,
+        ToolStatus::AwaitingApproval => theme::ACCENT_TEXT,
+        _ if failed => theme::RED,
+        _ => theme::FAINT,
+    };
+    let about = if round > 1 { format!("第 {round} 次 · 复查") } else { role.as_ref().map(|role| role.desc.clone()).unwrap_or_default() };
+    let shown = name.to_owned();
+    let label = move |lit| h_flex().gap(px(8.)).min_w_0()
+        .child(div().flex_none().max_w(relative(0.8)).truncate().text_color(step_tint(lit, theme::TEXT_2)).child(shown.clone()))
+        .child(div().min_w_0().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(step_tint(lit, theme::FAINT)).child(about.clone()))
+        .into_any_element();
+    let keyboard = session.clone();
+    let head = step_head(("crew-call-step", id)).aria_expanded(open).aria_label(format!("{name} · {timing}")).on_click(toggle(session, id))
+        .on_key_down(move |event, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                keyboard.update(cx, |state, cx| state.toggle_expanded(id, cx));
+            }
+        })
+        .child(crate::workspace::crew_role_mark(role.as_ref()))
+        .child(div().min_w_0().child(if running { running_line(("crew-call-sweep", id), label) } else { label(false) }))
+        .child(div().flex_none().text_size(px(12.5)).text_color(color(shade)).child(timing))
+        .child(chevron(true, fold.angle));
+    let body = (fold.height > 0.).then(|| {
+        let source = crate::crew::call::recall(name, task).or_else(|| role.as_ref().map(|role| role.revision_name())).unwrap_or_else(|| name.to_owned());
+        let foot: SharedString = format!("主 Agent 自动调用 · {source} · 只读").into();
+        let result: SharedString = tool.output.trim().lines().take(OUTPUT_LINES).collect::<Vec<_>>().join("\n").into();
+        let task: SharedString = task.to_owned().into();
+        let body = step_body(vec![
+            div().w_full().text_size(px(13.)).line_height(px(20.8)).text_color(color(theme::MUTED)).child(task.clone()).into_any_element(),
+            div().w_full().when(result.is_empty(), |line| line.hidden()).mt(px(6.)).text_size(px(13.5)).line_height(px(22.3))
+                .text_color(color(if failed { theme::RED } else { theme::TEXT_2 })).child(result.clone()).into_any_element(),
+            div().w_full().mt(px(8.)).text_size(px(12.)).line_height(px(19.2)).text_color(color(theme::FAINT)).child(foot.clone()).into_any_element(),
+        ]);
+        fold.body(body, Rc::new(move |width, window, style| {
+            let width = width - px(25.);
+            let rows = |text: &SharedString, size: f32| if text.is_empty() { 0. } else { wrapped_rows(window, style, text, px(size), width) as f32 };
+            let answer = if result.is_empty() { 0. } else { 6. + rows(&result, 13.5) * 22.3 };
+            px(14. + rows(&task, 13.) * 20.8 + answer + 8. + rows(&foot, 12.) * 19.2)
+        }))
     });
     v_flex().w_full().child(head).children(body).into_any_element()
 }

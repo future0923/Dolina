@@ -33,7 +33,7 @@ use crate::attachments;
 use crate::host::{AgentFix, AgentHost, AgentStatus};
 use crate::mention;
 use crate::review::ReviewPanel;
-use crate::session::{Pending, Session, Status, Submission};
+use crate::session::{Pending, Session, Status, Submission, WorkTarget};
 use crate::store;
 use crate::slash;
 use crate::theme::{self, alpha, color};
@@ -57,7 +57,7 @@ static STATUS_DIGITS: LazyLock<FontFeatures> = LazyLock::new(|| FontFeatures(Arc
 /// pi keeps this many tokens free and compacts when the context reaches it.
 const RESERVE_TOKENS: u64 = 16_384;
 
-actions!(peregrine_pane, [StopRun, DockUp, DockDown, DockConfirm, DockPick1, DockPick2, DockPick3, DockPick4, DockPick5, DockPick6, DockPick7, DockPick8, DockPick9, MentionAccept]);
+actions!(peregrine_pane, [StopRun, DockUp, DockDown, DockConfirm, DockPick1, DockPick2, DockPick3, DockPick4, DockPick5, DockPick6, DockPick7, DockPick8, DockPick9, MentionAccept, SuggestionEnter]);
 
 pub fn key_bindings() -> Vec<KeyBinding> {
     vec![
@@ -74,6 +74,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("7", DockPick7, Some(DOCK_CONTEXT)),
         KeyBinding::new("8", DockPick8, Some(DOCK_CONTEXT)),
         KeyBinding::new("9", DockPick9, Some(DOCK_CONTEXT)),
+        KeyBinding::new("enter", SuggestionEnter, Some(MENTION_CONTEXT)),
         KeyBinding::new("tab", MentionAccept, Some(MENTION_CONTEXT)),
     ].into_iter().chain(crate::extensions::settings::group_extension_keys()).collect()
 }
@@ -136,12 +137,20 @@ struct MentionMenu {
     results: Vec<mention::File>,
     /// Group members matching the query, listed before the files.
     members: Vec<crate::group::Who>,
+    /// 交给智能体 rows, between the members and the knowledge bases.
+    crew: Vec<crate::workspace::CrewHit>,
     knowledge: Vec<crate::extensions::Base>,
     selected: usize,
 }
 
 impl MentionMenu {
-    fn len(&self) -> usize { self.members.len() + self.knowledge.len() + self.results.len() }
+    fn len(&self) -> usize { self.before() + self.results.len() }
+    /// Rows above the files.
+    fn before(&self) -> usize { self.members.len() + self.crew.len() + self.knowledge.len() }
+    /// Files shown under the rows above; fewer when agents are offered too.
+    fn files(&self, files: Vec<mention::File>) -> Vec<mention::File> {
+        if self.crew.is_empty() { files } else { files.into_iter().take(5).collect() }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -464,7 +473,7 @@ impl Pane {
         let composer_empty = self.composer.read(cx).value().trim().is_empty();
         self.active_session().is_some_and(|session| {
             let session = session.read(cx);
-            session.can_pick_agent() && session.items.is_empty() && !session.loading
+            session.can_pick_agent() && session.items.is_empty() && !session.loading && !matches!(session.work_target, WorkTarget::Creating | WorkTarget::Linked(_))
         }) && composer_empty
     }
 
@@ -630,7 +639,12 @@ impl Pane {
             return;
         };
         let roots = self.active_session().and_then(|s| self.workspace.upgrade()
-            .map(|w| w.read(cx).mention_roots(s.read(cx).project()))).unwrap_or_default();
+            .map(|w| {
+                let state = s.read(cx);
+                if crate::git::worktree::managed(&state.cwd) {
+                    std::iter::once(state.cwd.clone()).chain(state.extra_dirs.iter().cloned()).collect()
+                } else { w.read(cx).mention_roots(state.project()) }
+            })).unwrap_or_default();
         let same_roots = self.mention_roots == roots;
         if !same_roots {
             self.mention_roots = roots.clone();
@@ -647,7 +661,11 @@ impl Pane {
                 &crate::extensions::root(), state.project(), &query, &state.extension_overrides,
             )
         }).unwrap_or_default();
-        self.mention = Some(MentionMenu { results: mention::find(&self.mention_files, &query), members, knowledge, query, selected: 0 });
+        let crew = self.active_session().and_then(|session| self.workspace.upgrade()
+            .map(|workspace| workspace.read(cx).crew_mention_hits(session, &query, cx))).unwrap_or_default();
+        let mut menu = MentionMenu { results: vec![], members, crew, knowledge, query, selected: 0 };
+        menu.results = menu.files(mention::find(&self.mention_files, &menu.query));
+        self.mention = Some(menu);
         if !roots.is_empty() && self.mention_scan.is_none()
             && self.mention_indexed_at.is_none_or(|at| at.elapsed() > Duration::from_secs(15))
         {
@@ -662,9 +680,9 @@ impl Pane {
                         this.mention_indexed_at = Some(Instant::now());
                         this.mention_files = files;
                         if let Some(menu) = &mut this.mention {
-                            let people = menu.members.len();
+                            let people = menu.before();
                             let selected = menu.selected.checked_sub(people).and_then(|index| menu.results.get(index));
-                            let results = mention::find(&this.mention_files, &menu.query);
+                            let results = menu.files(mention::find(&this.mention_files, &menu.query));
                             if menu.selected >= people {
                                 menu.selected = selected.and_then(|s| results.iter().position(|f| f.root == s.root && f.relative == s.relative))
                                     .map_or(0, |index| index + people);
@@ -801,7 +819,10 @@ impl Pane {
         if let Some(who) = menu.members.get(index).cloned() {
             return self.pick_member(who, window, cx);
         }
-        let index = index - menu.members.len();
+        if let Some(hit) = menu.crew.get(index - menu.members.len()).cloned() {
+            return self.pick_crew(hit, window, cx);
+        }
+        let index = index - menu.members.len() - menu.crew.len();
         let composer = self.composer.read(cx);
         let text = composer.value();
         let cursor = composer.cursor();
@@ -824,6 +845,25 @@ impl Pane {
             return true;
         }
         self.mention = None;
+        cx.notify();
+        true
+    }
+
+    /// `@` an agent: drop the query and put the agent on the draft as a delegation.
+    fn pick_crew(&mut self, hit: crate::workspace::CrewHit, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(session) = self.active_session().cloned() else { return false; };
+        let composer = self.composer.read(cx);
+        let text = composer.value().to_string();
+        let Some(range) = mention::range(&text, composer.cursor()) else { return false; };
+        let start = text[..range.start].encode_utf16().count();
+        let end = start + text[range].encode_utf16().count();
+        self.composer.update(cx, |composer, cx| composer.replace_text_in_range(Some(start..end), "", window, cx));
+        self.mention = None;
+        let workspace = self.workspace.clone();
+        // The workspace focuses this pane's input after attaching, so leave this update first.
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |workspace, cx| workspace.crew_mention_pick(&session, hit.role, window, cx)).ok();
+        });
         cx.notify();
         true
     }
@@ -863,6 +903,62 @@ impl Pane {
         }
     }
 
+    /// Only the checkout is special. Resume the ordinary composer path so models,
+    /// tools, permissions, queued prompts and change tracking behave identically.
+    fn prepare_worktree(&mut self, session: Entity<Session>, text: String, action: Submission,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let state = session.read(cx);
+        if !state.can_pick_agent() || state.loading { return; }
+        let Some(branch) = state.branch.clone() else {
+            window.push_notification("当前分支不可用，草稿已保留。", cx);
+            return;
+        };
+        let source = state.cwd.clone();
+        session.update(cx, |state, cx| { state.work_target = WorkTarget::Creating; cx.notify(); });
+        cx.spawn_in(window, async move |pane, cx| {
+            let result = cx.background_spawn(async move { crate::git::worktree::create(&source, &branch) }).await;
+            // Never send a replacement draft or leave a checkout behind if
+            // the originating tab was closed/moved during a large checkout.
+            let mut pending = Some(result);
+            let _ = pane.update_in(cx, |pane, window, cx| {
+                if pane.active_session() != Some(&session) || pane.composer.read(cx).value().trim() != text {
+                    return;
+                }
+                let ready = session.update(cx, |state, cx| {
+                    if state.work_target != WorkTarget::Creating { return false; }
+                    cx.notify();
+                    match pending.take().unwrap() {
+                        Ok(tree) => {
+                            state.cwd = tree.cwd.clone();
+                            state.branch = Some(tree.branch.clone());
+                            state.work_target = WorkTarget::Linked(Box::new(tree));
+                            true
+                        }
+                        Err(error) => {
+                            state.work_target = WorkTarget::New;
+                            state.refresh_branch(cx);
+                            window.push_notification(format!("创建 Worktree 失败，草稿已保留。{error}"), cx);
+                            false
+                        }
+                    }
+                });
+                if ready { pane.submit(action, window, cx); }
+            });
+            if let Some(result) = pending {
+                let _ = session.update(cx, |state, cx| {
+                    if state.work_target == WorkTarget::Creating {
+                        state.work_target = WorkTarget::New;
+                        cx.notify();
+                    }
+                });
+                if let Ok(tree) = result {
+                    cx.background_spawn(async move { tree.discard_unused() }).await;
+                }
+            }
+        }).detach();
+    }
+
     fn submit(&mut self, action: Submission, window: &mut Window, cx: &mut Context<Self>) {
         if self.knowledge_query || self.claude_check.is_some() { return; }
         let text = self.composer.read(cx).value().trim().to_string();
@@ -879,6 +975,18 @@ impl Pane {
             return;
         }
         if text.is_empty() && session.read(cx).draft_attachments.is_empty() {
+            return;
+        }
+        match session.read(cx).work_target {
+            WorkTarget::Creating => return,
+            WorkTarget::New => {
+                self.prepare_worktree(session, text, action, window, cx);
+                return;
+            }
+            WorkTarget::Direct | WorkTarget::Linked(_) => {}
+        }
+        if let Err(error) = crate::git::worktree::validate(&session.read(cx).cwd) {
+            window.push_notification(error, cx);
             return;
         }
         if let Some(workspace) = self.workspace.upgrade() && crate::workspace::crew_chip(&self.workspace, &session, cx).is_some() {
@@ -993,7 +1101,7 @@ impl Pane {
             window.push_notification(format!("无法创建聊天目录：{error}"), cx);
             return true;
         }
-        let cwd = if cwd.is_dir() { cwd } else { project.clone() };
+        let cwd = if cwd.is_dir() || crate::git::worktree::managed(&cwd) { cwd } else { project.clone() };
         let conversation = state.hook_conversation(project.clone());
         let mode = state.mode();
         let permission = match mode {
@@ -1904,6 +2012,7 @@ impl Pane {
         let probe_owner = self.workspace.clone();
         let pane = cx.entity().downgrade();
         let pane_width = self.width;
+        let agent_shortcut = self.review_open || !self.is_last || pane_width <= 1180.;
         let height = self.group_ui.thread_height.clone();
         let measured = height.clone();
         let resize_owner = pane.clone();
@@ -1945,13 +2054,25 @@ impl Pane {
                             render_gate(&render_session, &probe_owner, &pane, cx)
                         } else {
                             let narrow = pane_width - side_inset - 2. * f32::from(gutter) <= 500.;
-                            let row = timeline::render_row(&render_session, index, narrow, window, cx);
+                            let row = timeline::team_step(&render_session, index, agent_shortcut, cx)
+                                .unwrap_or_else(||timeline::render_row(&render_session, index, narrow, window, cx));
                             let task = crate::task_card::render(&render_session, &probe_owner, index, window, cx);
                             let blocks = crate::message_blocks::render(&render_session, &probe_owner, index, cx);
                             let before = crate::workspace::crew_cards(&probe_owner, &render_session, index, true, cx);
                             let after = crate::workspace::crew_cards(&probe_owner, &render_session, index, false, cx);
-                            if task.is_none() && blocks.is_none() && before.is_empty() && after.is_empty() { row }
-                            else { v_flex().w_full().children(before).child(row).children(task).children(blocks).children(after).into_any_element() }
+                            #[cfg(target_os = "macos")]
+                            let (isolated_before, isolated_after) = (
+                                crate::workspace::delivery::card(&render_session, index, true, cx),
+                                crate::workspace::delivery::card(&render_session, index, false, cx),
+                            );
+                            #[cfg(not(target_os = "macos"))]
+                            let (isolated_before, isolated_after) = (None::<AnyElement>, None::<AnyElement>);
+                            if task.is_none() && blocks.is_none() && before.is_empty() && after.is_empty()
+                                && isolated_before.is_none() && isolated_after.is_none() { row }
+                            else {
+                                v_flex().w_full().children(before).children(isolated_before)
+                                    .child(row).children(task).children(blocks).children(after).children(isolated_after).into_any_element()
+                            }
                         })
                         .into_any_element()
                 })
@@ -2012,6 +2133,10 @@ impl Pane {
                 })).min_w(px(300.))
             });
         let title = if group { "要讨论什么？" } else if chat { "要聊什么？" } else { "要做什么？" };
+        let worktree = matches!(session.read(cx).work_target, WorkTarget::New | WorkTarget::Creating);
+        let creating = session.read(cx).work_target == WorkTarget::Creating;
+        let can_choose = switch && !group && !chat && branch.is_some()
+            && !matches!(session.read(cx).work_target, WorkTarget::Linked(_));
         let place = if chat {
             h_flex()
                 .gap(px(if compact { 5. } else { 8. }))
@@ -2020,6 +2145,53 @@ impl Pane {
                 .child(project_button)
                 .child(div().text_color(color(theme::FAINT))
                     .child(if group { "成员只读，在独立的空目录里运行，不读写你的项目" } else { "在独立的空目录里运行，不读写你的项目" }))
+        } else if can_choose {
+            let owner = cx.entity().downgrade();
+            let target = session.clone();
+            let choice = Button::new("work-target").ghost().disabled(creating)
+                .h(px(28.)).pl_0().pr(px(4.)).text_size(px(13.5))
+                .child(h_flex().gap(px(7.)).min_w_0()
+                    .child(branch_chip(branch.unwrap(), cx))
+                    .child(if worktree { "分支创建 Worktree" } else { "分支上直接修改" })
+                    .child(Icon::new(Lucide::ChevronDown).size(px(14.))))
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
+                    menu = menu.check_side(gpui_kit::component::Side::Right);
+                    for (value, icon, title, hint) in [
+                        (false, Lucide::Pencil, "直接改", "在当前项目里修改文件"),
+                        (true, Lucide::GitFork, "Worktree", "从当前提交新建分支，在独立目录中修改"),
+                    ] {
+                        let (owner, target) = (owner.clone(), target.clone());
+                        menu = menu.item(PopupMenuItem::element(move |_, _| {
+                            h_flex().flex_1().min_w_0().items_center().gap(px(7.)).pl(px(4.)).py(px(3.5))
+                                .child(Icon::new(icon).size(px(14.)).text_color(color(theme::TEXT_2)))
+                                .child(v_flex().min_w_0()
+                                    .child(div().text_size(px(13.)).line_height(px(17.)).child(title))
+                                    .child(div().text_size(px(11.)).line_height(px(14.)).text_color(color(theme::FAINT)).child(hint)))
+                        })
+                            .accessibility_label(format!("{title}，{hint}")).checked(worktree == value)
+                            .on_click(move |_, window, cx| {
+                                let (owner, target) = (owner.clone(), target.clone());
+                                window.defer(cx, move |window, cx| {
+                                    let _ = owner.update(cx, |pane, cx| {
+                                        if pane.active_session() != Some(&target) || !target.read(cx).can_pick_agent() { return; }
+                                        target.update(cx, |state, cx| {
+                                            if matches!(state.work_target, WorkTarget::Direct | WorkTarget::New) {
+                                                state.work_target = if value { WorkTarget::New } else { WorkTarget::Direct };
+                                                cx.notify();
+                                            }
+                                        });
+                                        pane.focus_input(window, cx);
+                                        cx.notify();
+                                    });
+                                });
+                            }));
+                    }
+                    menu.min_w(px(266.))
+                });
+            h_flex().w_full().flex_wrap().justify_center().gap(px(8.))
+                .text_size(px(13.5)).text_color(color(theme::MUTED))
+                .child(h_flex().gap(px(8.)).child(if worktree { "从" } else { "在" }).child(project_button).child("的"))
+                .child(choice)
         } else {
             let verb = if group { "讨论 · 成员只读" } else { "工作" };
             h_flex()
@@ -2032,7 +2204,7 @@ impl Pane {
                 .when_some(branch.clone(), |this, branch| {
                     this.child("的").child(branch_chip(branch, cx)).child(format!("分支上{verb}"))
                 })
-                .when(branch.is_none(), |this| this.child(format!("里{verb}")))
+                .when(branch.is_none(), |this| this.child(format!("中{verb}")))
         };
 
         v_flex()
@@ -2223,7 +2395,7 @@ impl Pane {
         let reading_state = state.reading_state;
         let context_percent = if reading_state { None } else { state.context_percent() };
         let supports = attachments::supports_images(state.agent, model.as_ref());
-        let can_send = can_send && self.claude_check.is_none() && state.composer_job.is_none() && !state.draft_attachments.iter().any(|file| file.blocked(supports))
+        let can_send = can_send && state.work_target != WorkTarget::Creating && self.claude_check.is_none() && state.composer_job.is_none() && !state.draft_attachments.iter().any(|file| file.blocked(supports))
             && state.group.as_ref().is_none_or(|group| group.seats.len() >= crate::group::GROUP_MIN);
         let has_text = !self.composer.read(cx).value().trim().is_empty() || !state.draft_attachments.is_empty();
         let composer_focused = self.composer.read(cx).focus_handle(cx).contains_focused(window, cx);
@@ -2510,6 +2682,9 @@ impl Pane {
             .when(self.mention.is_some() || self.slash.is_some(), |el| el.key_context("PeregrineMention"))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_mention(-1, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_mention(1, cx)))
+            .capture_action(cx.listener(|this, _: &SuggestionEnter, window, cx| {
+                if this.pick_suggestion(None, window, cx) { cx.stop_propagation(); } else { cx.propagate(); }
+            }))
             .on_action(cx.listener(|this, _: &MentionAccept, window, cx| {
                 if this.slash.as_ref().is_some_and(|menu| menu.selected.is_none()) {
                     cx.propagate();
@@ -2906,9 +3081,23 @@ impl Pane {
                         .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(color(theme::FAINT))
                             .child(who.name.clone()))
                 })))
+            .when(!menu.crew.is_empty(), |body| body.child(header("交给智能体 · 只读，结果回到这里".into()))
+                .children(menu.crew.iter().enumerate().map(|(index, hit)| {
+                    let index = index + people;
+                    h_flex().id(("mention-crew", index)).role(Role::Button).aria_label(format!("交给 {}", hit.name))
+                        .min_h(px(32.)).flex_none().px(px(10.)).gap(px(10.)).rounded(px(8.))
+                        .text_size(px(13.5)).cursor_pointer().hover(|row| row.bg(color(theme::MENU_HOVER)))
+                        .when(index == menu.selected, |row| row.bg(color(theme::MENU_HOVER)))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |this, _, window, cx| { this.pick_mention(Some(index), window, cx); }))
+                        .child(crate::workspace::crew_mark(&hit.mark))
+                        .child(div().flex_none().text_color(color(theme::TEXT)).child(hit.name.clone()))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(color(theme::FAINT))
+                            .child(hit.sub.clone()))
+                })))
             .when(!menu.knowledge.is_empty(), |body| body.child(header("引用知识库".into()))
                 .children(menu.knowledge.iter().enumerate().map(|(index, base)| {
-                    let index = index + people;
+                    let index = index + people + menu.crew.len();
                     h_flex().id(("mention-knowledge", index)).role(Role::Button).aria_label(format!("引用知识库 {}", base.name))
                         .min_h(px(32.)).gap(px(9.)).px(px(10.)).rounded(px(8.)).cursor_pointer()
                         .hover(|row| row.bg(color(theme::MENU_HOVER)))
@@ -2922,7 +3111,7 @@ impl Pane {
                 .child(if directories == 0 { "这个对话还没关联项目，先选一个项目" }
                     else if self.mention_scan.is_some() { "正在查找文件…" } else { "没有匹配的文件" })))
             .child(v_flex().id("file-mention-items").max_h(px(256.)).overflow_y_scroll().children(menu.results.iter().enumerate().map(|(i, file)| {
-                let i = i + people + menu.knowledge.len();
+                let i = i + menu.before();
                 h_flex().id(("mention-file", i)).role(Role::Button)
                     .aria_label(format!("{}, {}", file.relative.display(), file.root.display()))
                     .min_h(px(32.)).flex_none().px(px(10.)).gap(px(10.)).rounded(px(8.))
@@ -3527,19 +3716,24 @@ impl Pane {
     }
 
     fn render_card(&self, session: &Entity<Session>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.is_last || self.review_open || self.width < 1180. || !crate::plugins::worker::points::on(crate::plugins::worker::points::CHANGES) {
+        if !self.is_last || self.review_open || self.width <= 1180. {
             return None;
         }
         let state = session.read(cx);
         if state.items.is_empty() {
             return None;
         }
-        let branch = state.branch.clone()?;
         let review = self.review.read(cx);
-        if review.cwd() != Some(state.cwd.as_path()) {
-            return None;
-        }
+        let agents = crate::workspace::subagents::card(session, cx);
+        let show_changes = state.branch.is_some() && review.cwd() == Some(state.cwd.as_path())
+            && crate::plugins::worker::points::on(crate::plugins::worker::points::CHANGES);
+        if !show_changes && agents.is_none() { return None; }
+        let branch = state.branch.clone().unwrap_or_default();
+        let scope = crate::session::ChangeScope::Session;
+        let (history, _) = state.review_source(scope);
+        let recorded = !state.review_sources().is_empty();
         let changes = review.changes();
+        let card_files = if recorded { history } else { &changes.files };
         let mono = cx.theme().mono_font_family.clone();
         let last_run = state.items.iter().rev().find_map(|item| match &item.kind {
             ItemKind::Tool(tool) if tool.name == "bash" => Some(tool),
@@ -3555,10 +3749,9 @@ impl Pane {
                 .when(removed > 0, |this| this.child(div().text_color(color(theme::RED)).child(format!("-{removed}"))))
         };
         let divider = || div().mt(px(11.)).mb(px(8.)).h(px(1.)).bg(color(theme::LINE_SOFT));
-        let files: Vec<AnyElement> = changes
-            .files
+        let files: Vec<AnyElement> = card_files
             .iter()
-            .take(4)
+            .take(3)
             .enumerate()
             .map(|(index, file)| {
                 h_flex()
@@ -3585,8 +3778,10 @@ impl Pane {
                     .into_any_element()
             })
             .collect();
-        let more = changes.files.len().saturating_sub(4);
-        let has_files = !changes.files.is_empty();
+        let more = card_files.len().saturating_sub(3);
+        let has_files = !card_files.is_empty();
+        let (add, del) = card_files.iter().fold((0, 0), |(add, del), file| (add + file.additions, del + file.deletions));
+        let source = session.downgrade();
 
         Some(
             v_flex()
@@ -3602,14 +3797,14 @@ impl Pane {
                 .shadow_lg()
                 // The design's text lines use the browser's normal line height, about 1.3.
                 .line_height(relative(1.3))
-                .child(
+                .when(show_changes, |card| card.child(
                     h_flex()
                         .mb(px(8.))
                         .text_size(px(12.5))
                         .text_color(color(theme::MUTED))
                         .child("改动")
                         .child(div().flex_1())
-                        .child(counts(changes.additions(), changes.deletions())),
+                        .child(counts(add, del)),
                 )
                 .child(
                     h_flex()
@@ -3627,8 +3822,12 @@ impl Pane {
                         h_flex()
                             .mt(px(10.))
                             .gap(px(6.))
-                            .child(plain_button("card-review", "审查").flex_1().h(px(28.)).px(px(10.)).text_size(px(12.5)).justify_center().on_click(cx.listener(|this, _, window, cx| {
-                                this.with_workspace(window, cx, |workspace, _, cx| workspace.open_review(false, cx));
+                            .child(plain_button("card-review", "审查").test_support().flex_1().h(px(28.)).px(px(10.)).text_size(px(12.5)).justify_center().on_click(cx.listener(move |this, _, window, cx| {
+                                let source = source.clone();
+                                this.with_workspace(window, cx, move |workspace, window, cx| {
+                                    if recorded { workspace.open_history_review(source, scope, None, window, cx); }
+                                    else { workspace.open_review(false, cx); }
+                                });
                             })))
                             .child(primary_button("card-commit", "提交…").flex_1().h(px(28.)).px(px(10.)).text_size(px(12.5)).justify_center().on_click(cx.listener(|this, _, window, cx| {
                                 this.review.update(cx, |review, cx| review.open_commit_dialog(window, cx));
@@ -3636,7 +3835,9 @@ impl Pane {
                     )
                 })
                 .when(!has_files, |this| this.child(div().py(px(4.)).text_size(px(12.5)).text_color(color(theme::FAINT)).child("还没有改动")))
-                .when_some(last_run, |this, run| {
+                )
+                .when_some(agents, |card, agents| card.when(show_changes, |card| card.child(divider())).child(agents))
+                .when_some(last_run.filter(|_| show_changes), |this, run| {
                     let status: AnyElement = match run.status {
                         ToolStatus::Running => running_mark(13.),
                         ToolStatus::Pending => div().w(px(13.)).h(px(3.)).rounded(px(2.)).bg(color(theme::FAINT)).into_any_element(),
@@ -3743,9 +3944,14 @@ impl Render for Pane {
         };
         let crew_only = !group && session.read(cx).items.is_empty() && !session.read(cx).loading
             && crate::workspace::crew_has_cards(&self.workspace, &session, cx);
+        #[cfg(target_os = "macos")]
+        let isolated_only = session.read(cx).items.is_empty() && !session.read(cx).loading
+            && session.read(cx).isolated.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let isolated_only = false;
         let empty = {
             let session = session.read(cx);
-            if group { !started && !session.loading } else { session.items.is_empty() && !session.loading && !session.gate && !crew_only }
+            if group { !started && !session.loading } else { session.items.is_empty() && !session.loading && !session.gate && !crew_only && !isolated_only }
         };
         let chat = store::is_chat_dir(&session.read(cx).cwd);
         let compact = self.width <= COMPACT_WIDTH;
@@ -3843,10 +4049,13 @@ impl Render for Pane {
             v_flex()
                 .flex_1()
                 .min_h_0()
-                .child(if crew_only {
+                .child(if crew_only || isolated_only {
+                    let thread = v_flex().w_full().max_w(px(CHAT_WIDTH)).mx_auto().pt(px(6.)).pb(px(24.))
+                        .children(crate::workspace::crew_cards(&self.workspace, &session, usize::MAX, false, cx));
+                    #[cfg(target_os = "macos")]
+                    let thread = thread.children(crate::workspace::delivery::card(&session, 0, true, cx));
                     div().id("crew-thread").flex_1().min_h_0().overflow_y_scroll().mr(px(side_inset)).px(gutter)
-                        .child(v_flex().w_full().max_w(px(CHAT_WIDTH)).mx_auto().pt(px(6.)).pb(px(24.))
-                            .children(crate::workspace::crew_cards(&self.workspace, &session, usize::MAX, false, cx)))
+                        .child(thread)
                         .into_any_element()
                 } else { self.render_thread(&session, gutter, side_inset, cx) })
                 .child(composer_area)
@@ -4482,7 +4691,8 @@ fn branch_chip(branch: String, cx: &App) -> AnyElement {
         .text_size(px(12.))
         .font_family(cx.theme().mono_font_family.clone())
         .child(Icon::new(Lucide::GitBranch).size(px(14.)))
-        .child(branch)
+        .min_w_0().max_w(px(164.))
+        .child(div().min_w_0().truncate().child(branch))
         .into_any_element()
 }
 

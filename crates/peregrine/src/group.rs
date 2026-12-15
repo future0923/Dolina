@@ -887,6 +887,8 @@ impl Session {
     pub(crate) fn set_group_mode(&mut self, on: bool, cx: &mut Context<Self>) {
         if on == self.group.is_some() || self.has_history() || !self.items.is_empty() { return; }
         if on {
+            if matches!(self.work_target, crate::session::WorkTarget::Creating | crate::session::WorkTarget::Linked(_)) { return; }
+            self.work_target = crate::session::WorkTarget::Direct;
             let model = self.model(cx);
             let effort = Some(self.effort(cx));
             let mut group = Group::new_seats(Who::of(self.agent, model.as_ref()), effort, cx);

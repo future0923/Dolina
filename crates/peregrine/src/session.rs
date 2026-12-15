@@ -29,11 +29,14 @@ use crate::host::{AgentFix, AgentHost, stage_dir};
 use crate::{queue_journal, store};
 
 mod handoff_context;
+mod team_history;
+mod changes;
 pub(crate) mod command_watch;
 mod message_edit;
 mod turn_detail;
 
 pub(crate) use turn_detail::TurnTail;
+pub(crate) use changes::ChangeScope;
 pub(crate) use message_edit::MessageEdit;
 
 /// Agent output is applied at most once per frame.
@@ -193,6 +196,17 @@ struct Shown {
     reading: bool,
 }
 
+/// Only new conversations need a choice. After the first send, the regular
+/// conversation record already stores the owning project and actual cwd.
+#[derive(Default, PartialEq, Eq)]
+pub(crate) enum WorkTarget {
+    #[default]
+    Direct,
+    New,
+    Creating,
+    Linked(Box<crate::git::worktree::Checkout>),
+}
+
 pub struct Session {
     pub cwd: PathBuf,
     pub extra_dirs: Vec<PathBuf>,
@@ -227,6 +241,10 @@ pub struct Session {
     record: Option<ConversationMeta>,
     /// Set on a group chat: the members, rounds and summaries live here.
     pub(crate) group: Option<crate::group::Group>,
+    /// Native participants retained only until the parent finishes its current turn.
+    pub(crate) development_root: Option<std::sync::Arc<tempfile::TempDir>>,
+    pub(crate) development_members: Vec<Entity<Session>>,
+    pub(crate) development_log: std::collections::BTreeMap<u64, crate::workspace::subagents::Team>,
     /// Written into the record when this conversation first registers.
     pub(crate) link: Option<agent_core::GroupLink>,
     pub(crate) origin_group: Option<agent_core::GroupOrigin>,
@@ -293,6 +311,10 @@ pub struct Session {
     changed_rows: BTreeSet<usize>,
     /// Turns whose details are unfolded, by the user message that started them.
     turn_details: BTreeSet<u64>,
+    pub(crate) review_changes: changes::SessionChanges,
+    #[cfg(target_os = "macos")]
+    pub(crate) isolated: Option<crate::workspace::delivery::Run>,
+    pub(crate) work_target: WorkTarget,
     pub(crate) recall_open: BTreeSet<u64>,
     turn_toggled: Option<(u64, Instant)>,
     /// The live row, finished turns and whether a wait line shows, as last measured.
@@ -362,6 +384,9 @@ impl Session {
             task_card: None,
             message_blocks: Default::default(),
             task_card_busy: false,
+            development_root: None,
+            development_members: Vec::new(),
+            development_log: Default::default(),
             task_field_editors: Default::default(),
             task_duplicate_editor: None,
             task_card_editor: None,
@@ -426,6 +451,10 @@ impl Session {
             stop_deadline: None,
             changed_rows: BTreeSet::new(),
             turn_details: BTreeSet::new(),
+            review_changes: changes::SessionChanges::default(),
+            #[cfg(target_os = "macos")]
+            isolated: None,
+            work_target: WorkTarget::Direct,
             recall_open: BTreeSet::new(),
             turn_toggled: None,
             turn_marks: (None, 0, false),
@@ -505,15 +534,15 @@ impl Session {
         Ok(self.record.as_ref().map(|record| record.id).expect("registered"))
     }
 
-    /// Register a chat whose first message went to delegated agents, so it is listed and reopens
-    /// with its run cards. The main agent starts fresh on the chat's first own message.
+    /// Register a chat with delegated work independently of its native agent history.
     pub(crate) fn register_delegation(&mut self, text: &str, project: PathBuf) -> Result<agent_core::ConversationId, String> {
         if let Some(record) = &self.record { return Ok(record.id); }
         let title = self.title_hint.clone().unwrap_or_else(|| store::first_line(text));
         let mut record = ConversationMeta::new(title, project, self.cwd.clone(), self.descriptor().id.to_string(), agent_core::now_ms());
-        record.awaiting_first_prompt = true;
+        record.resume.clone_from(&self.resume);
+        record.awaiting_first_prompt = record.resume.is_none();
         record.from_group.clone_from(&self.origin_group);
-        store::conversation_store().create(&record).map_err(|error| format!("无法保存这次委派的对话：{error}"))?;
+        store::conversation_store().create(&record).map_err(|error| format!("无法保存这次对话：{error}"))?;
         let id = record.id;
         self.record = Some(record);
         self.modified = Some(SystemTime::now());
@@ -621,9 +650,12 @@ impl Session {
     pub fn refresh_branch(&mut self, cx: &mut Context<Self>) {
         let cwd = self.cwd.clone();
         cx.spawn(async move |this, cx| {
-            let branch = cx.background_spawn(async move { crate::git::branch(&cwd) }).await;
+            let (cwd, branch) = cx.background_spawn(async move {
+                let branch = crate::git::branch(&cwd);
+                (cwd, branch)
+            }).await;
             this.update(cx, |this, cx| {
-                if this.branch != branch {
+                if this.cwd == cwd && this.branch != branch {
                     this.branch = branch;
                     cx.notify();
                 }
@@ -667,7 +699,7 @@ impl Session {
         let queued_first = summary.record.as_ref().is_some_and(|record| record.awaiting_first_prompt);
         let automation = summary.record.as_ref().and_then(|record| record.automation);
         cx.spawn(async move |this, cx| {
-            let (history, stages, archives, queued, automation_run) = cx.background_spawn(async move {
+            let (history, stages, archives, queued, automation_run, review_changes, isolated, teams) = cx.background_spawn(async move {
                 let store = store::conversation_store();
                 let archives = meta.as_ref().map(|meta| handoffs.iter().enumerate().map(|(phase, handoff)| {
                     let native = AgentKind::from_id(&handoff.from).and_then(|agent| handoff.resume.as_ref()
@@ -688,10 +720,16 @@ impl Session {
                     }).collect::<Vec<_>>());
                 let automation_run = automation.and_then(|_| crate::automation::Journal::load(&crate::host::data_dir()).ok())
                     .and_then(|journal| journal.runs.into_iter().find(|run| run.chat == id && run.status == crate::automation::RunStatus::Failed));
-                (history, stages, archives, queued, automation_run)
+                #[cfg(target_os = "macos")]
+                let isolated = id.map(crate::workspace::delivery::Run::load).transpose().map(Option::flatten);
+                #[cfg(not(target_os = "macos"))]
+                let isolated = ();
+                let teams = id.map(|id| team_history::load(&store, id, &stages)).unwrap_or_default();
+                (history, stages, archives, queued, automation_run, id.map(changes::SessionChanges::load).unwrap_or_default(), isolated, teams)
             }).await;
             this.update(cx, |this, cx| {
                 this.loading = false;
+                this.review_changes = review_changes;
                 match queued {
                     Ok(queued) => this.restore_journal(queued),
                     Err(error) => {
@@ -726,7 +764,17 @@ impl Session {
                         this.reading_state = false;
                     }
                 }
+                this.restore_teams(teams, cx);
+                #[cfg(target_os = "macos")]
+                match isolated {
+                    Ok(run) => this.isolated = run,
+                    Err(error) => this.runner.note(Level::Warning, format!("无法读取改动记录：{error}")),
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = isolated;
                 this.sync(cx);
+                #[cfg(target_os = "macos")]
+                if let Some(run) = &mut this.isolated { run.clamp_anchor(this.items.len()); }
                 if this.recovery_error.is_none() && matches!(agent, AgentKind::OpenCode | AgentKind::Gemini | AgentKind::Codex | AgentKind::Claude) {
                     this.refresh_context_usage(cx);
                 }
@@ -1134,7 +1182,9 @@ impl Session {
     }
 
     pub fn project(&self) -> &Path {
-        self.record.as_ref().map_or(&self.cwd, |record| &record.project)
+        if let Some(record) = &self.record { return &record.project; }
+        if let WorkTarget::Linked(tree) = &self.work_target { return &tree.source; }
+        &self.cwd
     }
 
     pub fn has_history(&self) -> bool {
@@ -1417,6 +1467,27 @@ impl Session {
         (show_running_command || !is_shell_command(tool)).then(|| crate::timeline::tool_activity(tool))
     }
 
+    pub(crate) fn member_test_permission(&self)->Option<crate::crew::development::scratch::Permit>{
+        if self.mode()==PermissionMode::Bypass {return Some(Box::new(|_|true));}
+        self.extension_stage.as_ref()?.gate.as_ref()?.member_permission()
+    }
+
+    pub(crate) fn inherit_member(&mut self, reference: NativeResume) {
+        self.resume=Some(reference);
+    }
+
+    pub(crate) fn may_continue_development(&self) -> bool {
+        self.is_running() && self.stop_deadline.is_none() && self.pending_handoff.is_none()
+            && self.supports_development()
+    }
+
+    fn supports_development(&self) -> bool {
+        self.link.is_none() && self.group.is_none() && self.automation_id().is_none()
+            && !store::is_chat_dir(&self.cwd) && crate::crew::development::supported(self.agent)
+            && !matches!(self.mode(), PermissionMode::ReadOnly | PermissionMode::Plan)
+            && !self.extension_overrides.mcp_off.contains(crate::crew::call::SERVER)
+    }
+
     pub fn is_running(&self) -> bool {
         if let Some(group) = &self.group { return group.status() == Status::Running; }
         self.state().running
@@ -1447,6 +1518,11 @@ impl Session {
         &mut self, text: String, action: Submission, project: PathBuf, queue: bool,
         prepared: (Vec<crate::extensions::knowledge::Hit>, Option<(crate::plugins::Outcome, Vec<agent_core::PromptImage>)>), cx: &mut Context<Self>,
     ) -> bool {
+        if matches!(self.work_target, WorkTarget::New | WorkTarget::Creating) { return false; }
+        if let Err(error) = crate::git::worktree::validate(&self.cwd) {
+            cx.emit(SessionEvent::Notify(error.into()));
+            return false;
+        }
         let carry = self.carry.clone();
         let sent = self.send_prompt(text, action, project, queue, prepared, cx);
         if carry.is_some() && self.carry.is_none() {
@@ -1767,6 +1843,7 @@ impl Session {
         }
         let gate = self.extension_stage.as_ref().and_then(|stage| stage.gate.as_ref());
         let begin = self.runner.driver().activity() == Activity::Idle;
+        let review_start = begin.then(|| self.start_changes(record.id)).flatten();
         if begin && let Some(gate) = gate {
             let allow_writes = self.link.is_none() && self.group.is_none() && self.automation_id().is_none()
                 && !matches!(self.state().mode, PermissionMode::ReadOnly | PermissionMode::Plan);
@@ -1803,6 +1880,7 @@ impl Session {
         }
         let warnings = std::mem::take(&mut self.pending_claude_warnings);
         sent.map_err(|error| error.to_string())?;
+        if begin { self.review_changes.start = review_start; }
         self.note_claude_warnings(warnings);
         self.modified = Some(SystemTime::now());
         self.wrote_conversation = true;
@@ -2021,7 +2099,8 @@ impl Session {
         };
         let handoff = self.handoff_rows.contains_key(&item_id);
         let item = &mut self.items[index];
-        if !handoff && !matches!(item.kind, ItemKind::Tool(_) | ItemKind::Reasoning { .. } | ItemKind::Todos(_)) {
+        if !handoff && !matches!(item.kind, ItemKind::Tool(_) | ItemKind::Reasoning { .. } | ItemKind::Todos(_))
+            && !matches!(&item.kind,ItemKind::Assistant{text,..} if crate::crew::development::Proposal::parse(text).is_ok()) {
             return;
         }
         let started = Instant::now();
@@ -2111,6 +2190,10 @@ impl Session {
 
     fn ensure_process_for(&mut self, project: Option<&std::path::Path>, cx: &mut Context<Self>) -> Result<(), String> {
         if self.loading { return Err("正在读取会话，请稍候".into()); }
+        if matches!(self.work_target, WorkTarget::New | WorkTarget::Creating) {
+            return Err("请先发送消息创建 Worktree。".into());
+        }
+        crate::git::worktree::validate(&self.cwd)?;
         if self.awaiting_fork { return Err("正在读取会话副本，请稍候".into()); }
         if let Some(error) = &self.recovery_error {
             return Err(format!("无法恢复原会话：{error}"));
@@ -2155,11 +2238,18 @@ impl Session {
         let binary = cx.global::<AgentHost>().get(self.agent).binary.clone().ok_or(self.agent.missing_hint())?;
         let state = self.state();
         let conversation = format!("{:?}", cx.entity_id());
-        let (mut extensions, stage) = crate::extensions::resolve(&root, &project, self.descriptor().id, read_only, group, &self.extension_overrides, &conversation, &self.extra_dirs)
+        let resolution = crate::extensions::Resolution::Launch {
+            crew: crate::crew::call::endpoint(),
+            development: self.supports_development(),
+        };
+        let (mut extensions, stage) = crate::extensions::resolve_for(&root, &project, self.descriptor().id,
+            read_only, group, &self.extension_overrides, &conversation, &self.extra_dirs, resolution)
             .map_err(|error| format!("无法准备会话扩展：{error}"))?;
         use crate::extensions::base_prompt::{self, Delivery, Snapshot};
         let agent = self.descriptor().id;
         let linked = group || self.group.is_some() || self.origin_group.is_some();
+        #[cfg(target_os = "macos")]
+        let linked = linked || self.isolated.is_some();
         let mut pending = None;
         let fresh = resume.is_none() && self.record.as_ref().is_none_or(|r| r.awaiting_first_prompt && r.fork_origin.is_none());
         if base_prompt::eligible(agent, linked, self.record.as_ref()) {
@@ -2469,8 +2559,16 @@ impl Session {
         {
             self.restore_follow_ups(cx);
         }
-        if self.status() == Status::Idle {
-            self.stop_deadline = None;
+        if self.status() == Status::Idle { self.stop_deadline = None; }
+        // A queued turn can start without an intervening Idle notification.
+        if finished || self.status() == Status::Idle {
+            for member in std::mem::take(&mut self.development_members) {
+                member.update(cx, |s, cx| {
+                    s.release_if_idle(cx);
+                    let root=s.development_root.take();
+                    cx.background_spawn(async move { drop(root); }).detach();
+                });
+            }
         }
         if !self.runner.has_process() || self.runner.driver().activity() == Activity::Idle {
             self.open_code_recovery = None;
@@ -2482,6 +2580,7 @@ impl Session {
         self.sync_metadata(cx);
         self.sync_rows(Some(Instant::now()), cx);
         if finished {
+            self.finish_changes(cx);
             self.offer_task_card(cx);
             if self.group.is_none() && self.link.is_none() && self.automation_id().is_none() && !self.archived()
                 && self.status() == Status::Idle && !store::is_chat_dir(self.project()) {
@@ -2853,6 +2952,8 @@ impl Session {
                             cx.emit(SessionEvent::Notify(format!("未能继承指令快照：{error}").into()));
                         }
                         self.record = Some(fork);
+                        #[cfg(target_os = "macos")]
+                        { self.isolated = None; }
                         if let Err(error) = self.save_extension_overrides() {
                             cx.emit(SessionEvent::Notify(error.into()));
                         }

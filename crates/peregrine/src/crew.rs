@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub mod call;
+pub mod development;
+pub mod project;
+
 pub const FILE: &str = "crew.json";
 /// Members a single flow stage may run side by side.
 pub const STAGE_MAX: usize = 3;
@@ -27,20 +31,40 @@ pub enum Hue { #[default] Blue, Violet, Teal, Orange, Green, Slate }
 pub enum Access { #[default] Input, Snapshot }
 
 impl Access {
-    pub const ALL: [Self; 2] = [Self::Input, Self::Snapshot];
     pub fn label(self) -> &'static str { match self { Self::Input => "指定输入", Self::Snapshot => "只读快照" } }
+}
+
+/// The editor's 能看什么: one choice covering both [`Access`] and [`Tools`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sight { Input, Read, Search }
+
+impl Sight {
+    pub const ALL: [Self; 3] = [Self::Input, Self::Read, Self::Search];
+    pub fn of(role: &Role) -> Self {
+        match (role.access, role.tools) {
+            (Access::Input, _) => Self::Input,
+            (_, Tools::Search) => Self::Search,
+            _ => Self::Read,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self { Self::Input => "只看交给它的内容", Self::Read => "可以读取当前项目", Self::Search => "可以读取并搜索当前项目" }
+    }
+    pub fn hint(self) -> &'static str {
+        match self { Self::Input => "委派时由你选择发给它的材料", Self::Read => "读取项目的只读快照", Self::Search => "读取并检索项目的只读快照" }
+    }
+    pub fn apply(self, role: &mut Role) {
+        (role.access, role.tools) = match self {
+            Self::Input => (Access::Input, Tools::None),
+            Self::Read => (Access::Snapshot, Tools::Read),
+            Self::Search => (Access::Snapshot, Tools::Search),
+        };
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Tools { #[default] None, Read, Search }
-
-impl Tools {
-    pub const ALL: [Self; 3] = [Self::None, Self::Read, Self::Search];
-    pub fn label(self) -> &'static str {
-        match self { Self::None => "不使用工具", Self::Read => "读取指定快照", Self::Search => "读取并检索指定快照" }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -91,6 +115,12 @@ pub struct Role {
     pub tools: Tools,
     #[serde(default)]
     pub memory: bool,
+    /// The parent agent may call this role on its own while it works.
+    #[serde(default = "yes")]
+    pub auto: bool,
+    /// A one-off 临时找 role from the `@` menu; never saved as is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub temp: bool,
     #[serde(default)]
     pub scope: Scope,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -178,12 +208,13 @@ impl Team {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum SaveError { Name, Duplicate, Members, Stage, Missing, Stale }
+pub enum SaveError { Name, Task, Duplicate, Members, Stage, Missing, Stale }
 
 impl std::fmt::Display for SaveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Name => "请填写名称和角色指令。",
+            Self::Name => "请填写名称。",
+            Self::Task => "请填写名称和负责什么。",
             Self::Duplicate => "已有同名项，请换一个名称。",
             Self::Members => "请至少选择一位成员。",
             Self::Stage => "请给每位成员填写任务，每个阶段 1 到 3 位不同的成员。",
@@ -200,6 +231,9 @@ pub struct Library {
     #[serde(default)]
     pub teams: Vec<Team>,
 }
+
+/// `text` trimmed to at most `max` characters.
+pub(crate) fn clip(text: &str, max: usize) -> String { text.trim().chars().take(max).collect::<String>().trim().to_owned() }
 
 pub fn new_id() -> String { uuid::Uuid::new_v4().simple().to_string() }
 
@@ -247,12 +281,13 @@ impl Library {
     /// revision the editor started from (0 for a new role).
     pub fn publish_role(&mut self, mut role: Role, now: u64) -> Result<Role, SaveError> {
         role.name = role.name.trim().to_owned();
-        if role.name.is_empty() || role.task.trim().is_empty() { return Err(SaveError::Name); }
+        if role.name.is_empty() || role.task.trim().is_empty() { return Err(SaveError::Task); }
         if self.roles().iter().any(|other| other.id != role.id && other.name == role.name) { return Err(SaveError::Duplicate); }
         let newest = self.newest_role(&role.id).map_or(0, |old| old.version);
         if newest != role.version { return Err(SaveError::Stale); }
         if role.desc.trim().is_empty() { role.desc = role.task.trim().chars().take(48).collect(); }
         if role.access == Access::Input { role.tools = Tools::None; }
+        role.temp = false;
         role.version += 1;
         role.saved = now;
         self.roles.push(role.clone());

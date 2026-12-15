@@ -8,6 +8,7 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 
 mod ask;
+mod calls;
 mod delegate;
 mod draft;
 mod editor;
@@ -16,8 +17,9 @@ mod runs;
 #[cfg(all(test, feature = "ui-test"))]
 mod tests;
 
-pub(crate) use delegate::{crew_chip, crew_chip_element, crew_locks};
+pub(crate) use delegate::{CrewHit, crew_chip, crew_chip_element, crew_locks, crew_mark};
 pub(crate) use runs::{crew_cards, crew_has_cards};
+pub(crate) use calls::crew_role_mark;
 
 pub(super) const VIOLET: theme::Tone = theme::Tone::new(0xa78bfa, 0x8154d1);
 pub(super) const TEAL: theme::Tone = theme::Tone::new(0x47b7ae, 0x11867b);
@@ -39,6 +41,10 @@ pub(super) struct Crew {
     run_filter: usize,
     pub(super) flow: Option<flow::Flow>,
     pub(super) runs: runs::Runs,
+    /// Agents the conversations' main agents called while they work.
+    pub(super) calls: calls::Calls,
+    /// 项目里的智能体: the project's name and its `.claude/agents`, read when the tab opens.
+    project: Option<(String, PathBuf, Vec<data::project::Agent>)>,
     _search: Subscription,
 }
 
@@ -60,7 +66,7 @@ impl Crew {
             if matches!(event, InputEvent::Change) { cx.notify(); }
         });
         Self { opened: None, focus: cx.focus_handle(), scroll: ScrollHandle::new(), tab: 0, library, folder: folder.clone(), search,
-            run_filter: 0, flow: None, runs: runs::Runs::new(folder), _search: subscription }
+            run_filter: 0, flow: None, runs: runs::Runs::new(folder), calls: calls::Calls::new(on_disk, cx), project: None, _search: subscription }
     }
 }
 
@@ -100,6 +106,7 @@ impl Workspace {
         }
         self.crew.tab = tab;
         self.crew.run_filter = 0;
+        if tab == 0 { self.crew_read_project(cx); }
         if let Some(noun) = NOUNS.get(tab) {
             self.crew.search.update(cx, |search, cx| {
                 search.set_value("", window, cx);
@@ -107,6 +114,66 @@ impl Workspace {
             });
         }
         cx.notify();
+    }
+
+    /// Reads the current project's `.claude/agents` for 项目里的智能体.
+    fn crew_read_project(&mut self, cx: &App) {
+        let path = self.focused_session(cx).map(|session| session.read(cx).project().to_path_buf())
+            .filter(|path| path.is_dir())
+            .or_else(|| self.project_choices().into_iter().map(|(_, path)| path).find(|path| path.is_dir()));
+        self.crew.project = path.map(|path| (self.project_title(&path), path.clone(), data::project::load(&path)));
+    }
+
+    fn crew_project_role(&self, index: usize, cx: &App) -> Option<data::Role> {
+        Some(claude_role(self.crew.project.as_ref()?.2.get(index)?, cx))
+    }
+
+    fn crew_project_copy(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(role) = self.crew_project_role(index, cx) else { return };
+        let file = self.crew.project.as_ref().and_then(|(_, _, agents)| agents.get(index)).map(|agent| agent.file.clone()).unwrap_or_default();
+        self.open_role(role, editor::Origin::Copy(file), window, cx);
+    }
+
+    fn crew_project_use(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(role) = self.crew_project_role(index, cx) else { return };
+        self.crew_draft(crate::crew_run::Plan::roles(vec![role], false), false, window, cx);
+    }
+
+    fn render_project_agents(&self, columns: usize, tile: f32, gap: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (name, _, agents) = self.crew.project.as_ref()?;
+        if agents.is_empty() { return None; }
+        let tiles: Vec<AnyElement> = agents.iter().enumerate().map(|(index, agent)| {
+            let key = SharedString::from(format!("crew-project-{index}"));
+            let open = v_flex().id(SharedString::from(format!("{key}-open"))).group(key.clone()).w_full().flex_1().gap(px(13.)).rounded(px(6.))
+                .tab_index(0).role(Role::Button).aria_label(format!("复制 {}", agent.name)).cursor_pointer()
+                .child(h_flex().w_full().gap(px(9.))
+                    .child(crate::extensions::settings::claude_ui::mark(&agent.name, &agent.desc, agent.color.as_deref(), false))
+                    .child(div().min_w_0().truncate().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD)
+                        .group_hover(key.clone(), |style| style.text_color(color(theme::ACCENT_TEXT))).child(agent.name.clone()))
+                    .child(tag("项目文件")))
+                .child(div().text_size(px(13.)).line_height(relative(1.65)).text_color(color(theme::TEXT_2)).child(agent.desc.clone()))
+                .on_click(cx.listener(move |this, _, window, cx| this.crew_project_copy(index, window, cx)));
+            tile_box(tile).child(open)
+                .child(tile_footer()
+                    .child(div().flex_1().min_w_0().truncate().font_family("IBM Plex Mono").text_size(px(12.)).text_color(color(theme::MUTED)).child(agent.file.clone()))
+                    .child(action(SharedString::from(format!("{key}-copy")), "复制", Some(Lucide::Copy), Kind::Ghost, true)
+                        .on_click(cx.listener(move |this, _, window, cx| this.crew_project_copy(index, window, cx))))
+                    .child(action(SharedString::from(format!("{key}-use")), "委派", None, Kind::Plain, true)
+                        .on_click(cx.listener(move |this, _, window, cx| this.crew_project_use(index, window, cx)))))
+                .into_any_element()
+        }).collect();
+        let mut rows = vec![];
+        let mut tiles = tiles.into_iter().peekable();
+        while tiles.peek().is_some() {
+            let row: Vec<AnyElement> = tiles.by_ref().take(columns).collect();
+            rows.push(div().flex().flex_row().w_full().gap(px(gap)).children(row));
+        }
+        Some(v_flex().id("crew-project").test_support().mt(px(30.))
+            .child(v_flex().mb(px(20.))
+                .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("项目里的智能体"))
+                .child(small(format!("从 {name}/.claude/agents 读取，Claude Code 也会用到它们。要修改请编辑文件，或复制为我的智能体。"))))
+            .child(v_flex().w_full().gap(px(gap)).children(rows))
+            .into_any_element())
     }
 
     /// Publishes a change to `crew.json`. Returns false and keeps the old
@@ -249,7 +316,8 @@ impl Workspace {
             v_flex().w_full().gap(px(gap)).children(rows).into_any_element()
         };
         let _ = window;
-        v_flex().child(head).child(search).child(div().mt(px(20.)).child(list)).into_any_element()
+        let project = if tab == 0 { self.render_project_agents(columns, tile, gap, cx) } else { None };
+        v_flex().child(head).child(search).child(div().mt(px(20.)).child(list)).children(project).into_any_element()
     }
 
     fn role_tile(&self, role: &data::Role, width: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -266,7 +334,7 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, window, cx| this.edit_role(Some(edit.clone()), window, cx)));
         let summary = h_flex().flex_1().min_w_0().gap(px(5.)).text_size(px(12.5)).text_color(color(theme::MUTED))
             .children(AgentKind::from_id(&role.engine).map(|agent| agents::mark(agent.setup(), 14.)))
-            .child(div().min_w_0().truncate().child(format!("{} · {}", engine_name(&role.engine), role.access.label())));
+            .child(div().min_w_0().truncate().child(format!("{} · {}{}", engine_name(&role.engine), role.access.label(), if role.auto { " · 可自动调用" } else { "" })));
         tile_box(width).child(open)
             .child(tile_footer().child(summary)
                 .child(action(SharedString::from(format!("{key}-chat")), "对话", Some(Lucide::MessageSquare), Kind::Ghost, true)
@@ -359,6 +427,19 @@ impl Workspace {
     }
 }
 
+/// A project agent as a role, on a Claude model that exists, or the default one.
+pub(super) fn claude_role(agent: &data::project::Agent, cx: &App) -> data::Role {
+    let mut role = agent.role();
+    let alias = role.model.to_lowercase();
+    let model = AgentKind::from_id("claude").and_then(|claude| crate::group::Group::models_for(claude, cx).into_iter()
+        .find(|model| !alias.is_empty() && model.id.to_lowercase().contains(&alias)));
+    match model {
+        Some(model) => { role.model = model.id; role.provider = model.provider; }
+        None => { role.model.clear(); role.provider.clear(); }
+    }
+    role
+}
+
 // ---------------------------------------------------------------------------
 // Shared pieces in the prototype's `.ma-*` style
 // ---------------------------------------------------------------------------
@@ -399,9 +480,12 @@ pub(super) fn team_pic(how: How, mini: bool) -> gpui_kit::Div {
 }
 
 /// `.ma-version`
-pub(super) fn version(version: u32) -> gpui_kit::Div {
+pub(super) fn version(version: u32) -> gpui_kit::Div { tag(format!("v{version}")) }
+
+/// `.ma-version` holding any short label.
+pub(super) fn tag(label: impl Into<SharedString>) -> gpui_kit::Div {
     div().flex_none().px(px(5.)).py(px(2.)).rounded(px(5.)).bg(color(theme::SIDE)).border_1().border_color(color(theme::LINE_SOFT))
-        .font_family("IBM Plex Mono").text_size(px(11.)).line_height(px(13.)).text_color(color(theme::MUTED)).child(format!("v{version}"))
+        .font_family("IBM Plex Mono").text_size(px(11.)).line_height(px(13.)).text_color(color(theme::MUTED)).child(label.into())
 }
 
 fn badge(label: String) -> gpui_kit::Div {
@@ -516,6 +600,37 @@ pub(super) fn select(id: impl Into<ElementId>, labels: Vec<SharedString>, select
         let set = set.clone();
         Entry::Item(Item::choice(label, index == selected, move |window, cx| { set(index, window, cx); window.refresh(); }))
     }).collect();
+    let trigger_id = SharedString::from(format!("{id:?}-trigger"));
+    menu::action_menu(id, &slot.menu, &slot.highlight, move |open| {
+        div().id(trigger_id).w_full().track_focus(&trigger).role(Role::Button).aria_expanded(open).cursor_pointer()
+            .focus_visible(|style| style.rounded(px(8.)).border_1().border_color(color(theme::ACCENT)))
+            .child(face(open)).into_any_element()
+    }, entries).into_any_element()
+}
+
+/// `select.ma-in` with `<optgroup>`s: picks `(group, item)`.
+pub(super) fn grouped_select(id: impl Into<ElementId>, groups: Vec<(SharedString, Vec<SharedString>)>, selected: (usize, usize), slot: &Slot,
+    set: impl Fn((usize, usize), &mut Window, &mut App) + 'static) -> AnyElement {
+    let id = id.into();
+    let title = groups.get(selected.0).and_then(|(_, items)| items.get(selected.1)).cloned().unwrap_or_default();
+    let trigger = slot.trigger.clone();
+    let face = move |open: bool| h_flex().w_full().min_w_0().min_h(px(35.)).px(px(10.)).gap(px(6.)).justify_between().rounded(px(8.)).border_1()
+        .border_color(color(if open { theme::ACCENT } else { theme::LINE })).bg(color(PAPER))
+        .text_size(px(13.)).font_weight(FontWeight::NORMAL).text_color(color(theme::TEXT))
+        .child(div().min_w_0().truncate().child(title.clone()))
+        .child(Icon::new(Lucide::ChevronDown).size(px(14.)).flex_none().text_color(color(theme::MUTED)));
+    if groups.iter().all(|(_, items)| items.is_empty()) {
+        return face(false).opacity(0.43).into_any_element();
+    }
+    let set = Rc::new(set);
+    let mut entries = vec![];
+    for (group, (header, items)) in groups.into_iter().enumerate() {
+        entries.push(Entry::Header(header));
+        for (index, label) in items.into_iter().enumerate() {
+            let set = set.clone();
+            entries.push(Entry::Item(Item::choice(label, (group, index) == selected, move |window, cx| { set((group, index), window, cx); window.refresh(); })));
+        }
+    }
     let trigger_id = SharedString::from(format!("{id:?}-trigger"));
     menu::action_menu(id, &slot.menu, &slot.highlight, move |open| {
         div().id(trigger_id).w_full().track_focus(&trigger).role(Role::Button).aria_expanded(open).cursor_pointer()

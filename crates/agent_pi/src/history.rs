@@ -84,8 +84,18 @@ pub(crate) fn load(reference: &NativeResume) -> io::Result<Value> {
 }
 
 pub fn fork_before(reference: &NativeResume, prompts: &[String], destination: &Path, id: &str, timestamp: &str) -> io::Result<()> {
+    if prompts.is_empty() { return Err(io::Error::new(io::ErrorKind::InvalidData,"没有选中的 Pi 消息")); }
+    fork(reference,prompts,destination,id,timestamp,None)
+}
+
+/// Continue the entire active branch in a fresh directory. Never append to
+/// the transcript attached to an earlier parent turn.
+pub fn fork_member(reference:&NativeResume,destination:&Path,id:&str,timestamp:&str,cwd:&Path)->io::Result<()> {
+    fork(reference,&[],destination,id,timestamp,Some(cwd))
+}
+
+fn fork(reference:&NativeResume,prompts:&[String],destination:&Path,id:&str,timestamp:&str,cwd:Option<&Path>)->io::Result<()> {
     let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
-    if prompts.is_empty() { return Err(invalid("没有选中的 Pi 消息")); }
     open(reference)?;
     let source = reference.path().ok_or_else(|| invalid("缺少 Pi 原生会话路径"))?;
     let mut reader = BufReader::new(File::open(source)?);
@@ -111,6 +121,11 @@ pub fn fork_before(reference: &NativeResume, prompts: &[String], destination: &P
         branch.push(entry);
     }
     branch.reverse();
+    let cutoff=if let Some(cwd)=cwd {
+        if !branch.iter().any(|entry| entry["message"]["role"]=="assistant"){return Err(invalid("原成员会话尚未保存"));}
+        header["cwd"]=json!(cwd);
+        branch.len()
+    }else{
     let users = branch.iter().enumerate().filter(|(_, entry)| entry["type"] == "message" && entry["message"]["role"] == "user");
     let mut cutoff = None;
     for (index, expected) in users.zip(prompts) {
@@ -125,6 +140,8 @@ pub fn fork_before(reference: &NativeResume, prompts: &[String], destination: &P
     let (cutoff, _) = cutoff.ok_or_else(|| invalid("Pi 尚未保存这条消息"))?;
     let matched = branch[..=cutoff].iter().filter(|entry| entry["type"] == "message" && entry["message"]["role"] == "user").count();
     if matched != prompts.len() { return Err(invalid("Pi 尚未保存这条消息")); }
+    cutoff
+    };
     header["id"] = json!(id);
     header["timestamp"] = json!(timestamp);
     header["parentSession"] = json!(source);
@@ -195,6 +212,16 @@ mod tests {
         let history = load(&NativeResume::Provider { id: "copy".into(), path: Some(output) }).unwrap();
         assert_eq!(history["messages"].as_array().unwrap().len(), 2);
         assert_eq!(history["messages"][1]["content"], "keep me");
+        assert_eq!(fs::read_to_string(&source).unwrap(), file);
+        let continued = dir.path().join("continued.jsonl");
+        let cwd = dir.path().join("new-source");
+        fork_member(&reference, &continued, "member", "2026-01-01T00:00:00Z", &cwd).unwrap();
+        let transcript = fs::read_to_string(&continued).unwrap();
+        let header: Value = serde_json::from_str(transcript.lines().next().unwrap()).unwrap();
+        assert_eq!(header["cwd"], cwd.to_str().unwrap());
+        assert_eq!(header["id"], "member");
+        assert_eq!(transcript.lines().count(), 4);
+        assert!(transcript.contains("keep me") && !transcript.contains("discard me"));
         assert_eq!(fs::read_to_string(&source).unwrap(), file);
         let invalid = dir.path().join("invalid.jsonl");
         assert!(fork_before(&reference, &["repeat".into(), "different".into()], &invalid, "bad", "").is_err());

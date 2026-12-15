@@ -11,7 +11,7 @@ gpui_kit::assets::icon_assets!(
         Archive, ArrowRightLeft, AtSign, Brain, CircleQuestionMark, Cog, Clock, Columns2, Download, FilePlus, Film, FolderPlus, Gauge, GitBranch, GitCommitHorizontal, Image,
         GitFork, House, Keyboard, LayoutPanelLeft, ListFilter, Lock, Monitor, Pencil, Shield, ShieldCheck, ShieldX, SlidersHorizontal, Sparkle, Sparkles, SquarePen, SquareSlash, SquareTerminal, Terminal, TextAlignStart, Wrench,
         X, Zap, ChevronsDownUp, ArrowUpToLine, CornerDownRight, ListEnd, Pause, Trash, Key, Link, LogOut, Server,
-        CircleCheck, Command, GitCompare, Tag, Target, WandSparkles, ArrowLeftRight, MessageCircle, Users,
+        CircleCheck, Command, Diff, GitCompare, Tag, Target, WandSparkles, ArrowLeftRight, MessageCircle, Send, Users,
         ListChecks, Grid2x2, List, MessageSquare, Puzzle, Bot, Braces, Bug, FlaskConical, MessageSquareText, ScanEye, Scissors, Wand, Rows3, Columns3, SlidersVertical
     ]
 );
@@ -57,10 +57,26 @@ pub fn plugin_icon_or_default(name: Option<&str>) -> gpui_kit::assets::IconName 
     name.and_then(plugin_icon).unwrap_or(gpui_kit::assets::IconName::Grid2x2)
 }
 
+// Keep the persisted key, GPUI cache path and embedded SVG together.
+macro_rules! team_marks {
+    ($($name:literal),+ $(,)?) => {
+        pub(crate) const TEAM_MARKS: &[(&str, &str, &[u8])] = &[$((
+            $name, concat!("agents/team-", $name, ".svg"),
+            include_bytes!(concat!("../assets/agents/team-", $name, ".svg"))
+        )),+];
+    };
+}
+team_marks!("orbit", "nova", "bloom", "pinwheel", "layers", "leaf",
+            "sunset", "frost", "wings", "ruby", "summit", "honey");
+
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path.starts_with("agents/team-") {
+            return Ok(TEAM_MARKS.iter().find(|(_, asset, _)| *asset == path)
+                .map(|(_, _, svg)| Cow::Borrowed(*svg)));
+        }
         // Brand marks from LobeHub/lobe-icons via Magpie. See assets/agents/LICENSE.
         match path {
             "agents/pi.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/agents/pi.svg")))),

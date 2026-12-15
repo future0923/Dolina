@@ -483,6 +483,13 @@
   .hero h1 { font-size: 28px; font-weight: 600; letter-spacing: -0.4px; }
   .hero .where { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13.5px; }
   .hero .where .b { height: 28px; padding: 0 10px; font-size: 13px; }
+  .hero .project-place { flex-wrap: wrap; justify-content: center; max-width: 100%; }
+  .project-place .project-name { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; }
+  .project-place .b { max-width: 100%; min-width: 0; }
+  .project-place .name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .hero .project-place .work-target { gap: 7px; padding: 0 4px 0 0; font: inherit; }
+  .project-place .work-target.open { background: var(--hover); color: var(--text); }
+  .work-target .branch { min-width: 0; }
   .pane.empty .thread { flex: 0 0 auto; padding-top: max(80px, 20vh); overflow: visible; }
   .pane.empty .composer-wrap::before { display: none; }
   .pane.empty .suggest-wrap { margin-bottom: auto; padding-top: 10px; }
@@ -497,6 +504,11 @@
   /* Composer */
   .composer-wrap { flex-shrink: 0; padding: 4px var(--chat-gutter) 16px; position: relative; }
   .composer-wrap::before { content: ""; position: absolute; left: 0; right: 0; top: -28px; height: 28px; background: linear-gradient(transparent, var(--main)); pointer-events: none; }
+  /* A subagent's conversation is a read-only record of how it worked. */
+  .pane.ro .composer-wrap, .pane.ro .suggest-wrap { display: none; }
+  .ro-strip { display: none; align-items: center; gap: 6px; padding: 12px var(--chat-gutter) 16px; color: var(--faint); font-size: 12px; }
+  .ro-strip svg { color: var(--faint); }
+  .pane.ro .ro-strip { display: flex; }
   /* Queued follow-ups: a tray tucked behind the composer's top edge, one row per message. */
   .queue { max-width: calc(var(--chat-width) - 28px); margin: 0 auto -14px; padding: 4px 6px 18px; display: flex; flex-direction: column; border: 1px solid var(--line); border-bottom: 0; border-radius: 16px 16px 0 0; background: var(--raised-2); animation: itemIn .25s var(--ease); }
   .queue:empty { display: none; }
@@ -674,7 +686,7 @@
 
   /* Floating changes card */
   .card { position: absolute; top: 56px; right: 14px; width: 248px; border-radius: 14px; background: #1e1e20; border: 1px solid var(--line); padding: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.28); transition: opacity .22s, transform .28s var(--ease); z-index: 3; }
-  .card.hide, .app.reviewing .card { opacity: 0; transform: translateX(14px); pointer-events: none; }
+  .card.hide, .app.reviewing .card { opacity: 0; transform: translateX(14px); pointer-events: none; interactivity: inert; }
   .card .t { color: var(--muted); font-size: 12.5px; margin-bottom: 8px; display: flex; align-items: center; }
   .card .br { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; }
   .card .br .ic { color: var(--muted); }
@@ -687,7 +699,135 @@
   .card .foot { display: flex; gap: 6px; margin-top: 10px; }
   .card .foot .b { height: 28px; padding: 0 10px; font-size: 12.5px; flex: 1; justify-content: center; }
   .card .clean { color: var(--faint); font-size: 12.5px; padding: 4px 0; }
+  .card .t .cnt { font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .card .subs { display: flex; align-items: center; gap: 9px; width: calc(100% + 12px); margin: 0 -6px; padding: 4px 6px; border-radius: 6px; text-align: left; transition: background .15s; }
+  .card .subs:hover { background: var(--hover); }
+  .card .subs .nm { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12.5px; color: var(--text-2); }
+  .card .subs .chev { flex: none; color: var(--faint); }
   @container pane (max-width: 1180px) { .card { display: none; } }
+
+  /* Changes stay attached to the answer. Only the detail view uses the side panel. */
+  .turn-changes {
+    position: relative;
+    margin-top: 10px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: radial-gradient(120% 140% at 0% 0%, rgba(87,199,139,.11), rgba(87,199,139,0) 52%), linear-gradient(180deg, rgba(87,199,139,.05), rgba(87,199,139,0) 46%), var(--raised);
+    box-shadow: 0 1px 2px rgba(0,0,0,.14), inset 0 1px 0 rgba(255,255,255,.025);
+    overflow: hidden;
+    font-size: 13px;
+    color: var(--text-2);
+    transition: border-color .18s var(--ease), box-shadow .18s var(--ease), transform .18s var(--ease);
+    animation: turnCardIn .34s var(--ease) both;
+  }
+  .turn-changes:hover { border-color: var(--bd-hover); transform: translateY(-1px); box-shadow: 0 6px 18px rgba(20,120,70,.14), inset 0 1px 0 rgba(255,255,255,.03); }
+  .turn-changes.empty { background: var(--main); }
+  .turn-changes.empty .turn-glyph { color: var(--muted); background: var(--hover); box-shadow: none; }
+  .turn-changes.on { border-color: rgba(242,179,61,.42); box-shadow: 0 6px 18px rgba(242,179,61,.12), inset 0 1px 0 rgba(255,255,255,.03); }
+  .turn-changes.on .turn-list .panel-ic { color: var(--accent-text); }
+  @keyframes turnCardIn { from { opacity: 0; transform: translateY(6px) scale(.995); } }
+  .turn-summary, .turn-list, .turn-path, .turn-link, .net-link, .rv-pick, .rv-fold, .rv-restore { display: flex; align-items: center; gap: 7px; }
+  .turn-summary { min-height: 45px; padding: 0 9px 0 10px; gap: 5px; }
+  .turn-list, .rv-fold { min-width: 0; flex: 1; align-self: stretch; font-weight: 500; }
+  .turn-list { gap: 8px; }
+  .turn-glyph { width: 22px; height: 22px; flex: none; display: grid; place-items: center; border-radius: 7px; color: #fff; background: linear-gradient(150deg, #62cf95, #2b9560); box-shadow: 0 3px 8px rgba(30,154,90,.3), inset 0 1px 0 rgba(255,255,255,.32); }
+  .turn-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 13px; }
+  .turn-nums { display: flex; align-items: center; gap: 4px; margin-left: 2px; }
+  .turn-changes .turn-nums .add, .turn-changes .turn-nums .del { font: 600 12px/1 "Plex Mono", ui-monospace, SFMono-Regular, monospace; font-variant-numeric: tabular-nums; padding: 4.5px 8px; border-radius: 999px; border: 1px solid transparent; }
+  .turn-changes .turn-nums .add { color: var(--green); background: var(--add-bg); border-color: rgba(87,199,139,.24); }
+  .turn-changes .turn-nums .del { color: var(--red); background: var(--del-bg); border-color: rgba(226,86,75,.22); }
+  .turn-link, .net-link, .rv-restore { border-radius: 7px; padding: 5px 8px; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+  .turn-link:hover, .net-link:hover, .rv-pick:hover, .rv-restore:hover, .rv-pick.open { background: var(--hover); color: var(--text); }
+  .turn-link[data-act="rv-open"] { color: var(--accent-text); }
+  .turn-link[data-act="rv-open"]:hover { background: rgba(242,179,61,.1); color: var(--accent-text); }
+  .turn-link:disabled, .review button:disabled { opacity: .45; cursor: default; }
+  .turn-list:hover .turn-title, .turn-path:hover, .rv-fold:hover, .net-link:hover { color: var(--text); }
+  .turn-changes .i, .rv-fold .i, .rv-pick .i { flex: none; color: var(--muted); }
+  .turn-changes .turn-glyph .i { color: #fff; }
+  .turn-list .panel-ic { color: var(--faint); transition: color .18s var(--ease); }
+  .turn-list:hover .panel-ic { color: var(--accent-text); }
+  .turn-changes .chev, .rv-fold .chev { transition: transform .2s var(--ease); color: var(--muted); }
+  .turn-changes [aria-expanded=false] .chev, .rv-fold[aria-expanded=false] .chev { transform: rotate(-90deg); }
+  .turn-path { width: 100%; padding: 0 14px 0 18px; min-height: 36px; font-size: 12px; text-align: left; border-top: 1px solid var(--line-soft); color: var(--muted); }
+  .turn-path:hover { background: var(--hover); }
+  .turn-path .mono { color: var(--text-2); }
+  .turn-path .dir, .rv-fold .dir { color: var(--faint); }
+  .turn-path .dir { font-size: 11px; }
+  .turn-path .num { margin-left: auto; font: 500 11.5px "Plex Mono", ui-monospace, SFMono-Regular, monospace; }
+  .turn-path .panel-ic { color: var(--faint); }
+  .turn-path:hover .panel-ic { color: var(--accent-text); }
+  .turn-path .go { flex: none; margin-left: 4px; color: var(--faint); }
+  .turn-path:hover .go { color: var(--accent-text); }
+  .turn-more { display: flex; align-items: center; gap: 5px; width: 100%; min-height: 32px; padding: 0 14px 0 18px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 12px; text-align: left; }
+  .turn-more:hover { background: var(--hover); color: var(--text-2); }
+  .turn-more .chev { transition: transform .2s var(--ease); }
+  .turn-more[aria-expanded="true"] .chev { transform: rotate(180deg); }
+  .turn-drawer { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .26s var(--ease); }
+  .turn-drawer[inert] { grid-template-rows: 0fr; }
+  .turn-drawer > div { overflow: hidden; min-height: 0; }
+  .turn-status { color: var(--muted); font-size: 11px; white-space: nowrap; padding: 3px 7px; border-radius: 999px; background: var(--hover); }
+  .turn-changes .code { border-top: 1px solid var(--line-soft); background: var(--well); font-size: 12px; line-height: 21px; }
+  :root[data-theme="light"] .turn-changes { background: radial-gradient(120% 140% at 0% 0%, rgba(30,154,90,.09), rgba(30,154,90,0) 52%), linear-gradient(180deg, rgba(30,154,90,.04), rgba(30,154,90,0) 46%), #fff; box-shadow: 0 1px 2px rgba(20,20,30,.05); }
+  :root[data-theme="light"] .turn-changes:hover { box-shadow: 0 6px 18px rgba(20,120,70,.1); }
+  :root[data-theme="light"] .turn-changes.on { border-color: rgba(154,99,0,.32); box-shadow: 0 6px 16px rgba(154,99,0,.1); }
+  :root[data-theme="light"] .turn-glyph { background: linear-gradient(150deg, #4fc084, #23945c); box-shadow: 0 3px 8px rgba(30,120,80,.22), inset 0 1px 0 rgba(255,255,255,.35); }
+  :root[data-theme="light"] .turn-changes.empty .turn-glyph { background: var(--hover); color: var(--muted); box-shadow: none; }
+  :root[data-theme="light"] .turn-changes.empty .turn-glyph .i { color: var(--muted); }
+  :root[data-theme="light"] .turn-link[data-act="rv-open"]:hover { background: rgba(154,99,0,.08); }
+  @media (prefers-reduced-motion: reduce) {
+    .turn-changes { animation: none; }
+    .turn-changes:hover { transform: none; }
+  }
+  .rv-code { overflow-x: auto; padding: 5px 0; }
+  .rv-code .ln { min-width: max-content; padding-right: 12px; }
+  .rv-code .n { width: 33px; color: var(--muted); padding-right: 7px; }
+  .rv-code .sg { width: 16px; }
+  .rv-code .ln > :last-child { color: var(--text-2); }
+  .rv-code .ln.a > :last-child, .rv-code .ln.d > :last-child { color: var(--text); }
+  .rv-code .ln.a, .rv-code .ln.d { box-shadow: inset 2px 0 var(--green); }
+  .rv-code .ln.d { box-shadow: inset 2px 0 var(--red); }
+  .rv-code .ln a { color: inherit; }
+  .rv-mark { width: 20px; display: grid; flex: none; place-items: center; color: var(--blue); opacity: 0; }
+  .ln:hover .rv-mark, .rv-mark:focus-visible, .rv-mark.noted { opacity: 1; }
+  .rv-mark:hover { background: var(--hover); }
+  .rv-pick { max-width: 66%; margin-left: -6px; padding: 6px; font-size: 14px; color: var(--text); font-weight: 550; border-radius: 7px; }
+  .rv-pick span, .rv-fold .path { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+  .review.by-turn .rv-head { gap: 4px; padding-right: 10px; }
+  .review.by-turn .rv-sum { padding: 0 10px 0 18px; gap: 6px; font-size: 12.5px; }
+  .review.by-turn .fh { padding: 0 10px 0 14px; gap: 5px; }
+  .review.by-turn .hunk-act { padding: 3px 10px 7px; align-items: center; }
+  .review.by-turn .rv-foot { padding: 0 12px; gap: 4px; }
+  .review.by-turn .rv-foot .b { padding: 0 9px; font-size: 12.5px; }
+  .review.by-turn .rv-foot .b.ghost { color: var(--muted); }
+  .review.by-turn .rv-foot .b.ghost:hover { color: var(--red); }
+  .review.by-turn .fbody[inert] { grid-template-rows: 0fr; }
+  .review.by-turn .b.sm { font-size: 12px; }
+  .review.by-turn .code { font-size: 12px; line-height: 22px; }
+  .review.by-turn .rv-restore { color: var(--accent-text); }
+  .review.by-turn .rv-note-bar { padding: 8px 14px; display: flex; gap: 6px; align-items: center; border-top: 1px solid var(--line); font-size: 12px; }
+  .rv-note-bar:empty { display: none !important; }
+  .rv-note-bar button { color: var(--accent-text); }
+  .rv-undo-list { margin: 14px 0; max-height: 36vh; overflow: auto; }
+  .rv-undo-row { display: flex; align-items: center; padding: 9px 0; gap: 8px; font-size: 12.5px; border-bottom: 1px solid var(--line-soft); }
+  .rv-undo-row .mono { flex: 1; }
+  .rv-undo-row small { color: var(--muted); font-size: 12px; }
+  .rv-write { width: 100%; background: var(--well); border-radius: 9px; border: 1px solid var(--line); padding: 10px; font-size: 13px; line-height: 1.55; resize: vertical; margin-top: 12px; }
+  .rv-write:focus { border-color: var(--accent); }
+  .rv-patch { max-height: 44vh; overflow: auto; font-size: 12px; padding: 10px; background: var(--well); user-select: text; }
+  .turn-changes button:focus-visible, .review.by-turn button:focus-visible, .net-link:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+  .app.reviewing:has(.review.wide) .review { position: absolute; inset: 0 0 0 auto; z-index: 13; width: min(100% - 56px, 1180px); box-shadow: -12px 0 36px #0003; }
+  .review.wide .rv-inner { width: 100%; }
+  @container pane (max-width: 560px) {
+    .turn-path { padding-left: 15px; }
+    .turn-link { padding-inline: 5px; }
+    .turn-link .i, .net-link .label { display: none; }
+    .turn-summary { padding-inline: 8px; }
+    .turn-list { gap: 4px; font-size: 12px; }
+  }
+  @container pane (max-width: 410px) {
+    .turn-path .dir, .turn-list .prefix, .net-link .i { display: none; }
+    .turn-summary { flex-wrap: wrap; }
+  }
 
   /* Review panel */
   .review { width: 0; flex-shrink: 0; overflow: hidden; background: #19191a; transition: width .3s var(--ease); border-left: 1px solid transparent; }
@@ -697,6 +837,77 @@
     box-shadow: -12px 0 30px #0005;
   }
   .rv-inner { width: var(--review-w); height: 100%; display: flex; flex-direction: column; }
+  .agent-mark { width: 16px; height: 16px; flex: none; vertical-align: middle; }
+  .agent-marks, .agent-summary, .agent-heading, .agent-event, .agent-row, .agent-meta { display: flex; align-items: center; gap: 8px; }
+  .agent-marks { gap: 3px; }
+  .agent-marks .agent-mark:nth-child(n+5) { display: none; }
+  @container pane (min-width: 520px) {
+    .agent-summary .agent-marks .agent-mark:nth-child(n+5) { display: block; }
+  }
+  .agent-marks .agent-mark, .agent-event .agent-mark, .dtab .agent-mark { width: 14px; height: 14px; }
+  .agent-summary { min-width: 0; color: var(--muted); font-size: 14px; text-align: left; min-height: 25px; }
+  .agent-summary .chev { flex: none; transition: transform .2s var(--ease); }
+  .agent-summary[aria-expanded="true"] .chev { transform: rotate(90deg); }
+  .agent-summary:hover, .agent-event:hover, .agent-overview:hover { color: var(--text); }
+  .agent-overview { display: none; flex: none; font-size: 12.5px; color: var(--muted); padding: 4px 7px; border-radius: 6px; }
+  .agent-overview:hover, .agent-event:hover, .agent-row:hover { background: var(--hover); }
+  @container pane (max-width: 1180px) { .agent-overview { display: block; } }
+  .app.reviewing .agent-overview { display: block; }
+  .agent-log { margin: 8px 0 2px 7px; border-left: 1px solid var(--line); padding-left: 10px; }
+  .agent-event { min-height: 32px; padding: 3px 7px; font-size: 13.5px; border-radius: 6px; color: var(--muted); }
+  .agent-list, .agent-chat { max-width: 760px; margin: 0 auto; padding: 22px clamp(16px, 2vw, 32px) 40px; }
+  .agent-group { margin-bottom: 28px; }
+  .agent-group h3, .agent-empty { margin: 0 0 6px; color: var(--muted); font-size: 13px; font-weight: 400; }
+  .agent-empty { padding: 9px 0; color: var(--faint); }
+  .agent-row { gap: 12px; width: calc(100% + 16px); margin: 0 -8px; padding: 11px 8px; border-radius: 8px; font-size: 14px; color: var(--text); }
+  .agent-row .agent-mark { width: 20px; height: 20px; }
+  .agent-row small, .agent-meta small { margin-left: auto; color: var(--muted); font-size: 12px; }
+  .agent-row .active { color: var(--accent-text); }
+  .agent-meta { position: sticky; top: 0; z-index: 2; padding: 8px 14px; font-size: 13px; border-bottom: 1px solid var(--line-soft); background: #19191a; }
+  [data-theme="light"] .agent-meta { background: #fbfbfc; }
+  .agent-chat { display: flex; flex-direction: column; gap: 14px; overflow-wrap: anywhere; }
+  .agent-chat .step-head { flex-wrap: wrap; row-gap: 3px; }
+  .agent-chat .out { overflow-x: auto; }
+  .agent-chat .umsg { gap: 5px; }
+  .agent-chat .umsg small { color: var(--muted); font-size: 12px; padding-right: 6px; }
+  .agent-chat .step + .step { margin-top: -5px; }
+  .agent-chat .relay-body { color: var(--text-2); font-size: 14px; line-height: 1.65; white-space: pre-wrap; user-select: text; }
+  .agent-chat .step-head .relay-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .agent-chat .relay-label small { margin-left: 8px; color: var(--muted); font-size: 12.5px; }
+  .dock-strip { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .rv-top > .icon-btn { flex: none; }
+  .dock-strip:has(.dtab:nth-child(5)) { gap: 1px; }
+  .dock-strip:has(.dtab:nth-child(5)) .dtab { padding: 0 2px 0 6px; }
+  .dock-strip:has(.dtab:nth-child(5)) .dtab-main { gap: 4px; }
+  .dock-strip:has(.dtab:nth-child(5)) .count { display: none; }
+  .dock-strip .x:focus-visible { opacity: 1; }
+  .agent-chat p.say code { white-space: pre-wrap; }
+  .rv-tabs { flex: none; display: flex; align-items: flex-end; gap: 2px; padding: 0 10px; border-bottom: 1px solid var(--line-soft); overflow-x: auto; scrollbar-width: none; }
+  .rv-tabs::-webkit-scrollbar { display: none; }
+  .rv-tabs[hidden] { display: none; }
+  .rv-tab { flex: none; height: 34px; max-width: 190px; display: flex; align-items: center; color: var(--muted); white-space: nowrap; transition: color .15s, box-shadow .2s; }
+  .rv-tab:hover { color: var(--text-2); }
+  .rv-tab.on { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+  .rv-tab .rv-tab-main { height: 100%; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0 2px 0 9px; font-size: 12.5px; color: inherit; }
+  .rv-tab .rv-tab-main .lbl { overflow: hidden; text-overflow: ellipsis; }
+  .rv-tab .x { width: 17px; height: 17px; flex: none; display: grid; place-items: center; padding: 0; margin: 0 5px 0 2px; border-radius: 4px; color: var(--faint); opacity: 0; transition: opacity .12s; }
+  .rv-tab:hover .x, .rv-tab.on .x { opacity: 1; }
+  .rv-tab .x:hover { background: var(--hover); color: var(--text); }
+  /* The dock is a tabbed panel of its own, opened only when something needs it. */
+  .rv-top { flex: none; height: 52px; display: flex; align-items: center; gap: 4px; padding: 0 8px 0 10px; border-bottom: 1px solid var(--line-soft); overflow-x: auto; scrollbar-width: none; }
+  .rv-top::-webkit-scrollbar { display: none; }
+  .rv-top .grow { flex: 1; }
+  .dtab { height: 32px; flex: none; max-width: 210px; display: flex; align-items: center; padding: 0 4px 0 10px; border-radius: 9px; color: var(--muted); white-space: nowrap; transition: background .15s, color .15s; }
+  .dtab:hover { background: var(--hover); color: var(--text-2); }
+  .dtab.on { background: var(--raised-2); color: var(--text); }
+  .dtab .dtab-main { height: 100%; min-width: 0; display: flex; align-items: center; gap: 7px; padding: 0; font-size: 13px; color: inherit; }
+  .dtab .lbl { overflow: hidden; text-overflow: ellipsis; }
+  .dtab .count { padding: 0 6px; border-radius: 5px; background: var(--hover); color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .dtab .i { flex: none; color: var(--faint); transition: color .15s; }
+  .dtab.on .i, .dtab:hover .i { color: var(--text-2); }
+  .dtab .x { width: 20px; height: 20px; flex: none; display: grid; place-items: center; padding: 0; margin-left: 2px; border-radius: 6px; color: var(--faint); opacity: 0; transition: opacity .12s, background .12s, color .12s; }
+  .dtab:hover .x, .dtab.on .x { opacity: 1; }
+  .dtab .x:hover { background: var(--hover); color: var(--text); }
   .rv-head { height: 52px; flex-shrink: 0; display: flex; align-items: center; gap: 18px; padding: 0 10px 0 18px; border-bottom: 1px solid var(--line-soft); }
   .tab { height: 52px; display: flex; align-items: center; gap: 7px; font-size: 14px; color: var(--muted); transition: color .15s, box-shadow .2s; }
   .tab:hover { color: var(--text-2); }
@@ -791,6 +1002,11 @@
   .dialog .b:disabled { opacity: .4; pointer-events: none; }
   .dialog .field { margin-top: 16px; }
   .dialog .field > label { display: block; color: var(--muted); font-size: 12.5px; margin-bottom: 6px; }
+  .ap-files { margin-top: 12px; padding: 2px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }
+  .ap-files > div { display: flex; align-items: center; gap: 10px; min-height: 34px; min-width: 0; }
+  .ap-files > div + div { border-top: 1px solid var(--line-soft); }
+  .ap-files .mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rv-out pre { margin: 0; max-height: 280px; overflow: auto; padding: 10px 18px 12px; font: 12px/19px "Geist Mono", ui-monospace, monospace; color: var(--text-2); white-space: pre-wrap; word-break: break-word; user-select: text; }
   .dialog .box { height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-radius: 10px; background: #151516; border: 1px solid var(--line); font-size: 13.5px; color: var(--text); transition: border-color .15s; }
   .dialog .box:focus-within { border-color: #45454c; }
   .dialog .box.pick { padding-right: 4px; }
@@ -3778,7 +3994,9 @@
   <symbol id="message" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></symbol>
   <symbol id="rows" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/></symbol>
   <symbol id="columns" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/></symbol>
+  <symbol id="agent-report" viewBox="0 0 24 24"><path d="M21.6 3.6 15 21a.8.8 0 0 1-1.5 0L10 14l-7-3.5a.8.8 0 0 1 0-1.5l17.4-6.6a.9.9 0 0 1 1.2 1.2Z"/><path d="M10 14 21 3"/></symbol>
   <symbol id="bot" viewBox="0 0 24 24"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></symbol>
+  <symbol id="bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 6-3 7-3 9h18c0-2-3-3-3-9M10 21a3 3 0 0 0 4 0"/></symbol>
   <symbol id="sliders" viewBox="0 0 24 24"><path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M2 14h4"/><path d="M10 8h4"/><path d="M18 16h4"/></symbol>
   <symbol id="keyboard" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="5" rx="2"/><path d="M6 9h.01"/><path d="M10 9h.01"/><path d="M14 9h.01"/><path d="M18 9h.01"/><path d="M7 15h10"/></symbol>
   <symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
@@ -3821,16 +4039,15 @@
 
   <main class="main" id="main"></main>
 
-  <aside class="review" id="review">
+  <aside class="review" id="review" tabindex="-1" aria-label="改动审查" inert>
     <div class="rv-inner">
-      <div class="rv-head">
-        <button class="tab" data-act="tab" data-tab="changes">改动 <span class="count" id="tabCount">0</span></button>
-        <button class="tab" data-act="tab" data-tab="terminal">终端</button>
-        <span class="grow"></span>
-        <button class="icon-btn" data-act="toggle-review" title="关闭"><svg class="i"><use href="#x"/></svg></button>
-      </div>
+      <div class="rv-top" id="rvTop"></div>
+      <div class="rv-tabs" id="rvTabs" hidden></div>
+      <div class="rv-head" id="sourceHead" style="display:none"></div>
       <div class="rv-sum" id="rvSum"></div>
       <div class="rv-body" id="rvBody"></div>
+      <div class="rv-note-bar" id="rvNotesBar"></div>
+      <div class="rv-foot" id="sourceFoot" style="display:none"></div>
       <div class="rv-foot" id="rvFoot">
         <button class="b ghost danger" data-act="discard-all"><svg class="i s"><use href="#undo"/></svg>撤销全部</button>
         <span class="grow"></span>
@@ -4305,6 +4522,174 @@ const sessions = [
     ],
   },
 ];
+
+// Review demo. A slot is a single non-overlapping region in the sample files.
+// Each turn keeps its own before/after image. The session compares the outer two.
+function reviewEdit(path, line, before, after, lead = "", tail = "") {
+  return { key: path + ":" + line, path, line, before, after, lead, tail, active: true };
+}
+function reviewFiles(edits) {
+  const files = new Map(), regions = new Map();
+  for (const e of edits) {
+    const group = regions.get(e.key) || [];
+    group.push(e);
+    regions.set(e.key, group);
+  }
+  for (const group of regions.values()) {
+    const { path, line, before, lead, tail } = group[0], { after } = group.at(-1);
+    if (before.join("\n") === after.join("\n")) continue;
+    const lines = [...(lead ? [" " + lead] : []), ...before.map(x => "-" + x),
+      ...after.map(x => "+" + x), ...(tail ? [" " + tail] : [])];
+    const context = lines.length - before.length - after.length;
+    const h = hunk(`@@ -${line || 0},${before.length + context} +${line || 1},${after.length + context} @@`, lines);
+    h.edits = group;
+    if (!files.has(path)) files.set(path, file(path, [], line === 0));
+    files.get(path).hunks.push(h);
+  }
+  return [...files.values()];
+}
+const layoutRows = ["    let range = view.visible_rows();", "    let rows = grid.layout(range);"];
+const drawStart = "fn paint(grid: &mut Grid, view: &View) {", drawEnd = "    grid.draw(rows);";
+const reviewTurns = [
+  { id: "t1", prompt: "结果表有 10 万行，帮我优化滚动性能。", reply: "绘制时只布局视口内的行。最后一行即使只露出一部分，也会正常显示。", edits: [
+    reviewEdit("src/grid.rs", 42, ["    let rows = grid.layout_all();"], layoutRows, drawStart, drawEnd),
+    reviewEdit("src/viewport.rs", 18, [], [
+      "    pub fn visible_rows(&self) -> Range<usize> {",
+      "        let start = self.first_row();",
+      "        let end = start + self.page_size() + 1;",
+      "        start..end.min(self.row_count)",
+      "    }"
+    ], "impl View {", "}"),
+  ] },
+  { id: "t2", prompt: "再加个缓存，避免重复布局。", reply: "相邻两帧复用重叠的行，只计算刚滚入视口的部分。列宽变化时会清空缓存。", edits: [
+    reviewEdit("src/grid.rs", 42, layoutRows, [
+      "    let visible = view.visible_rows();",
+      "    grid.cache.resize(view.width());",
+      "    let rows = grid.cached_layout(visible);"
+    ], drawStart, drawEnd),
+    reviewEdit("src/cache.rs", 23, [], [
+      "    pub fn resize(&mut self, width: Pixels) {",
+      "        if self.width != width {",
+      "            self.rows.clear();",
+      "            self.width = width;",
+      "        }",
+      "    }"
+    ], "impl RowCache {", "}"),
+    reviewEdit("src/cache.rs", 41, [], [
+      "    pub fn cached_layout(&mut self, visible: Range<usize>) -> &[Row] {",
+      "        let overlap_start = visible.start.max(self.first);",
+      "        let overlap_end = visible.end.min(self.last);",
+      "",
+      "        if overlap_start < overlap_end {",
+      "            let offset = overlap_start - self.first;",
+      "            let keep = &self.rows[offset..offset + (overlap_end - overlap_start)];",
+      "            let mut next = Vec::with_capacity(visible.len());",
+      "            next.extend_from_slice(keep);",
+      "            self.rows = next;",
+      "            self.first = overlap_start;",
+      "        } else {",
+      "            self.rows.clear();",
+      "            self.first = visible.start;",
+      "        }",
+      "",
+      "        for row in self.rows.len()..visible.len() {",
+      "            let index = self.first + row;",
+      "            let height = self.measure(index);",
+      "            self.rows.push(Row { index, height });",
+      "        }",
+      "",
+      "        self.last = self.first + self.rows.len();",
+      "        &self.rows",
+      "    }",
+      "",
+      "    fn measure(&self, index: usize) -> Pixels {",
+      "        let width = self.width - GUTTER;",
+      "        let text = &self.source[index];",
+      "        let lines = (text.len() + width - 1) / width;",
+      "        px((lines.max(1) as f32) * LINE_HEIGHT)",
+      "    }"
+    ], "impl RowCache {", ""),
+  ] },
+  { id: "t3", prompt: "补一下边界测试。", reply: "补了 6 项边界测试，覆盖末屏滚动、缓存复用和裁剪行高，全部通过。", open: true, edits: [
+    reviewEdit("tests/scroll.rs", 31, [], [
+      "#[test]", "fn last_page_stops_at_end() {", "    let view = View::at_row(98, 100);",
+      "    assert_eq!(view.visible_rows(), 98..100);", "}"
+    ], "}"),
+    reviewEdit("tests/scroll.rs", 69, [], [
+      "#[test]", "fn resize_invalidates_rows() {", "    let mut cache = populated_cache();",
+      "    cache.resize(px(800.));", "    assert!(cache.is_empty());", "}"
+    ], "}"),
+    reviewEdit("tests/viewport.rs", 12, [], [
+      "#[test]", "fn visible_rows_clamps_to_count() {", "    let view = View::at_row(97, 100);",
+      "    assert_eq!(view.visible_rows(), 97..100);", "}"
+    ], "}"),
+    reviewEdit("tests/layout_cache.rs", 44, [], [
+      "#[test]", "fn cache_keeps_overlap() {", "    let mut cache = populated_cache();",
+      "    cache.scroll_to(4);", "    assert_eq!(cache.rows(), 2);", "}"
+    ], "}"),
+    reviewEdit("tests/row_layout.rs", 27, [], [
+      "#[test]", "fn clipped_last_row_keeps_height() {", "    let rows = layout_rows(px(21.));",
+      "    assert_eq!(rows.last().unwrap().height, px(21.));", "}"
+    ], "}"),
+    reviewEdit("tests/grid.rs", 58, [], [
+      "#[test]", "fn draw_only_touches_visible() {", "    let grid = grid_with(100_000);",
+      "    assert_eq!(grid.drawn_rows(), 31);", "}"
+    ], "}"),
+  ] },
+];
+for (const t of reviewTurns) t.files = reviewFiles(t.edits);
+const reviewSession = {
+  id: "reviewturns", project: "kestrel-db", branch: "perf/scroll-cache",
+  title: "结果表滚动性能优化", time: "刚刚", ctx: 41, status: "idle",
+  agent: "codex", model: "codex/gpt-6.2-sol", mode: "edits",
+  items: reviewTurns.flatMap(t => [
+    { id: uid(), type: "user", text: t.prompt },
+    { id: uid(), type: "say", text: t.reply, reviewId: t.id },
+    ...(t.id === "t2" ? [step("run", "运行了", { cmd: "cargo bench -p viewer scroll", took: "38 秒", out: ["scroll/100k_rows   time:   [1.87 ms 1.91 ms 1.96 ms]", "                   change: [−91.4% −91.1% −90.8%]", "Performance has improved."] })] : []),
+  ]),
+  reviewTurns, source: "session", folds: {}, notes: [], restores: [],
+  reviewTabs: [], reviewTabId: null, pickFile: null,
+  branchOnly: reviewFiles([reviewEdit("src/config.rs", 12, ["const PAGE: usize = 20;"], ["const PAGE: usize = 40;"])]),
+};
+function updateReviewFiles(s) {
+  const edits = s.reviewTurns.flatMap(t => t.edits).filter(e => e.active);
+  s.net = reviewFiles(edits);
+  s.files = reviewFiles(edits.filter(e => !e.committed));
+  for (const t of s.reviewTurns) t.files = reviewFiles(t.edits.filter(e => e.active));
+}
+updateReviewFiles(reviewSession);
+if (["#review-turns", "#review-overall", "#review-dock", "#review-turn-dock"].includes(location.hash)) sessions.splice(2, 0, reviewSession);
+
+const ISOLATED_SCENES = ["#crew-isolated", "#crew-isolated-review", "#crew-isolated-export", "#crew-isolated-apply", "#crew-isolated-apply-conflict", "#crew-isolated-applied"];
+const isolatedExample = {
+  base: "8f2a9c4", command: "python3 -m unittest", member: "Pi", summary: "修复了分页末尾少一条记录的问题。",
+  files: reviewFiles([reviewEdit("pagination.py", 2, ["    end = min(offset + size, len(items) - 1)"], ["    end = min(offset + size, len(items))"], "def page(items, offset, size):", "    return items[offset:end]")]),
+};
+const PARALLEL_SCENES = ["#crew-parallel", "#crew-parallel-running", "#crew-parallel-review", "#crew-parallel-failed"];
+/* The end of the test output is kept when the combined check fails, so the user can see why. */
+const failedOutput = `running 2 tests
+test full_page ... ok
+test last_partial_page_keeps_the_final_item ... FAILED
+
+failures:
+
+---- last_partial_page_keeps_the_final_item stdout ----
+thread 'last_partial_page_keeps_the_final_item' panicked at paging/tests/page.rs:5:5:
+assertion \`left == right\` failed
+  left: [2]
+ right: [2, 3]
+
+failures:
+    last_partial_page_keeps_the_final_item
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+
+error: test failed, to rerun pass \`-p paging --test page\``;
+const parallelExample = [
+  { path:"pagination.py", task:"修复分页末尾少一条记录的问题。", edit:reviewEdit("pagination.py", 2, ["    end = min(offset + size, len(items) - 1)"], ["    end = min(offset + size, len(items))"], "def page(items, offset, size):", "    return items[offset:end]") },
+  { path:"normalize.py", task:"让名称匹配忽略首尾空格。", edit:reviewEdit("normalize.py", 2, ["    return name.lower()"], ["    return name.strip().lower()"], "def normalize(name):", "") },
+];
+const deliveryTasks = { one:"修复分页末尾少一条记录的问题。", two:"修复分页末尾少一条记录，并让名称匹配忽略首尾空格。" };
 
 /* ---------- app state ---------- */
 const state = {
@@ -5944,7 +6329,7 @@ function renderSidebar() {
   }
   for (const p of PROJECTS) {
     if (sidebarUi.project && sidebarUi.project !== p.name) continue;
-    const list = sessions.filter(s => s.project === p.name && show(s));
+    const list = sessions.filter(s => s.project === p.name && !s.subagent && show(s));
     if (filtered && !list.length) continue;
     const closed = sidebarUi.closed.has(p.name);
     html += `<div class="project ${closed ? "closed" : ""} ${p.justAdded ? "enter" : ""}" data-act="toggle-project" data-project="${p.name}">
@@ -6143,13 +6528,18 @@ function closeMention() {
 function drawMention() {
   const { el, hits, dirs, sel } = mention;
   const people = hits.filter(f => f.member);
-  const files = hits.filter(f => !f.member);
+  const crew = hits.filter(f => f.crew);
+  const files = hits.filter(f => !f.member && !f.crew);
   const memberRows = people.length ? `<div class="mh">单独聊 · 在右侧打开这一位</div>` + people.map((f, i) =>
     `<button class="mi member ${i === sel ? "kb" : ""}" data-i="${i}">${agentMark(f.member.agent)}<span class="fn">${esc(AGENTS[f.member.agent].name)}</span><span class="md">${esc(modelName(f.member.model))}</span></button>`).join("") : "";
+  const crewRows = crew.length ? `<div class="mh">交给智能体 · 只读，结果回到这里</div>` + crew.map((f, k) => {
+    const i = k + people.length;
+    return `<button class="mi member ${i === sel ? "kb" : ""}" data-i="${i}">${f.crew.mark}<span class="fn">${esc(f.crew.name)}</span><span class="rel">${esc(f.crew.sub)}</span></button>`;
+  }).join("") : "";
   if (people.length && !dirs) { el.innerHTML = memberRows; return; }
-  el.innerHTML = memberRows + `<div class="mh">引用文件 · 在 ${dirs} 个目录里找</div>` + (files.length
+  el.innerHTML = memberRows + crewRows + `<div class="mh">引用文件 · 在 ${dirs} 个目录里找</div>` + (files.length
     ? files.map((f, k) => {
-      const i = k + people.length;
+      const i = k + people.length + crew.length;
       const name = f.rel.split("/").pop();
       const parent = f.rel.slice(0, -name.length).replace(/\/$/, "");
       return `<button class="mi ${i === sel ? "kb" : ""}" data-i="${i}">${icon("file", "s ic")}<span class="fn">${esc(name)}</span><span class="rel mono">${esc(parent)}</span><span class="where">${icon("folder", "xs")}${esc(folderName(f.dir))}</span></button>`;
@@ -6163,7 +6553,8 @@ function updateMention(input) {
   const { dirs, hits: fileHits } = mentionFiles(current(), m[2]);
   const q = m[2].toLowerCase();
   const people = isGroup(current()) ? current().group.members.filter(x => !q || AGENTS[x.agent].name.toLowerCase().includes(q) || modelName(x.model).toLowerCase().includes(q)).map(member => ({ member })) : [];
-  const hits = [...people, ...fileHits];
+  const crew = window.crew.mentionRows(current(), m[2]);
+  const hits = [...people, ...crew, ...(crew.length ? fileHits.slice(0, 5) : fileHits)];
   if (!mention) {
     const el = document.createElement("div");
     el.className = "menu mention";
@@ -6185,6 +6576,16 @@ function updateMention(input) {
 function pickMention(i) {
   const f = mention?.hits[i];
   if (!f) return;
+  if (f.crew) {
+    const { input, start } = mention;
+    const s = current();
+    input.value = s.text = input.value.slice(0, start) + input.value.slice(input.selectionStart);
+    input.selectionStart = input.selectionEnd = start;
+    closeMention();
+    autosize(input);
+    window.crew.attach(s, window.crew.plan(0, f.crew.r));
+    return;
+  }
   if (f.member) {
     const { input, start } = mention;
     const s = current();
@@ -6632,6 +7033,7 @@ function projectMenu(anchor, name) {
 function stepMeta(it) {
   if (it.status === "running") return "";
   if (it.status === "stopped") return `<span style="color:var(--faint);font-size:12.5px">已停止</span>`;
+  if (it.bad) return `<span class="took" style="color:var(--red);font-size:12.5px">✕ ${esc(it.took || "未通过")}</span>`;
   return it.took ? `<span class="ok took">✓ ${it.took}</span>` : "";
 }
 
@@ -6745,12 +7147,16 @@ function seedCommandWatch() {
 
 function renderStep(it, s) {
   if (it.watch) return renderCommandWatch(it, s);
-  const kindIcon = { read: "eye", edit: "edit", run: "terminal", call: "wrench" }[it.kind];
+  const kindIcon = { read: "eye", edit: "edit", run: "terminal", call: "wrench", report: "agent-report", peer: "message" }[it.kind];
   let head = esc(it.title);
   let body = "";
+  if (it.kind === "report" || it.kind === "peer") {
+    head = `<span class="relay-label">${head}${it.summary ? `<small>${esc(it.summary)}</small>` : ""}</span>`;
+    body = `<div class="relay-body">${fmt(it.text)}</div>`;
+  }
   if (it.kind === "read") {
     head += ` <span class="mono chips">${it.chips.map(c => `<span class="chip">${c}</span>`).join("")}</span>`;
-    body = `<div class="flist mono">${it.files.map(f => `<button>${icon("file", "s dim")}${esc(f)}</button>`).join("")}</div>`;
+    body = `<div class="flist mono">${it.files.map(f => `<button ${s?.memberIcon ? `data-act="jump-file" data-path="${esc(f)}"` : ""}>${icon("file", "s dim")}${esc(f)}</button>`).join("")}</div>`;
   }
   if (it.kind === "edit") {
     const list = it.list;
@@ -6764,8 +7170,8 @@ function renderStep(it, s) {
   }
   const content = `${icon(kindIcon, "ic")}${head}${stepMeta(it)}${icon("right", "s chev")}`;
   return `<div class="it step ${it.open ? "open" : ""}" data-item="${it.id}" aria-busy="${it.status === "running"}">
-    <button class="step-head" data-act="toggle-step" data-id="${it.id}">${it.status === "running" ? runningLine(content) : content}</button>
-    <div class="step-body"><div><div class="step-inner">${body}</div></div></div>
+    <button class="step-head" ${s?.memberIcon ? `aria-expanded="${it.open}"` : ""} data-act="toggle-step" data-id="${it.id}">${it.status === "running" ? runningLine(content) : content}</button>
+    <div class="step-body" ${s?.memberIcon && !it.open ? "inert" : ""}><div><div class="step-inner">${body}</div></div></div>
   </div>`;
 }
 
@@ -6780,7 +7186,7 @@ function renderApproval(it) {
     if (it.state === "denied") return `<div class="it resolved no" data-item="${it.id}">${icon("shield-x", "ic")}已拒绝 ${call}</div>`;
     if (it.state === "pending") return `<div class="it waiting" data-item="${it.id}">${icon("shield", "ic")}等你批准 ${call}<span class="where">在下方处理 ${icon("down", "xs")}</span></div>`;
   }
-  const cmd = `<span class="mono cmd">${esc(it.cmd)}</span>${it.subagent ? `<span class="from">来自子 Agent ${esc(it.subagent.name)}</span>` : ""}`;
+  const cmd = `<span class="mono cmd">${esc(it.cmd)}</span>${it.subagent ? `<span class="from">来自子智能体 ${esc(it.subagent.name)}</span>` : ""}`;
   if (it.state === "allowed" && it.edited) return `<div class="it resolved" data-item="${it.id}">${icon("shield", "ic")}已允许你修改后的命令 ${cmd}</div>`;
   if (it.state === "allowed") return `<div class="it resolved" data-item="${it.id}">${icon("shield", "ic")}${it.always ? (it.native ? "已允许，本对话内允许同类请求" : "已允许，本对话内不再询问") : "已允许"}${it.subagent ? ` ${cmd}` : ""}</div>`;
   if (it.state === "denied") return `<div class="it resolved no" data-item="${it.id}">${icon("shield-x", "ic")}已拒绝 ${cmd}${it.reason ? `<span style="color:var(--faint)">· ${esc(it.reason)}</span>` : ""}</div>`;
@@ -6801,7 +7207,12 @@ function renderAskLine(it) {
 }
 
 function renderItem(it, s) {
+  if (it.type === "collaboration") return renderTeamLog(it, s);
+  if (it.type === "isolated-result") return renderIsolatedRun(it);
   if (it.type === "crew") return window.crew.runCard(it);
+  if (it.type === "crew-call") return window.crew.callStep(it);
+  if (it.type === "assignment") return `<div class="it umsg" data-item="${it.id}">
+    <small>主智能体</small><div class="user">${fmt(it.text)}</div></div>`;
   if (it.type === "user" && (it.count || it.to)) return renderGroupUser(it, s);
   if (it.type === "round") return renderRound(it, s);
   if (it.type === "summary") return renderSummary(it, s);
@@ -6810,17 +7221,21 @@ function renderItem(it, s) {
     if (msgEdit?.id === it.id) return renderMsgEdit(it, s, files);
     const bubble = it.text ? `<div class="user">${inlineRefs(it.text, it.parts, agentKey(s))}</div>` : "";
     it.at ||= Date.now();
-    const edit = it.text && !isGroup(s) ? `<button class="icon-btn" data-act="edit-msg" data-id="${it.id}" title="编辑" aria-label="编辑">${icon("edit", "s")}</button>` : "";
+    const edit = it.text && !isGroup(s) && !s.subagent ? `<button class="icon-btn" data-act="edit-msg" data-id="${it.id}" title="编辑" aria-label="编辑">${icon("edit", "s")}</button>` : "";
     return `<div class="it umsg" data-item="${it.id}" tabindex="-1">
       ${files ? `<div class="user-col">${files}${bubble}</div>` : bubble}
       <div class="umsg-meta">
         <span class="at" title="${esc(msgTime(it.at, true))}">${esc(msgTime(it.at))}</span>
         <button class="icon-btn" data-act="copy-msg" data-id="${it.id}" title="复制" aria-label="复制">${icon("copy", "s")}</button>
         ${edit}
-        <button class="icon-btn" data-act="fork" data-id="${it.id}" title="从这里分叉，原对话保持不变" aria-label="从这里分叉">${icon("fork", "s")}</button>
-        ${(s.id === "zt4812" && !m4t.off || m2Scene() === "menus") && !isGroup(s) ? `<button class="icon-btn" data-act="${s.id === "zt4812" ? "m4t-message-menu" : "m2-message-menu"}" title="消息的插件动作" aria-label="消息的插件动作">${icon("more", "s")}</button>` : ""}
+        ${s.subagent ? "" : `<button class="icon-btn" data-act="fork" data-id="${it.id}" title="从这里分叉，原对话保持不变" aria-label="从这里分叉">${icon("fork", "s")}</button>`}
+        ${(s.id === "zt4812" && !m4t.off || m2Scene() === "menus") && !isGroup(s) && !s.subagent ? `<button class="icon-btn" data-act="${s.id === "zt4812" ? "m4t-message-menu" : "m2-message-menu"}" title="消息的插件动作" aria-label="消息的插件动作">${icon("more", "s")}</button>` : ""}
       </div>
     </div>`;
+  }
+  if (it.reviewId && s.reviewTurns) {
+    const turn = s.reviewTurns.find(t => t.id === it.reviewId);
+    return `<div class="it" data-item="${it.id}"><p class="say">${fmt(it.text)}</p>${turnSummary(s, turn)}</div>`;
   }
   if (it.type === "say") return `<p class="it say" data-item="${it.id}">${fmt(it.text)}${it.streaming ? '<span class="caret"></span>' : ""}</p>`;
   if (it.type === "think") return `<div class="it thinking" data-item="${it.id}">${icon("sparkle", "s")}<span class="shimmer">${esc(it.text)}</span></div>`;
@@ -7053,6 +7468,19 @@ const GROUP_SUGGESTIONS = [
   ["eye", "评审这份设计，指出风险和遗漏"],
 ];
 
+function projectPlace(s) {
+  const project = `<button class="b" data-act="project-menu">${icon("folder", "s")}<span class="name">${esc(s.project)}</span>${icon("down", "s")}</button>`;
+  if (isGroup(s)) return `<div class="where">在 ${project} 的 <span class="branch mono">${icon("branch", "s")}${esc(s.branch)}</span> 分支上讨论 · 成员只读</div>`;
+  if (!s.branch) return `<div class="where project-place">在 ${project} 中工作</div>`;
+  return `<div class="where project-place">
+    <span class="project-name">${s.worktree ? "从" : "在"} ${project} 的</span>
+    <button class="b ghost work-target" data-act="work-target" aria-haspopup="true">
+      <span class="branch mono">${icon("branch", "s")}<span class="name">${esc(s.branch)}</span></span>
+      ${s.worktree ? "分支创建 Worktree" : "分支上直接修改"}${icon("down", "s")}
+    </button>
+  </div>`;
+}
+
 function renderThread(s) {
   const p = paneOf(s);
   if (!p) return;
@@ -7067,7 +7495,7 @@ function renderThread(s) {
       <h1>${isGroup(s) ? "要讨论什么？" : s.project ? "要做什么？" : "要聊什么？"}</h1>
       ${modeSwitch(s)}
       ${s.project
-        ? `<div class="where">在 <button class="b" data-act="project-menu">${icon("folder", "s")}${esc(s.project)}${icon("down", "s")}</button> 的 <span class="branch mono">${icon("branch", "s")}${esc(s.branch)}</span> 分支上${isGroup(s) ? "讨论 · 成员只读" : "工作"}</div>`
+        ? projectPlace(s)
         : `<div class="where"><button class="b" data-act="project-menu" title="选一个项目，或保持不关联">${icon("message", "s")}不关联项目${icon("down", "s")}</button><span class="free">${isGroup(s) ? "成员只读，" : ""}在独立的空目录里运行，不读写你的项目</span></div>`}
     </div>${isGroup(s) ? seatsHtml(s) : ""}`;
     const ideas = isGroup(s) ? GROUP_SUGGESTIONS : s.project ? SUGGESTIONS : CHAT_SUGGESTIONS;
@@ -7148,21 +7576,31 @@ function renderTabs(p) {
     const menuOpen = openMenuEl && sessionMenuTarget?.tab === id && sessionMenuTarget.pane === p.id;
     const classes = ["ptab", id === p.active ? "on" : "", s.tabEnter ? "enter" : "", menuOpen ? "open" : ""].join(" ");
     s.tabEnter = false;
-    return `<div class="${classes}" draggable="true" data-act="tab-open" data-id="${id}" data-pane="${p.id}" title="${esc(title)}\n${esc(where)} · ${esc(by)}">${tabMark(s)}<span class="t">${esc(title)}</span><button class="x" data-act="tab-close" data-id="${id}" data-pane="${p.id}" title="关闭 ⌘W">${icon("x", "xs")}</button></div>`;
+    return `<div class="${classes}" draggable="true" data-act="tab-open" data-id="${id}" data-pane="${p.id}" title="${esc(title)}\n${esc(where)} · ${esc(by)}">${tabMark(s) || (s.subagent ? `<span class="mark">${icon("bot", "xs")}</span>` : "")}<span class="t">${esc(title)}</span><button class="x" data-act="tab-close" data-id="${id}" data-pane="${p.id}" title="关闭 ⌘W">${icon("x", "xs")}</button></div>`;
   }).join("");
   el.querySelector(".tabs .on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   const last = p === state.panes[state.panes.length - 1];
+  const session = findSession(p.active);
+  const changes = B6.changes && session.reviewTurns;
   el.querySelector(".win").innerHTML = last ? `
     <button class="icon-btn" data-act="split" title="向右拆分 ⌘D">${icon("split")}</button>
     <button class="icon-btn" data-act="open-terminal" title="终端">${icon("terminal")}</button>
     <button class="icon-btn" data-act="session-menu" title="更多">${icon("more")}</button>
-    ${B6.changes ? `<button class="icon-btn ${state.review ? "on" : ""}" data-act="toggle-review" title="审查面板 ⌘\\">${icon("panel")}</button>` : ""}` : "";
+    ${B6.changes && !changes ? `<button class="icon-btn ${state.review ? "on" : ""}" data-act="toggle-review" title="审查面板 ⌘\\">${icon("panel")}</button>` : ""}` : "";
 }
 
 function renderComposer(s) {
   const p = paneOf(s);
   if (!p) return;
   const el = paneEl(p);
+  if (s.subagent) {
+    el.classList.add("ro");
+    const strip = el.querySelector(".ro-strip");
+    const html = `${icon("lock", "s")}<span>只读 · 子智能体「${esc(s.subagent)}」的工作记录</span>`;
+    if (strip.dataset.html !== html) { strip.innerHTML = html; strip.dataset.html = html; }
+    return;
+  }
+  el.classList.remove("ro");
   const q = selector => el.querySelector(selector);
   const ag = agentKey(s);
   const agentBtn = q(".agent-btn");
@@ -7224,12 +7662,14 @@ function renderComposer(s) {
     send.className = "send";
     send.disabled = q("textarea.input").value.trim().length === 0 && !s.attachments?.length && !s.cmd;
     send.title = isBusy(s) ? "加入队列 ⏎" : "发送 ⏎";
+    if (s.worktree && !group && !isBusy(s)) send.title = "在 Worktree 中执行 ⏎";
     send.innerHTML = `<svg class="i" style="stroke-width:2.2"><use href="#up"/></svg>`;
   }
   let placeholder = "补充要求，@ 引用文件，/ 调用命令";
   if (!s.items.length) placeholder = "描述任务，@ 引用文件，/ 调用命令";
   if (group) placeholder = s.items.length ? "继续问答题成员 · 点「查看全文」或 @ 某位，可以单独聊" : `描述要讨论的方案或问题，成员会${s.group.debate ? "各自回答、互相回应，再由主持人总结" : "各自回答，再由主持人总结"}`;
   else if (!s.project && !s.items.length) placeholder = "随便问点什么";
+  if (s.subagent) placeholder = `给「${s.subagent}」补充要求，@ 引用文件`;
   if (s.status === "running") placeholder = "运行中，回车把消息加入队列";
   if (state.recording && p.id === state.focus) placeholder = "正在听…";
   const cmdPicked = s.cmd && findCommand(ag, s.cmd);
@@ -7880,23 +8320,32 @@ function lastRun(s) {
 function renderCard(s) {
   const card = inPane(s, ".card");
   if (!card) return;
-  const visible = s.items.length > 0 && Boolean(s.branch) && !isGroup(s);
+  const visible = s.items.length > 0 && (Boolean(s.branch) || s.team?.length > 0) && !isGroup(s);
   card.classList.toggle("hide", !visible);
   if (!visible) return;
-  const files = s.files;
-  const t = totals(files);
-  const shown = files.slice(0, 4);
-  let html = `<div class="t">改动<span class="grow"></span>${diffNums(t.add, t.del)}</div>
-    <div class="br">${icon("branch", "s ic")}<span class="mono" style="overflow:hidden;text-overflow:ellipsis">${esc(s.project)} · ${esc(s.branch)}</span></div><hr>`;
-  if (files.length) {
-    html += shown.map(f => `<button class="file ${f.justAdded ? "enter" : ""}" data-act="jump-file" data-path="${esc(f.path)}">${icon("file", "s ic")}<span class="grow mono">${esc(f.name)}</span>${diffNums(fileAdd(f), fileDel(f))}</button>`).join("");
-    if (files.length > shown.length) html += `<div class="clean">还有 ${files.length - shown.length} 个文件</div>`;
-    if (B6.changes) html += `<div class="foot"><button class="b" data-act="toggle-review">审查</button><button class="b primary" data-act="commit">提交…</button></div>`;
-    files.forEach(f => { f.justAdded = false; });
-  } else if (s.committed) {
-    html += `<div class="clean">已提交 <span class="mono">${s.committed}</span>，工作区是干净的</div>`;
-  } else {
-    html += `<div class="clean">还没有改动</div>`;
+  let html = "";
+  if (s.branch) {
+    const files = s.files;
+    const t = totals(files);
+    const shown = files.slice(0, 4);
+    html = `<div class="t">改动<span class="grow"></span>${diffNums(t.add, t.del)}</div>
+      <div class="br">${icon("branch", "s ic")}<span class="mono" style="overflow:hidden;text-overflow:ellipsis">${esc(s.project)} · ${esc(s.branch)}</span></div><hr>`;
+    if (files.length) {
+      html += shown.map(f => `<button class="file ${f.justAdded ? "enter" : ""}" data-act="jump-file" data-path="${esc(f.path)}">${icon("file", "s ic")}<span class="grow mono">${esc(f.name)}</span>${diffNums(fileAdd(f), fileDel(f))}</button>`).join("");
+      if (files.length > shown.length) html += `<div class="clean">还有 ${files.length - shown.length} 个文件</div>`;
+      if (B6.changes) html += `<div class="foot"><button class="b" data-act="rv-open" data-source="session">审查</button><button class="b primary" data-act="commit">提交…</button></div>`;
+      files.forEach(f => { f.justAdded = false; });
+    } else if (s.committed) {
+      html += `<div class="clean">已提交 <span class="mono">${s.committed}</span>，工作区是干净的</div>`;
+    } else {
+      html += `<div class="clean">还没有改动</div>`;
+    }
+  }
+  if (s.team?.length) {
+    html += `${html ? "<hr>" : ""}<div class="t">子智能体</div>
+      <button class="subs" data-act="team-progress" aria-label="子智能体总览 · ${teamStatus(s)}">
+        ${agentMarks(s)}<span class="grow nm">${teamStatus(s)}</span>${icon("right","xs chev")}
+      </button>`;
   }
   const run = lastRun(s);
   if (run) {
@@ -7926,7 +8375,7 @@ function renderHunk(h) {
 }
 
 function renderTerminal(s) {
-  const runs = s.items.filter(it => it.kind === "run");
+  const runs = [...(s.teamRuns || []), ...s.items.filter(it => it.kind === "run")];
   if (!runs.length) return `<div class="rv-empty">${icon("terminal", "ic")}这个对话还没运行过命令</div>`;
   const blocks = runs.map(r => {
     const caret = r.status === "running" ? '\n<span class="caret"></span>' : "";
@@ -7947,19 +8396,464 @@ function reviewNotesHtml(s) {
     <div class="rv-notes-list">${n.comments.map(c => `<button class="rv-note" data-act="jump-file" data-path="${esc(c.path)}"><span class="sev ${tone[c.severity]}">${{ error: "问题", warning: "建议", info: "提示" }[c.severity]}</span><span class="body"><span class="mono loc">${esc(c.path)}${c.line ? `:${c.line}` : ""}</span><span class="tx">${esc(c.text)}</span></span></button>`).join("")}</div>
   </section>`;
 }
-function renderReview() {
+
+function reviewStats(files) {
+  const { add, del } = totals(files);
+  return add || del ? diffNums(add, del) : '<span class="num">0</span>';
+}
+function syncTurnHighlight(s) {
+  const p = paneOf(s), el = p && paneEl(p);
+  if (!el) return;
+  const open = state.review && state.tab === "changes";
+  el.querySelectorAll(".turn-changes").forEach(c => c.classList.toggle("on", open && s.source === c.dataset.turnId));
+}
+function reviewSources(s) {
+  return [
+    ...(["ready", "exported", "applied", "failed"].includes(s.delivery?.status) ? [{ id: "delivery", label: "Worktree", files: s.delivery.files }] : []),
+    { id: "session", label: "本次会话", files: s.net },
+    { id: "work", label: "未提交改动", files: s.files },
+    { id: "base", label: "与 main 比较", files: [...s.net, ...s.branchOnly] },
+    ...s.reviewTurns.slice().reverse().map(t => ({ ...t, label: t.prompt })),
+  ];
+}
+function reviewSource(s, id = s.source) {
+  return reviewSources(s).find(v => v.id === id);
+}
+function reviewCode(s, f, h, inline = false) {
+  const rows = h.rows.map((r, i) => {
+    const line = r.new ?? r.old, side = r.new == null ? "旧" : "新";
+    const noted = !inline && s.notes.some(n => n.hunk === h.id && n.index === i);
+    const mark = inline ? "" : `<button class="rv-mark ${noted ? "noted" : ""}" data-act="rv-comment" data-id="${h.id}" data-i="${i}" title="${noted ? "编辑" : "添加"}批注 · ${side}版第 ${line} 行">${icon(noted ? "message" : "plus", "s")}</button>`;
+    return `<div class="ln ${r.sign === "+" ? "a" : r.sign === "-" ? "d" : ""}">${mark}<span class="n">${r.old ?? ""}</span><span class="n">${r.new ?? ""}</span><span class="sg">${r.sign === "-" ? "−" : r.sign}</span><span>${highlight(r.code)}</span></div>`;
+  }).join("");
+  return `<div class="rv-code code mono" aria-label="${esc(f.path)}">${rows}</div>`;
+}
+const TURN_INLINE_FILES = 3;
+const INLINE_DIFF_LIMIT = 30;
+function turnSummary(s, t) {
+  const changed = t.edits.filter(e => e.active);
+  const status = !changed.length ? "已撤回" : changed.length < t.edits.length ? "部分撤回" : changed.every(e => e.committed) ? "已提交" : "";
+  const restore = s.restores.at(-1)?.some(e => t.edits.includes(e));
+  const rows = (t.showAll ? t.files : t.files.slice(0, TURN_INLINE_FILES)).map(f => {
+    const big = fileAdd(f) + fileDel(f) > INLINE_DIFF_LIMIT;
+    return `<button class="turn-path" data-act="${big ? "turn-file" : "inline-toggle"}" data-turn="${t.id}" data-id="${f.id}" data-path="${esc(f.path)}" aria-expanded="${big ? "false" : !!f.expanded}" title="${esc(f.path)}${big ? " · 改动较多，在右侧查看" : ""}">
+      ${big ? icon("panel","xs panel-ic") : icon("down","xs chev")}${icon("file","s")}<span class="mono">${esc(f.name)}</span><span class="dir mono">${esc(f.dir)}</span>${reviewStats([f])}${big ? `<span class="go">${icon("external","xs")}</span>` : ""}
+    </button>${big ? "" : `<div class="turn-drawer" ${f.expanded ? "" : "inert"}><div>${f.hunks.map(h => reviewCode(s, f, h, true)).join("")}</div></div>`}`;
+  }).join("");
+  const hidden = t.files.length - TURN_INLINE_FILES;
+  const more = hidden > 0 ? `<button class="turn-more" data-act="turn-more" data-turn="${t.id}" aria-expanded="${!!t.showAll}">${icon("down","xs chev")}${t.showAll ? `收起其余 ${hidden} 个文件` : `展开更多 ${hidden} 个文件`}</button>` : "";
+  const showing = state.review && state.tab === "changes" && s.source === t.id;
+  return `<section class="turn-changes ${changed.length ? "" : "empty"} ${showing ? "on" : ""}" data-turn-id="${t.id}">
+    <div class="turn-summary">
+      <div class="turn-list">
+        <span class="turn-glyph">${icon(changed.length ? "edit" : "undo","xs")}</span>
+        <span class="turn-title">${changed.length ? `<span class="prefix">修改了 </span>${t.files.length} 个文件` : "本轮改动已撤回"}</span>
+        ${changed.length ? `<span class="turn-nums">${reviewStats(t.files)}</span>` : ""}
+      </div>
+      ${status && changed.length ? `<span class="turn-status">${status}</span>` : ""}
+      ${restore ? `<button class="turn-link" data-act="rv-restore">恢复</button>` :
+        !changed.length || changed.every(e => e.committed) ? "" : `<button class="turn-link" data-act="rv-undo" data-source="${t.id}">${icon("undo","s")}撤回</button>`}
+      ${changed.length ? `<button class="turn-link" data-act="rv-open" data-source="${t.id}">${icon("diff","s")}审查</button>` : ""}
+    </div>
+    ${rows || more ? `<div class="turn-files">${rows}${more}</div>` : ""}
+  </section>`;
+}
+function reviewEntry(s) {
+  const on = state.review && state.tab === "changes" && s.source === "session" && isFocused(s);
+  return `<button class="net-link ${on ? "on" : ""}" data-act="rv-open" data-source="session" title="查看本次会话的净改动" aria-expanded="${on}">${reviewStats(s.net)}${icon("diff")}<span class="label">改动</span></button>`;
+}
+function reviewTabLabel(s, tab) {
+  if (tab.label) return tab.label;
+  if (tab.file) return tab.file.split("/").pop();
+  if (tab.source === "session") return "本次会话";
+  const t = s.reviewTurns?.find(t => t.id === tab.source);
+  return t ? t.prompt : reviewSource(s, tab.source)?.label || tab.source;
+}
+function ensureReviewTab(s, id, file = null) {
+  s.reviewTabs ??= [];
+  const tabId = file ? id + "|" + file : id;
+  if (!s.reviewTabs.some(t => t.id === tabId)) s.reviewTabs.push({ id: tabId, source: id, file });
+  return s.reviewTabs.find(t => t.id === tabId);
+}
+function activateReviewTab(s, tab) {
+  s.reviewTabId = tab.id;
+  s.source = tab.source;
+  s.pickFile = tab.file || null;
+}
+function renderReviewTabs(s) {
+  const el = $("#rvTabs");
+  if (!s.reviewTurns) { el.hidden = true; el.innerHTML = ""; return; }
+  s.reviewTabs ??= [];
+  // One plain source tab adds nothing on top of the dock's own "改动" tab.
+  if (s.reviewTabs.length === 1 && s.reviewTabs[0].id === "session") { el.hidden = true; el.innerHTML = ""; return; }
+  el.hidden = false;
+  el.innerHTML = s.reviewTabs.map(t => `<div class="rv-tab ${t.id === s.reviewTabId ? "on" : ""}" title="${esc(reviewTabLabel(s, t))}">
+    <button class="rv-tab-main" data-act="rv-tab" data-id="${esc(t.id)}" aria-current="${t.id === s.reviewTabId ? "page" : "false"}">
+      ${icon(t.file ? "file" : t.source === "session" ? "diff" : "message", "xs")}<span class="lbl">${esc(reviewTabLabel(s, t))}</span>
+    </button>
+    <button class="x" data-act="rv-tab-close" data-id="${esc(t.id)}" aria-label="关闭 ${esc(reviewTabLabel(s, t))}">${icon("x","xs")}</button>
+  </div>`).join("");
+  el.querySelector(".rv-tab.on")?.scrollIntoView({ inline: "nearest", block: "nearest" });
+}
+function showReviewSource(id, file = null) {
   const s = current();
-  const files = s.files;
-  document.querySelectorAll(".tab").forEach(tab => tab.classList.toggle("on", tab.dataset.tab === state.tab));
-  $("#tabCount").textContent = files.length;
-  const body = $("#rvBody");
-  if (state.tab === "terminal") {
-    $("#rvSum").style.display = "none";
-    $("#rvFoot").style.display = "none";
-    body.innerHTML = renderTerminal(s);
-    body.scrollTop = body.scrollHeight;
+  if (s.reviewTurns) {
+    activateReviewTab(s, ensureReviewTab(s, id, file));
+  } else {
+    s.source = id;
+    s.pickFile = null;
+  }
+  openReview("changes");
+  $("#rvBody").scrollTop = 0;
+  $("#review").focus({ preventScroll: true });
+}
+function reviewStage(s, h) {
+  // Only a complete, matching working-tree hunk is stageable.
+  return s.files.flatMap(f => f.hunks).find(x => x.edits.length === h.edits.length && x.edits.every((e,i) => e === h.edits[i]));
+}
+function reviewBlock(s, f, closed) {
+  const readOnly = s.source === "base" || s.source === "delivery";
+  const blocks = f.hunks.map(h => {
+    const local = reviewStage(s, h);
+    const reason = undoReason(s, h);
+    const stage = local && !readOnly ? `<button class="b sm" data-act="stage-hunk" data-id="${local.id}">${local.staged ? "取消暂存" : "暂存这块"}</button>` : "";
+    return `<div class="hunk" data-hunk="${h.id}"><div>
+      ${reviewCode(s, f, h, s.source === "delivery")}
+      ${readOnly ? "" : `<div class="hunk-act">
+        ${reason ? `<span class="turn-status">${reason}</span>` : `<button class="b sm ghost danger" data-act="rv-undo" data-hunk="${h.id}">撤回这块</button>`}${stage}
+      </div>`}
+    </div></div>`;
+  }).join("");
+  return `<div class="fblock ${closed ? "closed" : ""}" data-file="${esc(f.path)}">
+    <div class="fh"><button class="rv-fold mono" data-act="rv-fold" data-id="${f.id}" aria-expanded="${!closed}">
+      ${icon("down","s chev")}<span class="path" title="${esc(f.path)}"><span class="dir">${esc(f.dir)}</span>${esc(f.name)}</span><span class="grow"></span>${reviewStats([f])}</button>
+      ${readOnly ? "" : `<button class="icon-btn" title="撤回 ${esc(f.name)}" data-act="rv-undo" data-file="${f.id}" ${f.hunks.every(h => undoReason(s, h)) ? "disabled" : ""}>${icon("undo","s")}</button>`}
+    </div><div class="fbody" ${closed ? "inert" : ""}><div>${blocks}</div></div>
+  </div>`;
+}
+function openTeamProgress() {
+  openReview("collab");
+  $("#rvBody").scrollTop = 0;
+  $("#review").focus({preventScroll:true});
+}
+/* 24-unit silhouettes share the same optical weight at 14, 16 and 20px.
+   Each member keeps one motif across events, overview and transcript tabs. */
+const teamMotifs = {
+  orbit: `<circle cx="12" cy="12" r="8.8" fill="#24b59c"/>
+    <path fill="#78edd0" d="M4.2 15.8a8.8 8.8 0 0 1 14-10.1Q14 13.5 4.2 15.8Z"/>
+    <path d="M3.4 11C-1 17.2 2.2 20 12 15.6S25.8 4.3 19 5.5" fill="none" stroke="#139584" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M4 17.4Q14.8 16 20 8.6" fill="none" stroke="#c0fff0" stroke-width="1.5" stroke-linecap="round"/>
+    <circle cx="8.1" cy="8.4" r="1.55" fill="#dcfff4"/>`,
+  nova: `<path fill="#9161e8" d="M10.3 2Q11.5-.4 12.6 2C14.2 7.6 15.5 9.4 21 11Q23.7 12 21 13C15.2 14.8 14.1 16.3 12.6 22Q11.5 24.5 10.3 22C8.8 16.4 7.6 14.7 2 13Q-.5 12 2 11C7.6 9.4 8.7 7.6 10.3 2Z"/>
+    <path fill="#c29cff" d="m11.5 1 0 11H1Q9 9.6 11.5 1Zm0 22V12H22Q14 14 11.5 23Z"/>
+    <path fill="#f5e7ff" d="m11.5 7.4 3.2 4.6-3.2 4.6L8.3 12Z"/><circle cx="19.6" cy="4.2" r="2" fill="#ac80ff"/>`,
+  bloom: `<g fill="#e4518c"><circle cx="12" cy="6.4" r="5.1"/><circle cx="17.4" cy="10.4" r="5.1"/>
+    <circle cx="15.4" cy="16.8" r="5.1"/><circle cx="8.6" cy="16.8" r="5.1"/><circle cx="6.6" cy="10.4" r="5.1"/></g>
+    <path fill="#ff98bc" d="M12 12C-.6 13 1 3.8 7.3 5.5 8.1-.7 17.2.1 17 6c6.2-.6 6.9 9.1-.4 9.3Q17 10 12 12Z"/>
+    <circle cx="12" cy="12" r="4.1" fill="#c83877"/><circle cx="12" cy="11.5" r="2.9" fill="#ffe4a1"/>`,
+  pinwheel: [0,90,180,270].map(a => `<g transform="rotate(${a} 12 12)"><path fill="#ed892d" d="M12 12 3 5Q9-1 16 2Z"/><path fill="#ffca56" d="M12 12 3 5 12 6Z"/></g>`).join("") + '<circle cx="12" cy="12" r="2.2" fill="#fff2bc"/>',
+  layers: `<path fill="#3763d4" d="m1 16 11-6 11 6-11 7Z"/><path fill="#518ffa" d="m1 11.6 11-6 11 6-11 7Z"/>
+    <path fill="#9ad9ff" d="m1 7.3 11-6.2 11 6.2-11 6.6Z"/><path fill="#6ab0ff" d="m1 7.3 11 1.4 11-1.4-11 6.6Z"/>`,
+  leaf: `<path fill="#319761" d="M11 17C9 8 14 3 22 2c1 8-3 15-11 15Z"/>
+    <path fill="#90d96a" d="M11 17C9 8 14 3 22 2L11 17ZM10 16C3 16 1 11 1 6c6 0 10 2 9 10Z"/>
+    <path fill="none" stroke="#279668" stroke-width="2.4" stroke-linecap="round" d="M11 21q0-6 5-11m-5 8-5-7"/>`,
+  sunset: `<path d="M3 13a9 9 0 1 1 18 0Z" fill="#ff7555"/><path d="M6 13a6 6 0 0 1 12 0Z" fill="#ffbc5d"/>
+    <path d="M2 15h20l-2.5 3h-15Zm4.5 5h11q-5.5 5-11 0Z" fill="#f45953"/>`,
+  frost: [0,60,120,180,240,300].map(a => `<path transform="rotate(${a} 12 12)" d="M12 12V2M9 4l3 3 3-3" fill="none" stroke="${a%120 ? "#1caac8" : "#58cced"}" stroke-width="2.45" stroke-linecap="round" stroke-linejoin="round"/>`).join("") + '<circle cx="12" cy="12" r="2.6" fill="#d7fcff"/>',
+  wings: [1,-1].map(side => `<g transform="translate(12 0) scale(${side} 1)"><path fill="#b657cc" d="M0 13C2 6 13-1 11 8q-1 6-6 6c10 3-3 13-5 3Z"/>
+    <path fill="#e899f6" d="M0 13C2 6 13-1 11 8L0 14Z"/><path fill="#f6c5ff" d="M1 15q7-2 5 1t-5 2Z"/></g>`).join("") + '<rect x="10.65" y="9.2" width="2.7" height="10" rx="1.35" fill="#8746b7"/>',
+  ruby: `<path fill="#d74062" d="m1 9 5-6h12l5 6-11 13Z"/><path fill="#ff8993" d="M1 9 6 3h12l5 6Z"/>
+    <path fill="#ffb5b8" d="m7 9 5-6 5 6Z"/><path fill="#f65a75" d="m7 9 5 13 5-13Z"/><path fill="#fd7791" d="m1 9 11 13L7 9Z"/>`,
+  summit: `<circle cx="17.8" cy="5.9" r="3.6" fill="#ffb652"/>
+    <path fill="#5969ce" d="m.6 20 9.2-17 6 10 2-3 5.6 10Z"/><path fill="#829dfa" d="m.6 20 9.2-17L13 20Z"/>
+    <path fill="#d2eeff" d="m5.2 11.5 4.6-8.6 5.1 8.6-4-1.9-2 2.7-1.8-2Z"/>`,
+  honey: `<path fill="#e79a1b" d="M12 1 21.6 6.5v11L12 23l-9.6-5.5v-11Z"/>
+    <path fill="#ffd265" d="M12 1 21.6 6.5 12 12 2.4 6.5Z"/><path fill="#ffb633" d="M12 12v11l-9.6-5.5v-11Z"/>
+    <path fill="#fff0ad" d="m12 6.2 5 2.9v5.8l-5 2.9-5-2.9V9.1Z"/><path fill="#d88922" d="m12 8.8 2.8 1.6v3.2L12 15.2l-2.8-1.6v-3.2Z"/>`
+};
+function teamMemberIcon(member) {
+  return `<svg class="agent-mark" viewBox="0 0 24 24" aria-hidden="true">${teamMotifs[member.memberIcon] ?? teamMotifs.orbit}</svg>`;
+}
+function teamStatus(s) {
+  const active = s.team.filter(member => member.status === "running").length;
+  const done = s.team.length - active;
+  return [active && `${active} 活跃`, done && `${done} 完成`].filter(Boolean).join(" · ");
+}
+function agentMarks(s) {
+  return `<span class="agent-marks">${s.team.map(teamMemberIcon).join("")}</span>`;
+}
+function renderTeamLog(it, s) {
+  const names = s.team.map(member => member.title);
+  const label = names.length > 4 ? `${names.length} 个子智能体` : new Intl.ListFormat("zh-CN").format(names);
+  const summary = s.team.some(member => member.status === "running") ? teamStatus(s) : "已完成";
+  const events = s.events.map(([id, action]) => {
+    const member = s.team.find(entry => entry.id === id);
+    return `<button class="agent-event" data-act="team-open" data-sub="${id}">${teamMemberIcon(member)}${esc(member.title)} ${esc(action)}</button>`;
+  }).join("");
+  return `<div class="it step ${it.open ? "open" : ""}" data-item="${it.id}">
+    <div class="agent-heading">
+      <button class="agent-summary" data-act="toggle-step" data-id="${it.id}" aria-expanded="${it.open}">
+        ${agentMarks(s)}<span aria-live="polite">${esc(label)} ${summary}</span>${icon("right","xs chev")}
+      </button>
+      <button class="agent-overview" data-act="team-progress" aria-label="子智能体总览">总览</button>
+    </div>
+    <div class="step-body" ${it.open ? "" : "inert"}><div><div class="agent-log">${events}</div></div></div>
+  </div>`;
+}
+function renderTeamProgress(s) {
+  const group = (title, active) => {
+    const members = s.team.filter(member => (member.status === "running") === active);
+    const rows = members.map(member => `<button class="agent-row" data-act="team-open" data-sub="${member.id}">
+      ${teamMemberIcon(member)}${esc(member.title)}<small class="${active ? "active" : ""}">${active ? esc(member.action) : "刚刚"}</small>
+    </button>`).join("");
+    return `<section class="agent-group"><h3>${title} · ${members.length}</h3>
+      ${rows || `<p class="agent-empty">${active ? "没有运行中的子智能体" : "还没有结束的子智能体"}</p>`}</section>`;
+  };
+  return `<div class="agent-list" aria-live="polite">${group("活跃",true)}${group("已结束",false)}</div>`;
+}
+function openTeamMember(id) {
+  const s = current();
+  if (!s.team?.some(member => member.id === id)) return;
+  s.teamTabs ??= [];
+  if (!s.teamTabs.includes(id)) s.teamTabs.push(id);
+  openReview(id);
+  $("#rvBody").scrollTop = 0;
+  $("#review").focus({preventScroll:true});
+}
+function renderMember(member) {
+  return `<div class="agent-meta">
+    <button class="icon-btn" data-act="team-progress" aria-label="返回子智能体总览">${icon("left","s")}</button>
+    ${teamMemberIcon(member)}${esc(member.title)}<small>${member.status === "running" ? esc(member.action) : "已完成"} · DeepSeek-Flash</small>
+  </div><div class="agent-chat" data-member="${member.id}">${member.items.map(item => renderItem(item,member)).join("")}</div>`;
+}
+function renderSourceReview(s) {
+  const src = reviewSource(s);
+  const pick = s.pickFile ? src.files.filter(f => f.path === s.pickFile) : [];
+  if (s.pickFile && !pick.length) s.pickFile = null;
+  const files = pick.length ? pick : src.files;
+  const closed = s.folds[src.id] ??= new Set(files.slice(1).map(f => f.path));
+  if (s.pickFile) closed.delete(s.pickFile);
+  const allClosed = files.every(f => closed.has(f.path));
+  const work = src.id === "work", net = src.id === "session";
+  const delivery = src.id === "delivery" ? s.delivery : null;
+  const local = s.files.flatMap(f => f.hunks);
+  const staged = local.filter(h => h.staged).length;
+  const headLabel = s.pickFile ? `${src.label} › ${s.pickFile.split("/").pop()}` : src.label;
+  $("#sourceHead").innerHTML = `<button class="rv-pick" data-act="rv-pick" aria-haspopup="menu" title="${esc(headLabel)}"><span>${esc(headLabel)}</span>${icon("down","s")}</button>
+    ${reviewStats(files)}<span class="grow"></span>
+    <button class="icon-btn" data-act="rv-wide" title="${s.wide ? "还原宽度" : "加宽审查面板"}">${icon(s.wide ? "compress" : "columns")}</button>
+    <button class="icon-btn" data-act="toggle-review" title="关闭审查">${icon("x")}</button>`;
+  $("#rvSum").style.display = "";
+  const failed = delivery?.status === "failed";
+  $("#rvSum").innerHTML = `<span>${files.length} 个文件</span>${delivery ? (failed ? `<span class="del">· 测试未通过</span>` : `<span class="ok">· 测试通过</span>`) : src.id === "base" ? "· 只读" : ""}
+    ${(net || work) && staged ? `<span class="ok">· 已暂存 ${staged} 块</span>` : ""}<span class="grow"></span>
+    ${s.restores.length ? `<button class="rv-restore" data-act="rv-restore" title="恢复上次撤回的改动">恢复</button>` : ""}
+    ${files.length ? `<button class="b ghost sm" data-act="rv-fold-all">${allClosed ? "全部展开" : "全部折叠"}</button>` : ""}
+    ${delivery ? "" : `<button class="icon-btn" data-act="rv-more" title="更多审查操作">${icon("more")}</button>`}`;
+  const outputClosed = closed.has("#output");
+  const output = failed ? `<div class="fblock rv-out ${outputClosed ? "closed" : ""}" data-file="#output">
+    <div class="fh"><button class="rv-fold" data-act="rv-fold-output" aria-expanded="${!outputClosed}">${icon("down","s chev")}${icon("terminal","s")}<span>测试输出</span><span class="grow"></span><span class="dim">最后 16 KB</span></button></div>
+    <div class="fbody" ${outputClosed ? "inert" : ""}><div><pre>${esc(delivery.output)}</pre></div></div></div>` : "";
+  const evidence = delivery ? `<div class="rv-sum" style="height:auto;padding-bottom:10px"><span class="mono">${esc(delivery.base)} · ${esc(delivery.command)}</span></div>${output}` : "";
+  $("#rvBody").innerHTML = evidence + (work ? reviewNotesHtml(s) : "") + (files.length
+    ? files.map(f => reviewBlock(s, f, closed.has(f.path))).join("")
+    : `<div class="rv-empty">${icon("check-circle","ic")}${work ? "没有未提交改动" : "本次会话没有净改动"}</div>`);
+  $("#rvNotesBar").innerHTML = s.notes.length ? `<span>${s.notes.length} 条批注</span><span class="grow"></span><button data-act="rv-send-notes">合并到输入框 ${icon("arrow-top","xs")}</button>` : "";
+  const foot = $("#sourceFoot");
+  if (delivery) {
+    foot.style.display = "";
+    foot.innerHTML = failed
+      ? `<span>测试未通过，不能导出或应用</span>`
+      : delivery.status === "applied"
+      ? `<span>已应用到项目 · 未提交</span><span class="grow"></span><button class="b ghost" data-act="delivery-unapply">${icon("undo","s")}撤销应用</button><button class="b" data-act="rv-open" data-source="work">查看未提交改动</button>`
+      : `<span>${delivery.status === "exported" ? "补丁已导出" : "原工作区未改动"}</span><span class="grow"></span><button class="b" data-act="delivery-export">${icon("download","s")}导出补丁…</button><button class="b primary" data-act="delivery-apply">${icon("check","s")}应用到项目…</button>`;
     return;
   }
+  const canUndo = files.some(f => f.hunks.some(h => !undoReason(s,h)));
+  foot.style.display = src.id === "base" || !files.length ? "none" : "";
+  foot.innerHTML = `<button class="b ghost" data-act="rv-undo" ${canUndo ? "" : "disabled"}>${icon("undo","s")}${net ? "撤回会话改动" : work ? "撤回未提交改动" : "撤回本轮"}</button><span class="grow"></span>
+    ${net || work ? `<button class="b" data-act="stage-all" ${local.length ? "" : "disabled"}>${staged && staged === local.length ? "取消暂存" : "暂存全部"}</button>
+      <button class="b primary" data-act="commit" ${local.length ? "" : "disabled"}>提交…</button>` :
+      `<button class="b" data-act="rv-open" data-source="session">查看本次会话</button>`}`;
+}
+
+function undoReason(s, h) {
+  if (!h.edits.some(e => e.active)) return "已撤回";
+  if (h.edits.some(e => e.committed)) return "已提交";
+  const live = s.files.flatMap(f => f.hunks).find(x => x.edits.includes(h.edits.at(-1)));
+  if (!live || live.edits.at(-1) !== h.edits.at(-1)) return "后续轮次已修改";
+  return live.staged ? "已暂存" : "";
+}
+function refreshReviewDemo(s) {
+  for (const t of s.reviewTurns) {
+    const el = inPane(s, `[data-turn-id="${t.id}"]`);
+    if (el) el.outerHTML = turnSummary(s, t);
+  }
+  renderCard(s);
+  renderStatus();
+}
+function reviewUndo(d) {
+  const s = current(), src = reviewSource(s, d.source);
+  const blocks = src.files.filter(f => !d.file || d.file === f.id).flatMap(f =>
+    f.hunks.filter(h => !d.hunk || d.hunk === h.id).map(h => ({ f, h, reason: undoReason(s,h) })));
+  const safe = blocks.filter(b => !b.reason);
+  const title = d.hunk ? "撤回这块改动" : d.file ? "撤回文件改动" : src.prompt ? "撤回本轮改动" :
+    src.id === "work" ? "撤回未提交改动" : "撤回会话改动";
+  const rows = blocks.map(({ f, h, reason }) => `<div class="rv-undo-row">${icon(reason ? "lock" : "undo","s")}<span class="mono">${esc(f.path)}${f.hunks.length > 1 ? " · L" + h.edits[0].line : ""}</span>
+    ${reason ? `<small>${reason}，保留</small>` : diffNums(h.add,h.del)}</div>`).join("");
+  const {panel, close} = sessionDialog(title + "？", `<p class="sub">${esc(src.label)} · ${safe.length ? `将还原 ${safe.length} 块改动。撤回后可以恢复，对话记录会保留。` : "没有可安全撤回的改动。"}</p>
+    <div class="rv-undo-list">${rows}</div>
+    <div class="foot"><button class="b ghost" data-x="close">取消</button>
+    <button class="b" data-x="ok" style="background:var(--red);color:white" ${safe.length ? "" : "disabled"}>确认撤回</button></div>`, "undo");
+  panel.querySelector('[data-x="ok"]').onclick = () => {
+    const edits = safe.flatMap(({h}) => h.edits);
+    s.restores.push(edits);
+    edits.forEach(e => { e.active = false; });
+    close();
+    rebuildReviewDemo(s);
+    toast("已撤回 " + safe.length + " 块改动", { icon:"undo" });
+  };
+}
+function rebuildReviewDemo(s) {
+  const staged = new Set(s.files.flatMap(f => f.hunks).filter(h => h.staged).flatMap(h => h.edits));
+  updateReviewFiles(s);
+  for (const f of s.files) for (const h of f.hunks) h.staged = h.edits.every(e => staged.has(e));
+  refreshReviewDemo(s);
+}
+function reviewComment(d) {
+  const s = current(), src = reviewSource(s);
+  const f = src.files.find(f => f.hunks.some(h => h.id === d.id));
+  const h = f.hunks.find(h => h.id === d.id), index = Number(d.i), r = h.rows[index];
+  const note = s.notes.find(n => n.hunk === h.id && n.index === index);
+  const location = f.path + ":" + (r.new ?? r.old) + (r.new == null ? "（旧版）" : "");
+  const {panel, close} = sessionDialog("行内批注", `<div class="sub mono">${esc(location)}</div><pre class="rv-patch mono">${highlight(r.code)}</pre>
+    <textarea rows="3" class="rv-write" aria-label="批注" placeholder="这里需要怎么改？"></textarea>
+    <div class="foot">${note ? '<button class="b ghost danger" data-x="remove">删除</button>' : ""}<span class="grow"></span><button class="b ghost" data-x="close">取消</button><button class="b primary" data-x="ok">保存批注</button></div>`, "message");
+  const input = panel.querySelector("textarea"), ok = panel.querySelector('[data-x="ok"]');
+  input.value = note?.text || "";
+  input.focus();
+  input.oninput = () => ok.disabled = !input.value.trim();
+  input.oninput();
+  const apply = text => {
+    s.notes = s.notes.filter(n => n !== note);
+    if (text) s.notes.push({ hunk: h.id, index, at: src.label + " · " + location, code: r.code.trim(), text });
+    close();
+    renderReview();
+  };
+  ok.onclick = () => apply(input.value.trim());
+  if (note) panel.querySelector('[data-x="remove"]').onclick = () => apply("");
+}
+function reviewMore(_, target) {
+  const s = current(), src = reviewSource(s), disabled = !src.files.length;
+  showMenu(target, [
+    {label:"复制补丁", icon:"copy", disabled, action:"copy"},
+    {label:"导出补丁…", icon:"download", disabled, action:"save"},
+    ...(s.source === "work" ? [{label:"插件审查", icon:"scan-eye", disabled, action:"plugin"}] : []),
+    {sep:true}, {label:"打开终端", icon:"terminal", action:"terminal"},
+  ], async e => {
+    if (e.action === "plugin") return ACTIONS["rv-review"]({}, target);
+    if (e.action === "terminal") return openReview("terminal");
+    const patch = src.files.map(f => [`diff --git a/${f.path} b/${f.path}`, `--- a/${f.path}`, `+++ b/${f.path}`,
+      ...f.hunks.flatMap(h => [h.header, ...h.rows.map(r => r.sign + r.code)])].join("\n")).join("\n") + "\n";
+    if (e.action === "copy") {
+      try { await navigator.clipboard.writeText(patch); toast("已复制示例补丁"); }
+      catch { toast("无法访问剪贴板，请导出补丁", {kind:"warn"}); }
+    } else {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([patch], {type:"text/plain"}));
+      a.download = "example-" + src.id + ".patch";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+  }, true, null, "end");
+}
+
+const DOCK_TABS = {
+  changes: { label: "改动", icon: "diff" },
+  collab: { label: "子智能体", icon: "bot" },
+  terminal: { label: "终端", icon: "terminal" },
+};
+function dockTabOf(s) { return s?.dockTab || "changes"; }
+function dockTabs(s) {
+  const off = s.dockClosed || new Set();
+  const files = s.reviewTurns ? s.net : s.files;
+  const tabs = [{ id: "changes", count: files?.length || 0 }];
+  if (s.team?.length) {
+    tabs.push({ id: "collab" });
+    for (const id of s.teamTabs || []) {
+      const member = s.team.find(entry => entry.id === id);
+      if (member) tabs.push({ id, label: member.title, member });
+    }
+  }
+  tabs.push({ id: "terminal", count: 0 });
+  return tabs.filter(t => !off.has(t.id)).map(t => ({ ...DOCK_TABS[t.id], ...t }));
+}
+function renderDockTabs(s) {
+  const cur = dockTabOf(s);
+  const tabs = dockTabs(s).map(t => `<div class="dtab ${t.id === cur ? "on" : ""}" data-tab="${esc(t.id)}">
+    <button class="dtab-main" data-act="dock-tab" data-tab="${t.id}" role="tab" aria-selected="${t.id === cur}">
+      ${t.member ? teamMemberIcon(t.member) : icon(t.icon, "xs")}<span class="lbl">${esc(t.label)}</span>${t.count ? `<span class="count">${t.count}</span>` : ""}
+    </button>
+    <button class="x" data-act="dock-tab-close" data-tab="${t.id}" aria-label="关闭${esc(t.label)}">${icon("x", "xs")}</button>
+  </div>`).join("");
+  $("#rvTop").innerHTML = `<div class="dock-strip" role="tablist" aria-label="右侧标签页">${tabs}</div>
+    <span class="grow"></span><button class="icon-btn" data-act="toggle-review" aria-label="关闭右侧面板" title="关闭右侧面板">${icon("x")}</button>`;
+  const strip = $("#rvTop .dock-strip");
+  const active = strip.querySelector(".dtab.on");
+  if (active) strip.scrollLeft = Math.max(0, active.getBoundingClientRect().right - strip.getBoundingClientRect().right);
+  strip.addEventListener("wheel", event => {
+    if (!event.deltaY || event.deltaX || strip.scrollWidth <= strip.clientWidth || event.ctrlKey) return;
+    event.preventDefault();
+    strip.scrollLeft += event.deltaY;
+  }, {passive:false});
+}
+// The dock opens per session: leaving a session that opened it closes it again.
+function syncReviewState() {
+  const s = current();
+  const open = !!(s && s.reviewOpen);
+  state.tab = s ? dockTabOf(s) : "changes";
+  if (state.review === open) return;
+  state.review = open;
+  $("#app").classList.toggle("reviewing", open);
+  layoutWorkspace();
+  state.panes.forEach(renderTabs);
+}
+function renderReview() {
+  const s = current();
+  syncReviewState();
+  syncTurnHighlight(s);
+  const tab = state.tab;
+  const custom = !!s.reviewTurns && tab === "changes";
+  const panel = $("#review");
+  panel.inert = !state.review;
+  panel.classList.toggle("by-turn", custom);
+  panel.classList.toggle("wide", custom && state.review && !!s.wide);
+  $("#sourceFoot").style.display = "none";
+  $("#rvNotesBar").innerHTML = "";
+  renderDockTabs(s);
+  const member = s.team?.find(entry => entry.id === tab);
+  panel.setAttribute("aria-label", member?.title || DOCK_TABS[tab]?.label || "右侧面板");
+  if (tab === "collab" || member || tab === "terminal") {
+    $("#rvTabs").hidden = true;
+    $("#rvTabs").innerHTML = "";
+    $("#sourceHead").style.display = "none";
+    $("#rvSum").style.display = "none";
+    $("#rvFoot").style.display = "none";
+    const body = $("#rvBody");
+    body.innerHTML = member ? renderMember(member) : tab === "collab" ? renderTeamProgress(s) : renderTerminal(s);
+    if (tab === "terminal") body.scrollTop = body.scrollHeight;
+    return;
+  }
+  $("#sourceHead").style.display = custom ? "" : "none";
+  if (custom) {
+    $("#rvFoot").style.display = "none";
+    renderReviewTabs(s);
+    return renderSourceReview(s);
+  }
+  $("#rvTabs").hidden = true;
+  $("#rvTabs").innerHTML = "";
+  const files = s.files;
+  const body = $("#rvBody");
   $("#rvSum").style.display = "";
   $("#rvFoot").style.display = files.length ? "" : "none";
   if (!files.length) {
@@ -8337,7 +9231,7 @@ function projectPlan(project) {
 }
 
 function agentTurn(s, text) {
-  const plan = projectPlan(s.project);
+  const plan = s.id === "work-target-example" ? directExample(text) : projectPlan(s.project);
   const short = text.length > 22 ? text.slice(0, 22) + "…" : text;
   return runTurn(s, async r => {
     await think(s, r, 1100);
@@ -8356,7 +9250,7 @@ function agentTurn(s, text) {
     if (todos) { s.plan = todos; renderPlanBar(s); await r.wait(600); }
     push(s, step("read", `浏览了 ${plan.read.length} 个文件`, { chips: plan.read.slice(0, 2).map(f => f.split("/").pop()), files: plan.read }));
     await r.wait(500);
-    await stream(s, r, `我先看了相关代码。要做到「${short}」，主要改 \`${plan.edit}\` 里的加载逻辑，再补一条测试覆盖新行为。`);
+    await stream(s, r, plan.summary || `我先看了相关代码。要做到「${short}」，主要改 \`${plan.edit}\` 里的加载逻辑，再补一条测试覆盖新行为。`);
     const readOnly = ["read", "plan"].includes(modeOf(s));
     if (plan.ask && !readOnly) {
       const fields = await askUser(s, plan.ask);
@@ -8442,6 +9336,7 @@ function paneHtml(p) {
       </div>
       <div class="hint-row"></div>
     </div>
+    <div class="ro-strip"></div>
     <div class="suggest-wrap"></div>
     <aside class="gc-side" aria-label="成员" inert></aside>
     <div class="card"></div>
@@ -8617,6 +9512,7 @@ function newChat(projectName) {
   // An untouched new chat in this pane is reused instead of piling up empty tabs.
   if (s?.draft && !focusedEl("textarea.input").value.trim()) {
     const target = project ? PROJECTS.find(x => x.name === project) || { name: null, branch: null } : { name: null, branch: null };
+    if (s.project !== target.name) s.worktree = false;
     s.project = target.name;
     s.branch = target.branch;
     renderPane(p);
@@ -8687,6 +9583,7 @@ function sendMessage(s, text, steer = false, queuedFiles = null, parts = null) {
     return;
   }
   push(s, files ? { id: uid(), type: "user", text, files, ...refs } : { id: uid(), type: "user", text, ...refs });
+  if (s.worktree && !s.worktreeReady) { s.branch = "peregrine/task-4c7a9b"; s.worktreeReady = true; }
   if (!s.project) chatTurn(s, text || "看看这些附件");
   else agentTurn(s, text || "看看这些附件");
 }
@@ -9040,7 +9937,13 @@ function openCompactBox(button) {
 }
 
 function openReview(tab) {
-  if (tab) state.tab = tab;
+  const s = current();
+  if (tab) {
+    s.dockTab = tab;
+    s.dockClosed?.delete(tab);
+  }
+  s.reviewOpen = true;
+  state.tab = dockTabOf(s);
   state.review = true;
   $("#app").classList.add("reviewing");
   state.sidebarPeek = false;
@@ -9048,14 +9951,30 @@ function openReview(tab) {
   state.panes.forEach(renderTabs);
   renderReview();
 }
+$("#review").addEventListener("keydown", ev => {
+  if (ev.key !== "Escape" || !current().reviewTurns) return;
+  ev.stopPropagation();
+  if (current().wide) ACTIONS["rv-wide"]();
+  else toggleReview();
+});
 function toggleReview() {
-  if (!B6.changes && !state.review) return;
+  const s = current();
+  if (!B6.changes && !state.review && !s.reviewTurns) return;
   state.review = !state.review;
+  s.reviewOpen = state.review;
   $("#app").classList.toggle("reviewing", state.review);
   state.sidebarPeek = false;
   layoutWorkspace();
   state.panes.forEach(renderTabs);
   renderReview();
+  if (current().reviewTurns) {
+    if (state.review) $("#review").focus({preventScroll:true});
+    else {
+      const back = current().returnReview;
+      (back?.isConnected ? back : focusedEl(".net-link"))?.focus({preventScroll:true});
+      current().wide = false;
+    }
+  }
 }
 function toggleSidebar() {
   const room = $("#app").clientWidth - 56 - (state.panes.length - 1);
@@ -9069,6 +9988,12 @@ function toggleSidebar() {
 }
 
 function jumpToFile(path) {
+  if (current().reviewTurns) {
+    if (!current().net.some(f => f.path === path) && !current().files.some(f => f.path === path))
+      return toast("这个文件的改动已经撤销或提交", { kind: "warn", icon: "file" });
+    showReviewSource("session", path);
+    return;
+  }
   const f = current().files.find(x => x.path === path);
   if (!f) { toast("这个文件的改动已经撤销或提交", { kind: "warn", icon: "file" }); return; }
   f.closed = false;
@@ -10890,6 +11815,129 @@ function sessionDialog(name, body, iconName) {
   return { panel, close };
 }
 
+function renderIsolatedRun(run) {
+  if (run.status === "stopped") return `<div class="it ma-line" data-item="${run.id}">${icon("fork", "s")}Worktree · 已停止</div>`;
+  if (run.members) return renderParallelRun(run);
+  const running = run.status === "running", failed = run.status === "failed";
+  return `<section class="it ma-run" data-item="${run.id}" aria-label="Worktree">
+    <header class="ma-line">${icon("fork", "s")}<b class="grow ma-cut">Worktree · ${esc(run.member)}</b>
+      <span class="turn-status" role="status">${running ? "正在执行" : failed ? "测试未通过" : run.status === "applied" ? "已应用到项目" : run.status === "exported" ? "补丁已导出" : "待审查"}</span></header>
+    <div class="ma-result"><p>${running ? "正在 Worktree 中修改并运行测试。" : failed ? `${esc(run.member)} 修改了 ${run.files.length} 个文件，测试没有通过。` : esc(run.summary)}</p>
+      <div class="ma-line"><span class="mono grow">${esc(run.command)}</span>${running ? "" : failed ? `<span class="del">测试未通过</span>` : `<span class="ok">测试通过</span>`}</div></div>
+    ${running ? "" : `<footer class="ma-line" style="padding:10px 14px;border-top:1px solid var(--line-soft)"><span class="ma-dim grow">基线 <span class="mono">${esc(run.base)}</span> · ${run.files.length} 个文件</span>${failed
+      ? `<button class="b sm" data-act="rv-open" data-source="delivery">${icon("terminal","s")}查看测试输出</button>`
+      : `<button class="b sm" data-act="rv-open" data-source="delivery">${icon("diff","s")}审查补丁</button>`}</footer>`}
+  </section>`;
+}
+
+function renderParallelRun(run) {
+  const ready = ["ready", "exported", "applied"].includes(run.status);
+  const failed = run.status === "failed";
+  const status = { running:"正在执行", checking:"正在组合测试", ready:"待审查", exported:"补丁已导出", applied:"已应用到项目", blocked:"未交付", failed:"测试未通过" }[run.status];
+  const memberStatus = { running:"正在执行", done:"修改已完成", cancelled:"已取消" };
+  return `<section class="it ma-run" data-item="${run.id}" aria-label="Worktree">
+    <header class="ma-line">${icon("fork", "s")}<b class="grow ma-cut">Worktree · ${run.members.length} 位 ${esc(run.member)}</b><span class="turn-status" role="status">${status}</span></header>
+    <div class="ma-result">
+      ${run.members.map((member, index) => `<div class="ma-line" style="min-height:38px">
+        ${icon("file","s")}<b>${esc(run.member)} ${index + 1}</b><span class="mono grow ma-cut">${esc(member.path)}</span>
+        <span class="turn-status">${memberStatus[member.status]}</span>
+        ${member.status === "running" ? `<button class="b ghost sm" data-act="parallel-cancel" data-index="${index}" aria-label="取消 ${esc(run.member)} ${index + 1}">取消</button>` : ""}
+      </div>`).join("")}
+      <div class="ma-line" style="margin-top:6px"><span class="mono grow">${esc(run.command)}</span><span class="${ready ? "ok" : failed ? "del" : "turn-status"}">${ready ? "组合测试通过" : failed ? "组合测试未通过" : run.status === "checking" ? "正在测试" : "等待组合测试"}</span></div>
+      ${run.status === "blocked" ? '<p>两位 Pi 的改动齐备后才能组合和导出。</p>' : ""}
+    </div>
+    ${ready || failed ? `<footer class="ma-line" style="padding:10px 14px;border-top:1px solid var(--line-soft)"><span class="ma-dim grow">基线 <span class="mono">${esc(run.base)}</span> · ${run.files.length} 个文件</span>${failed
+      ? `<button class="b sm" data-act="rv-open" data-source="delivery">${icon("terminal","s")}查看测试输出</button>`
+      : `<button class="b sm" data-act="rv-open" data-source="delivery">${icon("diff","s")}审查补丁</button>`}</footer>` : ""}
+  </section>`;
+}
+
+function parallelRun(members, status) {
+  return { ...isolatedExample, id:uid(), type:"isolated-result", status, members,
+    files:reviewFiles(parallelExample.map(member => member.edit)) };
+}
+
+function deliveryPlan(task) {
+  return /分页/.test(task) && /名称|空格/.test(task) ? parallelExample : parallelExample.slice(0, 1);
+}
+
+function directExample(text) {
+  const members = deliveryPlan(text);
+  return {
+    read: members.map(member => member.path),
+    edit: members[0].path,
+    summary: members.map(member => member.task).join(""),
+    files: () => reviewFiles(members.map(member => ({...member.edit}))),
+    test: isolatedExample.command,
+    output: ["Ran 4 tests", "OK"],
+  };
+}
+
+function finishParallelExample(s, run) {
+  if (run.status !== "running") return;
+  if (run.members.every(member => member.status !== "running")) {
+    run.status = run.members.some(member => member.status === "cancelled") ? "blocked" : "checking";
+    if (run.status === "checking" && !s.activeWorktree) setTimeout(() => {
+      run.status = "ready";
+      refresh(s, run);
+    }, 700);
+  }
+  refresh(s, run);
+}
+
+function isolatedExport() {
+  const s = current(), run = s.delivery;
+  const {panel,close} = sessionDialog("确认导出补丁？", `<p class="sub">Worktree · <span class="mono">${esc(run.base)}</span> · ${run.files.length} 个文件</p>
+    <p class="sub">测试通过。导出当前审查的差异为 <span class="mono">pagination-fix.patch</span>，可在对应基线上应用。</p>
+    <div class="foot"><button class="b ghost" data-x="close">取消</button><button class="b primary" data-x="ok">确认导出</button></div>`, "download");
+  panel.querySelector('[data-x="ok"]').onclick = () => {
+    run.status = "exported";
+    close();
+    renderThread(s);
+    renderReview();
+    toast("已导出示例补丁");
+  };
+}
+
+/* Writes the reviewed patch into the project's working tree. Nothing is committed.
+   A file the user has also changed locally blocks the whole apply; export stays available. */
+function isolatedApply(conflict = location.hash === "#crew-isolated-apply-conflict") {
+  const s = current(), run = s.delivery;
+  const files = run.files.map(f => `<div><span class="mono">${esc(f.path)}</span>${reviewStats([f])}</div>`).join("");
+  const blocked = conflict ? run.files[0].path : "";
+  const {panel,close} = sessionDialog("应用到项目？", `<p class="sub">${esc(s.project)} · ${esc(s.branch)} 分支 · 基线 <span class="mono">${esc(run.base)}</span></p>
+    <p class="sub">把这 ${run.files.length} 个文件的改动写进项目。不会自动提交，应用后可以在审查里查看或撤销。</p>
+    <div class="ap-files">${files}</div>
+    ${blocked
+      ? `<div class="warn">${icon("warn","s")}<div class="warn-body"><span><span class="mono">${esc(blocked)}</span> 在本地有未提交的改动，和这次补丁冲突，不能直接应用。</span><span>先提交或撤回本地改动后再试，或导出补丁手动处理。</span></div></div>`
+      : `<p class="sub" style="margin-top:12px">${icon("check-circle","s")} 这些文件在本地没有未提交的改动，可以直接应用。</p>`}
+    <div class="foot"><button class="b ghost" data-x="close">取消</button>${blocked
+      ? `<button class="b" data-x="export">${icon("download","s")}导出补丁…</button>`
+      : `<button class="b primary" data-x="ok">应用</button>`}</div>`, "check");
+  panel.querySelector('[data-x="export"]')?.addEventListener("click", () => { close(); isolatedExport(); });
+  panel.querySelector('[data-x="ok"]')?.addEventListener("click", () => {
+    close();
+    isolatedApplied(s, run);
+    toast(`已把 ${run.files.length} 个文件应用到 ${esc(s.project)}，未提交`);
+  });
+}
+
+function isolatedApplied(s, run) {
+  run.status = "applied";
+  s.files = [...s.files, ...run.files];
+  renderThread(s);
+  renderReview();
+}
+
+function isolatedUnapply() {
+  const s = current(), run = s.delivery;
+  run.status = "ready";
+  s.files = s.files.filter(file => !run.files.includes(file));
+  renderThread(s);
+  renderReview();
+  toast("已撤销应用，项目恢复到应用前", { icon: "undo" });
+}
+
 function renameDialog(session) {
   const { panel, close } = sessionDialog("重命名会话", `<p class="sub">只修改 Peregrine 里的显示名称，不改变会话文件或历史。</p>
     <form><div class="field"><label for="session-title">会话名称</label><input id="session-title" maxlength="100" value="${esc(session.title)}"></div>
@@ -11219,7 +12267,13 @@ function commitDialog(preset = "") {
   const confirm = () => {
     if (gen || !msg.value.trim()) return;
     const hash = Math.random().toString(16).slice(2, 9);
-    if (staged) {
+    if (s.reviewTurns) {
+      const hunks = staged ? stagedHunks : s.files.flatMap(f => f.hunks);
+      hunks.forEach(h => h.edits.forEach(e => { e.committed = true; }));
+      s.restores = [];
+      updateReviewFiles(s);
+      refreshReviewDemo(s);
+    } else if (staged) {
       s.files.forEach(f => { f.hunks = f.hunks.filter(h => !h.staged); });
       s.files = s.files.filter(f => f.hunks.length);
     } else {
@@ -11411,6 +12465,26 @@ const ACTIONS = {
   },
   "ins-reset": () => { ins.drafts.delete(ins.project); insEditorRefresh("textarea"); },
   "ins-save": insSave,
+  "delivery-export": isolatedExport,
+  "delivery-apply": () => isolatedApply(),
+  "delivery-unapply": isolatedUnapply,
+  "crew-call-toggle": (d, target) => {
+    const it = current().items.find(item => item.id === d.id);
+    if (!it) return;
+    it.open = !it.open;
+    target.closest(".ca-step").classList.toggle("open", it.open);
+    target.setAttribute("aria-expanded", String(it.open));
+  },
+  "parallel-cancel": d => {
+    const s = current(), run = s.activeWorktree || s.delivery, member = run?.members?.[Number(d.index)];
+    if (member?.status !== "running") return;
+    member.status = "cancelled";
+    finishParallelExample(s, run);
+    if (location.hash === "#crew-parallel-running") setTimeout(() => {
+      for (const other of run.members) if (other.status === "running") other.status = "done";
+      finishParallelExample(s, run);
+    }, 950);
+  },
   "filter-sessions": (d, target) => filterSessions(target),
   "clear-session-filter": () => { sidebarUi.status = "all"; sidebarUi.project = ""; renderSidebar(); },
   "open-failure": d => {
@@ -11688,16 +12762,180 @@ const ACTIONS = {
     confirmDestroy({ title: "退出 ChatGPT 账号？", ok: "退出登录", returnTo: target, body: "Codex 会清掉 <span class=\"mono\">~/.codex/auth.json</span> 里的登录信息，之后要重新登录才能开始对话。进行中的 Codex 对话不受影响。", onOk: () => { msAccounts.chatgpt = "out"; msFocusAfterRender('[data-act="ms-login"][data-k="chatgpt"]'); toast("已退出 ChatGPT 账号", { icon: "x", kind: "warn" }); } });
   }),
   "todo": d => toast(`原型里还没做「${d.what}」`, { kind: "warn", icon: "sparkle" }),
-  "tab": d => { state.tab = d.tab; renderReview(); },
+  "dock-tab": d => {
+    const s = current();
+    s.dockTab = d.tab;
+    renderReview();
+    $("#rvBody").scrollTop = 0;
+    $(`#rvTop .dtab-main[data-tab="${CSS.escape(d.tab)}"]`)?.focus({ preventScroll: true });
+  },
+  "dock-tab-close": d => {
+    const s = current();
+    const was = dockTabOf(s);
+    s.dockClosed ??= new Set();
+    s.dockClosed.add(d.tab);
+    const left = dockTabs(s);
+    if (!left.length) {
+      s.dockClosed.clear();
+      s.dockTab = "changes";
+      return toggleReview();
+    }
+    if (was === d.tab) {
+      s.dockTab = s.teamTabs?.includes(was) && left.some(tab => tab.id === "collab") ? "collab" : left[0].id;
+      $("#rvBody").scrollTop = 0;
+    }
+    renderReview();
+    $(`#rvTop .dtab-main[data-tab="${CSS.escape(dockTabOf(s))}"]`)?.focus({ preventScroll: true });
+  },
+  "team-progress": openTeamProgress,
+  "team-open": d => openTeamMember(d.sub),
+  "turn-more": (d, target) => {
+    const s = current(), t = s.reviewTurns.find(t => t.id === d.turn);
+    t.showAll = !t.showAll;
+    target.closest(".turn-changes").outerHTML = turnSummary(s, t);
+    const card = inPane(s, `[data-turn-id="${t.id}"]`);
+    inPane(s, `[data-act="turn-more"][data-turn="${t.id}"]`)?.focus({ preventScroll: true });
+    setTimeout(() => {
+      if (!card?.isConnected) return;
+      const thread = card.closest(".thread");
+      const gap = card.getBoundingClientRect().bottom - thread.getBoundingClientRect().bottom + 10;
+      if (gap > 0) thread.scrollBy({ top: gap, behavior: motionEnabled() ? "smooth" : "instant" });
+    }, motionEnabled() ? 260 : 0);
+  },
+  "turn-file": (d, target) => {
+    current().returnReview = target;
+    showReviewSource(d.turn, d.path);
+  },
+  "inline-toggle": (d, target) => {
+    const t = current().reviewTurns.find(t => t.id === d.turn);
+    const f = t.files.find(f => f.id === d.id);
+    const open = f ? (f.expanded = !f.expanded) : (t.open = !t.open);
+    const drawer = (f ? target : target.parentElement).nextElementSibling;
+    target.setAttribute("aria-expanded", open);
+    drawer.inert = !open;
+    if (open) {
+      const reveal = () => {
+        if (!drawer.isConnected || drawer.inert) return;
+        const thread = drawer.closest(".thread");
+        const gap = drawer.getBoundingClientRect().bottom - thread.getBoundingClientRect().bottom + 10;
+        if (gap > 0) thread.scrollBy({top:Math.min(gap, Math.max(0, target.getBoundingClientRect().top - thread.getBoundingClientRect().top - 10)), behavior:motionEnabled() ? "smooth" : "instant"});
+      };
+      setTimeout(reveal, motionEnabled() ? 245 : 0);
+    }
+  },
+  "rv-open": (d, target) => {
+    if (target.classList.contains("on")) return toggleReview();
+    if (d.source === "delivery") {
+      const s = current();
+      const run = s.items.find(item => item.id === target.closest("[data-item]")?.dataset.item);
+      if (run?.type === "isolated-result") s.delivery = run;
+      s.reviewTurns ??= [];
+      s.net ??= [];
+      s.branchOnly ??= [];
+      s.notes ??= [];
+      s.restores ??= [];
+      s.folds ??= {};
+    }
+    current().returnReview = target;
+    showReviewSource(d.source);
+  },
+  "rv-tab": d => {
+    const s = current(), tab = s.reviewTabs.find(t => t.id === d.id);
+    if (!tab) return;
+    activateReviewTab(s, tab);
+    renderReview();
+    $("#rvBody").scrollTop = 0;
+    $(`#rvTabs .rv-tab-main[data-id="${CSS.escape(tab.id)}"]`)?.focus({ preventScroll: true });
+  },
+  "rv-tab-close": d => {
+    const s = current(), i = s.reviewTabs.findIndex(t => t.id === d.id);
+    if (i < 0) return;
+    s.reviewTabs.splice(i, 1);
+    if (s.reviewTabId === d.id) {
+      const next = s.reviewTabs[i] || s.reviewTabs[i - 1];
+      if (!next) return toggleReview();
+      activateReviewTab(s, next);
+    }
+    renderReview();
+    const active = s.reviewTabs.find(t => t.id === s.reviewTabId);
+    ($(`#rvTabs .rv-tab-main[data-id="${CSS.escape(active?.id || "")}"]`) || $("#review")).focus({ preventScroll: true });
+  },
+  "rv-wide": () => {
+    const s = current();
+    s.wide = !s.wide;
+    renderReview();
+    $("#review").focus();
+  },
+  "rv-pick": (_, target) => {
+    const s = current(), entries = reviewSources(s).map(src => ({
+      label:src.label, id:src.id, checked:src.id === s.source,
+      kbd:reviewStats(src.files), icon:src.prompt ? "message" : src.id === "base" ? "branch" : "diff"
+    }));
+    entries.splice(3, 0, {sep:true}, {header:"按轮查看"});
+    showMenu(target, entries, e => showReviewSource(e.id), true);
+  },
+  "rv-fold-output": (d, target) => {
+    const s = current(), set = s.folds[s.source], closed = !set.has("#output");
+    if (closed) set.add("#output"); else set.delete("#output");
+    const block = target.closest(".fblock");
+    block.classList.toggle("closed", closed);
+    block.querySelector(".fbody").inert = closed;
+    target.setAttribute("aria-expanded", !closed);
+  },
+  "rv-fold": (d, target) => {
+    const s = current(), f = reviewSource(s).files.find(x => x.id === d.id);
+    const set = s.folds[s.source], closed = !set.has(f.path);
+    if (closed) set.add(f.path); else set.delete(f.path);
+    const block = target.closest(".fblock");
+    block.classList.toggle("closed", closed);
+    block.querySelector(".fbody").inert = closed;
+    target.setAttribute("aria-expanded", !closed);
+    $('[data-act="rv-fold-all"]').textContent = reviewSource(s).files.every(f => set.has(f.path)) ? "全部展开" : "全部折叠";
+  },
+  "rv-fold-all": () => {
+    const s = current(), paths = reviewSource(s).files.map(f => f.path);
+    s.folds[s.source] = new Set(paths.every(p => s.folds[s.source].has(p)) ? [] : paths);
+    renderReview();
+    $("#rvBody").scrollTop = 0;
+  },
+  "rv-undo": reviewUndo,
+  "rv-restore": () => {
+    const s = current(), edits = s.restores.at(-1);
+    if (!edits) return;
+    if (s.files.some(f => f.hunks.some(h => h.staged && edits.some(e => e.key === h.edits[0].key)))) {
+      return toast("请先取消相关代码块的暂存", {kind:"warn"});
+    }
+    s.restores.pop();
+    edits.forEach(e => { e.active = true; });
+    rebuildReviewDemo(s);
+    toast("已恢复上次撤回的改动");
+  },
+  "rv-more": reviewMore,
+  "rv-comment": reviewComment,
+  "rv-send-notes": () => {
+    const s = current(), input = focusedEl("textarea.input");
+    const text = s.notes.map(n => `${n.text}\n${n.at}\n${n.code}`).join("\n\n");
+    input.value = s.text = [input.value, text].filter(Boolean).join("\n\n");
+    s.notes = [];
+    if (s.wide || $("#app").classList.contains("review-overlay")) toggleReview();
+    autosize(input);
+    renderComposer(s);
+    renderReview();
+    input.focus();
+  },
+
   "cmd-watch": d => commandChoice(current(), current().items.find(x => x.id === d.id), d.choice),
   "toggle-step": (d, target) => {
-    const it = current().items.find(x => x.id === d.id);
+    const member = current().team?.find(entry => entry.id === target.closest("[data-member]")?.dataset.member);
+    const it = (member || current()).items.find(item => item.id === d.id);
+    if (!it) return;
     it.open = !it.open;
-    if (it.watch) {
+    const stepBox = target.closest(".step");
+    if (it.watch || member || it.type === "collaboration") {
       target.setAttribute("aria-expanded",String(it.open));
-      target.nextElementSibling.inert = !it.open;
+      stepBox.querySelector(".step-body").inert = !it.open;
     }
-    target.parentElement.classList.toggle("open", it.open);
+    stepBox.classList.toggle("open", it.open);
   },
   "jump-file": d => jumpToFile(d.path),
   "ask-pick": d => pickOption(Number(d.i)),
@@ -11729,6 +12967,19 @@ const ACTIONS = {
   },
   "model-menu": (d, target) => modelMenu(target),
   "mode-menu": (d, target) => modeMenu(target),
+  "work-target": (d, target) => {
+    const s = current();
+    showMenu(target, [
+      { label: "直接改", icon: "edit", desc: "在当前项目里修改文件", checked: !s.worktree, value: false },
+      { label: "Worktree", icon: "fork", desc: "从当前提交新建分支，在独立目录中修改", checked: !!s.worktree, value: true },
+    ], choice => {
+      if (s !== current() || s.items.length) return;
+      s.worktree = choice.value;
+      target.closest(".project-place").outerHTML = projectPlace(s);
+      renderComposer(s);
+      focusedEl("textarea.input").focus({ preventScroll: true });
+    }, true, null, "compact");
+  },
   "attach-menu": (d, target) => showMenu(target, [
     ...(!isGroup(current()) ? [{ label: "委派给智能体…", icon: "users", value: "crew" }] : []),
     { label: "添加图片或文件", icon: "image", value: "file" },
@@ -18108,6 +19359,150 @@ if (["#mention-inline", "#mention-inline-dupe"].includes(location.hash)) setTime
 if (location.hash === "#sidebar-scroll") setTimeout(() => scrollTitle(document.querySelector('.session[data-id="ime"]')), 300);
 if (!agentsPreview && !["#sidebar-command-full", "#running-feedback", ...commandScenes].includes(location.hash)) continuePool(sessions.find(s => s.id === "pool"));
 if (location.hash === "#review") toggleReview();
+if (ISOLATED_SCENES.includes(location.hash) || PARALLEL_SCENES.includes(location.hash)) {
+  const parallel = PARALLEL_SCENES.includes(location.hash);
+  const s = {...reviewSession, id:"work-target-example", title:"新对话", items:[], delivery:null, reviewTurns:null, files:[], net:[], branchOnly:[], folds:{}, notes:[], reviewTabs:[], restores:[], loaded:true,
+    worktree:parallel, agent:"pi", model:"qoder/dfmodel", branch:"main"};
+  sessions.splice(2, 0, s);
+  state.panes = [{id:"p1", tabs:[s.id], active:s.id, grow:1, dock:null}];
+  state.focus = "p1";
+  document.title = "Peregrine · 直接改 / Worktree";
+  renderPanes();
+  renderSidebar();
+  const input = focusedEl("textarea.input");
+  input.value = s.text = parallel ? deliveryTasks.two : deliveryTasks.one;
+  autosize(input);
+  renderComposer(s);
+  input.focus({ preventScroll:true });
+}
+if (["#review-turns", "#review-overall", "#review-dock", "#review-turn-dock"].includes(location.hash)) {
+  reviewSession.loaded = true;
+  document.title = ["#review-turns", "#review-turn-dock"].includes(location.hash) ? "Peregrine · 每轮改动" : "Peregrine · 整体改动";
+  const sample = reviewTurns.find(t => t.id === "t2");
+  for (const t of reviewTurns) t.open = false;
+  sample.open = ["#review-turns", "#review-turn-dock"].includes(location.hash);
+  state.panes = [{ id: "p1", tabs: ["reviewturns"], active: "reviewturns", grow: 1, dock: null }];
+  state.focus = "p1";
+  renderPanes();
+  if (location.hash === "#review-dock" || location.hash === "#review-overall") showReviewSource("session");
+  if (location.hash === "#review-turn-dock") showReviewSource("t2");
+  if (location.hash === "#review-turns") showReviewSource("t2");
+}
+const teamScenes = ["#team-chat", "#team-progress", "#team-complete", "#team-overview", "#team-sub", "#team-icons"];
+window.addEventListener("hashchange", () => {
+  if (teamScenes.includes(location.hash)) location.reload();
+});
+if (!location.hash || teamScenes.includes(location.hash)) {
+  const prompt = "修好分页末页漏记录的问题，名字搜索要忽略多余空白，再补上回归测试。";
+  const paging = reviewEdit("pagination.py", 2, ["    end = min(offset + size, len(items) - 1)"],
+    ["    end = min(offset + size, len(items))"], "def page(items, offset, size):", "    return items[offset:end]");
+  const names = reviewEdit("normalize.py", 2, ["    return name.lower()"],
+    ["    return name.strip().casefold()"], "def normalize(name):");
+  const tests = reviewEdit("test_search.py", 9, [], [
+    "    def test_last_page(self):", "        self.assertEqual(page([1, 2, 3], 2, 2), [3])", "",
+    "    def test_extra_spaces(self):", '        self.assertEqual(normalize(" A  B "), "a b")'
+  ], "class TestSearch(unittest.TestCase):");
+  const say = text => ({ id:uid(), type:"say", text });
+  const assignment = text => ({ id:uid(), type:"assignment", text });
+  const report = (to, summary, text) => step("report", "向" + to + "汇报", { summary, text });
+  const read = file => step("read", "浏览了 1 个文件", { chips:[file.path], files:[file.path] });
+  const edit = file => step("edit", "编辑了 1 个文件", { list:[{ path:file.path, add:file.after.length, del:file.before.length }] });
+  const teamRuns = [];
+  const run = (cmd, out, bad = false) => {
+    const command = step("run", "运行了", { cmd, out, took:"2 秒", bad });
+    teamRuns.push(command);
+    return command;
+  };
+  const failure = () => run("python3 -m unittest", ["FAIL: test_extra_spaces", "AssertionError: 'a  b' != 'a b'", "Ran 7 tests", "FAILED (failures=1)"], true);
+  const question = outgoing => step("peer", outgoing ? "向名称匹配提问" : "回归测试发来提问", { text:"「A  B」中间有两个空格，也算和「a b」同一个名字吗？" });
+  const answer = outgoing => step("peer", outgoing ? "回复回归测试" : "名称匹配发来回复", { text:"算同一个。请把连续空格也加进回归测试。" });
+  const pagination = { id:"sub-page", title:"分页边界", memberIcon:"orbit", status:"done", items:[
+    assignment("修复分页末页少一条记录的问题，跑一下分页测试。"),
+    read(paging), say("切片的右端不包含在结果里。这里又减了 1，刚好漏掉最后一条记录。"),
+    edit(paging), run("python3 -m unittest tests.test_paging", ["Ran 3 tests", "OK"]),
+    say("现在末页能取到最后一条记录了。"),
+    report("主智能体", "分页测试通过", "已修正切片边界，3 个分页测试通过。")
+  ] };
+  const matching = { id:"sub-normalize", title:"名称匹配", memberIcon:"nova", status:"running", action:"返工中", items:[
+    assignment("请修复名称匹配，忽略多余的空白，改完和负责回归测试的同事核对一下。"),
+    read(names), say("先用 \`name.strip().casefold()\` 去掉首尾空白，再比较。"),
+    edit(names), question(false), answer(true),
+    report("全组", "已处理首尾空白", "已修改 normalize.py，保留原有的函数名和参数。请帮忙验证连续空格的情况。"),
+    assignment("连续空格的用例没过，把中间的多余空白也合并后再匹配。"),
+    say("\`strip()\` 只处理首尾。我会按空白拆词，再用一个空格连接。")
+  ] };
+  const regression = { id:"sub-test", title:"回归测试", memberIcon:"bloom", status:"done", items:[
+    assignment("给分页和名称匹配补回归测试。"),
+    read(tests), question(true), answer(false), edit(tests), failure(),
+    say("末页的测试通过了。名称里有连续空格时，匹配仍然失败。"),
+    report("主智能体", "1 项测试失败", "7 项测试里有 1 项失败，已确认需要合并连续空格。")
+  ] };
+  const log = { id:uid(), type:"collaboration", open:true };
+  const result = say("分页已修好。名称里有连续空格时仍然匹配失败，我让「名称匹配」再改一下。");
+  const session = {
+    ...reviewSession, id:"team-progress", title:"修复分页和名称匹配", branch:"main", loaded:true,
+    teamRuns, team:[pagination, matching, regression], events:[
+      [pagination.id, "开始工作"], [matching.id, "开始工作"], [pagination.id, "已完成"],
+      [regression.id, "开始工作"], [regression.id, "已完成"], [matching.id, "返工中"]
+    ],
+    reviewTabs:[], reviewTurns:[{id:"team-turn", prompt, edits:[paging, names, tests]}],
+    branchOnly:[], folds:{}, notes:[], restores:[],
+    items:[{id:uid(), type:"user", text:prompt}, say("我让三个子智能体分别处理分页边界、名称匹配和回归测试。"), log, result]
+  };
+  function finishTeamDemo() {
+    names.after = ['    return " ".join(name.split()).casefold()'];
+    matching.status = "done";
+    matching.items.push(edit(names), run("python3 -m unittest", ["Ran 7 tests", "OK"]),
+      say("现在 \`\" A  B \"\` 和 \`\"a b\"\` 能匹配了，7 项测试全部通过。"),
+      report("主智能体", "7 项测试通过", "已修改 normalize.py，先按空白拆词，再用一个空格连接。首尾空白、连续空格和分页边界的回归测试均已通过。"));
+    session.events.push([matching.id, "已完成"]);
+    result.text = "分页末页现在会保留最后一条记录，名称匹配也会忽略首尾空白和连续空格。新增了两条回归测试，7 项测试全部通过。";
+    updateReviewFiles(session);
+  }
+  const live = ["#team-progress", "#team-overview"].includes(location.hash);
+if (live) updateReviewFiles(session);
+  else finishTeamDemo();
+  if (location.hash === "#team-icons") {
+    const reviews = [
+      ["pinwheel", "交互走查", "确认翻页后筛选条件会保留。", "翻页后筛选条件保持不变。"],
+      ["layers", "接口契约", "检查分页响应字段。", "分页响应字段与原接口一致。"],
+      ["leaf", "数据清理", "检查历史记录中的空白字符。", "已覆盖空格、换行和制表符。"],
+      ["sunset", "性能分析", "检查大列表的分页开销。", "切片只复制本页记录。"],
+      ["frost", "并发检查", "核对多次搜索的返回顺序。", "较早的结果不会覆盖最新搜索。"],
+      ["wings", "无障碍", "检查翻页按钮的键盘操作。", "键盘可以切换页码，焦点保留在列表内。"],
+      ["ruby", "异常处理", "检查空结果和越界页码。", "空结果和越界页码都返回空列表。"],
+      ["summit", "集成验证", "核对搜索后翻到末页的结果。", "筛选后翻到末页，最后一条记录可见。"],
+      ["honey", "文档维护", "检查搜索示例。", "已核对示例和空白匹配规则。"]
+    ];
+    for (const [memberIcon, title, task, note] of reviews) {
+      session.team.push({id:"sub-" + memberIcon, title, memberIcon, status:"done",
+        items:[assignment(task), say(note), report("主智能体", "已核对", note)]});
+    }
+    session.title = "分页与搜索交付检查";
+    session.events = session.team.map(member => [member.id, "已完成"]);
+    session.items[0].text = "修好分页和名称匹配，再安排各个方向的子智能体一起做交付检查。";
+    session.items[1].text = "我把修复和检查分给了 12 个子智能体。";
+  }
+  sessions.splice(2, 0, session);
+  ensureReviewTab(session, "session").label = "代码变动";
+  if (location.hash) {
+    state.panes = [{ id:"p1", tabs:[session.id], active:session.id, grow:1, dock:null }];
+    state.focus = "p1";
+    renderPanes();
+    document.title = "Peregrine · 子智能体";
+    if (["#team-overview", "#team-icons"].includes(location.hash)) openTeamProgress();
+    if (location.hash === "#team-sub") openTeamMember(matching.id);
+  }
+  renderSidebar();
+  if (live) setTimeout(() => {
+    finishTeamDemo();
+    refresh(session, log);
+    refresh(session, result);
+    renderCard(session);
+    renderSidebar();
+    if (current() === session && state.review) renderReview();
+  }, 12000);
+}
 if (location.hash.startsWith("#attachments-") && location.hash !== "#attachments-file-input") {
   newChat("Peregrine");
   if (state.review) toggleReview();
@@ -18460,7 +19855,7 @@ window.crew = (() => {
   const prompt = "审查退款重试逻辑，指出原因和测试缺口，先不要改代码。";
   function role(name,ic,color,engine,desc,src,result) {
     return {id:uid(),v:1,name,ic,color,engine,model:engines[engine][0],desc,src,evidence:[...src],result,
-      task:desc+"\n只引用收到的材料。给出结论、证据位置和仍需核实的事项。",access:"指定输入",tools:"不使用工具",memory:false,scope:"个人"};
+      task:desc+"\n只引用收到的材料。给出结论、证据位置和仍需核实的事项。",access:"指定输入",tools:"不使用工具",memory:false,scope:"个人",auto:true};
   }
   const roles = [
     role("需求审查员","file-text","blue","pi","对照验收条件，找出实现与需求不一致的地方。",[0,1],"refund.ts 第 42 行在每次重试时生成新键，与验收条件冲突。"),
@@ -18468,8 +19863,15 @@ window.crew = (() => {
     role("幂等键审查员","key","ma-teal","claude","逐笔比对重试记录，定位重复退款风险。",[0,3],"记录 R73 中，幂等键从 K-21 变为 K-22，服务端可能将重试识别为新退款。"),
     role("代码审查员","braces","orange","codex","从变更中找出异常路径和潜在回归，标注相关代码行。",[1],"retry() 内部生成了新键。请确认持久化时机和重启后的行为。"),
     role("文档编辑","pen","green","pi","把技术变更整理成简洁的用户说明和发布记录。",[0,1],"建议在发布说明中写明退款超时后的处理方式。"),
-    role("架构师","columns","slate","claude","梳理模块边界，评估改动对现有接口的影响。",[0,1],"应由退款单保存稳定的请求键，调用层只负责读取。")
+    role("架构师","columns","slate","claude","梳理模块边界，评估改动对现有接口的影响。",[0,1],"应由退款单保存稳定的请求键，调用层只负责读取。"),
+    {...role("UI 验收员","sparkle","ma-teal","claude","界面改完后，对照统一原型检查布局、文案和交互差异。",[1],"与原型一致，没有发现差异。"),access:"只读快照",tools:"读取并检索指定快照"}
   ];
+  const projectAgents = [
+    {name:"ui-reviewer",d:"对照 design/peregrine-prototype.html 检查界面实现",color:"blue",file:".claude/agents/ui-reviewer.md"},
+    {name:"rust-reviewer",d:"检查 unwrap、锁和 UI 线程阻塞",color:"orange",file:".claude/agents/rust-reviewer.md"}
+  ];
+  const fromFile = a => ({...role(a.name,"bot",a.color,"claude",a.d,[1],""),model:"Claude Sonnet 4.6",task:a.d+"。\n只读项目，给出结论、证据位置和仍需核实的事项。",access:"只读快照",tools:"读取并检索指定快照",file:a.file,v:1});
+  const tempRole = engine => ({...role("临时 · "+AGENTS[engine].name,"bot","slate",engine,"按这条消息完成一次只读检查。",[0,1],"设置页的主题选项缺少键盘焦点样式，切换时也没有过渡动画。建议对照原型补齐。"),temp:true,auto:false,v:0});
   const stage = members => ({id:uid(),members:clone(members),condition:false,approval:false,repeat:1,share:false});
   const makeFlow = (name,steps) => ({id:uid(),v:1,name,how:"flow",steps,limit:3,timeout:10,partial:true});
   const teams = [
@@ -18559,9 +19961,18 @@ window.crew = (() => {
           <span class="ma-line" style="width:100%">${tab?mark(fixed?"fork":"users",fixed?"ma-violet":"blue"):pic(r)}<b class="ma-cut" style="font-size:15px">${E(r.name)}</b>${ver(r)}</span>
           <p>${tab?E(members.map(m=>m.name).join("、")):E(r.desc)}</p>
           ${tab?`<span class="ma-line">${members.slice(0,6).map(m=>pic(m,true)).join("")}</span>`:""}</button>
-          <footer><small class="grow ma-cut">${tab?`${hows[r.how][0]} · ${fixed?r.steps.length+" 个阶段":members.length+" 位成员"} · 最多 ${r.limit} 项并行`:`${via(r)} · ${r.access}`}</small>
+          <footer><small class="grow ma-cut">${tab?`${hows[r.how][0]} · ${fixed?r.steps.length+" 个阶段":members.length+" 位成员"} · 最多 ${r.limit} 项并行`:`${via(r)} · ${r.access}${r.auto?" · 可自动调用":""}`}</small>
           ${tab===0?btn("direct:"+i,"对话","message","sm ghost"):""}${btn("use:"+i,"委派","","sm")}</footer></article>`;
-      }).join("")}<div hidden class="ma-empty">没有匹配的${nouns[tab]}</div></div>`;
+      }).join("")}<div hidden class="ma-empty">没有匹配的${nouns[tab]}</div></div>${tab===0?projectList():""}`;
+  }
+  function projectList() {
+    const s=sessions.find(x=>x.project)||{project:PROJECTS[0]?.name};
+    return `<div class="ma-line" id="ma-project" style="margin-top:30px"><div class="grow"><b style="font-size:15px">项目里的智能体</b>
+      <p>从 ${E(s.project)}/.claude/agents 读取，Claude Code 也会用到它们。要修改请编辑文件，或复制为我的智能体。</p></div></div>
+      <div class="ma-list">${projectAgents.map((a,i)=>`<article class="ma-box ma-tile"><button class="ma-open" data-ma="pcopy:${i}">
+        <span class="ma-line" style="width:100%">${claudeAgentMark(a)}<b class="ma-cut" style="font-size:15px">${E(a.name)}</b><span class="ma-version">项目文件</span></span>
+        <p>${E(a.d)}</p></button>
+        <footer><small class="grow ma-cut mono">${E(a.file)}</small>${btn("pcopy:"+i,"复制","copy","sm ghost")}${btn("puse:"+i,"委派","","sm")}</footer></article>`).join("")}</div>`;
   }
   function generate() {
     const isFlow=tab===1;
@@ -18595,20 +20006,30 @@ window.crew = (() => {
     if(idx<0)items.unshift(clone(item));else items[idx]=clone(item);
     return true;
   }
-  function roleEdit(old,generated=false) {
+  function roleEdit(old,generated=false,heading="") {
     const r=clone(old||{...role("","bot","blue","pi","",[0],""),task:"",v:0});
-    const d=dialog(r.v?"编辑智能体":generated?"审核智能体草稿":"新建智能体",
-      field("名称",input("name",r.name,"例如，需求审查员"))+field("什么时候使用",input("desc",r.desc,"让主 Agent 知道什么时候找它"))+
-      field("角色指令",area("task",r.task,4,"描述职责、限制和交付要求"))+
-      `<div class="ma-duo">${field("引擎",select("engine",Object.keys(engines).map(k=>[k,AGENTS[k].name]),r.engine))}${field("模型",select("model",engines[r.engine],r.model))}</div>
-      <div class="ma-duo">${field("可见范围",select("scope",["个人","仅当前项目"],r.scope))}${field("材料权限",select("access",["指定输入","只读快照"],r.access))}</div>
-      ${field("允许使用的工具",select("tools",["不使用工具","读取指定快照","读取并检索指定快照"],r.tools))}
-      <div>${check("memory",r.memory,"允许读取本项目已确认的记忆")}<p>不写入文件 · 不运行命令 · 不允许继续委派</p></div>
-      <div id="ma-test">${r.v?note("保存为新版本。已有团队和历史记录继续使用原版本。"):""}</div>`,
+    const sees={input:["只看交给它的内容","委派时由你选择发给它的材料","指定输入","不使用工具"],read:["可以读取当前项目","读取项目的只读快照","只读快照","读取指定快照"],search:["可以读取并搜索当前项目","读取并检索项目的只读快照","只读快照","读取并检索指定快照"]};
+    const see=r.access==="指定输入"?"input":r.tools==="读取并检索指定快照"?"search":"read";
+    const autoDesc=!old||generated||r.temp||r.desc===r.task.slice(0,48);
+    const models=`<select class="ma-in" name="model">${Object.keys(engines).map(k=>`<optgroup label="${E(AGENTS[k].name)}">${engines[k].map(m=>`<option value="${k}|${E(m)}" ${k===r.engine&&m===r.model?"selected":""}>${E(m)} · ${E(AGENTS[k].name)}</option>`).join("")}</optgroup>`).join("")}</select>`;
+    const more=()=>`${r.scope} · ${r.memory?"读取项目记忆":"不读记忆"}`;
+    const d=dialog(heading||(r.v?"编辑智能体":generated?"审核智能体草稿":"新建智能体"),
+      field("名称",input("name",r.name,"例如，需求审查员"))+
+      field("负责什么",area("task",r.task,5,"例如：对照验收条件检查代码，指出不一致的地方，并写明证据位置"))+
+      `<div class="ma-duo">${field("模型",models)}${field("能看什么",select("see",Object.entries(sees).map(([k,[l]])=>[k,l]),see))}</div>
+      <p id="ma-see" style="margin-top:-8px">${E(sees[see][1])} · 不写文件、不运行命令、不继续委派</p>
+      <div class="ma-stack" style="gap:8px">${check("auto",r.auto,"主 Agent 干活时可以自动调用它")}
+        <div id="ma-when" ${r.auto?"":"hidden"}>${field("什么时候调用",input("desc",autoDesc?"":r.desc,"留空时根据「负责什么」自动生成"))}</div></div>
+      <details class="ma-box ma-detail"><summary class="ma-row"><b class="grow">更多设置</b><small id="ma-more">${E(more())}</small>${I("down","s")}</summary>
+        <div class="ma-stack" style="padding:2px 16px 16px">${field("可见范围",select("scope",["个人","仅当前项目"],r.scope))}${check("memory",r.memory,"允许读取本项目已确认的记忆")}</div></details>
+      <div id="ma-test">${r.file?note("复制自 "+r.file+"。保存后成为你的智能体，之后改文件不会影响它。"):r.v?note("保存为新版本。已有团队和历史记录继续使用原版本。"):""}</div>`,
       btn("test","试跑样例","play","ghost")+`<span class="grow"></span>`+cancel()+btn("save",r.v?"保存为 v"+(r.v+1):"保存","","primary"),(a,i,d)=>{
-        for(const k of ["name","desc","task","engine","model","scope","access","tools"])r[k]=val(d,k);
+        for(const k of ["name","desc","task","scope"])r[k]=val(d,k);
+        [r.engine,r.model]=val(d,"model").split("|");
+        [,,r.access,r.tools]=sees[val(d,"see")];
         r.memory=!!checked(d,"memory").length;
-        if(!r.name||!r.task)return fail("请填写名称和角色指令。");
+        r.auto=!!checked(d,"auto").length;
+        if(!r.name||!r.task)return fail("请填写名称和负责什么。");
         if(!r.desc)r.desc=r.task.slice(0,48);
         if(a==="test"){
           const out=d.querySelector("#ma-test");
@@ -18616,15 +20037,12 @@ window.crew = (() => {
           out.scrollIntoView({block:"nearest"});return;
         }
         if(!publish(roles,r))return fail("同名智能体已存在，请换一个名称。");
-        close();redraw();toast("已保存 "+E(revName(r)));
+        close();if(state.view==="crew")redraw();toast("已保存 "+E(revName(r)));
       },552);
-    d.querySelector("[name=engine]").onchange=e=>{d.querySelector("[name=model]").outerHTML=select("model",engines[e.target.value],engines[e.target.value][0])};
-    const access=d.querySelector("[name=access]"),tools=d.querySelector("[name=tools]");
-    access.onchange=()=>{
-      tools.disabled=access.value==="指定输入";
-      if(tools.disabled)tools.selectedIndex=0;
-    };
-    access.onchange();
+    if(r.file||r.temp){r.v=0;delete r.file;delete r.temp;d.querySelector("[data-ma=save]").textContent="保存"}
+    d.querySelector("[name=see]").onchange=e=>{d.querySelector("#ma-see").textContent=sees[e.target.value][1]+" · 不写文件、不运行命令、不继续委派"};
+    d.querySelector("[name=auto]").onchange=e=>{d.querySelector("#ma-when").hidden=!e.target.checked};
+    d.querySelector(".ma-detail").onchange=()=>{r.scope=val(d,"scope");r.memory=!!checked(d,"memory").length;d.querySelector("#ma-more").textContent=more()};
     if(!r.name)d.querySelector("input").focus();
   }
   function teamEdit(old) {
@@ -18797,6 +20215,25 @@ window.crew = (() => {
   function attach(s,p) {
     s.maPlan=p;renderComposer(s);inPane(s,"textarea.input")?.focus();
   }
+  const caMark=m=>`<span class="ca-mark sm ${({"ma-violet":"violet","ma-teal":"teal"})[m.color]||m.color}">${I(m.ic)}</span>`;
+  function mentionRows(s,query) {
+    if(isGroup(s))return [];
+    const q=query.toLowerCase(), hit=t=>!q||t.toLowerCase().includes(q);
+    const mine=roles.filter(r=>hit(r.name)||hit(r.desc)).map(r=>({crew:{r,name:r.name,sub:r.desc,mark:caMark(r)}}));
+    const files=projectAgents.filter(a=>hit(a.name)||hit(a.d)).map(a=>({crew:{r:fromFile(a),name:a.name,sub:a.file,mark:claudeAgentMark(a,"sm")}}));
+    const agents=q?[...mine,...files].slice(0,4):[...mine.slice(-1),...mine.slice(0,1),...files.slice(0,1)];
+    const temps=Object.keys(engines).filter(k=>q?hit(k)||hit(AGENTS[k].name):k!==s.agent)
+      .map(k=>({crew:{r:tempRole(k),name:"临时找 "+AGENTS[k].name,sub:"用这条消息当任务，换个模型看看",mark:agentMark(k)}}));
+    return [...agents,...temps];
+  }
+  function callStep(it) {
+    const m=roles.find(r=>r.name===it.role)||roles[0], running=it.status==="running";
+    const label=`<span class="ca-nm">${E(m.name)}</span><span class="ca-d">${E(it.round>1?"第 "+it.round+" 次 · 复查":m.desc)}</span>`;
+    return `<div class="it step ca-step ${it.open?"open":""}" data-item="${it.id}" aria-busy="${running}">
+      <button type="button" class="step-head" data-act="crew-call-toggle" data-id="${it.id}" aria-expanded="${!!it.open}">${caMark(m)}${running?runningLine(label):label}${running?`<span class="took">${E(it.took)}</span>`:`<span class="ok took">✓ ${E(it.took)}</span>`}${I("right","s chev")}</button>
+      <div class="step-body"><div><div class="step-inner"><div class="ca-task">${E(it.task)}</div>${it.result?`<div class="ca-result">${E(it.result)}</div>`:""}
+      <div class="ca-foot">主 Agent 自动调用 · ${E(revName(m))} · ${E(AGENTS[m.engine].name)} · ${E(m.model)} · 只读</div></div></div></div></div>`;
+  }
   function draft(p,fill=true) {
     openPage("chat");
     const s=makeDraft(current()?.project||PROJECTS[0]?.name);openSession(s.id);
@@ -18899,6 +20336,7 @@ window.crew = (() => {
       drafts.splice(drafts.indexOf(s),1);s.draft=false;s.title=text.slice(0,20);sessions.unshift(s);
     }
     const r=makeRun(s,p,scene);
+    r.text=text;
     push(s,{id:uid(),type:"user",text});push(s,r);
     advance(r);renderPane(paneOf(s));renderSidebar();scrollDown(s);
   }
@@ -18974,10 +20412,15 @@ window.crew = (() => {
       <small class="grow">${r.jobs.length?done.length+" / "+r.jobs.length+" 已完成":"未调用成员"} · 模拟执行</small>
       ${inside?btn("origin","回到对话","message","sm ghost"):btn("center","运行中心","rows","sm ghost")}
       ${k==="wait"?btn("stop","拒绝","","sm")+btn("approve","允许一次","","sm"):["live","error","unknown"].includes(k)?btn("stop","停止整组","","sm ghost danger"):""}
+      ${complete&&!inside&&r.jobs[0]?.m.temp?btn("keep","存为智能体…","plus","sm"):""}
       </footer></div>${result}</div>`;
   }
   function runAction(r,key,i) {
     const j=r.jobs[i];
+    if(key==="keep"){
+      const m=r.jobs[0].m;
+      return roleEdit({...m,name:"",task:(r.text||"")+"\n只读检查，给出结论、证据位置和仍需核实的事项。",auto:true},false,"存为智能体");
+    }
     if(key==="detail"){r.open=r.open.includes(i)?r.open.filter(x=>x!==i):[...r.open,i];update(r);return}
     if(key==="center"){go(2);expanded=r.id;redraw();return}
 
@@ -19018,6 +20461,29 @@ window.crew = (() => {
     r.open=[scene==="done"?0:2];r.when="12 分钟前";
     samples.set(r.sid,s);return r;
   }
+  function tempSeed() {
+    const s=makeDraft(PROJECTS[0]?.name);
+    drafts.splice(drafts.indexOf(s),1);s.draft=false;s.title="检查设置页交互状态";s.time="刚刚";
+    const r=makeRun(s,plan(0,tempRole("claude")),0);
+    r.text="看看这次设置页改动有没有漏掉的交互状态";
+    s.items.push({type:"user",id:uid(),text:r.text},r);
+    r.jobs.forEach(j=>{j.attempt=1;j.state="done";j.out=output(j)});
+    r.open=[0];
+    samples.set(r.sid,s);return r;
+  }
+  function autoCallSeed() {
+    openPage("chat");
+    const s=makeDraft(PROJECTS[0]?.name);
+    drafts.splice(drafts.indexOf(s),1);s.draft=false;s.title="设置页加主题切换";s.time="刚刚";
+    s.items.push(
+      {type:"user",id:uid(),text:"设置页加上主题切换，按原型做。"},
+      {type:"say",id:uid(),text:"主题切换做好了，改了 3 个文件。我请 UI 验收员对照原型检查一遍。"},
+      {type:"crew-call",id:uid(),role:"UI 验收员",status:"done",took:"48 秒",open:true,round:1,task:"对照 design/peregrine-prototype.html#settings-theme，检查设置页的主题切换。",result:"有 2 处不一致：选项顺序应为「跟随系统、浅色、深色」；切换时缺少 150ms 淡入。"},
+      {type:"say",id:uid(),text:"已调整选项顺序，并补上淡入动画。再请它复查一次。"},
+      {type:"crew-call",id:uid(),role:"UI 验收员",status:"done",took:"31 秒",round:2,task:"复查刚才指出的 2 处差异。",result:"与原型一致，没有发现差异。"},
+      {type:"say",id:uid(),text:"复查通过，可以提交了。"});
+    sessions.unshift(s);openSession(s.id);renderSidebar();
+  }
   function reveal(r) {
     if(samples.has(r.sid)&&!findSession(r.sid))sessions.unshift(samples.get(r.sid));
     openPage("chat");openSession(r.sid);renderSidebar();
@@ -19030,6 +20496,8 @@ window.crew = (() => {
     if(key==="list")return guard(()=>go(1));
     if(key==="create")return [roleEdit,teamEdit][tab]();
     if(key==="ai")return generate();
+    if(key==="pcopy")return roleEdit(fromFile(projectAgents[i]),false,"复制为我的智能体");
+    if(key==="puse")return draft(plan(0,fromFile(projectAgents[i])));
     if(key==="edit")return [roleEdit,r=>r.how==="flow"?go(1,r):teamEdit(r)][tab](all[tab][i]);
     if(key==="use")return draft(plan(tab,all[tab][i]));
     if(key==="direct")return draft({...plan(0,roles[i]),mode:"直接对话"},false);
@@ -19101,10 +20569,19 @@ window.crew = (() => {
   },true);
   function route() {
     const scene=location.hash.slice(1);
-    if(!scene.startsWith("crew-"))return;
+    if(!scene.startsWith("crew-")||ISOLATED_SCENES.includes(location.hash)||PARALLEL_SCENES.includes(location.hash))return;
     close();
     if(scene==="crew-flow")go(1,teams[2]);
     else if(scene==="crew-new"){go(0);roleEdit()}
+    else if(scene==="crew-ai"){go(0);generate()}
+    else if(scene==="crew-draft"){go(0);roleEdit({...role("上线检查员","sparkle","ma-violet","pi","核对退款变更的回滚方案，给出证据和未验证项。",[0,1],""),task:"你是上线检查员。核对退款变更的回滚方案，给出证据和未验证项。\n只依据指定材料，注明证据和不确定项。",v:0},true)}
+    else if(scene==="crew-project"){go(0);setTimeout(()=>$("#ma-project")?.scrollIntoView({block:"start"}),50)}
+    else if(scene==="crew-mention"){
+      openPage("chat");const s=makeDraft(PROJECTS[0]?.name);openSession(s.id);
+      setTimeout(()=>{const ta=focusedEl("textarea.input");ta.focus();ta.value=s.text="@";ta.setSelectionRange(1,1);updateMention(ta)},300);
+    }
+    else if(scene==="crew-save")reveal(tempSeed());
+    else if(scene==="crew-auto-call")autoCallSeed();
     else if(scene==="crew-team"){go(1);teamEdit(teams[0])}
     else if(scene==="crew-delegate"){const s=draft(plan(1,teams[0],"all"));picker(s,0,[0,1,2])}
     else if(scene==="crew-review"){const s=draft(plan(1,teams[0],"all"));review(s)}
@@ -19130,7 +20607,11 @@ window.crew = (() => {
   viewport();
   window.addEventListener("resize",viewport);
   window.addEventListener("hashchange",route);
-  return {page,go,picker,submit,runCard,chips,route};
+  return {page,go,picker,submit,runCard,chips,route,mentionRows,callStep,attach,plan,showCompleted:()=>{
+    reveal(completed);
+    const card=inPane(current(),`[data-run="${completed.id}"]`);
+    if(card){card.tabIndex=-1;card.focus({preventScroll:true})}
+  }};
 })();
 window.crew.route();
 </script>

@@ -42,7 +42,7 @@ pub(in crate::workspace) struct Draft {
 struct Member {
     run: String,
     /// `None` is the main agent choosing members.
-    job: Option<usize>,
+    job: Option<String>,
     attempt: u32,
     agent: AgentKind,
     session: Entity<Session>,
@@ -95,7 +95,8 @@ impl Runs {
     pub(in crate::workspace) fn live(&self) -> bool { !self.members.is_empty() || self.journal.runs.iter().any(|run| run.status() == RunStatus::Live) }
 
     pub(super) fn phase(&self, run: &str, job: Option<usize>) -> Option<&str> {
-        self.members.iter().find(|member| member.run == run && member.job == job && !member.cancel).map(|member| member.phase.as_str())
+        let key = job.and_then(|index| self.journal.run(run)?.jobs.get(index)).map(|job| job.id.as_str());
+        self.members.iter().find(|member| member.run == run && member.job.as_deref() == key && !member.cancel).map(|member| member.phase.as_str())
     }
 
     fn belongs(&self, run: &Run, session: &Entity<Session>, cx: &App) -> bool {
@@ -131,10 +132,20 @@ pub(super) fn reply(session: &Session, users_before: usize) -> (String, &'static
 impl Workspace {
     /// Delegation slots count with the conversations' own, against the same limits.
     pub(in crate::workspace) fn crew_slot(&self, agent: AgentKind, cx: &App) -> bool {
+        self.crew_slots(agent, 1, cx)
+    }
+
+    pub(super) fn crew_slots(&self, agent: AgentKind, count: usize, cx: &App) -> bool {
+        self.crew_capacity(&vec![agent;count],cx)
+    }
+
+    pub(super) fn crew_capacity(&self, agents:&[AgentKind],cx:&App)->bool {
         let running = self.open_sessions.iter().map(|session| session.read(cx)).filter(|session| session.occupies_slot())
-            .map(|session| session.agent).chain(self.crew.runs.holding(cx));
-        let (total, same) = running.fold((0, 0), |(total, same), each| (total + 1, same + usize::from(each == agent)));
-        cx.global::<AgentHost>().concurrency().can_start(total, same)
+            .map(|session| session.agent).chain(self.crew.runs.holding(cx)).chain(self.crew.calls.holding());
+        let running = running.collect::<Vec<_>>();
+        let limit = cx.global::<AgentHost>().concurrency();
+        running.len()+agents.len()<=limit.total && agents.iter().all(|agent|
+            running.iter().chain(agents).filter(|each| *each==agent).count()<=limit.per_agent)
     }
 
     /// Starts a confirmed delegation from `session` and returns the run's id.
@@ -298,7 +309,8 @@ impl Workspace {
                 slot.notice = Some(text.to_string());
             }
         });
-        self.crew.runs.members.push(Member { run: id.to_owned(), job, attempt, agent, session: session.clone(), users_before,
+        let job_id = job.map(|index| run.jobs[index].id.clone());
+        self.crew.runs.members.push(Member { run: id.to_owned(), job: job_id, attempt, agent, session: session.clone(), users_before,
             started: Instant::now(), seen_busy: false, cancel: false, lease, phase: "正在启动".into(), notice: None, _subscriptions: [observe, events] });
         let sent = session.update(cx, |session, cx| session.submit(prompt, Submission::Send, cwd, false, cx));
         if !sent {
@@ -351,8 +363,13 @@ impl Workspace {
         }
         let conversation = member.read(cx).conversation_id();
         let slot = &self.crew.runs.members[index];
-        let (run_id, job, attempt) = (slot.run.clone(), slot.job, slot.attempt);
-        if let Some(id) = conversation && let Some(run) = self.crew.runs.journal.run_mut(&run_id) {
+        let (run_id, job_id, attempt) = (slot.run.clone(), slot.job.clone(), slot.attempt);
+        let job = match &job_id {
+            Some(id) => self.crew.runs.journal.run(&run_id).and_then(|run| run.jobs.iter().position(|job| &job.id == id)),
+            None => None,
+        };
+        let target_exists = job_id.is_none() || job.is_some();
+        if target_exists && let Some(id) = conversation && let Some(run) = self.crew.runs.journal.run_mut(&run_id) {
             let target = match job { Some(job) => run.jobs.get_mut(job), None => run.lead.as_mut() };
             if let Some(target) = target && target.attempt == attempt && target.conversation != Some(id) { target.conversation = Some(id); }
         }
@@ -372,7 +389,7 @@ impl Workspace {
         slot.session.update(cx, |session, cx| session.release_if_idle(cx));
         // The member is idle again: its exit is confirmed and the slot goes back.
         if let Some(lease) = slot.lease { self.crew.runs.journal.observe(&run_id, lease, Lease::Exited); }
-        if let Some(run) = self.crew.runs.journal.run_mut(&run_id) {
+        if target_exists && let Some(run) = self.crew.runs.journal.run_mut(&run_id) {
             let current = match job { Some(job) => run.jobs.get(job), None => run.lead.as_ref() }.is_some_and(|target| target.attempt == attempt);
             if current {
                 match job {
@@ -490,16 +507,16 @@ impl Workspace {
     /// Whether `session` may start a turn: a slot in this window, and its turn
     /// in the shared database queue when its agent takes leases.
     pub(in crate::workspace) fn chat_slot(&self, session: &Entity<Session>, cx: &App) -> bool {
-        self.crew_slot(session.read(cx).agent, cx) && self.chat_turn(session, cx)
+        let state = session.read(cx);
+        self.crew_slot(state.agent, cx) && self.chat_turn(session.entity_id(), state)
     }
 
     /// Whether `session` has its turn in the shared database queue. Agents
     /// that take no lease, and group chats, only count in this window.
-    pub(in crate::workspace) fn chat_turn(&self, session: &Entity<Session>, cx: &App) -> bool {
-        let state = session.read(cx);
+    pub(in crate::workspace) fn chat_turn(&self, id: EntityId, state: &Session) -> bool {
         let Some(engine) = plan::engine(state.agent.descriptor().id).filter(|_| state.group.is_none()) else { return true };
         let conversation = state.conversation_id().map(|id| id.to_string());
-        self.crew.runs.journal.chat_can_start(&session.entity_id().to_string(), state.project(), conversation, engine)
+        self.crew.runs.journal.chat_can_start(&id.to_string(), state.project(), conversation, engine)
     }
 
     /// Brings conversation leases in line with the open conversations: a busy
@@ -570,7 +587,8 @@ impl Workspace {
             Act::Interrupt(index) => {
                 let Some(run) = self.crew.runs.journal.run_mut(&id) else { return };
                 if !run.interrupt(index) { return; }
-                let member = self.crew.runs.members.iter_mut().find(|member| member.run == id && member.job == Some(index));
+                let job = &run.jobs[index].id;
+                let member = self.crew.runs.members.iter_mut().find(|member| member.run == id && member.job.as_ref() == Some(job));
                 if let Some(member) = member {
                     member.cancel = true;
                     let (session, lease) = (member.session.clone(), member.lease);
@@ -587,6 +605,16 @@ impl Workspace {
             }
             Act::Check(index) => self.crew_check(id, index, window, cx),
             Act::Stop => self.crew_ask_stop(id, window, cx),
+            Act::Keep => {
+                let Some(run) = self.crew.runs.journal.run(&id) else { return };
+                let Some(job) = run.jobs.first() else { return };
+                let mut role = job.seat.role.clone();
+                role.name.clear();
+                role.task = format!("{}\n只读检查，给出结论、证据位置和仍需核实的事项。", run.text.trim());
+                role.auto = true;
+                role.temp = false;
+                self.open_role(role, super::editor::Origin::Keep, window, cx);
+            }
         }
     }
 
@@ -595,7 +623,10 @@ impl Workspace {
         let Some(run) = self.crew.runs.journal.run(&id) else { return };
         let job = if index == LEAD { run.lead.as_ref() } else { run.jobs.get(index) };
         let Some(job) = job.filter(|job| job.state == JobState::Unknown) else { return };
-        let running = self.crew.runs.members.iter().any(|member| member.run == id && member.job == (index != LEAD).then_some(index));
+        let job_id = (index != LEAD).then_some(job.id.as_str());
+        let job_key = job_id.map(str::to_owned);
+        let attempt = job.attempt;
+        let running = self.crew.runs.members.iter().any(|member| member.run == id && member.job.as_deref() == job_id);
         let name = job.seat.role.name.clone();
         let text = if running {
             format!("{name} 的执行仍在运行。请等待它结束，或停止整组。")
@@ -609,13 +640,18 @@ impl Workspace {
                 window.close_dialog(cx);
                 let id = id.clone();
                 owner.update(cx, |this, cx| {
-                    let job = (index != LEAD).then_some(index);
-                    let mut lease = None;
-                    if let Some(run) = this.crew.runs.journal.run_mut(&id) {
-                        lease = run.job_mut(job).and_then(|job| job.lease);
-                        if index == LEAD { run.confirm_lead_exit() } else { run.confirm_exit(index) }
-                        run.log.push(format!("已核对 {name}，确认退出"));
-                    }
+                    let Some(run) = this.crew.runs.journal.run_mut(&id) else { return; };
+                    let index = match job_key.as_ref() {
+                        Some(key) => match run.jobs.iter().position(|job| &job.id == key) {
+                            Some(index) => Some(index),
+                            None => return,
+                        },
+                        None => None,
+                    };
+                    let Some(job) = run.job_mut(index).filter(|job| job.attempt == attempt && job.state == JobState::Unknown) else { return; };
+                    let lease = job.lease;
+                    if let Some(index) = index { run.confirm_exit(index); } else { run.confirm_lead_exit(); }
+                    run.log.push(format!("已核对 {name}，确认退出"));
                     if let Some(lease) = lease { this.crew.runs.journal.observe(&id, lease, Lease::Exited); }
                     this.crew_changed(cx);
                 }).ok();
@@ -664,7 +700,7 @@ impl Workspace {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Act { Detail(usize), Center, Origin, Approve, Interrupt(usize), Retry(usize), Check(usize), Stop }
+pub(super) enum Act { Detail(usize), Center, Origin, Approve, Interrupt(usize), Retry(usize), Check(usize), Stop, Keep }
 
 fn act(id: &str, act: Act) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static {
     let id = id.to_owned();
@@ -813,7 +849,9 @@ pub(super) fn run_card(runs: &Runs, run: &Run, inside: bool, cx: &App) -> AnyEle
             .child(action(SharedString::from(format!("{key}-deny")), "拒绝", None, Kind::Plain, true).on_click(act(id, Act::Stop)))
             .child(action(SharedString::from(format!("{key}-approve")), "允许一次", None, Kind::Plain, true).on_click(act(id, Act::Approve))))
         .when(matches!(status, RunStatus::Live | RunStatus::Error | RunStatus::Partial | RunStatus::Unknown), |footer| footer
-            .child(action(SharedString::from(format!("{key}-stop")), "停止整组", None, Kind::Danger, true).on_click(act(id, Act::Stop))));
+            .child(action(SharedString::from(format!("{key}-stop")), "停止整组", None, Kind::Danger, true).on_click(act(id, Act::Stop))))
+        .when(complete && !inside && run.jobs.first().is_some_and(|job| job.seat.role.temp), |footer| footer
+            .child(action(SharedString::from(format!("{key}-keep")), "存为智能体…", Some(Lucide::Plus), Kind::Plain, true).on_click(act(id, Act::Keep))));
     let candidates = (!run.candidates.is_empty()).then(|| div().px(px(16.)).pt(px(14.))
         .child(note(format!("候选成员 · {}", run.candidates.join("、")), false, Lucide::Users)));
     let card = v_flex().w_full().rounded(px(14.)).border_1().border_color(color(theme::LINE)).bg(color(theme::MAIN)).overflow_hidden()

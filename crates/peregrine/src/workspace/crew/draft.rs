@@ -61,7 +61,7 @@ fn read_role(text: &str) -> Option<data::Role> {
     let task = ask::clip(&get("task"), data::TASK_MAX);
     if name.is_empty() || task.is_empty() { return None; }
     let desc = match ask::clip(&get("desc"), 48) { desc if desc.is_empty() => ask::clip(&task, 48), desc => desc };
-    Some(data::Role { id: data::new_id(), version: 0, name, desc, task, glyph: Glyph::Sparkle, hue: Hue::Violet, engine: "pi".into(), ..Default::default() })
+    Some(data::Role { id: data::new_id(), version: 0, name, desc, task, glyph: Glyph::Sparkle, hue: Hue::Violet, engine: "pi".into(), auto: true, ..Default::default() })
 }
 
 /// The flow in a reply, using only roles that exist.
@@ -127,7 +127,7 @@ impl Drafter {
         } else {
             let Some(role) = read_role(&reply) else { return self.fail("没有生成可用的草稿，请换个说法再试。", cx) };
             window.close_dialog(cx);
-            window.defer(cx, move |window, cx| { owner.update(cx, |workspace, cx| workspace.open_role(role, true, window, cx)).ok(); });
+            window.defer(cx, move |window, cx| { owner.update(cx, |workspace, cx| workspace.open_role(role, super::editor::Origin::Draft, window, cx)).ok(); });
         }
     }
 
