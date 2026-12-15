@@ -67,7 +67,7 @@
 | T15 | `test_status.rs` | 底栏状态写死调 `run_list` | `testReports.runs` | §3.6 |
 | T16 | `test_explore_card.rs` | 写死 `explore_start`，标题去掉「Test Lab · 」前缀，脚注「轨迹保存在 testlabd」 | 声明的工具，文字取插件名和返回数据 | §3.5 |
 | T17 | `test_run_card.rs`、`test_explore_card.rs` 卡片头 | 写死「Test Lab」 | 插件名 | §3.5 |
-| T18 | `test_dashboard.rs` | 「Appium {版本}」「Test Lab 创建的模拟器和登记的真机」「正在从 testlabd 读取运行记录…」 | 返回数据的 `service` 摘要，固定文案去掉产品名 | §3.6 |
+| T18 | `test_dashboard.rs` | 「agent-device {版本}」「Test Lab 创建的模拟器和登记的真机」「正在从 testlabd 读取运行记录…」 | 返回数据的 `service` 摘要，固定文案去掉产品名 | §3.6 |
 | T19 | `test_dashboard.rs`、`test_reports.rs`、`test_evidence.rs`、`test_comparison.rs` | 平台写死 `ios`、`android`、`api` 及其中文名和排序，运行菜单写死「只跑接口」「iOS、Android、接口」 | 返回数据的 `platforms` 列表：ID、名称、类型、顺序 | §3.6 |
 | T20 | `test_fleet.rs` | 「仅可重置 Test Lab 管理的…」「恢复到 Test Lab 创建时的样子」、新建设备菜单写死 iOS 和 Android | 设备数据的 `managedBy` 和 `platforms[].devices` | §3.6 |
 | T21 | `test_report_menu.rs`、`test_evidence.rs` | 引用写死 `testlab://`，导出文件名前缀 `testlab-` | `testReports.referenceScheme` | §3.6 |
@@ -204,7 +204,7 @@
 - `projects` 返回 `{projects:[{root,name,brief,source,runs,tag,detail,forget}],note}`。测试页按已登记的项目目录过滤，页面切换不会改变原对话的项目。设置页确认后通过 `forget` 传入 `{root}`。宿主不向 Agent 暴露 `projects`、`forget`、`bind` 三个工具。
 - `platforms` 在清单里声明，例如 `[{"id":"ios","label":"iOS","kind":"device","create":"选机型和系统版本","register":"需要签名","installFolders":true},{"id":"api","label":"接口","kind":"service"}]`。声明顺序决定排序，作用域为本插件的报告服务。
 - `list` 返回的数据新增：
-  - `service`：`{"label": "testlabd", "detail": "Appium 4.1.0"}`，替代页面上写死的服务名和 Appium 版本。
+  - `service`：`{"label": "testlabd", "detail": "agent-device 0.22.4"}`，替代页面上写死的服务名和 agent-device 版本。
   - `reset: {unavailable, warning}` 提供禁用和重置提示。每台设备可返回 `model`、`os`、`frame`。
   - 探索的返回值包含 `deviceLabel`、`appLabel`、`frame` 和 `savedIn`。
 
@@ -290,7 +290,7 @@ Worker `^1.8` 的任务来源声明 `taskConnection: "sharedPassword"` 和 `task
 
 ## 6. 验收
 
-- 代码检查：`rg -n -i 'testlab|test lab|testlabd|appium|webdriveragent|zentao|禅道' crates/dolina/src` 在非测试代码里没有结果。测试夹具和单元测试里的示例数据除外。
+- 代码检查：`rg -n -i 'testlab|test lab|testlabd|agent-device|zentao|禅道' crates/dolina/src` 在非测试代码里没有结果。测试夹具和单元测试里的示例数据除外。
 - 第二个插件验证：用 `examples/` 下新建的最小测试插件（不是 Test Lab），只写清单和一个检查本地目录的 MCP 服务，确认它能出现在侧栏、按类别审批、拿到 `dolina/project`、显示运行卡片。
 - Test Lab 回归：在隔离的验收实例里，用真实模型从对话发起一次 iOS 运行、一次 Android 运行、一次探索，确认审批标题、参数摘要、运行卡片、报告页、设备页、两次对比、环境检查和改造前一致。
 - 多项目：用单仓库项目和多目录项目各发起一次对话，确认各自识别、各自记住、互不影响。分仓时在卡片上选目录，宽窗和窄窗都走一遍。

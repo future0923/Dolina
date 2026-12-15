@@ -41,7 +41,7 @@
 
 完整发行包同时携带[测试视图](../../dolina-testlab/crates/testlab-ui/README.md)、[服务文件](../../dolina-testlab/packages/plugin/)、技能和 `bin/testlab-writer`。安装后按项目范围启用，即可使用工作区、对话卡片、设备和报告。只安装旧服务目录能提供它声明的工具，缺少原生页面模块。
 
-服务使用[宿主管理的 Node](PLUGIN_NODE_RUNTIME.md)，测试工程提供 Playwright 等依赖。首次移动端测试可让 Agent 调用 `appium_prepare`，用户授权后由插件安装锁定的 Appium 及双端驱动。需要能访问依赖源或已有离线缓存。接口用例不需要安装驱动。详见[设备服务与端口](../../dolina-testlab/docs/TEST_LAB_APPIUM_RUN.md)。构建被测 App 时仍可能运行 Xcode 或 Gradle 工具链。安装插件本身无需用户编译 Rust。已经切换到 Rust 写入进程的项目要用带 `bin/testlab-writer` 的完整服务包。更新插件不会自动迁移项目数据库。
+服务使用[宿主管理的 Node](PLUGIN_NODE_RUNTIME.md)，测试工程提供 Playwright 等依赖。首次移动端测试可让 Agent 调用 `agent_device_prepare`，用户授权后由插件安装锁定的 agent-device。需要能访问依赖源或已有离线缓存。接口用例不需要安装驱动。详见[移动设备运行](../../dolina-testlab/docs/TEST_LAB_DEVICE.md)。构建被测 App 时仍可能运行 Xcode 或 Gradle 工具链。安装插件本身无需用户编译 Rust。已经切换到 Rust 写入进程的项目要用带 `bin/testlab-writer` 的完整服务包。更新插件不会自动迁移项目数据库。
 
 启用[团队 MySQL 共享](../../dolina-testlab/docs/TEST_LAB_MYSQL.md)时，由管理员部署服务并使用插件包中的 `dist/admin.mjs` 和宿主提供的 Node 绑定项目。成员在对话中查询、取回和运行。取回代码、准备依赖、执行与发布各自检查授权。首次准备需要能访问依赖源或已有缓存。
 

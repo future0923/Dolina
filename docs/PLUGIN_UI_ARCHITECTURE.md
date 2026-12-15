@@ -229,7 +229,7 @@ flowchart LR
 3. 用户选择成品并审核。启用后，服务页从挂载参数读取焦点、内容宽度、路由及项目上下文。调整窗口大小和普通重绘复用同一实体，插件通过 `cx.listener` 与 `cx.notify()` 处理局部状态。初始焦点留在容器，按钮获得焦点后由 GPUI 处理 Enter 和空格。
 4. 关闭页面、停用插件或项目上下文失效时，宿主释放页面引用。后台返回的数据先校验当前页面和安装快照。换包时允许重新挂载，不能假定旧实体、草稿或任务会自动迁移。
 
-**旧式静态示例。** [项目笔记](../examples/rust/native-project/README.md)定义 `Plugin` 和 `Page`，在[组合包](../examples/rust/desktop/Cargo.toml)加入 crate 依赖，并在[组合入口](../examples/rust/desktop/src/main.rs)通过 `Registration::from_pages` 登记。此示例保留用于演示独立页面工厂。当前桌面模块只导出上面两种贡献。Appium 和 Playwright 仍由 Test Lab 服务调用。
+**旧式静态示例。** [项目笔记](../examples/rust/native-project/README.md)定义 `Plugin` 和 `Page`，在[组合包](../examples/rust/desktop/Cargo.toml)加入 crate 依赖，并在[组合入口](../examples/rust/desktop/src/main.rs)通过 `Registration::from_pages` 登记。此示例保留用于演示独立页面工厂。当前桌面模块只导出上面两种贡献。agent-device 和 Playwright 仍由 Test Lab 服务调用。
 
 #### 独立进程页面的代码生成
 

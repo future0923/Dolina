@@ -5496,9 +5496,8 @@ const TL_EXPLORE = [
 const TL_CHECKS = [
   { id: "xcode", title: "Xcode 27.2", d: "iOS 27.2、27.1 模拟器运行时", state: "ok" },
   { id: "node", title: "Node 26.14.0", d: "运行 testlabd 和测试工程", state: "ok" },
-  { id: "appium", title: "Appium 4.1.0", d: "XCUITest 13.9.1 · UiAutomator2 10.7.1 · 装在插件数据目录，不改系统环境", state: "ok" },
-  { id: "wda", title: "WebDriverAgent", d: "还没预编译，第一次在 iOS 上运行要多等约 70 秒", state: "warning", fix: "预编译" },
-  { id: "java", title: "Java 21", d: "Android 构建和 UiAutomator2 使用", state: "ok" },
+  { id: "agent-device", title: "agent-device 0.22.4", d: "用于 iOS 和 Android 探索与回归，安装到插件数据目录", state: "missing", fix: "安装" },
+  { id: "java", title: "Java 21", d: "Android 构建", state: "ok" },
   { id: "android-img", title: "Android 17 模拟器镜像", d: "缺少 system-images;android-37.0;google_apis;arm64-v8a（约 1.6 GB）", state: "missing", fix: "安装" },
 ];
 const TL_CATS = {
@@ -5578,7 +5577,7 @@ function tlHead() {
   const bad = tl.devices.some(d => d.state === "offline");
   const project = tlProject(tl.project);
   return `<header class="pg-head"><div><div class="m4-host">插件「Test Lab」 · <button type="button" class="tl-proj" data-act="tl-project" aria-haspopup="menu" aria-label="切换项目，当前 ${esc(project.name)}">${esc(project.name)}${icon("down", "xs")}</button> · ${tlSourceLine(project)}</div><h1 id="tl-title" tabindex="-1">测试</h1>
-    <div class="sub"><span class="zt-dot"></span>testlabd 运行中 · Appium 4.1.0 · ${tl.devices.filter(d => d.state === "idle").length} 台设备空闲${bad ? " · 1 台离线" : ""}</div></div>
+    <div class="sub"><span class="zt-dot"></span>testlabd 运行中 · agent-device 0.22.4 · ${tl.devices.filter(d => d.state === "idle").length} 台设备空闲${bad ? " · 1 台离线" : ""}</div></div>
     <div class="side"><button type="button" class="b sm" data-act="tl-agent">${icon("bot", "s")}让 Agent 写用例</button><button type="button" class="b sm primary" data-act="tl-run-menu">${icon("play", "s")}运行…</button></div></header>`;
 }
 function tlTabsHtml() {
@@ -6042,7 +6041,7 @@ function tlPluginControls() {
     const fixing = tl.fixing?.id === c.id;
     const ic = fixing ? `<span class="ex-ic fixing"><span class="cx-spin"></span></span>` : `<span class="ex-ic ${c.state}">${icon({ ok: "check", warning: "warn", missing: "x" }[c.state])}</span>`;
     const badge = { ok: "", warning: `<span class="kind warn">建议处理</span>`, missing: `<span class="kind warn" style="color:var(--red);background:rgba(234,107,99,.1)">缺少</span>` }[c.state];
-    const detail = fixing ? `${esc(c.fix === "安装" ? "正在下载系统镜像" : "正在预编译 WebDriverAgent")} · <span class="tl-fix-pct">${tl.fixing.pct}%</span><div class="tl-prog"><span style="width:${tl.fixing.pct}%"></span></div>` : esc(c.d);
+    const detail = fixing ? `${esc(c.id === "agent-device" ? "正在安装 agent-device" : "正在下载系统镜像")} · <span class="tl-fix-pct">${tl.fixing.pct}%</span><div class="tl-prog"><span style="width:${tl.fixing.pct}%"></span></div>` : esc(c.d);
     const ctl = fixing ? `<button type="button" class="b sm" data-act="tl-fix-cancel">取消</button>` : c.fix ? `<button type="button" class="b sm" data-act="tl-fix" data-id="${c.id}">${icon(c.fix === "安装" ? "download" : "wrench", "s")}${c.fix}</button>` : "";
     return `<div class="ex-row tl-chkrow" data-check="${c.id}">${ic}<div class="body"><div class="nm">${esc(c.title)}${fixing ? "" : badge}</div><div class="d">${detail}</div></div><div class="ctl">${ctl}</div></div>`;
   }).join("");
@@ -18550,7 +18549,7 @@ if (tlScene()) {
     return s;
   }
   const agentSteps = () => [
-    step("call", "调用了", { tool: "Test Lab · doctor", out: ["Xcode 27.2 · Appium 4.1.0 · XCUITest 13.9.1 · UiAutomator2 10.7.1", "设备 iPhone 18 Pro、Pixel 7 可用"] }),
+    step("call", "调用了", { tool: "Test Lab · doctor", out: ["Xcode 27.2 · agent-device 0.22.4", "设备 iPhone 18 Pro、Pixel 7 可用"] }),
     step("edit", "写了 3 个文件", { list: [{ path: "rules/coupon.yaml", add: 18, del: 0 }, { path: "tests/coupon/first-order.spec.ts", add: 64, del: 0 }, { path: "tests/api/quote.spec.ts", add: 52, del: 0 }] }),
     { id: uid(), type: "say", text: "规则写在 `rules/coupon.yaml`，UI 用例覆盖 iOS 和 Android，接口用例测 4999、5000、5001 分三个门槛。现在开始运行，回归本身不调用模型。" },
   ];
@@ -18817,7 +18816,7 @@ if (tlScene()) {
     },
     "tl-dev-prepare": (d, target) => showMenu(target, [{ header: "安装哪个构建" }, { label: "DemoShop a1f3c9e", desc: "最新 · 10:20 构建", checked: true }, { label: "DemoShop 7d02b11", desc: "昨天 · run-103 用过" }], e => toast(`正在给设备安装 ${e.label}`), true),
     "tl-dev-probe": () => toast("Galaxy S25 仍然没有连接 · 检查 USB 和调试授权", { icon: "warn" }),
-    "tl-dev-add": (d, target) => showMenu(target, [{ label: "新建 iOS 模拟器", icon: "monitor", desc: "选机型和系统版本" }, { label: "新建 Android 模拟器", icon: "monitor", desc: "需要先装对应系统镜像" }, { sep: true }, { label: "登记真机…", icon: "link", desc: "iOS 需要 WDA 签名，Android 需要 USB 调试" }], e => toast(`原型演示：${e.label}`), true),
+    "tl-dev-add": (d, target) => showMenu(target, [{ label: "新建 iOS 模拟器", icon: "monitor", desc: "选机型和系统版本" }, { label: "新建 Android 模拟器", icon: "monitor", desc: "需要先装对应系统镜像" }, { sep: true }, { label: "登记真机…", icon: "link", desc: "iOS 需要开发签名，Android 需要 USB 调试" }], e => toast(`原型演示：${e.label}`), true),
     "tl-status": () => { tlOpenRun(tl.status === "failed" ? "run-104" : "run-105"); },
     "tl-card-open": d => { const { it } = tlCard(d.id); tlOpenRun(it?.run || "run-104"); },
     "tl-card-cancel": d => {
@@ -18839,7 +18838,7 @@ if (tlScene()) {
         if (tl.fixing?.id !== c.id) return;
         tl.fixing.pct = Math.min(100, tl.fixing.pct + 17);
         if (tl.fixing.pct < 100) { tlFixProgress(); later(600, step); return; }
-        tl.fixing = null; c.state = "ok"; c.d = c.id === "wda" ? "已预编译 · 17.2.1 · 用时 71 秒" : "已安装 · 1.6 GB"; c.fix = "";
+        tl.fixing = null; c.state = "ok"; c.d = c.id === "agent-device" ? "用于 iOS 和 Android 探索与回归" : "已安装 · 1.6 GB"; c.fix = "";
         tlRedrawPluginCard();
         toast(`${c.title} 已就绪`);
       };
@@ -19016,7 +19015,7 @@ if (tlScene()) {
     S.pluginTab = "installed";
     settingsTab = "插件";
     if (scene !== "install") S.plugins.unshift(tlPluginCard());
-    if (scene === "fixing") tl.fixing = { id: "wda", pct: 41 };
+    if (scene === "fixing") tl.fixing = { id: "agent-device", pct: 41 };
     tlSession(agentSteps());
     openPage("settings");
     if (scene === "install") later(300, () => tlInstall());
@@ -19041,7 +19040,7 @@ if (tlScene()) {
           <div class="ex-row"><span class="ex-ic">${icon("chat")}</span><div class="body"><div class="nm">识别发起调用的对话</div><div class="d">插件会收到来源对话的标识，方便从运行报告回到发起测试的对话。</div></div></div>
           <div class="ex-row"><span class="ex-ic">${icon("wand")}</span><div class="body"><div class="nm">技能 test-lab</div><div class="d">教 Agent 怎么设计用例、写代码、读报告和诊断失败</div></div></div>
           <div class="ex-row"><span class="ex-ic">${icon("grid")}</span><div class="body"><div class="nm">侧栏页面「测试」· 对话卡片 · 自动化动作</div><div class="d">运行列表和报告、运行与探索卡片、定时「运行测试」</div></div></div>
-          <div class="ex-row"><span class="ex-ic">${icon("download")}</span><div class="body"><div class="nm">本机依赖约 620 MB<span class="kind">插件数据目录</span></div><div class="d">Appium 4.1.0、XCUITest、UiAutomator2 装在插件自己的目录，不改系统环境，卸载时一起删除</div></div></div>
+          <div class="ex-row"><span class="ex-ic">${icon("download")}</span><div class="body"><div class="nm">设备驱动<span class="kind">插件数据目录</span></div><div class="d">按需安装 agent-device，探索和回归共用，不改系统环境</div></div></div>
         </div></div>
         <div class="ex-warn">${icon("warn")}<span>运行测试会在你的电脑上执行测试仓库的代码，构建会执行 App 仓库的构建脚本。Agent 第一次用到执行类工具时会问你。</span></div>
         <button type="button" class="ex-ack" role="checkbox" aria-checked="false" data-tl-ack><span class="box2">${icon("check")}</span><span>我知道它会在后台常驻，并在本机运行测试和构建代码</span></button></div>
