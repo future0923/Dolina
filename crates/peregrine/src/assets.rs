@@ -61,6 +61,16 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        // Brand marks from LobeHub/lobe-icons via Magpie. See assets/agents/LICENSE.
+        match path {
+            "agents/pi.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/agents/pi.svg")))),
+            "agents/codex.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/agents/codex.svg")))),
+            "agents/opencode.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/agents/opencode.svg")))),
+            "agents/kimi.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/agents/kimi.svg")))),
+            "agents/claude.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/agents/claude.svg")))),
+            "agents/gemini.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/agents/gemini.svg")))),
+            _ => {}
+        }
         if path == MARK {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/peregrine-mark.svg"))));
         }

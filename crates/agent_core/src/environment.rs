@@ -100,14 +100,13 @@ pub fn executable(path: &Path) -> bool {
 }
 
 pub fn locate_command(cli: &str) -> Option<PathBuf> {
-    let cli = if cfg!(windows) {
-        format!("{cli}.exe")
-    } else {
-        cli.to_owned()
-    };
-    std::env::split_paths(agent_path())
-        .map(|dir| dir.join(&cli))
-        .find(|path| executable(path))
+    std::env::split_paths(agent_path()).flat_map(|dir| {
+        #[cfg(windows)]
+        let paths = [dir.join(format!("{cli}.exe")), dir.join(format!("{cli}.cmd"))];
+        #[cfg(not(windows))]
+        let paths = [dir.join(cli)];
+        paths
+    }).find(|path| executable(path))
 }
 
 pub fn version(program: &Path) -> Result<String, String> {

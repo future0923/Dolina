@@ -124,7 +124,7 @@ impl AgentAdapter for PiAdapter {
             candidates.push(exe_dir.join("pi").join(name));
             candidates.push(exe_dir.join("../Resources/pi").join(name));
         }
-        candidates.extend(std::env::split_paths(agent_core::agent_path()).map(|dir| dir.join(name)));
+        candidates.extend(agent_core::locate_command("pi"));
         candidates.into_iter().find(|path| agent_core::executable(path))
     }
 

@@ -2370,6 +2370,76 @@
   .grp-h .n { color: var(--faint); font-variant-numeric: tabular-nums; }
   .grp-h .grow + * { color: var(--faint); }
   .list { border: 1px solid var(--line-soft); border-radius: 14px; background: #1a1a1c; overflow: hidden; }
+  /* Settings / local agents */
+  .settings-view .pg-col.agents-col { max-width: 908px; container-type: inline-size; }
+  .settings-view:has(.agents-col) .pg-nav { overflow-y: auto; }
+  .agents-col h1 { outline: none; }
+  .agents-col .pg-head { align-items: center; justify-content: space-between; }
+  .agents-col button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .agents-col .b.sm { gap: 6px; height: 28px; }
+  .agents-col button[aria-disabled=true] { opacity: .55; cursor: default; }
+  .agents-col .busy .i { animation: sidebar-spin 1s linear infinite; }
+  .cli-heading { display: flex; align-items: center; gap: 9px; min-height: 28px; margin: 24px 1px 10px; }
+  .cli-heading h2, .cli-fold { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 500; color: var(--text-2); }
+  .cli-heading small, .cli-report, .cli-note, .cli-result { color: var(--muted); font-size: 12.5px; font-weight: 400; }
+  .cli-report { margin-left: auto; }
+  .cli-row { display: flex; gap: 12px; align-items: center; min-height: 55px; padding: 11px 16px; }
+  .cli-row + .cli-row { border-top: 1px solid var(--line-soft); }
+  .cli-row:hover { background: color-mix(in srgb, var(--hover) 42%, transparent); }
+  .cli-who { display: flex; align-items: center; gap: 12px; font-size: 14px; font-weight: 500; white-space: nowrap; }
+  .cli-who svg { width: 21px; height: 21px; }
+  .cli-info { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 12px; flex: 1; min-width: 0; }
+  @container (min-width: 490px) {
+    .cli-info .cli-who { width: 146px; }
+    .cli-info .cli-ver { min-width: 76px; }
+  }
+  .cli-ver { font-size: 12.5px; color: var(--muted); user-select: text; }
+  .cli-more { flex: none; opacity: 0; transition: opacity .15s; }
+  .cli-row:hover .cli-more, .cli-more.open, .cli-more:focus-visible { opacity: 1; }
+  .cli-update { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 7px; font-size: 12px; font-weight: 500; color: var(--accent-text); background: color-mix(in srgb, var(--accent) 8%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent); transition: background .15s; }
+  .cli-update:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  .cli-result { display: inline-flex; gap: 5px; align-items: center; }
+  .cli-result.done, .cli-cmd .copied { color: var(--green); }
+  .cli-result.issue { color: var(--accent-text); }
+  .cli-fold { padding-block: 4px; border-radius: 5px; }
+  .cli-fold .i { color: var(--muted); transition: transform .18s var(--ease); }
+  .cli-fold[aria-expanded=false] .i { transform: rotate(-90deg); }
+  .cli-fold:hover, .cli-fold:hover .i { color: var(--text); }
+  .cli-platform { margin-left: auto; }
+  .cli-platform[hidden] { display: none; }
+  .cli-note { margin: 0 1px 13px; line-height: 1.6; }
+  .cli-install { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .2s var(--ease), opacity .16s; }
+  .cli-install[inert] { grid-template-rows: 0fr; opacity: 0; }
+  .cli-install > div { min-height: 0; overflow: hidden; }
+  .cli-install .cli-row { display: grid; grid-template-columns: 146px minmax(0, 1fr); padding-block: 15px; }
+  .cli-ways { display: grid; gap: 8px; }
+  .cli-way { display: grid; grid-template-columns: 80px minmax(0, 1fr); align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+  .cli-cmd { display: flex; align-items: center; gap: 4px; background: var(--well); border: 1px solid var(--line-soft); padding: 2px 3px 2px 10px; border-radius: 7px; min-width: 0; }
+  .cli-cmd code { flex: 1; color: var(--text-2); user-select: text; cursor: text; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .cli-cmd .icon-btn { flex: none; height: 24px; width: 26px; border-radius: 5px; }
+  @media (max-width: 900px) {
+    .settings-view .agents-col.pg-col { padding: 42px 22px; }
+    .settings-view:has(.agents-col) .pg-nav { width: 174px; }
+    .settings-view:has(.agents-col) .pg-nav .key { display: none; }
+  }
+  @media (max-width: 650px) {
+    .settings-view:has(.agents-col) .pg-nav { width: 126px; }
+    .settings-view .agents-col.pg-col { padding-inline: 14px; }
+  }
+  @container (max-width: 650px) {
+    .cli-install .cli-row { grid-template-columns: minmax(0, 1fr); }
+    .cli-way { grid-template-columns: 72px minmax(0, 1fr); }
+  }
+  @container (max-width: 420px) {
+    .cli-row, .cli-install .cli-row { padding-inline: 10px; gap: 6px; }
+    .cli-heading { flex-wrap: wrap; gap: 6px; }
+    .cli-info { column-gap: 6px; }
+    .cli-way { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+    .cli-ways { gap: 12px; }
+    .cli-more { opacity: 1; }
+    .cli-who { gap: 8px; }
+  }
+
   .ag-row { display: flex; align-items: flex-start; gap: 14px; padding: 14px 16px; }
   .ag-row + .ag-row { border-top: 1px solid var(--line-soft); }
   .ag-row .body { flex: 1; min-width: 0; }
@@ -4027,7 +4097,7 @@ const agentFix = key => {
   if (a.status === "outdated") return { title: `${a.name} 版本过旧`, text: `Peregrine 需要 ${a.name} ${a.minVersion} 以上，本机是 ${a.version}。升级后点「重新检测」。`, cmd: a.install, run: "在终端里升级" };
   return null;
 };
-const agentSettings = { defaultAgent: "pi", maxTotal: 8, maxPer: 4, checking: false, checkedAt: "刚刚" };
+const agentSettings = { defaultAgent: "pi", maxTotal: 8, checking: false };
 const agentKey = s => (s && s.agent) || "pi";
 const agentMark = (key, cls = "") => `<span class="am ${cls}" style="--am-bg:${AGENTS[key].bg};--am-fg:${AGENTS[key].fg}" title="${esc(AGENTS[key].name)}">${AGENTS[key].mark}</span>`;
 const usable = key => AGENTS[key].group === "installed" && AGENTS[key].status === "ready" && AGENTS[key].enabled;
@@ -9430,6 +9500,7 @@ function handoffDialog(s) {
 
 /* ---------- pages: overview and settings ---------- */
 function openPage(view) {
+  if (view === "settings" && state.view !== "settings" && settingsTab === "智能体") cliDemo.os = cliHost;
   closeMenu();
   hideProjectCard();
   state.view = view;
@@ -9449,7 +9520,7 @@ function openPage(view) {
   page.classList.add("enter");
   page.innerHTML = "";
   renderPage();
-  if (view === "settings" && ["常规", "系统指令"].includes(settingsTab)) page.querySelector("h1").focus({ preventScroll: true });
+  if (view === "settings" && ["常规", "系统指令", "智能体"].includes(settingsTab)) page.querySelector("h1").focus({ preventScroll: true });
 }
 
 function renderPage() {
@@ -9758,32 +9829,112 @@ function autoMenu(job, anchor) {
 
 const SETTINGS_NAV = [["sliders", "常规"], ["bot", "智能体"], ["sparkle", "模型"], ["message-text", "系统指令"], ["grid", "插件"], ["server", "MCP 服务"], ["wand", "技能"], ["file-text", "知识库"], ["brain", "记忆"], ["keyboard", "快捷键"]];
 
-function agentRow(key) {
+// Local CLI management. Versions, detection and update progress are prototype fixtures.
+// Brand marks from Lobe Icons (LobeHub, MIT), via magpie/internal/gui/assets/icons.
+const cliMarks = {
+  pi: `<svg fill="currentColor" fill-rule="evenodd" height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><title>Pi</title><path clip-rule="evenodd" d="M1 1h16.5v11H12v5.5H6.5V23H1V1zm5.5 5.5V12H12V6.5H6.5z"></path><path d="M17.5 12H23v11h-5.5V12z"></path></svg>`,
+  codex: `<svg height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><title>Codex</title><path d="M19.503 0H4.496A4.496 4.496 0 000 4.496v15.007A4.496 4.496 0 004.496 24h15.007A4.496 4.496 0 0024 19.503V4.496A4.496 4.496 0 0019.503 0z" fill="#fff"></path><path d="M9.064 3.344a4.578 4.578 0 012.285-.312c1 .115 1.891.54 2.673 1.275.01.01.024.017.037.021a.09.09 0 00.043 0 4.55 4.55 0 013.046.275l.047.022.116.057a4.581 4.581 0 012.188 2.399c.209.51.313 1.041.315 1.595a4.24 4.24 0 01-.134 1.223.123.123 0 00.03.115c.594.607.988 1.33 1.183 2.17.289 1.425-.007 2.71-.887 3.854l-.136.166a4.548 4.548 0 01-2.201 1.388.123.123 0 00-.081.076c-.191.551-.383 1.023-.74 1.494-.9 1.187-2.222 1.846-3.711 1.838-1.187-.006-2.239-.44-3.157-1.302a.107.107 0 00-.105-.024c-.388.125-.78.143-1.204.138a4.441 4.441 0 01-1.945-.466 4.544 4.544 0 01-1.61-1.335c-.152-.202-.303-.392-.414-.617a5.81 5.81 0 01-.37-.961 4.582 4.582 0 01-.014-2.298.124.124 0 00.006-.056.085.085 0 00-.027-.048 4.467 4.467 0 01-1.034-1.651 3.896 3.896 0 01-.251-1.192 5.189 5.189 0 01.141-1.6c.337-1.112.982-1.985 1.933-2.618.212-.141.413-.251.601-.33.215-.089.43-.164.646-.227a.098.098 0 00.065-.066 4.51 4.51 0 01.829-1.615 4.535 4.535 0 011.837-1.388zm3.482 10.565a.637.637 0 000 1.272h3.636a.637.637 0 100-1.272h-3.636zM8.462 9.23a.637.637 0 00-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 101.095.649l1.454-2.455a.636.636 0 00.005-.64L8.462 9.23z" fill="url(#lobe-icons-codex-_R_0_)"></path><defs><linearGradient gradientUnits="userSpaceOnUse" id="lobe-icons-codex-_R_0_" x1="12" x2="12" y1="3" y2="21"><stop stop-color="#B1A7FF"></stop><stop offset=".5" stop-color="#7A9DFF"></stop><stop offset="1" stop-color="#3941FF"></stop></linearGradient></defs></svg>`,
+  opencode: `<svg fill="currentColor" fill-rule="evenodd" height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><title>opencode</title><path d="M16 6H8v12h8V6zm4 16H4V2h16v20z"></path></svg>`,
+  kimi: `<svg fill="currentColor" fill-rule="evenodd" height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><title>Kimi</title><path d="M21.846 0a1.923 1.923 0 110 3.846H20.15a.226.226 0 01-.227-.226V1.923C19.923.861 20.784 0 21.846 0z"></path><path d="M11.065 11.199l7.257-7.2c.137-.136.06-.41-.116-.41H14.3a.164.164 0 00-.117.051l-7.82 7.756c-.122.12-.302.013-.302-.179V3.82c0-.127-.083-.23-.185-.23H3.186c-.103 0-.186.103-.186.23V19.77c0 .128.083.23.186.23h2.69c.103 0 .186-.102.186-.23v-3.25c0-.069.025-.135.069-.178l2.424-2.406a.158.158 0 01.205-.023l6.484 4.772a7.677 7.677 0 003.453 1.283c.108.012.2-.095.2-.23v-3.06c0-.117-.07-.212-.164-.227a5.028 5.028 0 01-2.027-.807l-5.613-4.064c-.117-.078-.132-.279-.028-.381z"></path></svg>`,
+  claude: `<svg height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><title>Claude Code</title><path clip-rule="evenodd" d="M20.998 10.949H24v3.102h-3v3.028h-1.487V20H18v-2.921h-1.487V20H15v-2.921H9V20H7.488v-2.921H6V20H4.487v-2.921H3V14.05H0V10.95h3V5h17.998v5.949zM6 10.949h1.488V8.102H6v2.847zm10.51 0H18V8.102h-1.49v2.847z" fill="#D97757" fill-rule="evenodd"></path></svg>`,
+  gemini: `<svg height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><title>Gemini CLI</title><path d="M0 4.391A4.391 4.391 0 014.391 0h15.217A4.391 4.391 0 0124 4.391v15.217A4.391 4.391 0 0119.608 24H4.391A4.391 4.391 0 010 19.608V4.391z" fill="url(#lobe-icons-gemini-cli-_R_0_)"></path><path clip-rule="evenodd" d="M19.74 1.444a2.816 2.816 0 012.816 2.816v15.48a2.816 2.816 0 01-2.816 2.816H4.26a2.816 2.816 0 01-2.816-2.816V4.26A2.816 2.816 0 014.26 1.444h15.48zM7.236 8.564l7.752 3.728-7.752 3.727v2.802l9.557-4.596v-3.866L7.236 5.763v2.801z" fill="#1E1E2E" fill-rule="evenodd"></path><defs><linearGradient gradientUnits="userSpaceOnUse" id="lobe-icons-gemini-cli-_R_0_" x1="24" x2="0" y1="6.587" y2="16.494"><stop stop-color="#EE4D5D"></stop><stop offset=".328" stop-color="#B381DD"></stop><stop offset=".476" stop-color="#207CFE"></stop></linearGradient></defs></svg>`,
+};
+const cliHost = /Win/i.test(navigator.platform) ? "Windows" : /Linux/i.test(navigator.platform) ? "Linux" : "macOS";
+const cliDemo = {
+  os: cliHost, expanded: true, queue: [], total: 0, done: new Set(),
+  failed: location.hash === "#agents-update-error" ? "opencode" : "",
+  latest: { codex: "0.177.4", opencode: "2.5.1", gemini: "0.72.0" },
+};
+function cliName(key) {
   const a = AGENTS[key];
-  const on = a.group !== "installed" || a.enabled;
-  const isDefault = key === agentSettings.defaultAgent;
-  if (a.group === "installed") {
-    const status = !a.enabled ? `<span class="st off">已停用</span>` : `<span class="st ${a.status === "ready" ? "ok" : "warn"}">${STATUS_TEXT[a.status]}</span>`;
-    const modes = Object.entries(a.modes).map(([m, [label]]) => `<span style="color:${MODE_META[m].color}">${icon(MODE_META[m].icon)}${esc(label)}</span>`).join("");
-    const fix = a.enabled ? agentFix(key) : null;
-    return `<div class="ag-row ${on ? "" : "off"}">${agentMark(key, "lg")}
-      <div class="body">
-        <div class="nm">${esc(a.name)}<span class="ver ${a.status === "outdated" ? "old" : ""}">${esc(a.version)}</span>${status}${isDefault ? `<span class="tag-main" style="margin-left:0">默认</span>` : ""}</div>
-        <div class="meta"><span class="mono" title="${esc(a.bin)}">${esc(a.bin)}</span><span class="dot">·</span><span>${a.plugin ? `来自插件「${esc(a.plugin)}」` : esc(a.account)}</span></div>
-        ${fix ? `<div class="fix">${esc(fix.text)}<div class="cmdline"><span class="p">$</span><span>${esc(fix.cmd)}</span><button class="icon-btn" data-act="copy-cmd" data-cmd="${esc(fix.cmd)}" title="复制">${icon("copy", "xs")}</button></div></div>` : `<div class="modes">${modes}</div>`}
-      </div>
-      <div class="ctl">${fix ? `<button class="b sm" data-act="fix-agent" data-k="${key}">${icon("terminal", "s")}${esc(fix.run)}</button>` : ""}<button class="switch ${a.enabled ? "on" : ""}" data-act="agent-toggle" data-k="${key}" title="${a.enabled ? "停用" : "启用"}"></button></div>
-    </div>`;
-  }
-  return `<div class="ag-row">${agentMark(key, "lg")}
-    <div class="body">
-      <div class="nm">${esc(a.name)}<span class="st off">未安装</span></div>
-      <div class="meta">${esc(a.about)}</div>
-      <div class="cmdline"><span class="p">$</span><span>${esc(a.install)}</span><button class="icon-btn" data-act="copy-cmd" data-cmd="${esc(a.install)}" title="复制">${icon("copy", "xs")}</button></div>
-    </div>
-    <div class="ctl"><button class="b sm" data-act="install-agent" data-k="${key}">${icon("terminal", "s")}在终端里安装</button></div>
-  </div>`;
+  return `<span class="cli-who"${a.plugin ? ` title="来自插件「${esc(a.plugin)}」 · 仅限单聊"` : ""}><span aria-hidden="true" style="display:flex">${cliMarks[key] || agentMark(key)}</span>${key === "pi" ? "Pi" : esc(a.name)}</span>`;
 }
+function cliCommands(key) {
+  const win = cliDemo.os === "Windows";
+  const ways = [];
+  if (key === "claude") ways.push(win
+    ? ["PowerShell", "irm https://claude.ai/install.ps1 | iex"]
+    : ["安装脚本", "curl -fsSL https://claude.ai/install.sh | bash"]);
+  if (key === "gemini" && !win) ways.push(["Homebrew", "brew install gemini-cli"]);
+  const npm = AGENTS[key].install;
+  if (npm) ways.push(["npm", win ? npm.replace(/^npm /, "npm.cmd ") : npm]);
+  return ways.map(([via, cmd]) => `<div class="cli-way"><span>${via}</span><div class="cli-cmd">
+    <code class="mono">${esc(cmd)}</code><button class="icon-btn" data-act="cli-copy" title="复制命令" aria-label="复制 ${esc(AGENTS[key].name)} 的 ${via} 安装命令">${icon("copy", "s")}</button>
+  </div></div>`).join("");
+}
+function cliInstalled() {
+  const keys = Object.keys(AGENTS).filter(k => AGENTS[k].group === "installed").sort((a,b) => !!AGENTS[a].plugin - !!AGENTS[b].plugin);
+  const { queue, total, done, latest, failed } = cliDemo;
+  const updates = keys.filter(k => latest[k] && AGENTS[k].version !== latest[k]);
+  const busy = queue.length > 0;
+  let summary = updates.length ? `${updates.length} 个有新版本` : done.size ? "更新完成" : "";
+  if (busy) summary = `正在更新 ${AGENTS[queue[0]].name}${total > 1 ? ` · ${total - queue.length + 1}/${total}` : ""}`;
+  if (agentSettings.checking) summary = "正在检测…";
+  const rows = keys.map(key => {
+    const a = AGENTS[key];
+    let status = "";
+    if (queue.includes(key)) {
+      status = key === queue[0] ? `<span class="cli-result busy">${icon("refresh", "s")}更新中…</span>` : '<span class="cli-result">等待更新</span>';
+    } else if (updates.includes(key)) {
+      if (failed === key) status = '<span class="cli-result issue">更新失败，网络连接超时</span>';
+      else if (a.status === "outdated") status = `<span class="cli-result issue">需要 ${a.minVersion} 或更高版本</span>`;
+      status += `<button class="cli-update" data-act="cli-update" data-k="${key}" aria-disabled="${agentSettings.checking || busy}" aria-label="${failed === key ? "重试" : ""}更新 ${a.name} 到 ${latest[key]}">${icon(failed === key ? "refresh" : "download", "xs")}${failed === key ? "重试" : "更新到 " + latest[key]}</button>`;
+    } else if (done.has(key)) status = `<span class="cli-result done">${icon("check","s")}已更新</span>`;
+    if (a.status === "login") status += '<span class="cli-result issue">需要登录</span><button class="b sm" data-act="fix-agent" data-k="' + key + '">在终端里登录</button>';
+    if (!a.enabled) status += '<span class="cli-result">已停用</span>';
+    return `<div class="cli-row"${a.plugin ? ' id="settings-plugin-agents"' : ""}>
+      <div class="cli-info">${cliName(key)}<span class="mono cli-ver">${esc(a.version)}</span>${status}</div>
+      <button class="icon-btn cli-more" data-act="cli-more" data-k="${key}" aria-haspopup="true" aria-label="${a.name} 的更多操作">${icon("more")}</button>
+    </div>`;
+  }).join("");
+  return `<div class="cli-heading"><h2>已安装 <small>${keys.length}</small></h2><span class="cli-report" role="status">${summary}</span>
+    ${updates.length > 1 && !busy ? `<button class="b sm" data-act="cli-update" data-k="${updates.join(",")}" aria-disabled="${agentSettings.checking}">${icon("download", "s")}全部更新</button>` : ""}
+  </div>${rows ? `<div class="list">${rows}</div>` : '<p class="cli-note">还没有安装智能体。</p>'}`;
+}
+function cliPage() {
+  const available = Object.keys(AGENTS).filter(k => AGENTS[k].group === "available");
+  const { expanded, os, queue } = cliDemo;
+  return `<div class="pg-head"><h1 tabindex="-1">智能体</h1>
+    <button class="b sm ghost ${agentSettings.checking ? "busy" : ""}" data-act="agents-recheck" aria-disabled="${agentSettings.checking || !!queue.length}" title="重新检测本机智能体和可用更新">${icon("refresh","s")}重新检测</button></div>
+    <section id="cli-installed">${cliInstalled()}</section>
+    ${available.length ? `<div class="cli-heading">
+      <button class="cli-fold" data-act="cli-fold" aria-expanded="${expanded}" aria-controls="cli-install">安装其他智能体 <small>${available.length}</small>${icon("down","s")}</button>
+      <button class="b sm ghost cli-platform" data-act="cli-platform" aria-haspopup="true" aria-label="安装命令适用系统，${os}" ${expanded ? "" : "hidden"}>${os}${icon("down","s")}</button>
+    </div>
+    <section class="cli-install" id="cli-install" ${expanded ? "" : "inert"}><div>
+      <p class="cli-note">复制一条命令，在${os === "Windows" ? " PowerShell " : "终端"}里运行。安装完成后，点「重新检测」。</p>
+      <div class="list">${available.map(k => `<div class="cli-row">${cliName(k)}<div class="cli-ways">${cliCommands(k)}</div></div>`).join("")}</div>
+    </div></section>` : ""}`;
+}
+// Repaint only the installed list so background updates leave the install area undisturbed.
+function cliPaint() {
+  const section = $("#cli-installed");
+  if (!section || state.view !== "settings") return;
+  const active = document.activeElement;
+  const focus = section.contains(active) && active.dataset.act ? active.dataset : null;
+  section.innerHTML = cliInstalled();
+  const refresh = $(".agents-col [data-act=agents-recheck]");
+  refresh.setAttribute("aria-disabled", String(agentSettings.checking || !!cliDemo.queue.length));
+  refresh.classList.toggle("busy", agentSettings.checking);
+  if (focus) (section.querySelector(`[data-act="${focus.act}"][data-k="${focus.k}"]`) || $(".agents-col h1")).focus({ preventScroll: true });
+}
+async function cliUpdate(keys) {
+  if (agentSettings.checking || cliDemo.queue.length) return;
+  cliDemo.queue = keys.split(",");
+  cliDemo.total = cliDemo.queue.length;
+  while (cliDemo.queue.length) {
+    const key = cliDemo.queue[0];
+    if (cliDemo.failed === key) cliDemo.failed = "";
+    cliPaint();
+    await new Promise(resolve => setTimeout(resolve, 1600));
+    AGENTS[key].version = cliDemo.latest[key];
+    if (AGENTS[key].status === "outdated") AGENTS[key].status = "ready";
+    cliDemo.done.add(key);
+    cliDemo.queue.shift();
+  }
+  cliPaint();
+}
+
 
 const insExample = "默认用中文回复，代码标识符保留英文。\n先给结论，再说明关键依据。涉及代码改动时，附上验证结果。";
 const ins = {
@@ -9990,40 +10141,15 @@ $("#page").addEventListener("keydown", event => {
 });
 
 function settingsHtml() {
-  const installed = Object.keys(AGENTS).filter(k => AGENTS[k].group === "installed" && !AGENTS[k].plugin);
-  const fromPlugins = Object.keys(AGENTS).filter(k => AGENTS[k].plugin);
-  const available = Object.keys(AGENTS).filter(k => AGENTS[k].group === "available");
-  const unsupported = Object.keys(AGENTS).filter(k => AGENTS[k].group === "unsupported");
   const built = label => ["智能体", "常规", "快捷键", "模型", "系统指令", "插件", "MCP 服务", "技能", "知识库", "记忆"].includes(label);
   const nav = SETTINGS_NAV.map(([ic, label]) => `<button class="row ${label === settingsTab ? "on" : ""}" ${built(label) ? `data-act="settings-tab" data-tab="${label}"` : `data-act="todo" data-what="${label}设置"`}>${icon(ic, "ic")}<span class="grow">${label}</span></button>`).join("");
-  const def = agentSettings.defaultAgent;
-  const stepper = (key, value) => `<span class="stepper"><button data-act="stepper" data-k="${key}" data-d="-1" title="减少">${icon("minus", "s")}</button><span class="v">${value}</span><button data-act="stepper" data-k="${key}" data-d="1" title="增加">${icon("plus", "s")}</button></span>`;
   return `<nav class="pg-nav">
       <div class="brand"><span class="name">设置</span></div>
       ${nav}
       <span class="grow"></span>
       <button class="row" data-act="rail-home">${icon("left", "ic")}<span class="grow">返回对话</span><span class="key">Esc</span></button>
     </nav>
-    <div class="pg-body"><div class="pg-col">${settingsTab === "常规" ? generalHtml() : settingsTab === "快捷键" ? shortcutsHtml() : settingsTab === "模型" ? modelSettingsHtml() : settingsTab === "系统指令" ? instructionsHtml() : EX_PAGES[settingsTab] ? exHtml(settingsTab) : settingsTab === "知识库" ? kbHtml() : settingsTab === "记忆" ? memHtml() : `
-      <div class="pg-head">
-        <div><h1>智能体</h1><div class="sub">Peregrine 在本机用命令行驱动这些 Agent，登录和计费都走它们各自的账号。</div></div>
-        <div class="side">${agentSettings.checking ? `<span class="shimmer">正在检测…</span>` : `上次检测：${agentSettings.checkedAt}`}<button class="b sm" data-act="agents-recheck" ${agentSettings.checking ? "disabled" : ""}>${icon("refresh", "s")}重新检测</button></div>
-      </div>
-      <div class="grp-h">已安装<span class="n">${installed.length}</span></div>
-      <div class="list">${installed.map(agentRow).join("")}</div>
-      ${fromPlugins.length ? `<div class="grp-h" id="settings-plugin-agents">插件提供<span class="n">${fromPlugins.length}</span><span class="grow"></span><span>只用于单聊</span></div>
-      <div class="list">${fromPlugins.map(agentRow).join("")}</div>` : ""}
-      <div class="grp-h">可安装<span class="n">${available.length}</span><span class="grow"></span><span>装好后点「重新检测」</span></div>
-      <div class="list">${available.map(agentRow).join("")}</div>
-      <div class="grp-h">暂未支持<span class="n">${unsupported.length}</span></div>
-      <div class="list">${unsupported.length ? unsupported.map(agentRow).join("") : `<div class="empty-note">本机没找到其他编码 Agent。装了 Peregrine 还驱动不了的 Agent（比如 Cursor Agent、Goose），会列在这里。</div>`}</div>
-      <div class="grp-h">新对话与并发</div>
-      <div class="list">
-        <div class="set-row"><div class="body"><div class="t">新对话默认用</div><div class="d">发第一条消息前可以在输入框左下角换</div></div>
-          <button class="b sel" data-act="agent-default">${agentMark(def)}${esc(AGENTS[def].name)}${icon("down", "s")}</button></div>
-        <div class="set-row"><div class="body"><div class="t">同时运行的对话</div><div class="d">超出时新消息排队，按发送顺序开始</div></div>${stepper("maxTotal", agentSettings.maxTotal)}</div>
-        <div class="set-row"><div class="body"><div class="t">每个 Agent 最多</div><div class="d">避免同一个账号并发太多被限流</div></div>${stepper("maxPer", agentSettings.maxPer)}</div>
-      </div>`}
+    <div class="pg-body"><div class="pg-col${settingsTab === "智能体" ? " agents-col" : ""}">${settingsTab === "常规" ? generalHtml() : settingsTab === "快捷键" ? shortcutsHtml() : settingsTab === "模型" ? modelSettingsHtml() : settingsTab === "系统指令" ? instructionsHtml() : EX_PAGES[settingsTab] ? exHtml(settingsTab) : settingsTab === "知识库" ? kbHtml() : settingsTab === "记忆" ? memHtml() : cliPage()}
     </div></div>`;
 }
 
@@ -11397,28 +11523,68 @@ const ACTIONS = {
     it.open = !it.open;
     inPane(s, `[data-item="${it.id}"]`)?.classList.toggle("open", it.open);
   },
-  "agent-toggle": d => {
-    const a = AGENTS[d.k];
-    if (a.enabled && Object.keys(AGENTS).filter(usable).length === 1) {
-      toast("至少要留一个能用的 Agent", { kind: "warn", icon: "bot" });
-      return;
-    }
-    a.enabled = !a.enabled;
-    if (!a.enabled && agentSettings.defaultAgent === d.k) agentSettings.defaultAgent = Object.keys(AGENTS).find(usable);
-    renderPage();
-    toast(a.enabled ? `已启用 ${esc(a.name)}` : `已停用 ${esc(a.name)}，已有的对话还能打开查看`, { icon: "bot" });
+  "cli-update": d => cliUpdate(d.k),
+  "cli-fold": (_, button) => {
+    cliDemo.expanded = !cliDemo.expanded;
+    button.setAttribute("aria-expanded", String(cliDemo.expanded));
+    $("#cli-install").inert = !cliDemo.expanded;
+    $(".cli-platform").hidden = !cliDemo.expanded;
   },
-  "agents-recheck": () => {
-    agentSettings.checking = true;
+  "cli-platform": (_, button) => showMenu(button, ["macOS", "Windows", "Linux"].map(os => ({
+    label: os, checked: cliDemo.os === os, tail: os === cliHost ? "本机" : "",
+  })), e => {
+    cliDemo.os = e.label;
     renderPage();
-    setTimeout(() => {
-      agentSettings.checking = false;
-      agentSettings.checkedAt = "刚刚";
-      renderPage();
-      const ready = Object.keys(AGENTS).filter(k => AGENTS[k].group === "installed").length;
-      const avail = Object.keys(AGENTS).filter(k => AGENTS[k].group === "available").length;
-      toast(`检测完成：${ready} 个已安装，${avail} 个可安装`, { icon: "refresh" });
-    }, 1400);
+    $(".cli-platform").focus({ preventScroll: true });
+  }, true, null, "compact end"),
+  "cli-copy": async (_, button) => {
+    const command = button.previousElementSibling.textContent;
+    try {
+      await navigator.clipboard.writeText(command);
+      button.innerHTML = icon("check", "s");
+      button.classList.add("copied");
+      button.title = "已复制";
+      clearTimeout(button.copyTimer);
+      button.copyTimer = setTimeout(() => {
+        button.innerHTML = icon("copy", "s");
+        button.classList.remove("copied");
+        button.title = "复制命令";
+      }, 1600);
+    } catch {
+      window.getSelection().selectAllChildren(button.previousElementSibling);
+      toast("请手动复制选中的命令", { icon: "copy" });
+    }
+  },
+  "cli-more": (d, button) => {
+    const a = AGENTS[d.k], isDefault = agentSettings.defaultAgent === d.k;
+    showMenu(button, [
+      { label: "新对话默认使用", checked: isDefault, disabled: !usable(d.k), value: "default" },
+      { label: a.enabled ? "停用" : "启用", value: "toggle" },
+    ], e => {
+      if (e.value === "default") {
+        agentSettings.defaultAgent = d.k;
+        toast(`新对话默认使用 ${esc(a.name)}`, { icon: "check" });
+      } else {
+        if (usable(d.k) && Object.keys(AGENTS).filter(usable).length === 1) {
+          toast("至少保留一个可用的智能体", { kind: "warn", icon: "bot" });
+          return;
+        }
+        a.enabled = !a.enabled;
+        if (!a.enabled && isDefault) agentSettings.defaultAgent = Object.keys(AGENTS).find(usable);
+        cliPaint();
+        toast(a.enabled ? `已启用 ${esc(a.name)}` : `已停用 ${esc(a.name)}，仍可查看已有对话`, { icon: "bot" });
+      }
+    }, true, null, "compact end");
+  },
+  "agents-recheck": async () => {
+    if (agentSettings.checking || cliDemo.queue.length) return;
+    agentSettings.checking = true;
+    cliDemo.done.clear();
+    cliPaint();
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    agentSettings.checking = false;
+    cliPaint();
+    if (state.view === "settings" && settingsTab === "智能体") toast("检测完成", { icon: "check" });
   },
   "fix-agent": d => toast(`已在终端里运行 <span class="mono">${esc(agentFix(d.k).cmd)}</span>`, { icon: "terminal" }),
   "gate-run": d => {
@@ -11452,18 +11618,6 @@ const ACTIONS = {
   },
   "toggle-planbar": () => togglePlanBar(current()),
   "copy-cmd": d => toast(`已复制 <span class="mono">${esc(d.cmd)}</span>`, { icon: "copy" }),
-  "install-agent": d => toast(`已在终端里运行 <span class="mono">${esc(AGENTS[d.k].install)}</span>`, { icon: "terminal" }),
-  "agent-default": (d, target) => showMenu(target, Object.keys(AGENTS).filter(usable).map(key => ({ label: AGENTS[key].name, mark: key, value: key, checked: key === agentSettings.defaultAgent })), e => {
-    agentSettings.defaultAgent = e.value;
-    renderPage();
-  }),
-  "stepper": d => {
-    const next = Math.max(1, Math.min(16, agentSettings[d.k] + Number(d.d)));
-    agentSettings[d.k] = next;
-    if (d.k === "maxTotal") agentSettings.maxPer = Math.min(agentSettings.maxPer, next);
-    if (d.k === "maxPer") agentSettings.maxTotal = Math.max(agentSettings.maxTotal, next);
-    renderPage();
-  },
   "ov-decide": d => overviewDecide(d.id, d.v),
   "ov-open": d => { openPage("chat"); openSession(d.id); },
   "theme-toggle": () => setTheme(resolvedTheme() === "dark" ? "light" : "dark"),
@@ -11474,9 +11628,11 @@ const ACTIONS = {
     applyMotion(value);
   },
   "settings-tab": d => {
+    if (d.tab === "智能体" && settingsTab !== d.tab) cliDemo.os = cliHost;
     settingsTab = d.tab;
     if (d.tab === "系统指令") return insShow(false);
     renderPage();
+    if (settingsTab === "智能体") { $(".agents-col").parentElement.scrollTop = 0; $(".agents-col h1").focus({ preventScroll: true }); }
     if (["模型", "插件", "MCP 服务", "技能", "知识库", "记忆"].includes(settingsTab)) $("#page .ms-head h1").focus({ preventScroll: true });
   },
   "ms-refresh": (_, target) => {
@@ -17729,7 +17885,8 @@ if (location.hash.startsWith("#settings-models")) {
     if (h === "-default") msDefaultMenu($('#page [data-act="ms-def-model"][data-a="pi"]'), "pi");
   }, 250);
 }
-if (["#agents", "#agents-checking", "#agents-login", "#agents-outdated"].includes(location.hash)) openPage("settings");
+const agentsPreview = ["#agents", "#agents-checking", "#agents-login", "#agents-outdated", "#agents-update-error"].includes(location.hash);
+if (agentsPreview) openPage("settings");
 if (/^#settings-(plugins|mcp|skills|knowledge|memory)/.test(location.hash)) {
   const h = location.hash;
   const S = exS();
@@ -17949,7 +18106,7 @@ if (["#mention-inline", "#mention-inline-dupe"].includes(location.hash)) setTime
   }
 }, 300);
 if (location.hash === "#sidebar-scroll") setTimeout(() => scrollTitle(document.querySelector('.session[data-id="ime"]')), 300);
-if (!["#sidebar-command-full", "#running-feedback", ...commandScenes].includes(location.hash)) continuePool(sessions.find(s => s.id === "pool"));
+if (!agentsPreview && !["#sidebar-command-full", "#running-feedback", ...commandScenes].includes(location.hash)) continuePool(sessions.find(s => s.id === "pool"));
 if (location.hash === "#review") toggleReview();
 if (location.hash.startsWith("#attachments-") && location.hash !== "#attachments-file-input") {
   newChat("Peregrine");

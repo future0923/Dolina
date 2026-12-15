@@ -207,6 +207,7 @@ pub struct Workspace {
     pub(crate) extension_jump: Option<crate::extensions::settings::Jump>,
     pub(crate) plugin_pages_expanded: std::collections::BTreeSet<String>,
     pub(crate) settings_scroll: gpui_kit::ScrollHandle,
+    pub(crate) agent_page: settings::AgentPage,
     settings_entered: Option<Instant>,
     models_page: Option<Entity<crate::model_settings::ModelsPage>>,
     pub(crate) instructions_page: Option<Entity<crate::instructions::Page>>,
@@ -292,6 +293,7 @@ impl Workspace {
             extension_jump: None,
             plugin_pages_expanded: Default::default(),
             settings_scroll: Default::default(),
+            agent_page: Default::default(),
             settings_entered: None,
             models_page: None,
             instructions_page: None,
@@ -432,7 +434,7 @@ impl Workspace {
                     (probed, candidates)
                 })
             }).await;
-            this.update_in(cx, |this, _, cx| {
+            this.update_in(cx, |this, window, cx| {
                 let host = cx.global_mut::<AgentHost>();
                 let first = host.checked_at.is_none();
                 for (agent, runtime) in probed { host.replace(agent, runtime); }
@@ -451,12 +453,19 @@ impl Workspace {
                         }
                     }
                 }
-                for session in &this.open_sessions {
-                    session.update(cx, |session, cx| { session.refresh_gate(cx); cx.notify(); });
+                this.refresh_agent_sessions(cx);
+                if this.settings == Some(SettingsTab::Agents) {
+                    this.check_cli_updates(true, window, cx);
                 }
                 cx.notify();
             }).ok();
         }).detach();
+    }
+
+    pub(crate) fn refresh_agent_sessions(&self, cx: &mut Context<Self>) {
+        for session in &self.open_sessions {
+            session.update(cx, |session, cx| { session.refresh_gate(cx); cx.notify(); });
+        }
     }
 
     pub fn open_agent_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -474,6 +483,7 @@ impl Workspace {
         self.plugin_surface.close();
         self.extension_jump = None;
         if self.settings != Some(tab) {
+            if tab == SettingsTab::Agents { self.agent_page.enter(); }
             self.settings_scroll = Default::default();
         }
         self.automation.opened = None;
@@ -481,6 +491,7 @@ impl Workspace {
         self.overview.hide();
         if self.settings.is_none() { self.settings_entered = Some(Instant::now()); }
         self.settings = Some(tab);
+        if tab == SettingsTab::Agents { self.check_cli_updates(false, window, cx); }
         if tab == SettingsTab::Instructions {
             let session = self.focused_session(cx);
             let page = self.instructions_page.get_or_insert_with(|| cx.new(crate::instructions::Page::new));
@@ -895,13 +906,6 @@ impl Workspace {
             self.chat_sync(cx);
         }
         self.chat_sync(cx);
-    }
-
-    pub(crate) fn adjust_concurrency(&mut self, total: bool, amount: isize, window: &mut Window, cx: &mut Context<Self>) {
-        match cx.global_mut::<AgentHost>().adjust_concurrency(total, amount) {
-            Ok(()) => { self.drain_schedule(cx); cx.notify(); }
-            Err(error) => window.push_notification(error, cx),
-        }
     }
 
     pub(crate) fn open_handoff(&mut self, source: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {

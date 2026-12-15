@@ -159,14 +159,9 @@ impl Concurrency {
         running < self.total && same_agent < self.per_agent
     }
 
-    pub fn adjust(mut self, total: bool, change: isize) -> Self {
-        if total {
-            self.total = self.total.saturating_add_signed(change).clamp(1, 16);
-            self.per_agent = self.per_agent.min(self.total);
-        } else {
-            self.per_agent = self.per_agent.saturating_add_signed(change).clamp(1, 16);
-            self.total = self.total.max(self.per_agent);
-        }
+    fn normalized(mut self) -> Self {
+        self.total = self.total.clamp(1, 16);
+        self.per_agent = self.per_agent.clamp(1, self.total);
         self
     }
 }
@@ -293,17 +288,9 @@ impl AgentHost {
         self.default_agent().unwrap_or_else(|| self.preferred())
     }
     pub fn concurrency(&self) -> Concurrency {
-        let mut limits = self.preferences.concurrency;
-        limits.total = limits.total.clamp(1, 16);
-        limits.per_agent = limits.per_agent.clamp(1, limits.total);
-        limits
+        self.preferences.concurrency.normalized()
     }
 
-    pub fn adjust_concurrency(&mut self, total: bool, delta: isize) -> Result<(), String> {
-        let mut prefs = self.preferences.clone();
-        prefs.concurrency = self.concurrency().adjust(total, delta);
-        self.persist(prefs)
-    }
     /// Model ids hidden from every chat's picker in Settings → 模型.
     pub fn hidden_models(&self) -> &BTreeSet<String> {
         &self.preferences.hidden_models
@@ -430,14 +417,14 @@ mod tests {
     }
 
     #[test]
-    fn limits_apply_independently_and_steppers_keep_the_range_valid() {
+    fn limits_apply_independently_and_saved_values_stay_in_range() {
         let limits = Concurrency { total: 4, per_agent: 2 };
         assert!(limits.can_start(3, 1));
         assert!(!limits.can_start(4, 0));
         assert!(!limits.can_start(2, 2));
-        let one = limits.adjust(true, -10);
+        let one = Concurrency { total: 0, per_agent: 3 }.normalized();
         assert_eq!((one.total, one.per_agent), (1, 1));
-        let four = one.adjust(false, 3);
+        let four = Concurrency { total: 4, per_agent: 10 }.normalized();
         assert_eq!((four.total, four.per_agent), (4, 4));
     }
 }

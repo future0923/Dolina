@@ -4,9 +4,9 @@ use std::time::Instant;
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::{Disableable as _, Selectable as _};
+use gpui_kit::base::{Disableable, Selectable as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -15,11 +15,13 @@ use gpui_kit::{
     div, px, relative,
 };
 
-use crate::agents::{self, AgentKind, AgentSetup};
+mod agent_page;
+mod cli;
+pub(crate) use agent_page::AgentPage;
+use crate::agents::{self, AgentKind};
 use crate::host::{AgentFix, AgentHost, AgentStatus};
-use crate::pane::{mode_color_of, mode_icon};
 use crate::theme::{self, Preference, alpha, color};
-use crate::widgets::{icon_button, running_label, switch, window_drag_area};
+use crate::widgets::{icon_button, switch, window_drag_area};
 use crate::workspace::{CloseSettings, Workspace};
 
 pub(crate) const HEADING_DESCRIPTION_MAX_WIDTH: f32 = 640.;
@@ -62,8 +64,12 @@ pub fn render(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let models_narrow = matches!(tab, SettingsTab::Models | SettingsTab::Instructions) && viewport < 720.;
-    let nav_width = if models_narrow { 126. } else if available < 810. && !matches!(tab, SettingsTab::Memory | SettingsTab::Instructions) { 228. } else { 288. };
+    let agents = tab == SettingsTab::Agents;
+    let nav_width = if agents {
+        if viewport <= 650. { 126. } else if viewport <= 900. { 174. } else { 288. }
+    } else if models_narrow { 126. } else if available < 810. && !matches!(tab, SettingsTab::Memory | SettingsTab::Instructions) { 228. } else { 288. };
     let compact = available - nav_width < 670.;
+    let pad = if agents && viewport <= 650. { 14. } else if agents && viewport <= 900. { 22. } else { 40. };
     let nav = v_flex()
         .w(px(nav_width))
         .h_full()
@@ -119,7 +125,7 @@ pub fn render(
         .child(div().flex_1())
         .child(
             nav_row("返回对话", Lucide::ChevronLeft, false)
-                .when(!models_narrow, |row| row.child(
+                .when(!models_narrow && !(agents && viewport <= 900.), |row| row.child(
                     div()
                         .text_size(px(11.))
                         .text_color(color(theme::FAINT))
@@ -131,7 +137,7 @@ pub fn render(
         );
 
     let body = match tab {
-        SettingsTab::Agents => agent_page(compact, cx),
+        SettingsTab::Agents => agent_page::render(&workspace.agent_page, (available - nav_width).min(908.) - pad*2., window, cx),
         SettingsTab::General => general_page(cx),
         SettingsTab::Shortcuts => shortcuts_page(cx),
         SettingsTab::About => about.unwrap_or_else(|| div().into_any_element()),
@@ -168,11 +174,11 @@ pub fn render(
                 .child(
                     v_flex()
                         .w_full()
-                        .max_w(px(1040.))
+                        .max_w(px(if agents { 908. } else { 1040. }))
                         .mx_auto()
-                        .px(px(if models_narrow { 16. } else if compact && !matches!(tab, SettingsTab::Shortcuts | SettingsTab::Models | SettingsTab::Memory | SettingsTab::Instructions) { 24. } else { 40. }))
-                        .pt(px(60.))
-                        .pb(px(64.))
+                        .px(px(if agents { pad } else if models_narrow { 16. } else if compact && !matches!(tab, SettingsTab::Shortcuts | SettingsTab::Models | SettingsTab::Memory | SettingsTab::Instructions) { 24. } else { 40. }))
+                        .pt(px(if agents && viewport <= 900. { 42. } else { 60. }))
+                        .pb(px(if agents && viewport <= 900. { 42. } else { 64. }))
                         .child(body),
                 ),
         )
@@ -313,506 +319,6 @@ fn list(rows: Vec<AnyElement>) -> gpui_kit::Div {
         }))
 }
 
-fn empty(label: &'static str) -> AnyElement {
-    div()
-        .py(px(14.))
-        .px(px(16.))
-        .text_size(px(13.))
-        .line_height(relative(1.6))
-        .text_color(color(theme::FAINT))
-        .child(label)
-        .into_any_element()
-}
-
-fn badge(label: &'static str, tone: theme::Tone) -> gpui_kit::Div {
-    h_flex()
-        .h(px(20.))
-        .px(px(8.))
-        .gap(px(5.))
-        .rounded_full()
-        .text_size(px(11.5))
-        .text_color(color(tone))
-        .bg(alpha(tone, 0.11))
-        .child(div().size(px(6.)).rounded_full().bg(color(tone)))
-        .child(label)
-}
-
-fn agent_page(compact: bool, cx: &mut Context<Workspace>) -> AnyElement {
-    let host = cx.global::<AgentHost>();
-    let installed: Vec<_> = AgentKind::BUILTIN
-        .into_iter()
-        .filter(|a| host.get(*a).binary.is_some())
-        .collect();
-    let provided: Vec<_> = AgentKind::all().into_iter().filter(|a| a.is_plugin()).collect();
-    let missing: Vec<_> = AgentKind::BUILTIN
-        .into_iter()
-        .filter(|a| host.get(*a).status == AgentStatus::Missing)
-        .map(AgentKind::setup)
-        .chain(
-            host.candidates
-                .iter()
-                .filter(|(setup, path)| {
-                    host.checked_at.is_some() && setup.install.is_some() && path.is_none()
-                })
-                .map(|(setup, _)| *setup),
-        )
-        .collect();
-    let unsupported: Vec<_> = host
-        .candidates
-        .iter()
-        .filter_map(|(setup, path)| {
-            path.as_ref()
-                .map(|path| (*setup, path.display().to_string()))
-        })
-        .collect();
-    let checking = host.checking;
-    let checked = host
-        .checked_at
-        .map(|at| {
-            let seconds = at.elapsed().unwrap_or_default().as_secs();
-            if seconds < 60 {
-                "上次检测：刚刚".into()
-            } else {
-                format!("上次检测：{} 分钟前", seconds / 60)
-            }
-        })
-        .unwrap_or_else(|| "尚未检测".into());
-    let default = host.default_agent();
-    let ready: Vec<_> = AgentKind::all()
-        .into_iter()
-        .filter(|a| host.usable(*a))
-        .collect();
-
-    let check = h_flex()
-        .flex_none()
-        .gap(px(10.))
-        .text_size(px(12.))
-        .text_color(color(theme::FAINT))
-        .when(checking, |r| r.child(running_label("agents-checking-sweep", "正在检测…")))
-        .when(!checking, |r| r.child(checked))
-        .child(
-            Button::new("agents-recheck")
-                .label("重新检测")
-                .icon(Icon::new(Lucide::RefreshCw))
-                .outline()
-                .h(px(28.))
-                .text_size(px(12.))
-                .disabled(checking)
-                .on_click(cx.listener(|this, _, window, cx| this.probe_agents(window, cx))),
-        );
-
-    let installed_rows = if installed.is_empty() {
-        vec![empty(if checking {
-            "正在检测本机智能体…"
-        } else {
-            "没有找到已安装的受支持智能体。"
-        })]
-    } else {
-        installed
-            .iter()
-            .map(|agent| installed_row(*agent, cx))
-            .collect()
-    };
-    let provided_rows: Vec<_> = provided.iter().map(|agent| installed_row(*agent, cx)).collect();
-    let missing_rows = if missing.is_empty() {
-        vec![empty(if checking {
-            "正在检查安装情况…"
-        } else {
-            "没有可安装项。"
-        })]
-    } else {
-        missing
-            .iter()
-            .map(|setup| available_row(*setup, cx.theme().mono_font_family.clone()))
-            .collect()
-    };
-    let unsupported_rows = if unsupported.is_empty() {
-        vec![empty(
-            "本机没找到其他编码 Agent。装了 Peregrine 还驱动不了的 Agent（比如 Cursor Agent、Goose），会列在这里。",
-        )]
-    } else {
-        unsupported
-            .iter()
-            .map(|(setup, path)| {
-                h_flex()
-                    .items_start()
-                    .w_full()
-                    .gap(px(14.))
-                    .px(px(16.))
-                    .py(px(14.))
-                    .child(agents::mark(*setup, 32.))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(3.))
-                            .child(
-                                h_flex()
-                                    .gap(px(8.))
-                                    .text_size(px(14.5))
-                                    .child(setup.name)
-                                    .child(badge("暂未支持", theme::MUTED)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(color(theme::MUTED))
-                                    .child(path.clone()),
-                            ),
-                    )
-                    .into_any_element()
-            })
-            .collect()
-    };
-    let default_picker = Button::new("default-agent")
-        .outline()
-        .h(px(30.))
-        .text_size(px(13.))
-        .disabled(ready.is_empty())
-        .child(
-            h_flex()
-                .gap(px(7.))
-                .when_some(default, |r, agent| {
-                    r.child(agents::mark(agent.setup(), 16.))
-                })
-                .child(default.map_or("没有可用智能体", |a| a.setup().name))
-                .child(Icon::new(Lucide::ChevronDown).size(px(13.))),
-        )
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-            menu = menu.label("新对话默认用");
-            for agent in ready.iter().copied() {
-                menu = menu.item(
-                    PopupMenuItem::element(move |_, _| {
-                        h_flex()
-                            .gap(px(8.))
-                            .child(agents::mark(agent.setup(), 16.))
-                            .child(agent.setup().name)
-                    })
-                    .accessibility_label(agent.setup().name)
-                    .checked(default == Some(agent))
-                    .on_click(move |_, window, cx| {
-                        Workspace::with_global(window, cx, move |this, window, cx| {
-                            let result = cx.global_mut::<AgentHost>().set_default(agent);
-                            this.update_agents(result, window, cx);
-                        })
-                    }),
-                );
-            }
-            menu
-        });
-
-    v_flex()
-        .w_full()
-        .child(if compact {
-            v_flex()
-                .gap(px(12.))
-                .child(heading(
-                    "智能体",
-                    "Peregrine 在本机用命令行驱动这些 Agent，登录和计费都走它们各自的账号。",
-                ))
-                .child(h_flex().justify_end().child(check))
-                .into_any_element()
-        } else {
-            h_flex()
-                .items_end()
-                .gap(px(16.))
-                .child(
-                    heading(
-                        "智能体",
-                        "Peregrine 在本机用命令行驱动这些 Agent，登录和计费都走它们各自的账号。",
-                    )
-                    .flex_1(),
-                )
-                .child(check)
-                .into_any_element()
-        })
-        .child(group("已安装", Some(installed.len()), ""))
-        .child(list(installed_rows))
-        .when(!provided_rows.is_empty(), |page| page
-            .child(group("插件提供", Some(provided_rows.len()), "只用于单聊"))
-            .child(list(provided_rows)))
-        .child(group("可安装", Some(missing.len()), "装好后点「重新检测」"))
-        .child(list(missing_rows))
-        .child(group("暂未支持", Some(unsupported.len()), ""))
-        .child(list(unsupported_rows))
-        .child(group("新对话与并发", None, ""))
-        .child(list(vec![
-            setting_row(
-                "新对话默认用",
-                "发第一条消息前可以在输入框左下角换",
-                default_picker.into_any_element(),
-            ),
-            setting_row(
-                "同时运行的对话",
-                "超出时新消息排队，按发送顺序开始",
-                stepper(true, cx.global::<AgentHost>().concurrency().total, cx),
-            ),
-            setting_row(
-                "每个 Agent 最多",
-                "避免同一个账号并发太多被限流",
-                stepper(false, cx.global::<AgentHost>().concurrency().per_agent, cx),
-            ),
-        ]))
-        .into_any_element()
-}
-
-fn installed_row(agent: AgentKind, cx: &mut Context<Workspace>) -> AnyElement {
-    let host = cx.global::<AgentHost>();
-    let runtime = host.get(agent);
-    let version = runtime.version.clone();
-    let error = runtime.error.clone();
-    let path = runtime
-        .binary
-        .as_ref()
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|| if agent.is_plugin() && runtime.status == AgentStatus::Missing { agent.missing_hint().into() } else { String::new() });
-    let on = host.enabled(agent);
-    let fix = on.then(|| AgentFix::for_runtime(agent, runtime)).flatten();
-    let current = host.default_agent() == Some(agent);
-    let setup = agent.setup();
-    let status = runtime.status;
-    let mono = cx.theme().mono_font_family.clone();
-    let access = if on {
-        format!("停用 {}", setup.name)
-    } else {
-        format!("启用 {}", setup.name)
-    };
-    let path_label = path.clone();
-    h_flex()
-        .id(("installed-agent", agent.index()))
-        .w_full()
-        .items_start()
-        .gap(px(14.))
-        .px(px(16.))
-        .py(px(14.))
-        .child(agents::mark(setup, 32.).when(!on, |e| e.opacity(0.45)))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .when(!on, |e| e.opacity(0.45))
-                .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .min_h(px(22.))
-                        .text_size(px(14.5))
-                        .child(setup.name)
-                        .when_some(version, |row, ver| {
-                            row.child(
-                                div()
-                                    .font_family(mono.clone())
-                                    .text_size(px(12.))
-                                    .text_color(color(if status == AgentStatus::Outdated { theme::ACCENT_TEXT } else { theme::FAINT }))
-                                    .child(ver),
-                            )
-                        })
-                        .child(badge(
-                            if !on { "已停用" } else { status.label() },
-                            if !on {
-                                theme::MUTED
-                            } else if status == AgentStatus::Ready {
-                                theme::GREEN
-                            } else {
-                                theme::ACCENT_TEXT
-                            },
-                        ))
-                        .when(current, |row| {
-                            row.child(
-                                div()
-                                    .px(px(5.))
-                                    .rounded(px(4.))
-                                    .bg(alpha(theme::ACCENT, 0.12))
-                                    .text_size(px(11.))
-                                    .text_color(color(theme::ACCENT_TEXT))
-                                    .child("默认"),
-                            )
-                        }),
-                )
-                .child(
-                    h_flex()
-                        .mt(px(3.))
-                        .min_w_0()
-                        .gap(px(6.))
-                        .text_size(px(12.5))
-                        .text_color(color(theme::MUTED))
-                        .child(
-                            div()
-                                .id(gpui_kit::SharedString::from(format!(
-                                    "agent-path-{}",
-                                    setup.cli
-                                )))
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .font_family(mono)
-                                .text_size(px(11.5))
-                                .child(path)
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(path_label.clone())
-                                        .build(window, cx)
-                                }),
-                        )
-                        .child(div().flex_none().text_color(color(theme::FAINT)).child("·"))
-                        .child(div().flex_none().child(setup.about)),
-                )
-                .when_some(error.filter(|_| fix.is_none()), |row, err| {
-                    row.child(
-                        div()
-                            .mt(px(4.))
-                            .text_size(px(12.))
-                            .text_color(color(theme::ACCENT_TEXT))
-                            .child(err),
-                    )
-                })
-                .when_some(fix.as_ref(), |row, fix| row.child(v_flex().items_start().mt(px(9.)).gap(px(6.))
-                    .text_size(px(12.5)).text_color(color(theme::MUTED))
-                    .child(fix.detail.clone())
-                    .child(fix_command(fix.command, cx))))
-                .when(fix.is_none(), |row| row.child(h_flex().flex_wrap().mt(px(9.)).gap(px(4.)).children(
-                    agent.descriptor().modes.iter().map(|entry| {
-                        h_flex()
-                            .id(gpui_kit::SharedString::from(format!(
-                                "agent-mode-{}",
-                                entry.label
-                            )))
-                            .h(px(22.))
-                            .gap(px(5.))
-                            .px(px(8.))
-                            .rounded(px(6.))
-                            .bg(color(theme::RAISED_2))
-                            .text_size(px(12.))
-                            .text_color(mode_color_of(entry.mode))
-                            .child(Icon::new(mode_icon(entry.mode)).size(px(12.)))
-                            .child(entry.label)
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(entry.description)
-                                    .build(window, cx)
-                            })
-                    }),
-                ))),
-        )
-        .child(
-            h_flex().h(px(32.)).flex_none().gap(px(8.))
-                .when_some(fix.as_ref(), |row, fix| row.child(fix_action(fix)))
-                .child(
-                div()
-                    .id(gpui_kit::SharedString::from(format!(
-                        "agent-toggle-{}",
-                        setup.cli
-                    )))
-                    .role(Role::Switch)
-                    .aria_label(access.clone())
-                    .tab_index(0)
-                    .focus_visible(|s| {
-                        s.shadow(vec![gpui_kit::BoxShadow {
-                            color: alpha(theme::ACCENT, 0.65),
-                            offset: gpui_kit::point(px(0.), px(0.)),
-                            blur_radius: px(0.),
-                            spread_radius: px(2.),
-                            inset: false,
-                        }])
-                    })
-                    .cursor_pointer()
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(access.clone()).build(window, cx)
-                    })
-                    .child(switch(on))
-                    .on_click(cx.listener(move |workspace, _, window, cx| {
-                        let result = cx.global_mut::<AgentHost>().set_enabled(agent, !on);
-                        workspace.update_agents(result, window, cx);
-                    })),
-            ),
-        )
-        .into_any_element()
-}
-
-fn available_row(setup: AgentSetup, mono: gpui_kit::SharedString) -> AnyElement {
-    let command = setup.install.unwrap_or_default();
-    h_flex()
-        .w_full()
-        .items_start()
-        .gap(px(14.))
-        .py(px(14.))
-        .px(px(16.))
-        .child(agents::mark(setup, 32.))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .min_h(px(22.))
-                        .text_size(px(14.5))
-                        .child(setup.name)
-                        .child(badge("未安装", theme::MUTED)),
-                )
-                .child(
-                    div()
-                        .mt(px(3.))
-                        .text_size(px(12.5))
-                        .text_color(color(theme::MUTED))
-                        .child(setup.about),
-                )
-                .child(
-                    h_flex()
-                        .self_start()
-                        .max_w(relative(1.))
-                        .mt(px(9.))
-                        .gap(px(6.))
-                        .pl(px(10.))
-                        .pr(px(3.))
-                        .h(px(28.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(color(theme::LINE_SOFT))
-                        .bg(color(theme::FIELD))
-                        .font_family(mono)
-                        .text_size(px(12.))
-                        .child(div().text_color(color(theme::FAINT)).child("$"))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(command),
-                        )
-                        .child(
-                            icon_button(
-                                gpui_kit::SharedString::from(format!("copy-install-{}", setup.cli)),
-                                Lucide::Copy,
-                                22.,
-                            )
-                            .role(Role::Button)
-                            .aria_label(format!("复制 {} 安装命令", setup.name))
-                            .on_click(move |_, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(command.into()));
-                                window.push_notification("已复制安装命令", cx);
-                            }),
-                        ),
-                ),
-        )
-        .child(
-            Button::new(gpui_kit::SharedString::from(format!(
-                "install-{}",
-                setup.cli
-            )))
-            .outline()
-            .h(px(28.))
-            .text_size(px(12.))
-            .icon(Icon::new(Lucide::SquareTerminal))
-            .label("在终端里安装")
-            .on_click(move |_, window, cx| {
-                if let Err(error) = install_in_terminal(command) {
-                    window.push_notification(error, cx);
-                }
-            }),
-        )
-        .into_any_element()
-}
-
 pub(crate) fn fix_command(command: &'static str, cx: &gpui_kit::App) -> impl IntoElement {
     h_flex().max_w(relative(1.)).h(px(28.)).pl(px(10.)).pr(px(3.)).gap(px(6.))
         .rounded(px(8.)).border_1().border_color(color(theme::LINE_SOFT)).bg(color(theme::FIELD))
@@ -894,30 +400,6 @@ fn setting_row(title: &'static str, description: &'static str, control: AnyEleme
                 ),
         )
         .child(control)
-        .into_any_element()
-}
-
-fn stepper(total: bool, value: usize, cx: &mut Context<Workspace>) -> AnyElement {
-    let key = if total { "total-concurrency" } else { "agent-concurrency" };
-    let step = |direction: isize, icon, disabled: bool| h_flex().id((key, (direction + 1) as usize))
-        .size(px(28.)).flex_none().justify_center().rounded(px(8.)).text_color(color(theme::MUTED))
-        .role(Role::Button).aria_label(if direction < 0 { "减少并发上限" } else { "增加并发上限" })
-        .child(Icon::new(icon).size(px(14.)))
-        .when(disabled, |button| button.opacity(0.45))
-        .when(!disabled, |button| button.tab_index(0).cursor_pointer()
-            .hover(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
-            .focus_visible(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
-            .on_click(cx.listener(move |this, _, window, cx| this.adjust_concurrency(total, direction, window, cx))));
-    h_flex()
-        .h(px(30.))
-        .rounded(px(9.))
-        .bg(color(theme::RAISED))
-        .border_1()
-        .border_color(color(theme::LINE))
-        .child(step(-1, Lucide::Minus, value == 1))
-        .child(div().min_w(px(26.)).text_center().font_family(cx.theme().mono_font_family.clone())
-            .text_size(px(13.)).text_color(color(theme::TEXT)).child(value.to_string()))
-        .child(step(1, Lucide::Plus, value == 16))
         .into_any_element()
 }
 
