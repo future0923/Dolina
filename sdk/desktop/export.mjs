@@ -3,7 +3,7 @@
 // desktop release. Only the runtime and its dependency closure are public.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -48,12 +48,24 @@ export function collectArtifacts(log) {
     if (!ids.has(r.package_id)) continue;
     // GPUI is already linked into the shared runtime. The compiler only
     // needs its transitive metadata and build-time proc macros, not rlibs.
-    const file = r.filenames.find(f => /\.(rmeta|dylib)$/.test(f));
+    const file = r.filenames.find(f => /\.(rmeta|dylib|dll|so)$/.test(f));
     if (!file) continue;
     const name = basename(file);
     if (files.has(name) && files.get(name).file !== file) throw new Error("Artifact collision: " + name);
     files.set(name, { name: r.target.name, version: r.package_id.split(/[@#]/).at(-1), file,
       release: r.profile.opt_level === "3" });
+  }
+  if (process.platform === "win32") {
+    // MSVC needs the SDK import library and GPUI's manifest resource.
+    // Cargo reports the latter via its build script, not compiler-artifact.
+    const dll = sdk.filenames.find(f => f.endsWith(".dll"));
+    const gpui = records.find(r => r.target.name === "gpui" && ids.has(r.package_id));
+    const resource = messages.filter(m => m.reason === "build-script-executed" &&
+      m.package_id === gpui?.package_id).map(m => join(m.out_dir, "gpui.lib")).find(existsSync);
+    for (const file of [dll && dll + ".lib", resource]) {
+      if (!file || !existsSync(file)) throw new Error("Missing Windows SDK import library or gpui.lib");
+      files.set(basename(file), { name: basename(file), version: "", file, release: false });
+    }
   }
   return [...files.values()];
 }

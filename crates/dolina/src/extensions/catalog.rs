@@ -1,4 +1,5 @@
 mod market_signature;
+pub(crate) mod official;
 mod local_archive;
 #[cfg(test)]
 mod archive_tests;
@@ -1167,11 +1168,17 @@ fn valid_git_sha(sha: &str) -> bool {
     sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+#[cfg(test)]
 pub(crate) fn update_source(plugin: &Plugin) -> Result<PluginDraft> {
     update_source_at(&super::root(), plugin)
 }
 
+#[cfg(test)]
 fn update_source_at(root: &Path, plugin: &Plugin) -> Result<PluginDraft> {
+    check_update(root, plugin)?.ok_or_else(|| "插件已是最新版本".to_owned())
+}
+
+pub(super) fn check_update(root: &Path, plugin: &Plugin) -> Result<Option<PluginDraft>> {
     let validate = |draft: PluginDraft| {
         if draft.plugin.id != plugin.id {
             return Err("更新来源返回了另一个插件，未覆盖当前安装".into());
@@ -1182,7 +1189,7 @@ fn update_source_at(root: &Path, plugin: &Plugin) -> Result<PluginDraft> {
         if draft.desktop != plugin.desktop {
             draft.check_market_upgrade(plugin)?;
         }
-        Ok(draft)
+        Ok(Some(draft))
     };
     match plugin.source.as_ref().ok_or("这个插件没有已保存的安装来源")? {
         PluginSource::Direct { location } => validate(plugin_source(location)?),
@@ -1194,6 +1201,14 @@ fn update_source_at(root: &Path, plugin: &Plugin) -> Result<PluginDraft> {
                     && (!catalog.native || catalog.items[index].source["source"] != "desktop")
                 {
                     return Err("原生扩展的市场来源已改变，请重新核对".into());
+                }
+                let item = &catalog.items[index];
+                if market.url == official::URL && plugin.desktop.is_some()
+                    && item.version.as_deref() == Some(&plugin.version)
+                    && item.source["desktop"].as_str() == plugin.desktop.as_deref()
+                {
+                    crate::plugins::desktop::verify_snapshot(plugin)?;
+                    return Ok(None);
                 }
                 validate(catalog.inspect(index)?)
             })
@@ -1242,6 +1257,8 @@ pub(crate) fn new_market(name: &str, url: &str) -> Result<Market> {
 
 #[derive(Clone)]
 pub(crate) struct MarketItem {
+    display_name: Option<String>,
+    pub incompatible: Option<&'static str>,
     pub name: String,
     pub description: String,
     pub author: Option<String>,
@@ -1250,9 +1267,16 @@ pub(crate) struct MarketItem {
     source: Value,
 }
 
+impl MarketItem {
+    pub(crate) fn display_name(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.name)
+    }
+}
+
 pub(crate) struct MarketCatalog {
     pub items: Vec<MarketItem>,
     pub synced_at: u64,
+    pub offline: bool,
     repo: PathBuf,
     market: Market,
     native: bool,
@@ -1265,7 +1289,7 @@ pub(crate) fn bundled_plugins() -> Option<PathBuf> {
     let macos = executable.parent()?;
     if !macos.ends_with("Contents/MacOS") { return None; }
     let plugins = macos.parent()?.join("Resources/plugins");
-    plugins.is_dir().then_some(plugins)
+    fs::read_dir(&plugins).ok()?.flatten().any(|entry| entry.path().is_dir()).then_some(plugins)
 }
 
 fn bundled_catalog(market: &Market, repo: PathBuf) -> Result<MarketCatalog> {
@@ -1275,12 +1299,13 @@ fn bundled_catalog(market: &Market, repo: PathBuf) -> Result<MarketCatalog> {
         if !entry.file_type().map_err(err)?.is_dir() { continue; }
         let plugin = read_plugin(&entry.path())?.plugin;
         items.push(MarketItem {
+            display_name: None, incompatible: None,
             name: plugin.name, description: plugin.description, version: Some(plugin.version),
             author: None, category: None, source: Value::from(entry.file_name().to_string_lossy().as_ref()),
         });
     }
     items.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(MarketCatalog { items, synced_at: 0, repo, market: market.clone(), native: false })
+    Ok(MarketCatalog { items, synced_at: 0, offline: false, repo, market: market.clone(), native: false })
 }
 
 pub(crate) fn market_catalog(market: &Market) -> Result<MarketCatalog> {
@@ -1314,6 +1339,9 @@ fn with_market<T>(
     force: bool,
     inspect: impl FnOnce(MarketCatalog) -> Result<T>,
 ) -> Result<T> {
+    if market.url == official::URL {
+        return official::with_catalog(root, force, inspect);
+    }
     let _lock = MARKET_SYNC.lock().map_err(err)?;
     let directory = market_dir(root, &market.url);
     let manifest = directory.join("current.json");
@@ -1420,6 +1448,7 @@ fn read_market(market: &Market, repo: PathBuf) -> Result<MarketCatalog> {
             let name = item["name"].as_str()?.to_owned();
             let description = item["description"].as_str().unwrap_or_default().to_owned();
             Some(MarketItem {
+                display_name: None, incompatible: None,
                 name,
                 description,
                 author: item["author"]["name"].as_str()
@@ -1436,6 +1465,7 @@ fn read_market(market: &Market, repo: PathBuf) -> Result<MarketCatalog> {
     Ok(MarketCatalog {
         items,
         synced_at,
+        offline: false,
         repo,
         market: market.clone(),
         native,
@@ -1470,12 +1500,18 @@ impl MarketCatalog {
                 market: self.market.clone(),
                 entry: item.name.clone(),
             });
-            draft.plugin.sha = git_sha(repo);
+            draft.plugin.sha = if self.market.url == official::URL { None } else { git_sha(repo) };
             draft
         };
         if self.native && item.source["source"] == "desktop" {
-            let path = item.source["path"].as_str().ok_or("市场缺少发行包路径")?;
-            let archive = relative_repo_path(&self.repo, path)?;
+            let downloaded;
+            let archive = if self.market.url == official::URL {
+                downloaded = official::download(item)?;
+                downloaded.to_path_buf()
+            } else {
+                let path = item.source["path"].as_str().ok_or("市场缺少发行包路径")?;
+                relative_repo_path(&self.repo, path)?
+            };
             if archive.extension().and_then(|x| x.to_str()) != Some("dolina")
                 || !archive.is_file()
                 || self.items.iter().filter(|other| other.name == item.name).count() != 1
@@ -1486,6 +1522,8 @@ impl MarketCatalog {
             let digest = draft.desktop.as_deref().ok_or("市场发行包必须有可信原生签名")?;
             if item.source["desktop"].as_str() != Some(digest)
                 || draft.plugin.id != item.name
+                || (self.market.url == official::URL && (item.display_name() != draft.plugin.name
+                    || item.description != draft.plugin.description))
                 || item.version.as_deref() != Some(draft.plugin.version.as_str())
                 || semver::Version::parse(&draft.plugin.version).is_err()
             {

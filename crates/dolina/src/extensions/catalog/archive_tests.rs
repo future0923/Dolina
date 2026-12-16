@@ -331,12 +331,14 @@ fn desktop_market_requires_bound_receipts_consent_and_monotonic_updates() {
         assert!(install(inspect(json!([first])).unwrap(), false).is_err());
         assert!(Library::load(root).unwrap().plugins.is_empty());
         install(inspect(json!([first])).unwrap(), true).unwrap();
+        assert!(current(root).on);
         let stale = inspect(json!([first])).unwrap();
         let second = item("2.0.0");
         install(inspect(json!([second])).unwrap(), true).unwrap();
         assert!(install(stale, true).is_err());
         let newest = current(root);
         assert_eq!(newest.version, "2.0.0");
+        assert!(newest.on);
         assert!(matches!(newest.source, Some(PluginSource::Market { .. })));
         fs::write(&archive, b"broken").unwrap();
         assert!(inspect(json!([second])).is_err());
@@ -406,5 +408,39 @@ fn desktop_market_over_https() {
     assert_eq!(current(root).dir, second.dir);
     install_reviewed_plugin(root, rollback_source_at(root, &second).unwrap(), true).unwrap();
     assert_eq!(current(root).desktop, first.desktop);
+    uninstall_plugin(root, &current(root)).unwrap();
+
+    // A third-party declarative market needs neither a GitHub Release nor
+    // a Dolina publisher key. It must stay bound to the author's HTTPS origin.
+    fs::remove_file(repo.join(".git/offline")).unwrap();
+    let folder = repo.join("plugins/notes");
+    fs::create_dir_all(&folder).unwrap();
+    let publish_notes = |version: &str| {
+        fs::write(folder.join(FILE), json!({
+            "manifestVersion":1, "id":"example.notes", "name":"Notes",
+            "api":"^1.6","execution":"declarative","version":version,"files":["main.mjs"],
+            "contributes":{"mcpServers":{"notes":{"command":"node","args":["${PLUGIN_ROOT}/main.mjs"]}}}
+        }).to_string()).unwrap();
+        fs::write(folder.join("main.mjs"),"throw Error('must not run')").unwrap();
+        fs::write(&index,json!({"plugins":[{"name":"example.notes","version":version,
+            "source":"./plugins/notes"}]}).to_string()).unwrap();
+        git(&["add","--","plugins/notes",".dolina-plugin/marketplace.json"],&repo).unwrap();
+        git(&["-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm",version],&repo).unwrap();
+    };
+    publish_notes("1.0.0");
+    let catalog=cached_market(root,&market,true).unwrap();
+    install_reviewed_plugin(root,catalog.inspect(0).unwrap(),false).unwrap();
+    let first=current(root);
+    assert!(first.desktop.is_none());
+    assert!(catalog.installed_from(&first,&catalog.items[0]));
+    publish_notes("1.1.0");
+    let update=update_source_at(root,&first).unwrap();
+    assert_eq!(update.plugin.version,"1.1.0");
+    install_reviewed_plugin(root,update,false).unwrap();
+    let second=current(root);
+    assert!(matches!(&second.source,Some(PluginSource::Market{market, ..}) if market.url==url));
+    assert_ne!(second.sha,first.sha);
+    install_reviewed_plugin(root,rollback_source_at(root,&second).unwrap(),false).unwrap();
+    assert_eq!(current(root).version,"1.0.0");
     uninstall_plugin(root, &current(root)).unwrap();
 }

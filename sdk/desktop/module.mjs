@@ -28,7 +28,7 @@ function run(program, args, options = {}) {
 function artifacts(json) {
   return json.split("\n").filter(Boolean).map(line => JSON.parse(line))
     .filter(r => r.reason === "compiler-artifact" && !r.profile.test)
-    .flatMap(r => r.filenames.filter(f => /\.(rlib|dylib)$/.test(f)).map(file => ({
+    .flatMap(r => r.filenames.filter(f => /\.(rlib|dylib|dll|so)$/.test(f)).map(file => ({
       name: r.target.name, version: r.package_id.split(/[@#]/).at(-1),
       file, release: r.profile.opt_level === "3",
     })));
@@ -112,31 +112,41 @@ async function build(args, dir) {
   // dependency but enable different features. Keep both search paths so
   // rustc can match their distinct crate disambiguators.
   const paths = new Set([dir, ...records.concat(extra).map(r => dirname(r.file))]);
+  const native = new Set(records.filter(r => r.file.endsWith(".lib")).map(r => dirname(r.file)));
   const common = ["--edition=2024", "-Cprefer-dynamic", "-Copt-level=3",
     "-Cmetadata=" + crateIdentity(root, recipe, hash),
     "--remap-path-prefix=" + root + "=.", "--remap-path-prefix=" + dir + "=.",
+    ...Array.from(native, path => "-Lnative=" + path),
     ...Array.from(paths, path => "-Ldependency=" + path)];
+  // Windows limits CreateProcess command lines to 32K UTF-16 units.
+  // rustc reads one literal argument per line, including spaces in paths.
+  function compile(argv) {
+    if (argv.some(arg => /[\r\n]/.test(arg))) throw new Error("Invalid newline in compiler argument");
+    const response = join(dir, "rustc.args");
+    writeFileSync(response, argv.join("\n") + "\n");
+    run("rustc", ["@" + response], { cwd: root });
+  }
   const libraries = new Map();
   for (const [id, { path, deps }] of Object.entries(crates)) {
     if (!ident.test(id) || records.some(r => r.name === id)) throw new Error("Invalid or reserved crate " + id);
     const imports = deps.flatMap(dep => ["--extern",
       dep.split("@")[0] + "=" + (libraries.get(dep) ?? lookup(records, dep))]);
     const lib = join(dir, "lib" + id + ".rlib");
-    run("rustc", [...common, "--crate-type=rlib", "--crate-name", id,
-      ...imports, resolve(root, path), "-o", lib], { cwd: root });
+    compile([...common, "--crate-type=rlib", "--crate-name", id,
+      ...imports, resolve(root, path), "-o", lib]);
     libraries.set(id, lib);
   }
   const entry = join(dir, "module.rs");
   writeFileSync(entry, sdkName + "::export_desktop! { surfaces: [" + surfaces.join(",") +
     "], tasks: [" + tasks.join(",") + "] }\n");
   const module = join(dir, "module.dylib");
-  run("rustc", [...common, "--crate-type=cdylib", "--crate-name", name,
-    "-Clink-arg=-Wl,-install_name,@rpath/lib" + name + ".dylib",
+  compile([...common, "--crate-type=cdylib", "--crate-name", name,
+    ...(process.platform === "darwin" ? ["-Clink-arg=-Wl,-install_name,@rpath/lib" + name + ".dylib"] : []),
     "--extern", sdkName + "=" + sdk,
     ...Array.from(libraries, ([id, lib]) => ["--extern", id + "=" + lib]).flat(),
     entry, "-o", module]);
-  if (!run("otool", ["-L", module]).includes(runtime + " ") ||
-    !run("nm", ["-gU", module]).includes(" _dolina_desktop_v1")) {
+  if (process.platform === "darwin" && (!run("otool", ["-L", module]).includes(runtime + " ") ||
+    !run("nm", ["-gU", module]).includes(" _dolina_desktop_v1"))) {
     throw new Error("Missing shared GPUI runtime or desktop entry");
   }
   if (digest(sdk) !== hash) throw new Error("SDK changed during build");

@@ -38,6 +38,12 @@ try {
         throw '未找到 Magpie。请安装 Magpie，或用 MAGPIE_BIN 指定可执行文件的完整路径。'
     }
 
+    function Get-PluginHash([string]$filePath) {
+        $hasher = [Security.Cryptography.SHA256]::Create()
+        try { return [Convert]::ToBase64String($hasher.ComputeHash([IO.File]::ReadAllBytes($filePath))) }
+        finally { $hasher.Dispose() }
+    }
+
     function Get-Registration {
         $json = & $magpie plugin list --json
         if ($LASTEXITCODE -ne 0 -or -not $json) { throw '无法读取 Magpie 插件列表。' }
@@ -76,7 +82,7 @@ try {
             $target = Join-Path $dest $file
             $source = Join-Path $stage.FullName $file
             if ([IO.File]::Exists($target)) {
-                if ((Get-FileHash -LiteralPath $source).Hash -ne (Get-FileHash -LiteralPath $target).Hash) {
+                if ((Get-PluginHash $source) -ne (Get-PluginHash $target)) {
                     [IO.File]::Replace($source, $target, (Join-Path $stage.FullName "$file.old"))
                 }
             } else {

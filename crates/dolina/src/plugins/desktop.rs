@@ -62,6 +62,9 @@ fn enumerate(root: &Path, at: &Path, paths: &mut BTreeSet<String>, depth: u8) ->
                 .map_err(err)?
                 .to_str()
                 .ok_or(INVALID)?;
+            // The signed archive always uses forward slashes, including on Windows.
+            #[cfg(windows)]
+            let name = name.replace('\\', "/");
             if !ty.is_file() || paths.len() >= 127 || !paths.insert(name.to_owned()) {
                 return Err(INVALID.into());
             }

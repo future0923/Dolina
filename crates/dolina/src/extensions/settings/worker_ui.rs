@@ -234,12 +234,17 @@ impl Form {
                 || previous
                     .and_then(|plugin| plugin.worker.as_ref())
                     .is_some_and(|old| !old.manifest.contributes.views.is_empty());
-            let source = if desktop { "本地原生插件" } else { "本地文件夹" };
+            let source = if let FormKind::WorkerConfirm(draft, _) = &self.kind
+                && let Ok(locked) = draft.lock()
+                && let Some(super::super::PluginSource::Market { market, .. }) =
+                    locked.as_ref().and_then(|d| d.plugin.source.as_ref()) {
+                market.name.clone()
+            } else if desktop { "本地原生插件".into() } else { "本地文件夹".into() };
             let version = previous.map_or_else(
                 || format!("{} · {source}", worker.manifest.version),
                 |old| {
                     format!(
-                        "{} → {} · 都来自同一个{source}",
+                        "{} → {} · {source}",
                         old.version, worker.manifest.version
                     )
                 },

@@ -1588,7 +1588,7 @@ fn open(kind: FormKind, window: &mut Window, cx: &mut App) {
         Workspace::with_global(window, cx, move |workspace, window, cx| mcp_dialog::open(kind, workspace.project_choices(), window, cx));
         return;
     }
-    let preview = matches!(kind, FormKind::MarketPreview(..)) || matches!(&kind, FormKind::UpdatePlugin(plugin) if plugin.worker.is_some());
+    let preview = matches!(kind, FormKind::MarketPreview(..)) || matches!(&kind, FormKind::UpdatePlugin(plugin) if plugin.worker.is_some() || plugin.desktop.is_some());
     let uninstall = matches!(kind, FormKind::UninstallPlugin(_) | FormKind::RevokeRule(_));
     let project = matches!(kind, FormKind::ProjectReview(_));
     let worker = matches!(kind, FormKind::WorkerConfirm(..) | FormKind::WorkerSidebar(..));
@@ -1854,7 +1854,9 @@ fn execute(kind: FormKind, values: &[String], copy: bool, review_ack: bool) -> R
     let next = match kind {
         Plugin => worker_ui::review(&root, catalog::plugin_source(value(0))?)?,
         UpdatePlugin(plugin) => {
-            let draft = catalog::update_source(&plugin)?;
+            let Some(draft) = catalog::check_update(&root, &plugin)? else {
+                return Ok(Outcome::Next(Report("插件已是最新版本", vec![plugin.name])));
+            };
             if plugin.sha.is_some() && plugin.sha == draft.plugin.sha
                 || plugin.desktop.is_some() && plugin.desktop == draft.desktop
                 || matches!((&plugin.worker, &draft.plugin.worker), (Some(a), Some(b)) if a.digest == b.digest) {
@@ -2237,6 +2239,9 @@ impl Form {
                 let Ok(draft) = draft.lock() else { return vec![note("无法读取安装清单".into())]; };
                 let Some(draft) = draft.as_ref() else { return vec![note("清单已使用，请重新打开。".into())]; };
                 let mut items = vec![note(format!("{} · {}", draft.plugin.name, draft.plugin.version))];
+                if let Some(super::PluginSource::Market { market, .. }) = &draft.plugin.source {
+                    items.push(note(format!("来自 {}", market.name)));
+                }
                 if let Some(sha) = &draft.plugin.sha { items.push(note(format!("提交：{sha}"))); }
                 if let Ok(state) = Library::load(&root())
                     && let Some(installed) = state.plugins.iter().find(|item| item.id == draft.plugin.id)

@@ -201,6 +201,11 @@ pub(super) fn render(
                     .text_ellipsis(),
             )
         });
+    if active == 0 && !page.read(cx).catalogs.contains_key(catalog::official::URL)
+        && state.plugins.iter().any(|p| matches!(&p.source, Some(PluginSource::Market {market, ..}) if market.url == catalog::official::URL))
+    {
+        load_market(&page, catalog::official::market(), window, cx);
+    }
     let panel = match active {
         0 if state.plugins.is_empty() => list([empty(
             "还没有安装插件。去「市场」挑一个，或者从插件包、文件夹或 Git 安装。",
@@ -275,6 +280,7 @@ fn market_entry<'a>(plugin: &Plugin, page: &'a Page) -> Option<&'a catalog::Mark
 }
 
 fn update_version<'a>(plugin: &Plugin, item: &'a catalog::MarketItem) -> Option<&'a str> {
+    if item.incompatible.is_some() { return None; }
     if plugin.desktop.is_some() {
         let candidate = item.version.as_deref()?;
         let current = semver::Version::parse(&plugin.version).ok()?;
@@ -781,10 +787,12 @@ fn market_panel(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Div {
+    let official = catalog::official::market();
     let bundled = catalog::bundled_plugins().map(|_| Market {
-        name: "Dolina 随包插件".into(), url: catalog::BUNDLED_MARKET.into(),
+        name: "本地插件".into(), url: catalog::BUNDLED_MARKET.into(),
     });
-    let markets = bundled.iter().chain(&state.markets);
+    let markets = std::iter::once(&official).chain(bundled.iter())
+        .chain(state.markets.iter().filter(|m| m.url != official.url));
     let market = markets.clone()
         .find(|market| Some(&market.url) == page.read(cx).selected.as_ref())
         .or_else(|| markets.clone().next());
@@ -933,6 +941,7 @@ fn market_panel(
             let filter = query.to_lowercase();
             let mut matches = catalog.items.iter().enumerate().filter(|(_, item)| {
                 [
+                    item.display_name(),
                     &item.name,
                     &item.description,
                     item.author.as_ref().unwrap_or(&item.name),
@@ -963,9 +972,20 @@ fn market_panel(
                     .when(index > 0, |row| row.border_t_1().border_color(color(theme::LINE_SOFT))).child(item))))
                 .when(more, |body| body.child(div().p(px(12.)).child(action("market-more", None, "显示更多", false)
                     .on_click(cx.listener(move |_, _, _, cx| { target.update(cx, |page, _| page.limit += PAGE_SIZE); cx.notify(); })))))
-                .child(meta(if market.url == catalog::BUNDLED_MARKET { "来自当前版本的应用包".to_owned() } else { format!("{}{synced} · 安装时锁定到提交", market.url) })
+                .when(market.url == catalog::official::URL, |body| {
+                    let page = page.clone();
+                    let label = if catalog.offline { "离线目录" } else { "Dolina 官方" };
+                    body.child(h_flex().gap(px(8.)).border_t_1().border_color(color(theme::LINE_SOFT))
+                        .px(px(18.)).py(px(8.)).child(meta(format!("{label}{synced} · 安装前验证签名")).flex_1())
+                        .child(action("refresh-official", Some(IconName::RefreshCw), "刷新", false)
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                load_market(&page, catalog::official::market(), window, cx);
+                                cx.notify();
+                            }))))
+                })
+                .when(market.url != catalog::official::URL, |body| body.child(meta(if market.url == catalog::BUNDLED_MARKET { "来自当前版本的应用包".to_owned() } else { format!("{}{synced} · 安装时锁定到提交", market.url) })
                     .border_t_1().border_color(color(theme::LINE_SOFT)).px(px(18.)).py(px(10.))
-                    .whitespace_nowrap().text_ellipsis())
+                    .whitespace_nowrap().text_ellipsis()))
         }
     };
     v_flex().child(toolbar).child(body)
@@ -981,7 +1001,9 @@ fn market_row(
     let installed = state.plugins.iter().find(|plugin| {
         catalog.installed_from(plugin, item)
     });
-    let controls = match installed {
+    let controls = if let Some(reason) = item.incompatible {
+        meta(reason).into_any_element()
+    } else { match installed {
         Some(plugin) => match update_version(plugin, item) {
             Some(version) => v_flex()
                 .items_end()
@@ -999,9 +1021,9 @@ fn market_row(
             FormKind::MarketPreview(catalog.clone(), index),
             cx,
         ),
-    };
+    }};
     let initials = item
-        .name
+        .display_name()
         .chars()
         .next()
         .map(|letter| letter.to_uppercase().collect::<String>())
@@ -1040,7 +1062,7 @@ fn market_row(
                         .gap(px(8.))
                         .text_size(px(13.5))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(item.name.clone())
+                        .child(item.display_name().to_owned())
                         .when_some(item.category.as_ref(), |title, category| {
                             title.child(meta(category.clone()))
                         }),

@@ -13462,7 +13462,7 @@ function exS() {
       { id: "history", name: "以前的对话", ic: "message", tone: "slate", src: "builtin", meta: "只检索本项目的对话 · 1,204 条消息 · 不含工具输出", mode: "全文 + 语义", status: "ok", when: "实时", scope: "所有项目", on: true },
     ],
     embed: "bge-small-zh-v1.5 · 本机", embedReady: ["bge-small-zh-v1.5 · 本机"], embedDl: null, topK: 6, mcpHub: false, skillIndex: true,
-    memSource: "dolina", pluginTab: "installed", marketSrc: "claude", marketQ: "",
+    memSource: "dolina", pluginTab: "installed", marketSrc: "dolina", marketQ: "",
     digest: true, digestWhy: true, distill: true, keep: false, dream: true, distillModel: "DeepSeek-V4-Flash · DeepSeek", distillEffort: "默认", distillDays: "7 天", reading: 0, tidying: false, tidyUndone: false, memAdv: false,
     memDays: 7, memChart: "", memMark: "bars", memStatus: "active", memScope: "", memQ: "", memOpen: null, memDraft: null, memRemoving: null,
     memPicking: false, memPicked: new Set(), memAnchor: null, memSure: false,
@@ -13604,7 +13604,7 @@ function exMarketPanel(S) {
       <button class="ms-chip all" data-act="ex-add-market">${icon("plus", "s")}添加市场</button></div>
     <span class="grow"></span><label class="ms-search">${icon("search")}<input id="exMkQ" placeholder="搜索插件" value="${esc(S.marketQ)}" autocomplete="off" spellcheck="false" aria-label="搜索插件"></label></div>
   <div class="list ex-mk-list"><div id="ex-mk-rows">${exMarketRows(S)}</div>
-    <div class="ex-mk-foot"><span class="mono">${esc(m.src)}</span> · 同步于 ${esc(m.synced)} · 安装时锁定到提交</div></div>`;
+    <div class="ex-mk-foot"><span class="mono">${esc(m.src)}</span> · 同步于 ${esc(m.synced)} · ${m.id === "dolina" ? '安装前验证签名 <button class="b sm" data-act="ex-mk-src" data-k="dolina">刷新</button>' : '安装时锁定到提交'}</div></div>`;
 }
 
 function exPluginCard(p) {
@@ -15584,14 +15584,19 @@ function exPluginDialog(seed = {}) {
 
 /* Markets. Catalog data is a sample in the shape each source really returns (see docs/EXTENSIONS.md §9). */
 const EX_MARKETS = [
-  { id: "claude", name: "Claude 官方插件", ic: "grid", tone: "amber", count: 316, src: "anthropics/claude-plugins-official", synced: "今天 09:12" },
-  { id: "codex", name: "Codex 官方插件", ic: "grid", tone: "slate", count: 65, src: "openai/plugins", synced: "今天 09:12" },
+  { id: "dolina", name: "Dolina 官方", ic: "grid", tone: "amber", count: 2, src: "Dolina 官方", synced: "今天 09:12" },
+  { id: "claude", name: "Claude 官方", ic: "grid", tone: "amber", count: 316, src: "anthropics/claude-plugins-official", synced: "今天 09:12" },
+  { id: "codex", name: "Codex 官方", ic: "grid", tone: "slate", count: 65, src: "openai/plugins", synced: "今天 09:12" },
   { id: "team", name: "团队市场", ic: "users", tone: "green", count: 12, upd: 1, src: "git@git.internal:team/agent-market.git", synced: "今天 09:13" },
 ];
 const mkPkg = (name, ver, fmt, rows, cmds = [], secrets = []) => ({ name, ver, fmt, ic: "grid", tone: "slate", rows, cmds, secrets,
   sum: [["wand", "个技能"], ["server", "个 MCP 服务"], ["terminal", "个 MCP 服务"], ["file-text", "个知识库"]].reduce((a, [ic, t]) => { const n = rows.filter(r => r[0] === ic).length; return n ? [...a, `${n} ${t}`] : a; }, []).join("、").replace(/(\d+) 个 MCP 服务、(\d+) 个 MCP 服务/, (m, a, b) => `${+a + +b} 个 MCP 服务`) });
 const EX_CATALOG = {
   plugin: {
+    dolina: { cats: ["全部"], items: [
+      { name: "禅道", by: "", cat: "v0.9.3", d: "直接连接禅道，读取我的待办和有权查看的 Bug、任务与研发需求。", src: "Dolina 官方", pkg: mkPkg("禅道", "0.9.3", "Dolina 原生插件", [["grid","禅道","网络访问","连接禅道服务"]]) },
+      { name: "Test Lab", by: "", cat: "v0.2.6", d: "让 Agent 探索 App、写 UI、接口和流程用例，在 iOS、Android 上运行并出报告。回归运行不调用模型。", src: "Dolina 官方", pkg: mkPkg("Test Lab", "0.2.6", "Dolina 原生插件", [["wand","Test Lab","测试","运行用例并生成报告"]]) }
+    ] },
     claude: { cats: ["全部", "开发", "测试", "设计", "运维", "安全"], items: [
       { name: "commit-commands", by: "Anthropic", cat: "开发", d: "提交、推送、开 PR 的一组斜杠命令", src: "./plugins/commit-commands @ 5c1e0a2", pkg: mkPkg("commit-commands", "1.0.0", "Claude 插件格式", [["wand", "commit", "只能用 /", "提交当前改动"], ["wand", "commit-push-pr", "只能用 /", "提交、推送并开 PR"]]) },
       { name: "pr-review-toolkit", by: "Anthropic", cat: "开发", d: "几个专门的审查子 Agent：测试覆盖、错误处理、类型设计、注释", src: "./plugins/pr-review-toolkit @ 5c1e0a2", pkg: mkPkg("pr-review-toolkit", "1.2.0", "Claude 插件格式", [["wand", "review-pr", "只能用 /", "按维度审查当前 PR"], ["bot", "silent-failure-hunter", "子 Agent", "找吞掉的错误"]]) },

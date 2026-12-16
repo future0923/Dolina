@@ -39,7 +39,11 @@ with tempfile.TemporaryDirectory() as tmp:
         env["MAGPIE_BIN"] = str(magpie)
 
     def run(*cmd):
-        return subprocess.run(cmd, env=env, cwd=home, capture_output=True, check=True).stdout
+        result = subprocess.run(cmd, env=env, cwd=home, capture_output=True, timeout=120)
+        if result.returncode:
+            print(result.stderr.decode("utf-8", errors="replace"), flush=True)
+            result.check_returncode()
+        return result.stdout
 
     def cli(*cmd):
         return run(magpie, *cmd)

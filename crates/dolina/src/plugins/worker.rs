@@ -191,6 +191,9 @@ pub(crate) fn fingerprint(dir: &Path) -> Result<String> {
             if *count > 5000 { return Err("Worker 文件数量超过限制".into()); }
             let path = entry.path();
             let relative = path.strip_prefix(root).map_err(extensions::err)?.to_str().ok_or("Worker 文件名必须为 UTF-8")?;
+            // The signed archive always uses forward slashes, including on Windows.
+            #[cfg(windows)]
+            let relative = relative.replace('\\', "/");
             let kind = entry.file_type().map_err(extensions::err)?;
             hash.update((relative.len() as u64).to_le_bytes()); hash.update(relative.as_bytes());
             if kind.is_dir() {
