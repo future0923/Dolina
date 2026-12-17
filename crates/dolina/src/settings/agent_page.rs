@@ -1,4 +1,4 @@
-use super::cli::{self, Platform, Update};
+use super::cli::{self, Check, Platform, Update};
 use super::*;
 use crate::host::AgentRuntime;
 use gpui_kit::{Animation, AnimationExt as _, AppContext as _, Div, SharedString, base::SelectableText};
@@ -13,13 +13,20 @@ pub(crate) struct AgentPage {
     copied: Option<(usize, Instant)>,
     checking: bool,
     checked: Option<Instant>,
-    updates: Vec<Update>,
+    checks: Vec<(AgentKind, Check)>,
     queue: Vec<AgentKind>,
     total: usize,
     results: Vec<(AgentKind, Result<(), String>)>,
 }
 
 impl AgentPage {
+    fn updates(&self) -> impl Iterator<Item = &Update> {
+        self.checks.iter().filter_map(|(_, status)| match status {
+            Check::Available(update) => Some(update),
+            _ => None,
+        })
+    }
+
     // Other platforms are previews only. Never retain an override across visits.
     pub(crate) fn enter(&mut self) {
         self.platform = None;
@@ -45,24 +52,24 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         page.checking = true;
-        page.updates.clear();
+        page.checks.clear();
         page.results.clear();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let updates = cx
+            let checks = cx
                 .background_spawn(async move {
                     std::thread::scope(|scope| {
                         let jobs = installed
                             .into_iter()
-                            .map(|(a, b, v)| scope.spawn(move || Update::check(a, &b, &v)))
+                            .map(|(a, b, v)| (a, scope.spawn(move || Update::check(a, &b, &v))))
                             .collect::<Vec<_>>();
-                        jobs.into_iter().filter_map(|job| job.join().ok().flatten()).collect()
+                        jobs.into_iter().map(|(a, job)| (a, job.join().unwrap_or(Check::Failed))).collect()
                     })
                 })
                 .await;
             this.update_in(cx, |this, _, cx| {
                 let page = &mut this.agent_page;
-                page.updates = updates;
+                page.checks = checks;
                 page.checking = false;
                 page.checked = Some(Instant::now());
                 cx.notify();
@@ -77,7 +84,7 @@ impl Workspace {
         if cx.global::<AgentHost>().checking || page.checking || !page.queue.is_empty() {
             return;
         }
-        let jobs = page.updates.iter().filter(|u| only.is_none_or(|a| a == u.agent)).cloned().collect::<Vec<_>>();
+        let jobs = page.updates().filter(|u| only.is_none_or(|a| a == u.agent)).cloned().collect::<Vec<_>>();
         if jobs.is_empty() {
             return;
         }
@@ -101,7 +108,7 @@ impl Workspace {
                         let page = &mut this.agent_page;
                         page.queue.remove(0);
                         if result.is_ok() {
-                            page.updates.retain(|u| u.agent != agent);
+                            page.checks.retain(|(a, _)| *a != agent);
                         }
                         page.results.push((agent, result));
                         cx.global_mut::<AgentHost>().replace(agent, runtime);
@@ -182,16 +189,22 @@ pub(super) fn render(page: &AgentPage, width: f32, window: &mut Window, cx: &mut
     let installed = AgentKind::all().into_iter().filter(|a| host.get(*a).binary.is_some()).collect::<Vec<_>>();
     let available =
         AgentKind::BUILTIN.into_iter().filter(|a| host.get(*a).status == AgentStatus::Missing).collect::<Vec<_>>();
+    let automatic = page.updates().count();
+    let manual = page.checks.iter().any(|(_, c)| matches!(c, Check::PiDownload(_)));
     let summary = if checking {
         "正在检测…".to_owned()
     } else if let Some(agent) = page.queue.first() {
-        let mut text = format!("正在更新 {}", name(*agent));
         if page.total > 1 {
-            text.push_str(&format!(" · {}/{}", page.total - page.queue.len() + 1, page.total));
+            format!("正在更新 {} · 已处理 {}/{}", name(*agent), page.total - page.queue.len(), page.total)
+        } else {
+            format!("正在更新 {}", name(*agent))
         }
-        text
-    } else if !page.updates.is_empty() {
-        format!("{} 个有新版本", page.updates.len())
+    } else if manual && automatic > 0 {
+        format!("{automatic} 个可直接更新 · 1 个需下载")
+    } else if automatic > 0 {
+        format!("{automatic} 个有新版本")
+    } else if manual {
+        "1 个需下载".into()
     } else if !page.results.is_empty() {
         "更新完成".into()
     } else {
@@ -219,35 +232,70 @@ pub(super) fn render(page: &AgentPage, width: f32, window: &mut Window, cx: &mut
                 .child(div().text_size(px(22.)).line_height(px(29.)).font_weight(FontWeight::SEMIBOLD).child("智能体"))
                 .child(refresh),
         )
-        .child(bar().child(heading_row("已安装", installed.len())).child(div().flex_1()).child(note(summary)).when(
-            page.updates.len() > 1 && !busy,
-            |bar| {
-                bar.child(
-                    Button::new("agents-update-all")
-                        .outline()
-                        .h(px(28.))
-                        .px(px(10.))
-                        .rounded(px(7.))
-                        .text_size(px(12.))
-                        .disabled(checking)
-                        .accessibility_label("全部更新")
-                        .child(h_flex().gap(px(6.)).child(Icon::new(Lucide::Download).size(px(14.))).child("全部更新"))
-                        .on_click(cx.listener(|this, _, window, cx| this.update_cli(None, window, cx))),
-                )
-            },
-        ))
+        .child(
+            bar()
+                .child(heading_row("已安装", installed.len()))
+                .child(div().flex_1())
+                .when(busy && page.total > 1, |bar| {
+                    bar.child(
+                        track().child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(color(theme::ACCENT))
+                                .w(relative((page.total - page.queue.len()) as f32 / page.total as f32)),
+                        ),
+                    )
+                })
+                .child(note(summary))
+                .when(automatic > 1 && !busy, |bar| {
+                    bar.child(
+                        Button::new("agents-update-all")
+                            .outline()
+                            .h(px(28.))
+                            .px(px(10.))
+                            .rounded(px(7.))
+                            .text_size(px(12.))
+                            .disabled(checking)
+                            .accessibility_label("全部更新")
+                            .child(
+                                h_flex().gap(px(6.)).child(Icon::new(Lucide::Download).size(px(14.))).child("全部更新"),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| this.update_cli(None, window, cx))),
+                    )
+                }),
+        )
         .when(!installed.is_empty(), |d| d.child(block(rows)))
         .when(installed.is_empty() && !checking, |d| d.child(note("还没有安装智能体。")))
         .when(!available.is_empty(), |d| d.child(installs(&available, page, width, window, cx)))
         .into_any_element()
 }
+fn track() -> Div {
+    div().relative().flex_none().w(px(88.)).h(px(4.)).rounded_full().overflow_hidden().bg(alpha(theme::MUTED, 0.23))
+}
+
+// Package managers do not expose a common byte count. Animate only the active
+// row; the batch meter above counts jobs that have actually finished.
+fn activity(cx: &gpui_kit::App) -> Div {
+    let fill = div().absolute().h_full().w(relative(0.38)).rounded_full().bg(color(theme::ACCENT));
+    if cx.reduce_motion() {
+        track().child(fill.left(relative(0.31)))
+    } else {
+        track().child(fill.with_animation(
+            "cli-progress",
+            Animation::new(Duration::from_millis(1400)).repeat(),
+            |bar, t| bar.left(relative(0.31 * (1. - (std::f32::consts::TAU * t).cos()))),
+        ))
+    }
+}
+
 fn installed_row(agent: AgentKind, page: &AgentPage, width: f32, cx: &mut Context<Workspace>) -> AnyElement {
     let host = cx.global::<AgentHost>();
     let runtime = host.get(agent);
     let enabled = host.enabled(agent);
     let default = host.default_agent() == Some(agent);
     let usable = host.usable(agent);
-    let update = page.updates.iter().find(|u| u.agent == agent);
+    let update = page.updates().find(|u| u.agent == agent);
     let result = page.results.iter().find(|(a, _)| *a == agent).map(|(_, r)| r);
     let mut info = h_flex()
         .flex_1()
@@ -267,13 +315,8 @@ fn installed_row(agent: AgentKind, page: &AgentPage, width: f32, cx: &mut Contex
             )
         });
     if page.queue.first() == Some(&agent) {
-        info = info.child(
-            h_flex()
-                .gap(px(5.))
-                .text_color(color(theme::MUTED))
-                .child(spin("cli-progress", true, cx))
-                .child(note("更新中…")),
-        );
+        info =
+            info.child(h_flex().gap(px(5.)).text_color(color(theme::MUTED)).child(activity(cx)).child(note("更新中…")));
     } else if page.queue.contains(&agent) {
         info = info.child(note("等待更新"));
     } else {
@@ -324,6 +367,34 @@ fn installed_row(agent: AgentKind, page: &AgentPage, width: f32, cx: &mut Contex
                     .child(Icon::new(Lucide::Check).size(px(14.)))
                     .child("已更新"),
             );
+        } else if host.checking || page.checking {
+            if AgentKind::BUILTIN.contains(&agent) {
+                info = info.child(note("检测中…"));
+            }
+        } else if let Some((_, check)) = page.checks.iter().find(|(a, _)| *a == agent) {
+            info = match check {
+                Check::PiDownload(target) => info.child(
+                    Button::new("pi-download")
+                        .outline()
+                        .h(px(25.))
+                        .px(px(9.))
+                        .rounded(px(7.))
+                        .text_size(px(12.))
+                        .text_color(color(theme::ACCENT_TEXT))
+                        .accessibility_label("打开 Pi 官方下载页")
+                        .child(
+                            h_flex()
+                                .gap(px(5.))
+                                .child(Icon::new(Lucide::ExternalLink).size(px(12.)))
+                                .child(format!("下载 {target}")),
+                        )
+                        .on_click(|_, _, cx| cx.open_url(cli::PI_DOWNLOAD)),
+                ),
+                Check::Current => info.child(note("已是最新")),
+                Check::Failed => info.child(note("版本检测失败").text_color(color(theme::ACCENT_TEXT))),
+                Check::External => info.child(note("由外部管理")),
+                Check::Available(_) => info,
+            };
         }
     }
     if host.status(agent) == AgentStatus::NeedsLogin {

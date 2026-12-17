@@ -30,7 +30,7 @@ pub(super) struct GroupUi {
     /// The seat whose model picker is open.
     picker: Option<usize>,
     filter: Option<String>,
-    rows: ScrollHandle,
+    rows: PickerScroll,
     highlight: Option<(String, String)>,
     dm: Entity<TextareaState>,
     /// Whose draft the private line holds.
@@ -51,14 +51,14 @@ pub(super) struct GroupUi {
 
 impl GroupUi {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Pane>) -> (Self, Vec<Subscription>) {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型名称或 ID…"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型、分组或 ID…"));
         let dm = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 7).submit_on_enter(true));
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, _, event, _, cx| match event {
                 InputEvent::PressEnter { .. } => this.choose_seat_highlight(cx),
                 InputEvent::Change => {
                     this.group_ui.highlight = None;
-                    this.group_ui.rows.set_offset(point(px(0.), px(0.)));
+                    this.group_ui.rows.reset();
                     cx.notify();
                 }
                 _ => {}
@@ -70,7 +70,7 @@ impl GroupUi {
             }),
         ];
         let ui = GroupUi {
-            search, picker: None, filter: None, rows: ScrollHandle::new(), highlight: None, dm, dm_for: None,
+            search, picker: None, filter: None, rows: PickerScroll::default(), highlight: None, dm, dm_for: None,
             tabs_scroll: ScrollHandle::new(), feed: ScrollHandle::new(), feed_for: None,
             feed_focus: cx.focus_handle().tab_stop(true), reader_return: None,
             thread_height: Rc::new(std::cell::Cell::new(0.)),
@@ -439,10 +439,7 @@ impl Pane {
             self.group_ui.filter = current.as_ref().map(model_group);
             self.group_ui.highlight = None;
             self.group_ui.search.update(cx, |search, cx| search.set_value("", window, cx));
-            let visible = self.seat_visible(cx);
-            if let Some(position) = current.as_ref().and_then(|model| highlighted_position(&visible, Some(&model_key(model)))) {
-                self.group_ui.rows.scroll_to_item(picker_row_index(&visible, position, self.group_ui.filter.is_none()));
-            }
+            self.group_ui.rows.reset();
         }
         cx.notify();
     }
@@ -457,7 +454,7 @@ impl Pane {
         if visible.is_empty() { return; }
         let next = move_selection(highlighted_position(&visible, self.group_ui.highlight.as_ref()), delta, visible.len());
         self.group_ui.highlight = Some(model_key(&visible[next]));
-        self.group_ui.rows.scroll_to_item(picker_row_index(&visible, next, self.group_ui.filter.is_none()));
+        self.group_ui.rows.reveal();
         cx.notify();
     }
 
@@ -501,6 +498,7 @@ impl Pane {
             width: (self.width - 32.).clamp(370., 660.),
             on_group: Rc::new(move |filter, window, cx| group_pane.update(cx, |pane, cx| {
                 pane.group_ui.filter = filter;
+                pane.group_ui.rows.reset();
                 pane.group_ui.highlight = None;
                 pane.group_ui.search.update(cx, |search, cx| { search.set_value("", window, cx); search.focus(window, cx); });
                 cx.notify();

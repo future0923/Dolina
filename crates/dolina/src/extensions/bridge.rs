@@ -609,6 +609,9 @@ pub(super) fn probe_fields(transport: &Transport, cwd: &Path, fields: &[(String,
 }
 
 pub(super) fn probe_saved(root: &Path, server: &Mcp, cwd: &Path) -> Result<Vec<ToolSummary>> {
+    if !super::sharing::safe_source(server) {
+        return Err("来源命令需要手动配置，请停止共享后手动添加".into());
+    }
     if native_commands::linked_revision(server)?.is_some() {
         let library = Library::load(root)?;
         let plugin = library.plugins.iter().find(|p| Some(&p.id) == server.owner.as_ref());
@@ -673,14 +676,8 @@ fn visible_tool(server: &Mcp, tool: &Value, writes: bool) -> bool {
     } else {
         read_only_tool(tool)
     };
-    (reads || writes && server.ask_writes)
-        && tool["name"].as_str().is_some_and(|name| {
-            !server.blocked.contains(name)
-                && server
-                    .allowed
-                    .as_ref()
-                    .is_none_or(|allowed| allowed.iter().any(|item| item == name))
-        })
+    !name.is_empty() && (reads || writes && server.ask_writes)
+        && !server.blocked.contains(name) && server.listed_tool(name)
 }
 
 fn active_server<'a>(
@@ -692,6 +689,8 @@ fn active_server<'a>(
             && live.owner == requested.owner
             && live.secret_name == requested.secret_name
             && live.oauth_client == requested.oauth_client
+            && live.options.imported_from == requested.options.imported_from
+            && super::sharing::safe_source(live)
             && live.options.agents == requested.options.agents
             && live.options.manual == requested.options.manual
             && live.options.secret_bundle == requested.options.secret_bundle

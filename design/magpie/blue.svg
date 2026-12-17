@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x2=".3" y2="1"><stop stop-color="#64dcff"/><stop offset=".44" stop-color="#3187ff"/><stop offset="1" stop-color="#2035ce"/></linearGradient>
+    <linearGradient id="light" x2=".35" y2="1"><stop stop-color="#ffffff" stop-opacity=".6"/><stop offset=".65" stop-color="#86cbff" stop-opacity=".15"/><stop offset="1" stop-color="#0a1e98" stop-opacity=".6"/></linearGradient>
+    <linearGradient id="fold" x1=".2" x2=".82" y2=".85"><stop stop-color="#3789ed"/><stop offset=".9" stop-color="#c0f7ff"/></linearGradient>
+    <linearGradient id="face" x2=".08" y2="1"><stop stop-color="#fff"/><stop offset=".68" stop-color="#f0fdff"/><stop offset="1" stop-color="#9cdcff"/></linearGradient>
+  </defs>
+  <rect x="1" y="1" width="126" height="126" rx="30" fill="url(#bg)" stroke="url(#light)" stroke-width="2"/>
+  <path fill="#1128a3" opacity=".28" d="M26 108 47 42 21 28H81C126 28 113 92 73 92H51L40 108Z"/>
+  <path fill="url(#fold)" d="M43 85 51 64H72C91 64 99 35 81 25 120 31 110 85 72 85Z"/>
+  <path fill="url(#face)" d="M19 23H80C101 23 101 49 81 61 88 50 85 43 72 43H58L43 87Q40 98 24 103L41 42Z"/>
+</svg>

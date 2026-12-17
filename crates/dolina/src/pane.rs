@@ -300,7 +300,7 @@ pub struct Pane {
     model_group_filter: Option<String>,
     /// The picker row that ↑↓ move and Enter picks, as (provider, id).
     model_highlight: Option<(String, String)>,
-    model_rows_scroll: ScrollHandle,
+    model_rows_scroll: PickerScroll,
     mention: Option<MentionMenu>,
     knowledge_query: bool,
     claude_check: Option<ClaudePromptCheck>,
@@ -340,7 +340,7 @@ impl Pane {
             cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 5).submit_on_enter(true).placeholder("告诉 Dolina 换个做法，可以留空"));
         let dock_field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true));
         let compact_input = cx.new(|cx| InputState::new(window, cx).placeholder("重点保留什么？可以留空"));
-        let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型名称或 ID…"));
+        let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型、分组或 ID…"));
 
         let (group_ui, group_subscriptions) = group_view::GroupUi::new(window, cx);
         let mut subscriptions = vec![
@@ -433,7 +433,7 @@ impl Pane {
             model_picker_effort: None,
             model_group_filter: None,
             model_highlight: None,
-            model_rows_scroll: ScrollHandle::new(),
+            model_rows_scroll: PickerScroll::default(),
             mention: None,
             knowledge_query: false,
             claude_check: None,
@@ -1488,14 +1488,9 @@ impl Pane {
         if !open{self.swap_agent=None;}
         self.model_picker_open = open;
         if open {
-            let current = self.active_session().and_then(|session| session.read(cx).model(cx));
             self.model_group_filter = None;
-            self.model_highlight = None;
+            self.reset_model_highlight();
             self.model_search.update(cx, |search, cx| search.set_value("", window, cx));
-            let visible = self.picker_visible(cx);
-            if let Some(position) = current.as_ref().and_then(|model| highlighted_position(&visible, Some(&model_key(model)))) {
-                self.model_rows_scroll.scroll_to_item(picker_row_index(&visible, position, self.model_group_filter.is_none()));
-            }
         }
         cx.notify();
     }
@@ -1531,7 +1526,7 @@ impl Pane {
     /// After a filter changes, wait for an explicit choice.
     fn reset_model_highlight(&mut self) {
         self.model_highlight = None;
-        self.model_rows_scroll.set_offset(point(px(0.), px(0.)));
+        self.model_rows_scroll.reset();
     }
 
     fn move_model_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -1542,7 +1537,7 @@ impl Pane {
         let position = highlighted_position(&visible, self.model_highlight.as_ref());
         let next = move_selection(position, delta, visible.len());
         self.model_highlight = Some(model_key(&visible[next]));
-        self.model_rows_scroll.scroll_to_item(picker_row_index(&visible, next, self.model_group_filter.is_none()));
+        self.model_rows_scroll.reveal();
         cx.notify();
     }
 
@@ -2553,7 +2548,7 @@ impl Pane {
                 })
                 .trigger(Trigger::new(move |open| {
                     h_flex()
-                        .id("model-picker-trigger")
+                        .id("model-picker-trigger").test_support()
                         .h(px(28.))
                         .min_w_0()
                         .gap(px(4.))
@@ -4896,6 +4891,34 @@ pub(crate) fn model_source(model: &Model) -> String {
     }
 }
 
+/// Magpie supplies "model · [upstream ·] provider". Its route prefix is
+/// still available when the user hides provider names in Magpie.
+fn magpie_group(model: &Model) -> Option<&str> {
+    if model.provider != "pg-magpie" {
+        return None;
+    }
+    let prefix = model.id.split_once('/').map(|(group, _)| group);
+    let label = model.name.rsplit_once(" · ").map(|(_, label)| label.trim()).filter(|s| !s.is_empty());
+    match label.or(prefix) {
+        Some(s) if s.eq_ignore_ascii_case("routing group") || (label.is_none() && s == "auto") => Some("路由组"),
+        group => group,
+    }
+}
+
+fn picker_detail(model: &Model, models: &[Model], name: &str) -> Option<String> {
+    let group = magpie_group(model);
+    let duplicate = models.iter().any(|other| {
+        other.id != model.id && model_group(other) == model_group(model) && magpie_group(other) == group
+            && model_display_name(other) == name && is_free_model(other) == is_free_model(model)
+    });
+    match (group, duplicate) {
+        (Some(group), true) => Some(format!("{group} · {}", model.id)),
+        (Some(group), false) => Some(group.to_owned()),
+        (None, true) => Some(model.id.rsplit('/').next().unwrap_or(&model.id).to_owned()),
+        (None, false) => None,
+    }
+}
+
 pub(crate) fn is_free_model(model: &Model) -> bool {
     model.name.to_uppercase().contains("(FREE)") || model.id.ends_with("-free")
 }
@@ -4948,6 +4971,7 @@ pub(crate) fn picker_models(models: &[Model], group: Option<&str>, query: &str) 
         .filter(|model| {
             let free = if is_free_model(model) { " 免费" } else { "" };
             format!("{} {}{free}", model.id, model.name).to_lowercase().contains(&query)
+                || magpie_group(model).is_some_and(|label| label.to_lowercase().contains(&query))
         })
         .cloned()
         .collect()
@@ -4965,13 +4989,23 @@ pub(crate) fn move_selection(current: Option<usize>, delta: isize, count: usize)
     current.map_or(if delta < 0 { count - 1 } else { 0 }, |i| (i as isize + delta).rem_euclid(count as isize) as usize)
 }
 
-/// Child index of a model in the picker list. With every group shown, each group has a caption row above it.
-pub(crate) fn picker_row_index(visible: &[Model], position: usize, with_captions: bool) -> usize {
-    if !with_captions || visible.is_empty() {
-        return position;
+/// Resolve the target against the rows actually rendered, including captions
+/// and disabled models. A normal redraw must not interrupt manual scrolling.
+#[derive(Clone, Default)]
+pub(crate) struct PickerScroll {
+    handle: ScrollHandle,
+    pending: Rc<Cell<bool>>,
+}
+
+impl PickerScroll {
+    pub(crate) fn reset(&self) {
+        self.handle.set_offset(point(px(0.), px(0.)));
+        self.reveal();
     }
-    let captions = (0..=position).filter(|&index| index == 0 || model_group(&visible[index]) != model_group(&visible[index - 1])).count();
-    position + captions
+
+    pub(crate) fn reveal(&self) {
+        self.pending.set(true);
+    }
 }
 
 fn model_picker_panel(session: &Entity<Session>, pane: &Entity<Pane>, width: f32, window: &Window, cx: &mut App) -> AnyElement {
@@ -5042,7 +5076,7 @@ pub(crate) struct PickerView {
     pub search: Entity<InputState>,
     pub search_focused: bool,
     pub group: Option<String>,
-    pub scroll: ScrollHandle,
+    pub scroll: PickerScroll,
     pub highlight: Option<(String, String)>,
     pub width: f32,
     pub on_group: Rc<dyn Fn(Option<String>, &mut Window, &mut App)>,
@@ -5063,11 +5097,12 @@ pub(crate) fn picker_panel(view: PickerView, cx: &mut App) -> AnyElement {
     let available=|m:&Model|catalog.why(agent,m).is_none();
     let visible:Vec<_> = picker_models(&models, group_filter.as_deref(), &query).into_iter().filter(|m| group_filter.is_some()||!query.trim().is_empty()||available(m)).collect();
     let highlighted = highlighted_position(&visible, highlight.as_ref());
+    let reveal = rows_scroll.pending.take();
     let group_button = |index: usize, group: Option<String>, label: String, count: usize, leading: AnyElement| {
         let active = group == group_filter;
         let on_group = on_group.clone();
         h_flex()
-            .id(("model-group", index))
+            .id(("model-group", index)).test_support()
             .h(px(34.))
             .gap(px(9.))
             .px(px(9.))
@@ -5149,10 +5184,11 @@ pub(crate) fn picker_panel(view: PickerView, cx: &mut App) -> AnyElement {
         }
         last_group = Some(group.clone());
         let name = model_display_name(model);
-        let same_name = models.iter().any(|other| {
-            other.id != model.id && model_group(other) == group && model_display_name(other) == name && is_free_model(other) == is_free_model(model)
-        });
+        let detail = picker_detail(model, &models, &name);
         let checked = current.as_ref() == Some(&model_key(model));
+        if reveal && (highlighted == Some(index) || (highlight.is_none() && query.trim().is_empty() && checked)) {
+            rows_scroll.handle.scroll_to_item(rows.len());
+        }
         let border = if Some(index) == highlighted {
             alpha(theme::ACCENT, 0.6)
         } else if checked {
@@ -5166,7 +5202,9 @@ pub(crate) fn picker_panel(view: PickerView, cx: &mut App) -> AnyElement {
         let last=swap && catalog.last.get(agent.descriptor().id)==Some(&model_key(model));
         rows.push(
             h_flex()
-                .id(("model-row", index))
+                .id(("model-row", index)).test_support()
+                .role(Role::Button)
+                .aria_label(detail.as_ref().map_or_else(|| name.clone(), |label| format!("{name} · {label}")))
                 .h(px(36.))
                 .flex_none()
                 .gap(px(10.))
@@ -5197,11 +5235,16 @@ pub(crate) fn picker_panel(view: PickerView, cx: &mut App) -> AnyElement {
                                     .child("免费"),
                             )
                         })
-                        .when(same_name, |this| {
-                            let id = model.id.rsplit('/').next().unwrap_or(&model.id).to_string();
-                            this.child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_family(mono.clone()).text_size(px(11.)).text_color(color(theme::FAINT)).child(id))
+                        .when_some(detail, |this, text| {
+                            this.child(div().min_w_0().max_w(px(170.)).overflow_hidden().text_ellipsis().whitespace_nowrap()
+                                .when(group != "pg-magpie", |d| d.font_family(mono.clone()))
+                                .text_size(px(11.5)).text_color(color(theme::MUTED)).child(text))
                         }),
                 )
+                .when_some(magpie_group(model), |row, source| {
+                    let tip = format!("{} · {source}\n{}", model_display_name(model), model.id);
+                    row.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                })
                 .when_some(reason,|row,msg|row.child(div().text_size(px(11.)).child(msg)))
                 .when(last,|r|r.child(div().text_size(px(11.)).text_color(color(theme::ACCENT_TEXT)).child("上次使用")))
                 .when(reason.is_none() && model.context_window > 0, |this| {
@@ -5322,13 +5365,13 @@ pub(crate) fn picker_panel(view: PickerView, cx: &mut App) -> AnyElement {
                         )
                         .child(
                             v_flex()
-                                .id("model-rows")
+                                .id("model-rows").test_support()
                                 .flex_1()
                                 .min_h_0()
                                 .px(px(8.))
                                 .pb(px(8.))
                                 .overflow_y_scroll()
-                                .track_scroll(&rows_scroll)
+                                .track_scroll(&rows_scroll.handle)
                                 .children(rows),
                         ),
                 ),
@@ -5395,6 +5438,33 @@ mod selection_tests {
         assert_eq!(move_selection(None, 1, 3), 0);
         assert_eq!(move_selection(None, -1, 3), 2);
         assert_eq!(move_selection(Some(2), 1, 3), 0);
+    }
+
+    #[test]
+    fn magpie_labels_disambiguate_routes_without_changing_the_composer_or_key() {
+        let route = |id: &str, name: &str| Model {
+            provider: "pg-magpie".into(), id: id.into(), name: name.into(), ..Default::default()
+        };
+        let models = [
+            route("auto/flash", "Flash · routing group"),
+            route("a/flash", "Flash · 公司 claude"),
+            route("b/flash", "Flash · 青蛙"),
+            route("litongxin/codex/gpt", "GPT · ChatGPT · litongxin"),
+            route("workbuddy/deepseek", "DeepSeek"),
+        ];
+        for (model, group) in models.iter().zip(["路由组", "公司 claude", "青蛙", "litongxin", "workbuddy"]) {
+            assert_eq!(picker_detail(model, &models, &model_display_name(model)).as_deref(), Some(group));
+            assert_eq!(model_source(model), "Magpie");
+            let found = picker_models(&models, Some("pg-magpie"), group);
+            assert_eq!(found.len(), 1);
+            assert_eq!(model_key(&found[0]), model_key(model));
+        }
+        assert_eq!(model_display_name(&models[2]), "Flash");
+        assert_eq!(picker_models(&models, None, "a/flash").len(), 1);
+        let same = [route("x/1", "M · X"), route("x/2", "M · X")];
+        assert_eq!(picker_detail(&same[1], &same, "M").as_deref(), Some("X · x/2"));
+        let native = Model { provider: "native:pi".into(), ..models[1].clone() };
+        assert_eq!(picker_detail(&native, &models, "Flash"), None);
     }
 
     #[test]

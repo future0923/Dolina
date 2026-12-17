@@ -142,13 +142,13 @@ pub(crate) fn session_menu(session: &Entity<crate::session::Session>, cx: &App) 
                     }
                 },
             );
+            let owned = display_catalog(cx);
             let state = binding.read(cx);
             let descriptor = state.agent.descriptor();
             let mode = descriptor.mode(state.mode()).map_or("", |mode| mode.label);
             let project = extensions::canonical(state.project());
             let selection = state.extension_overrides.clone();
             let contributed = crate::plugins::composer_rows(&root(), state);
-            let owned = catalog::agent_owned();
             let own = owned
                 .mcp
                 .iter()
@@ -189,12 +189,30 @@ pub(crate) fn session_menu(session: &Entity<crate::session::Session>, cx: &App) 
                 }));
             }
             let mut services = Vec::new();
+            for name in sharing_ui::requirements(&owned, &library, descriptor.id, Some((&project, &selection.plugin_on))) {
+                if !own.iter().any(|o| extensions::same_server(&o.name, &name))
+                    && !library.mcp.iter().any(|m| extensions::same_server(&m.name, &name))
+                    && let Some(entry) = owned.mcp.iter().find(|o| extensions::same_server(&o.name, &name))
+                    && hit(&sharing_ui::title(&entry.name), "缺少 MCP 服务")
+                {
+                    unavailable.push((IconName::Server, sharing_ui::title(&entry.name), Block {
+                        why: "已有技能，还缺少对应的 MCP 服务", tab: SettingsTab::Mcp, id: entry.name.clone(), label: "去纳管",
+                    }));
+                }
+            }
             for item in &library.mcp {
-                if item.options.agents.as_ref().is_some_and(|a| !a.contains(descriptor.id)) { continue; }
                 if own
                     .iter()
                     .any(|entry| extensions::same_server(&entry.name, &item.name))
                 {
+                    continue;
+                }
+                if item.options.agents.as_ref().is_some_and(|a| !a.contains(descriptor.id)) {
+                    if item.options.imported_from.is_some() && hit(&item.name, "尚未分配") {
+                        unavailable.push((IconName::Server, item.name.clone(), Block {
+                            why: "尚未共享给当前 Agent", tab: SettingsTab::Mcp, id: item.name.clone(), label: "去设置",
+                        }));
+                    }
                     continue;
                 }
                 let problem = blocked(

@@ -31,6 +31,9 @@ mod service_environment;
 mod project_ui;
 mod skill_update;
 mod mcp_dialog;
+mod sharing_ui;
+mod mcp_card;
+pub(crate) use mcp_card::McpChecks;
 mod embedding_ui;
 mod memory_ui;
 pub(crate) use memory_ui::memory_page;
@@ -347,6 +350,7 @@ fn switch_control(
         .id(id)
         .role(Role::Switch)
         .aria_label(label)
+        .aria_toggled(if on { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
         .tab_index(0)
         .cursor_pointer()
         .rounded_full()
@@ -412,6 +416,22 @@ fn owned_rows(entries: Vec<catalog::OwnedEntry>, icon: IconName) -> Vec<AnyEleme
         .collect()
 }
 
+// Rendering a menu can happen on every pointer move. Only display data
+// uses this snapshot. Launch, sharing and approval always re-read the source.
+struct DisplayCatalog(Option<(std::time::Instant, std::rc::Rc<catalog::Owned>)>);
+impl gpui_kit::Global for DisplayCatalog {}
+
+fn display_catalog(cx: &mut App) -> std::rc::Rc<catalog::Owned> {
+    if let Some(DisplayCatalog(Some((at, owned)))) = cx.try_global::<DisplayCatalog>()
+        && at.elapsed() < std::time::Duration::from_secs(3)
+    {
+        return owned.clone();
+    }
+    let owned = std::rc::Rc::new(catalog::agent_owned());
+    cx.set_global(DisplayCatalog(Some((std::time::Instant::now(), owned.clone()))));
+    owned
+}
+
 fn rescan(cx: &mut Context<Workspace>) -> AnyElement {
     action(
         "extensions-rescan",
@@ -421,6 +441,7 @@ fn rescan(cx: &mut Context<Workspace>) -> AnyElement {
     )
     .on_click(cx.listener(|_, _, window, cx| {
         project_ui::invalidate(cx);
+        cx.set_global(DisplayCatalog(None));
         cx.notify();
         window.push_notification("正在重新读取项目来源和 Agent 自带配置", cx);
     }))
@@ -438,91 +459,20 @@ pub(crate) fn plugins_page(view: crate::plugins::settings_pages::View<'_, '_>) -
 
 pub(crate) fn mcp_page(view: crate::plugins::settings_pages::View<'_, '_>) -> AnyElement {
     let crate::plugins::settings_pages::View { state, workspace, window, cx, .. } = view;
-    let owned = catalog::agent_owned();
+    let owned = display_catalog(cx);
     let cards = state
         .mcp
         .iter()
         .map(|server| {
-            let id = server.name.clone();
-            let source = navigation::source(state, server.owner.as_deref());
-            let scope_chip = || h_flex().h(px(24.)).gap(px(6.)).px(px(6.))
-                .rounded(px(7.)).bg(color(theme::RAISED)).text_size(px(12.)).text_color(color(theme::TEXT_2));
-            let mut agent_scope = h_flex().flex_wrap().gap(px(4.));
-            if let Some(ids) = &server.options.agents {
-                for agent in crate::agents::AgentKind::all() {
-                    if ids.contains(agent.descriptor().id) {
-                        let setup = agent.setup();
-                        agent_scope = agent_scope.child(scope_chip().child(crate::agents::mark(setup, 16.)).child(setup.name));
-                    }
-                }
-            } else {
-                agent_scope = agent_scope.child(scope_chip().child("所有 Agent"));
-            }
-            let card = div()
-                .mb(px(8.))
-                .rounded(px(13.))
-                .border_1()
-                .border_color(color(theme::LINE))
-                .child(row_with_detail(
-                    Some(IconName::Server),
-                    server.name.clone(),
-                    server.transport.label(),
-                    vec![
-                        if server.options.manual { "只在手动开启时".into() } else { server.scope.label() },
-                        server.secret_name.as_ref().map_or_else(
-                            || {
-                                if server.ask_writes {
-                                    "写操作逐次审批".into()
-                                } else {
-                                    "只读工具".into()
-                                }
-                            },
-                            |_| "密钥已保存".into(),
-                        ),
-                    ],
-                    vec![
-                        command(
-                            format!("mcp-write-{id}"),
-                            IconName::ShieldCheck,
-                            "权限",
-                            false,
-                            FormKind::McpWrite(server.clone()),
-                            cx,
-                        ),
-                        command(
-                            format!("mcp-tools-{id}"),
-                            IconName::List,
-                            "查看工具",
-                            false,
-                            FormKind::Probe(server.clone()),
-                            cx,
-                        ),
-                        switch(
-                            format!("mcp-{id}"),
-                            format!("启用 MCP 服务 {}", server.name),
-                            server.on,
-                            move |state| {
-                                if let Some(item) =
-                                    state.mcp.iter_mut().find(|item| item.name == id)
-                                {
-                                    item.on = !item.on;
-                                }
-                            },
-                            cx,
-                        ),
-                    ],
-                    source,
-                    Some(agent_scope.into_any_element()),
-                ))
-                .when_some(mcp_dialog::login_row(server, cx), |card, row| card.child(row))
-                .into_any_element();
+            let card = mcp_card::render(state, server, workspace, window, cx);
             navigation::target(workspace, SettingsTab::Mcp, &server.name, card, window, cx)
         })
         .collect::<Vec<_>>();
+    workspace.mcp_checks.clear();
     v_flex()
         .child(heading(
             "MCP 服务",
-            "Agent 能调用的外部工具。由 Dolina 统一交给 Agent，不改 Agent 自己的配置；密钥存在系统钥匙串，每次调用都有记录。",
+            "把已有服务共享给其他 Agent，或添加新服务。Dolina 保留各 Agent 的原配置。",
             vec![
                 rescan(cx),
                 command(
@@ -567,19 +517,14 @@ pub(crate) fn mcp_page(view: crate::plugins::settings_pages::View<'_, '_>) -> An
         .child(section(
             "Dolina 管理",
             Some(cards.len()),
-            "测试只读取工具列表，不会调用工具",
+            "点开看工具和最近调用，开关决定 Agent 能不能用",
         ))
         .when(cards.is_empty(), |page| {
             page.child(list([empty("还没有添加 MCP 服务。")]))
         })
         .children(cards)
         .child(project_ui::render(workspace, state, true, cx))
-        .child(section(
-            "Agent 自己配置的",
-            Some(owned.mcp.len()),
-            "由 Agent 自己加载，这里只读",
-        ))
-        .child(list(owned_rows(owned.mcp, IconName::Server))).into_any_element()
+        .child(sharing_ui::discovered(state, &owned, workspace, window, cx)).into_any_element()
 }
 
 const PROJECT_RULES: &str = "mcp-project-rules";
@@ -686,7 +631,7 @@ fn rule_tag(project: String) -> AnyElement {
 
 pub(crate) fn skills_page(view: crate::plugins::settings_pages::View<'_, '_>) -> AnyElement {
     let crate::plugins::settings_pages::View { state, data, workspace, window, cx, .. } = view;
-    let owned = catalog::agent_owned();
+    let owned = display_catalog(cx);
     let heading_focus = window.use_keyed_state("skill-page-heading", cx, |_, cx| cx.focus_handle())
         .read(cx).clone();
     let rows = state
@@ -794,6 +739,9 @@ pub(crate) fn skills_page(view: crate::plugins::settings_pages::View<'_, '_>) ->
             |state| state.skill_index = !state.skill_index,
             cx,
         )]))
+        .child(sharing_ui::dependency(state, &owned,
+            workspace.focused_session(cx).map(|s| s.read(cx).agent)
+                .unwrap_or_else(|| cx.global::<crate::host::AgentHost>().draft_agent()).descriptor().id, cx))
         .child(section(
             "Dolina 管理",
             Some(rows.len()),
@@ -810,7 +758,7 @@ pub(crate) fn skills_page(view: crate::plugins::settings_pages::View<'_, '_>) ->
             Some(owned.skills.len()),
             "不重复注入",
         ))
-        .child(list(owned_rows(owned.skills, IconName::WandSparkles))).into_any_element()
+        .child(list(owned_rows(owned.skills.clone(), IconName::WandSparkles))).into_any_element()
 }
 
 pub(crate) fn knowledge_page(view: crate::plugins::settings_pages::View<'_, '_>) -> AnyElement {
@@ -1437,10 +1385,11 @@ enum FormKind {
         transport: String,
     },
     McpClient(super::Mcp),
+    McpEdit(super::Mcp),
     McpAuto(super::Mcp),
     Probe(super::Mcp),
     McpWrite(super::Mcp),
-    McpTools(String, Vec<bridge::ToolSummary>),
+    McpTools(super::Mcp, Vec<bridge::ToolSummary>),
     Registry,
     RegistryRows(Vec<(String, String, Transport)>),
     Skill,
@@ -1475,6 +1424,7 @@ impl FormKind {
             Self::McpClient(_) => "更换 OAuth 客户端",
             Self::McpAuto(_) => "改回自动注册",
             Self::Mcp { .. } => "添加 MCP 服务",
+            Self::McpEdit(_) => "编辑 MCP 服务",
             Self::Probe(_) => "查看 MCP 工具",
             Self::McpWrite(_) => "MCP 写操作权限",
             Self::McpTools(..) => "MCP 工具和最近调用",
@@ -1584,7 +1534,7 @@ fn with_workspace(window: &mut Window, cx: &mut App) {
 }
 
 fn open(kind: FormKind, window: &mut Window, cx: &mut App) {
-    if matches!(kind, FormKind::Mcp { .. } | FormKind::McpClient(_) | FormKind::McpAuto(_)) {
+    if matches!(kind, FormKind::Mcp { .. } | FormKind::McpEdit(_) | FormKind::McpClient(_) | FormKind::McpAuto(_)) {
         Workspace::with_global(window, cx, move |workspace, window, cx| mcp_dialog::open(kind, workspace.project_choices(), window, cx));
         return;
     }
@@ -1676,6 +1626,7 @@ struct TestedMcp {
 
 enum McpTest {
     Add { name: String, transport: Transport, scope: Scope, secrets: Vec<(String,String)>,
+        edit: Option<Box<mcp_dialog::Edit>>,
         oauth_client: Option<(oauth::OAuthClient, Option<String>)> },
     Existing(super::Mcp),
 }
@@ -1690,6 +1641,7 @@ impl McpTest {
 
     fn oauth_client(&self) -> Option<&oauth::OAuthClient> {
         match self {
+            Self::Add { edit: Some(edit), .. } if edit.keep_auth => edit.original.oauth_client.as_ref(),
             Self::Add { oauth_client, .. } => oauth_client.as_ref().map(|(config, _)| config),
             Self::Existing(server) => server.oauth_client.as_ref(),
         }
@@ -1697,7 +1649,16 @@ impl McpTest {
 
     fn run(self, data: &Path) -> Result<Outcome> {
         let (_, transport, scope) = self.config();
-        let has_key = match &self { Self::Add { secrets, .. } => !secrets.is_empty(), Self::Existing(server) => server.secret_name.is_some() };
+        if let Self::Add { name, edit, .. } = &self {
+            mcp_dialog::check_target(&Library::load(data)?, name, edit.as_deref())?;
+        }
+        let saved = match &self {
+            Self::Add { edit: Some(edit), .. } if edit.keep_auth => Some(&edit.original),
+            Self::Existing(server) => Some(server),
+            _ => None,
+        };
+        let has_key = saved.is_some_and(|m| m.secret_name.is_some())
+            || matches!(&self, Self::Add { secrets, .. } if !secrets.is_empty());
         let cwd = match scope {
             Scope::All => data,
             Scope::Project { root } => root,
@@ -1707,9 +1668,10 @@ impl McpTest {
         if has_key && !paths.keychain {
             return Err("当前环境不能使用 macOS 钥匙串；不会把密钥存成明文".into());
         }
-        let tools = match &self {
-            Self::Existing(server) => bridge::probe_saved(data, server, cwd),
-            Self::Add { secrets, .. } => bridge::probe_fields(transport, cwd, secrets),
+        let tools = match (&self, saved) {
+            (_, Some(server)) => bridge::probe_saved(data, server, cwd),
+            (Self::Add { secrets, .. }, _) => bridge::probe_fields(transport, cwd, secrets),
+            _ => unreachable!(),
         };
         match tools {
             Ok(tools) => self.tested(data, tools, None, &AtomicBool::new(false)),
@@ -1718,12 +1680,10 @@ impl McpTest {
                 if !paths.keychain {
                     return Err("OAuth 登录需要 macOS 钥匙串；不会把令牌存成明文".into());
                 }
-                if matches!(&self, Self::Add { name, .. } if Library::load(data)?.mcp.iter().any(|item| item.name == *name)) {
-                    return Err("已有同名 MCP 服务，请在该服务的「查看工具」中重新登录".into());
-                }
-                let client_secret = match &self {
-                    Self::Existing(server) => oauth::Binding::new(data, &server.name, url, self.oauth_client())?.secret()?,
-                    Self::Add { oauth_client, .. } => oauth_client.as_ref().and_then(|(_, secret)| secret.clone()),
+                let client_secret = match (&self, saved) {
+                    (_, Some(server)) => oauth::Binding::new(data, &server.name, url, self.oauth_client())?.secret()?,
+                    (Self::Add { oauth_client, .. }, _) => oauth_client.as_ref().and_then(|(_, secret)| secret.clone()),
+                    _ => unreachable!(),
                 };
                 let pending = match oauth::prepare(url, self.oauth_client(), client_secret) {
                     Err(error) if error == oauth::NEEDS_CLIENT && let Self::Existing(server) = &self => {
@@ -1781,11 +1741,15 @@ impl McpTest {
         let mut added_client = false;
         let result = Library::update(data, |state| {
             let entry = match self {
-                Self::Add { transport, scope, secrets, oauth_client, .. } => {
-                    state.add_mcp(&name, transport)?;
-                    let entry = state.mcp.last_mut().ok_or("未添加 MCP 服务")?;
+                Self::Add { transport, scope, secrets, oauth_client, edit, .. } => {
+                    if canceled.load(Ordering::Acquire) { return Err("操作已取消".into()); }
+                    let entry = mcp_dialog::upsert(state, &name, transport, edit.as_deref())?;
                     entry.scope = scope;
-                    if let Some((options,blocked)) = selection { entry.options = options; entry.blocked = blocked; }
+                    if let Some((options,blocked)) = selection {
+                        entry.options.agents = options.agents;
+                        entry.options.manual = options.manual;
+                        entry.blocked = blocked;
+                    }
                     if let Some((config, supplied)) = oauth_client {
                         binding.as_ref().ok_or("OAuth 客户端需要 HTTP 服务")?.store_secret(supplied.as_deref())?;
                         entry.oauth_client = Some(config);
@@ -1801,9 +1765,7 @@ impl McpTest {
                     }
                     entry
                 }
-                Self::Existing(server) => state.mcp.iter_mut().find(|item| item.name == server.name
-                    && item.transport == server.transport && item.owner == server.owner
-                    && item.scope == server.scope && item.secret_name == server.secret_name && item.oauth_client == server.oauth_client)
+                Self::Existing(server) => state.mcp.iter_mut().find(|item| **item == server)
                     .ok_or("服务在测试期间已变化")?,
             };
             if canceled.load(Ordering::Acquire) { return Err("操作已取消".into()); }
@@ -1815,10 +1777,10 @@ impl McpTest {
                 added_oauth = true;
             }
             entry.allowed = Some(tools.iter().map(|tool| tool.name.clone()).collect());
-            Ok(())
+            Ok(entry.clone())
         });
         if added_oauth { bridge::retire_http(data, &name); }
-        if let Err(error) = result {
+        let server = result.map_err(|error| {
             if let Some(id) = written {
                 crate::model_config::keychain_delete(&paths, &id);
             }
@@ -1826,9 +1788,9 @@ impl McpTest {
                 if added_client { binding.remove(); }
                 else if added_oauth { binding.forget(); }
             }
-            return Err(error);
-        }
-        Ok(Outcome::Next(FormKind::McpTools(name, tools)))
+            error
+        })?;
+        Ok(Outcome::Next(FormKind::McpTools(server, tools)))
     }
 }
 
@@ -1917,7 +1879,7 @@ fn execute(kind: FormKind, values: &[String], copy: bool, review_ack: bool) -> R
             })?;
             return Ok(Outcome::Done);
         }
-        Mcp { .. } | McpClient(_) | McpAuto(_) => return Err("请重新打开 MCP 设置".into()),
+        Mcp { .. } | McpEdit(_) | McpClient(_) | McpAuto(_) => return Err("请重新打开 MCP 设置".into()),
         Probe(server) => return McpTest::Existing(server).run(&root),
         McpWrite(server) => {
             Library::update(&root, |state| {
@@ -2046,72 +2008,6 @@ fn execute(kind: FormKind, values: &[String], copy: bool, review_ack: bool) -> R
 }
 
 impl Form {
-    fn set_mcp_process(
-        &mut self,
-        server: &str,
-        per_session: Option<bool>,
-        idle: Option<u16>,
-        cx: &mut Context<Self>,
-    ) {
-        self.error = Library::update(&root(), |state| {
-            let item = state.mcp.iter_mut().find(|item| item.name == server)
-                .ok_or("服务已移除")?;
-            if !matches!(item.transport, Transport::Stdio { .. }) {
-                return Err("此服务已不再使用本机命令".into());
-            }
-            if let Some(per_session) = per_session { item.per_session = per_session; }
-            if let Some(idle) = idle { item.idle_minutes = idle; }
-            Ok(())
-        }).err();
-        cx.notify();
-    }
-
-    fn mcp_process(&self, server: &super::Mcp, cx: &mut Context<Self>) -> AnyElement {
-        let dialog = cx.entity().downgrade();
-        let name = server.name.clone();
-        let choices = [(5, "5 分钟"), (10, "10 分钟"), (30, "30 分钟"), (0, "一直开着")];
-        let idle = server.idle_minutes;
-        let label = choices.iter().find(|(value, _)| *value == idle).map_or("10 分钟", |(_, label)| *label);
-        let idle_menu = Button::new("mcp-process-idle").outline().h(px(26.)).text_size(px(12.))
-            .child(h_flex().gap(px(6.)).child(if idle == 0 { label.to_owned() } else { format!("{label}后关闭") })
-                .child(Icon::new(IconName::ChevronDown).size(px(12.))))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                menu = menu.label("空闲多久后关闭进程");
-                for (value, label) in choices {
-                    let dialog = dialog.clone();
-                    let name = name.clone();
-                    menu = menu.item(PopupMenuItem::element(move |_, _| div().child(label))
-                        .accessibility_label(label).checked(idle == value)
-                        .on_click(move |_, _, cx| {
-                            let _ = dialog.update(cx, |this, cx| this.set_mcp_process(&name, None, Some(value), cx));
-                        }));
-                }
-                menu
-            });
-        h_flex().id("mcp-process").test_support().flex_wrap().gap(px(8.)).p(px(8.))
-            .child(paragraph("进程"))
-            .child(h_flex().id("mcp-process-mode").role(Role::RadioGroup).aria_label("进程")
-                .gap(px(2.)).p(px(2.)).rounded(px(9.)).border_1().border_color(color(theme::LINE))
-                .children([(false, "同一项目共用"), (true, "每个对话单独启动")].into_iter().enumerate()
-                    .map(|(index, (per_session, label))| {
-                        let name = server.name.clone();
-                        let key_name = name.clone();
-                        let selected = server.per_session == per_session;
-                        action(("mcp-process-mode", index), None, label, false)
-                            .role(Role::RadioButton).aria_selected(selected)
-                            .when(selected, |button| button.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.set_mcp_process(&name, Some(per_session), None, cx)))
-                            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                                if matches!(event.keystroke.key.as_str(), "space" | "enter") {
-                                    cx.stop_propagation();
-                                    this.set_mcp_process(&key_name, Some(per_session), None, cx);
-                                }
-                            }))
-                    })))
-            .child(paragraph("空闲")).child(idle_menu)
-            .into_any_element()
-    }
-
     fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.claude_ack
             && let FormKind::PluginConfirm(draft) = &self.kind
@@ -2161,6 +2057,7 @@ impl Form {
                 this.busy = false;
                 match result {
                     Ok(Outcome::Next(next)) => {
+                        McpChecks::from_form(&next, window, cx);
                         window.close_dialog(cx);
                         with_workspace(window, cx);
                         open(next, window, cx);
@@ -2330,16 +2227,14 @@ impl Form {
             } else {
                 format!("允许 {} 在单聊里申请写操作。默认逐次批准；只读模式、群聊和自动化不会因此获权。已添加过的服务请先重新读取完整工具清单。", server.name)
             })],
-            FormKind::McpTools(name, tools) => {
+            FormKind::McpTools(checked, tools) => {
+                let name = &checked.name;
                 let library = Library::load(&root()).ok();
                 let rules = library.as_ref().map(|state| state.mcp_write_rules.iter()
                     .filter(|rule| rule.server == *name).cloned().collect::<Vec<_>>()).unwrap_or_default();
                 let service = library.and_then(|state| state.mcp.into_iter().find(|item| item.name == *name));
                 let mut rows = Vec::new();
                 if let Some(service) = service {
-                    if matches!(service.transport, Transport::Stdio { .. }) {
-                        rows.push(self.mcp_process(&service, cx));
-                    }
                     for (index, summary) in tools.iter().enumerate() {
                         let tool = &summary.name;
                         let readonly = &summary.read_only;

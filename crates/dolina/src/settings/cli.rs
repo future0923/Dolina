@@ -1,5 +1,8 @@
 //! Install instructions are copy-only. Update plans are derived from the detected
 //! executable, never from plugin metadata or user-editable command strings.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod pi_bundle;
+
 use super::AgentKind;
 use semver::Version;
 use std::{
@@ -62,6 +65,8 @@ pub(super) fn commands(agent: AgentKind, os: Platform) -> Vec<(&'static str, Str
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Source {
     Native,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    PiBundle(pi_bundle::Bundle),
     Brew(&'static str, bool),
     Npm(PathBuf),
     Pnpm,
@@ -114,6 +119,12 @@ impl Install {
         if agent == OpenCode && installed.major < 2 {
             package = "opencode-ai";
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let standalone = (agent == Pi)
+            .then(|| pi_bundle::Bundle::detect(binary, &real, installed, package))
+            .flatten().map(Source::PiBundle);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let standalone: Option<Source> = None;
         let source = if let Some((_, tail)) = path.rsplit_once("/Cellar/").or_else(|| path.rsplit_once("/Caskroom/")) {
             let name = match (agent, tail.split('/').next()?) {
                 (Claude, "claude-code") => "claude-code",
@@ -133,8 +144,15 @@ impl Install {
             _ => false,
         } {
             Source::Native
+        } else if let Some(bundle) = standalone {
+            bundle
         } else {
             let wrapper = shim(&real);
+            if agent == Pi && (path.contains("/node_modules/@mariozechner/pi-coding-agent/")
+                || wrapper.contains("/node_modules/@mariozechner/pi-coding-agent/"))
+            {
+                package = "@mariozechner/pi-coding-agent";
+            }
             let suffix = format!("/node_modules/{package}/");
             if (path.contains("/pnpm/global/") || wrapper.contains("/pnpm/global/"))
                 && (path.contains(&suffix) || wrapper.contains(&suffix))
@@ -161,6 +179,8 @@ impl Install {
             }
         };
         let tool = match &source {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Source::PiBundle(_) => binary.to_owned(),
             Source::Native => binary.to_owned(),
             Source::Brew(_, _) => tool("brew")?,
             Source::Npm(prefix) => {
@@ -202,41 +222,83 @@ impl Install {
                 let text = read(cmd.args(["view", self.package, "dist-tags.latest", "--json"]))?;
                 version(&serde_json::from_str::<String>(&text).ok()?)
             }
-            _ => {
-                let url = format!("https://registry.npmjs.org/{}/latest", self.package.replace('/', "%2f"));
-                let response = reqwest::blocking::Client::builder()
-                    .timeout(Duration::from_secs(10))
-                    .build()
-                    .ok()?
-                    .get(url)
-                    .send()
-                    .ok()?
-                    .error_for_status()
-                    .ok()?;
-                #[derive(serde::Deserialize)]
-                struct Release {
-                    version: String,
-                }
-                use std::io::Read;
-                version(&serde_json::from_reader::<_, Release>(response.take(1024 * 1024)).ok()?.version)
-            }
+            _ => release_version(&format!("https://registry.npmjs.org/{}/latest", self.package.replace('/', "%2f"))),
         }
     }
 }
 
+fn release_version(url: &str) -> Option<Version> {
+    use std::io::Read;
+    #[derive(serde::Deserialize)]
+    struct Release {
+        version: String,
+    }
+    let response = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .ok()?
+        .get(url)
+        .send()
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    version(&serde_json::from_reader::<_, Release>(response.take(1024 * 1024)).ok()?.version)
+}
+
+pub(super) const PI_DOWNLOAD: &str = "https://github.com/earendil-works/pi/releases/latest";
+
+#[derive(Clone, Debug)]
+pub(super) enum Check {
+    Available(Update),
+    PiDownload(Version),
+    Current,
+    External,
+    Failed,
+}
+
+fn latest_pi_release(mut lookup: impl FnMut(&str) -> Option<Version>) -> Option<Version> {
+    // The npm metadata is only a fallback for the release number. The actual
+    // download still has to match the tagged binary and checksum on GitHub.
+    lookup("https://pi.dev/api/latest-version")
+        .or_else(|| lookup("https://registry.npmjs.org/@earendil-works%2fpi-coding-agent/latest"))
+}
+
 impl Update {
-    pub fn check(agent: AgentKind, binary: &Path, current: &str) -> Option<Self> {
-        let before = version(current)?;
-        let install = Install::detect(agent, binary, &before)?;
-        let target = install.latest()?;
+    pub fn check(agent: AgentKind, binary: &Path, current: &str) -> Check {
+        Self::check_with(agent, binary, current, || latest_pi_release(release_version))
+    }
+
+    fn check_with(
+        agent: AgentKind,
+        binary: &Path,
+        current: &str,
+        pi_latest: impl FnOnce() -> Option<Version>,
+    ) -> Check {
+        let Some(before) = version(current) else { return Check::Failed };
+        let install = Install::detect(agent, binary, &before);
+        let latest = match &install {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Some(Install { source: Source::PiBundle(_), .. }) => pi_latest(),
+            Some(install) => install.latest(),
+            // Unknown wrappers and embedded copies must never be replaced.
+            None if agent == AgentKind::Pi && binary.is_file() => pi_latest(),
+            None => return Check::External,
+        };
+        let Some(target) = latest else { return Check::Failed };
+        if !target.pre.is_empty() {
+            return Check::Failed;
+        }
+        if target.cmp_precedence(&before).is_le() {
+            return Check::Current;
+        }
         // OpenCode 1's installer cannot switch to the 2.x package supported by this host.
         if agent == AgentKind::OpenCode && agent_acp::version_too_old(&target.to_string()) {
-            return None;
+            return Check::External;
         }
-        if target.cmp_precedence(&before).is_le() || !target.pre.is_empty() {
-            return None;
+        match install {
+            Some(install) => Check::Available(Self { agent, install, before, target }),
+            None => Check::PiDownload(target),
         }
-        Some(Self { agent, install, before, target })
     }
     fn command(&self) -> Command {
         let mut cmd = self.install.command();
@@ -244,6 +306,8 @@ impl Update {
         let spec = format!("{package}@{}", self.target);
         let scripts = matches!(self.agent, AgentKind::Claude | AgentKind::OpenCode);
         match &self.install.source {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Source::PiBundle(_) => unreachable!("standalone Pi has no self-update command"),
             Source::Native if self.agent == AgentKind::OpenCode => {
                 cmd.arg("upgrade").arg(self.target.to_string());
             }
@@ -294,6 +358,10 @@ impl Update {
             || Install::detect(self.agent, bin, &self.before).as_ref() != Some(&self.install)
         {
             return Err("安装已变化，请重新检测".into());
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Source::PiBundle(bundle) = &self.install.source {
+            return bundle.update(self);
         }
         let mut cmd = self.command();
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -364,6 +432,38 @@ mod tests {
     }
 
     #[test]
+    fn standalone_pi_retries_metadata_without_changing_install_source() {
+        let mut requests = Vec::new();
+        let result = latest_pi_release(|url| {
+            requests.push(url.to_owned());
+            url.contains("registry.npmjs.org").then(|| Version::new(1, 10, 0))
+        });
+        assert_eq!(result, version("1.10.0"));
+        assert_eq!(requests.len(), 2);
+        assert_eq!(latest_pi_release(|_| None), None);
+    }
+
+    #[test]
+    fn unrecognized_pi_checks_releases_without_planning_a_global_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("pi-1.7.0/pi");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, "").unwrap();
+        #[cfg(unix)]
+        let bin = {
+            let link = dir.path().join("pi");
+            std::os::unix::fs::symlink(&bin, &link).unwrap();
+            link
+        };
+        let check = |latest| Update::check_with(AgentKind::Pi, &bin, "1.7.0", || latest);
+        assert!(matches!(check(version("1.10.0")), Check::PiDownload(v) if v == Version::new(1,10,0)));
+        assert!(matches!(check(version("1.7.0")), Check::Current));
+        assert!(matches!(check(None), Check::Failed));
+        assert!(matches!(check(version("1.8.0-beta")), Check::Failed));
+        assert!(matches!(Update::check_with(AgentKind::Codex, &bin, "1.7.0", || unreachable!()), Check::External));
+    }
+
+    #[test]
     fn standalone_updates_follow_the_original_channel() {
         let dir = tempfile::tempdir().unwrap();
         for (agent, relative, verb) in [
@@ -384,6 +484,33 @@ mod tests {
             let cmd = job.command();
             assert_eq!(cmd.get_program(), bin);
             assert_eq!(cmd.get_args().next().unwrap(), verb);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_pi_keeps_its_package_and_global_prefix() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let bin = root.join("bin/pi");
+        let npm = root.join("bin/npm");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&npm, "#!/bin/sh\necho '\"1.10.0\"'\n").unwrap();
+        fs::set_permissions(&npm, fs::Permissions::from_mode(0o755)).unwrap();
+        for package in ["@earendil-works/pi-coding-agent", "@mariozechner/pi-coding-agent"] {
+            let script = root.join("lib/node_modules").join(package).join("dist/bundle/cli.js");
+            fs::create_dir_all(script.parent().unwrap()).unwrap();
+            fs::write(&script, "").unwrap();
+            symlink(&script, &bin).unwrap();
+            let check = Update::check_with(AgentKind::Pi, &bin, "1.7.0", || panic!("unexpected standalone lookup"));
+            let Check::Available(job) = check else { panic!("expected npm update") };
+            let cmd = job.command();
+            assert_eq!(cmd.get_program(), npm);
+            let args = cmd.get_args().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>();
+            assert_eq!(args, ["install", "-g", "--prefix", root.to_str().unwrap(), "--ignore-scripts",
+                &format!("{package}@1.10.0")]);
+            fs::remove_file(&bin).unwrap();
         }
     }
 
@@ -417,10 +544,10 @@ mod tests {
         let check = || Update::check(AgentKind::Codex, &bin, "0.8.0");
         for latest in ["0.7.0", "0.8.0", "0.9.0-rc.1", "invalid"] {
             fs::write(root.join("bin/latest"), format!("\"{latest}\"")).unwrap();
-            assert!(check().is_none());
+            assert!(matches!(check(), Check::Current | Check::Failed));
         }
         fs::write(root.join("bin/latest"), "\"0.10.0\"").unwrap();
-        let job = check().unwrap();
+        let Check::Available(job) = check() else { panic!("expected an update") };
         assert!(job.run_at(Some(&target)).is_err());
         assert!(!root.join("bin/calls").exists());
         fs::write(root.join("bin/fail"), "").unwrap();

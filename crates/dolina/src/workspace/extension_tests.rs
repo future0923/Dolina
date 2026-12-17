@@ -517,6 +517,127 @@ fn mcp_project_rules_revoke_after_confirmation_and_memory_week_folds(cx: &mut Te
 }
 
 #[gpui_kit::test]
+#[ignore = "requires an empty isolated DOLINA_DATA_DIR"]
+fn mcp_manual_editor_preserves_panel_and_cancel(cx: &mut TestAppContext) {
+    use crate::extensions::{Library, Transport, root};
+    let data = root();
+    std::fs::create_dir_all(&data).unwrap();
+    let data = data.canonicalize().unwrap();
+    assert!(data.starts_with(std::env::temp_dir().canonicalize().unwrap()) || data.starts_with("/private/tmp"));
+    assert!(Library::load(&data).unwrap().mcp.is_empty());
+    Library::update(&data, |l| {
+        l.add_mcp("editor-qa", Transport::Stdio { argv: vec!["/usr/bin/false".into()] })?;
+        let m = l.mcp.last_mut().unwrap();
+        m.options.agents = Some(["pi".to_owned()].into());
+        m.options.manual = true;
+        m.per_session = true;
+        m.idle_minutes = 30;
+        m.blocked.insert("hidden".into());
+        Ok(())
+    }).unwrap();
+    let initial = Library::load(&data).unwrap().mcp;
+    let project = tempfile::tempdir().unwrap();
+    let (handle, workspace) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply_test(cx);
+        cx.bind_keys(key_bindings());
+        cx.set_global(AgentHost::fixture());
+        gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Workspace::new_with(window, cx, Some(project.path().into()), Some(Vec::new())))
+        }).unwrap()
+    });
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    visual.run_until_parked();
+    for (width, height) in [(1440., 900.), (900., 560.)] {
+        visual.simulate_resize(gpui_kit::size(px(width), px(height)));
+        visual.update(|window, cx| {
+            workspace.update(cx, |w, cx| w.show_settings(SettingsTab::Mcp, window, cx));
+            window.render_frame(cx);
+            assert!(window.find("mcp-edit-editor-qa").visible());
+            window.click("mcp-edit-editor-qa", cx);
+        });
+        visual.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            let bounds = |w: &Window| w.find("mcp-auth-dialog").bounds();
+            let expected = bounds(window);
+            assert!(expected.top() >= px(0.) && expected.bottom() <= px(height));
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(bounds(window), expected);
+            for id in ["mcp-agent-all", "mcp-agent-some"] {
+                if window.find(id).visible() {
+                    window.click(id, cx);
+                    window.render_frame(cx);
+                    assert_eq!(bounds(window), expected);
+                }
+            }
+            window.press("escape", cx);
+        });
+        visual.run_until_parked();
+        assert_eq!(Library::load(&data).unwrap().mcp, initial);
+    }
+}
+
+#[gpui_kit::test]
+#[ignore = "requires isolated DOLINA_DATA_DIR and CODEX_HOME with a local HTTP MCP fixture"]
+fn mcp_sharing_keeps_panel_and_actions_still(cx: &mut TestAppContext) {
+    let project = tempfile::tempdir().unwrap();
+    let (handle, workspace) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply_test(cx);
+        cx.bind_keys(key_bindings());
+        let mut host = AgentHost::fixture();
+        for agent in AgentKind::BUILTIN {
+            host.replace(agent, AgentRuntime {
+                binary: Some("/test/bin/agent".into()),
+                status: crate::host::AgentStatus::Ready,
+                ..Default::default()
+            });
+        }
+        cx.set_global(host);
+        gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Workspace::new_with(window, cx, Some(project.path().into()), Some(Vec::new())))
+        }).unwrap()
+    });
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    visual.run_until_parked();
+    for (width, height) in [(1440., 900.), (900., 560.)] {
+        visual.simulate_resize(gpui_kit::size(px(width), px(height)));
+        visual.update(|window, cx| {
+            workspace.update(cx, |w, cx| w.show_settings(SettingsTab::Mcp, window, cx));
+            window.render_frame(cx);
+            workspace.read(cx).settings_scroll.scroll_to_bottom();
+            window.render_frame(cx);
+            window.click("mcp-import-0", cx);
+        });
+        visual.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(240));
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            let bounds = |window: &Window| {
+                ["share-panel", "share-some", "share-scope-field", "share-confirm"]
+                    .map(|id| window.find(id).bounds())
+            };
+            let initial = bounds(window);
+            assert!(initial[0].origin.y >= px(0.));
+            assert!(initial[3].origin.y + initial[3].size.height <= px(height));
+            for button in ["share-all", "share-some", "share-agent-pi", "share-all", "share-some"] {
+                assert!(window.find(button).visible());
+                window.click(button, cx);
+                window.render_frame(cx);
+                assert_eq!(bounds(window), initial, "{width}px after {button}");
+            }
+            window.press("escape", cx);
+        });
+        visual.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
 #[ignore = "fresh isolated DOLINA_DATA_DIR, offline"]
 fn plugin_task_inline_reference_is_atomic_and_scope_survives_reopen(cx: &mut TestAppContext) {
     use crate::extensions::{self, Library, catalog, plugin_task, root};

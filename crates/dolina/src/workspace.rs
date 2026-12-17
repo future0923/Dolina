@@ -212,6 +212,7 @@ pub struct Workspace {
     pub(crate) alerts: alerts::Alerts,
     settings_focus: FocusHandle,
     pub(crate) extension_jump: Option<crate::extensions::settings::Jump>,
+    pub(crate) mcp_checks: crate::extensions::settings::McpChecks,
     pub(crate) plugin_pages_expanded: std::collections::BTreeSet<String>,
     pub(crate) settings_scroll: gpui_kit::ScrollHandle,
     pub(crate) agent_page: settings::AgentPage,
@@ -359,6 +360,7 @@ impl Workspace {
             settings_focus: cx.focus_handle(),
             plugin_surface: plugin_surface::Surface::new(cx),
             extension_jump: None,
+            mcp_checks: Default::default(),
             plugin_pages_expanded: Default::default(),
             settings_scroll: Default::default(),
             agent_page: Default::default(),
@@ -699,7 +701,7 @@ impl Workspace {
         self.panes.iter().any(|pane| pane.read(cx).active_session() == Some(session))
     }
 
-    fn focused_session(&self, cx: &App) -> Option<Entity<Session>> {
+    pub(crate) fn focused_session(&self, cx: &App) -> Option<Entity<Session>> {
         self.panes.get(self.focused).and_then(|pane| pane.read(cx).active_session().cloned())
     }
 

@@ -2742,7 +2742,12 @@
   .cli-heading { display: flex; align-items: center; gap: 9px; min-height: 28px; margin: 24px 1px 10px; }
   .cli-heading h2, .cli-fold { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 500; color: var(--text-2); }
   .cli-heading small, .cli-report, .cli-note, .cli-result { color: var(--muted); font-size: 12.5px; font-weight: 400; }
-  .cli-report { margin-left: auto; }
+  .cli-report { margin-left: auto; display: inline-flex; align-items: center; gap: 9px; }
+  .cli-track { display: block; flex: none; width: 88px; height: 4px; border-radius: 4px; overflow: hidden; background: color-mix(in srgb, var(--muted) 23%, transparent); }
+  .cli-track i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+  .cli-track.active i { width: 38%; animation: cli-slide 1.4s ease-in-out infinite alternate; }
+  @keyframes cli-slide { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(163%); } }
+  @media (prefers-reduced-motion: reduce) { .cli-track.active i { animation: none; margin-left: 31%; } }
   .cli-row { display: flex; gap: 12px; align-items: center; min-height: 55px; padding: 11px 16px; }
   .cli-row + .cli-row { border-top: 1px solid var(--line-soft); }
   .cli-row:hover { background: color-mix(in srgb, var(--hover) 42%, transparent); }
@@ -3333,6 +3338,54 @@
   .ex-log .tm, .ex-log .du { font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .ex-log .du { text-align: right; }
   .ex-log .ag { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+  .ms-head:has([data-act="ex-rescan"]) .side { flex-wrap: wrap; max-width:100%; }
+  .ex-card:has([data-act="ex-mcp-status"]) { container-type: inline-size; }
+  @container (max-width: 540px) {
+    .ex-card .ms-top .ctl .wide-only { display:none; }
+    .ex-card .ms-top .meta { flex-wrap:wrap; row-gap:3px; }
+    .ex-card .ms-top .meta .dot { display:none; }
+    .ex-card .ms-top .meta .key { overflow:hidden; max-width:100%; }
+    .ex-card .ms-top .nm { overflow-wrap:anywhere; gap:5px; }
+    .ex-card .ms-top .ms-uses { margin-left:0; }
+  }
+  .ex-discover .ex-row, .ex-sharing .ex-row { min-height: 64px; }
+  .ex-discover .ex-row .d, .ex-sharing .ex-row .d { white-space: normal; overflow-wrap:anywhere; }
+  .ex-discover .ex-row .nm { font-weight: 500; }
+  .ex-discover .ctl { flex-wrap: wrap; }
+  .ex-grp [data-act="ex-batch-mcp"] { color:var(--text-2); }
+  .ex-sharing .pv-body .ex-contents .ex-row { min-height:56px; }
+  .ex-sharing .ex-row .d { color:var(--muted); }
+  .ex-sharing .ex-row .body { min-width:0; }
+  .ex-sharing .pv-body .ex-contents button.ex-row { width:100%; text-align:left; }
+  .ex-sharing button.ex-row:is(:hover,:focus-visible) { background:var(--hover); }
+  .ex-discover button:focus-visible, .ex-sharing button:focus-visible, .ex-sharing select:focus-visible, .ex-card [data-act="ex-mcp-status"]:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .dialog.pv.ex-sharing { width:min(520px,calc(100vw - 24px)); }
+  .dialog.pv.ex-sharing > h3 { padding-bottom: 14px; }
+  .ex-sharing .pv-body > .hint { margin: 0 0 14px; color:var(--muted); line-height:1.6; }
+  .ex-sharing .ms-note { margin:16px 0 12px; }
+  .ex-sharing label.ex-row { cursor:pointer; }
+  .ex-sharing label.ex-row:has(input):hover { background:var(--hover); }
+  .ex-sharing .ex-row input { accent-color:var(--accent); width:16px; height:16px; }
+  .ex-sharing .ex-row .am { flex-shrink:0; }
+  .ex-sharing .foot { flex-wrap:wrap; }
+  .ex-sharing [role="status"] { color:var(--text-2); }
+  .ex-sharing .pv-body { overscroll-behavior:contain; }
+  .ex-sharing .share-targets { height:80px; margin-top:6px; overflow-y:auto; }
+  .ex-sharing .agents-pick { max-height:34px; overflow-y:auto; }
+  .ex-sharing .agents-pick .agent-chk { flex-shrink:0; }
+  .ex-sharing [role="status"] { height:38px; overflow-y:auto; }
+  .dialog .field:has([data-f="agent-scope"]) { height:138px; overflow-y:auto; }
+  .ex-sharing .agents-pick[hidden] { display:none; }
+  .ex-sharing [data-target-hint] { color:var(--muted); line-height:1.5; }
+  .ex-discover, .ex-sharing .ex-contents { animation:ex-in .16s ease-out; }
+  @keyframes ex-in { from { opacity:0; transform:translateY(3px); } }
+  @media (prefers-reduced-motion:reduce) { .ex-discover, .ex-sharing .ex-contents { animation:none; } }
+  @media (max-width: 840px) {
+    .ex-discover .ex-row { flex-wrap:wrap; gap:8px; }
+    .ex-discover .ex-row .body { flex:1 1 160px; }
+    .ex-discover .ex-row .ctl { margin-left:auto; }
+    .ex-sharing .foot .write { flex-basis:100%; }
+  }
   .ex-card .ms-uses { margin-left: 46px; }
   .ex-card .ms-use .i { width: 12px; height: 12px; color: var(--faint); }
   .ex-card .ms-use.warn { color: var(--accent-text); background: rgba(242,179,61,.08); }
@@ -11121,7 +11174,7 @@ const cliHost = /Win/i.test(navigator.platform) ? "Windows" : /Linux/i.test(navi
 const cliDemo = {
   os: cliHost, expanded: true, queue: [], total: 0, done: new Set(),
   failed: location.hash === "#agents-update-error" ? "opencode" : "",
-  latest: { codex: "0.177.4", opencode: "2.5.1", gemini: "0.72.0" },
+  latest: { pi: "1.10.0", codex: "0.177.4", opencode: "2.5.1", gemini: "0.72.0" },
 };
 function cliName(key) {
   const a = AGENTS[key];
@@ -11146,18 +11199,25 @@ function cliInstalled() {
   const updates = keys.filter(k => latest[k] && AGENTS[k].version !== latest[k]);
   const busy = queue.length > 0;
   let summary = updates.length ? `${updates.length} 个有新版本` : done.size ? "更新完成" : "";
-  if (busy) summary = `正在更新 ${AGENTS[queue[0]].name}${total > 1 ? ` · ${total - queue.length + 1}/${total}` : ""}`;
+  if (busy) {
+    const count = total - queue.length;
+    summary = (total > 1 ? `<span class="cli-track"><i style="width:${count * 100 / total}%"></i></span>` : "")
+      + `正在更新 ${AGENTS[queue[0]].name}${total > 1 ? ` · 已处理 ${count}/${total}` : ""}`;
+  }
   if (agentSettings.checking) summary = "正在检测…";
   const rows = keys.map(key => {
     const a = AGENTS[key];
     let status = "";
-    if (queue.includes(key)) {
-      status = key === queue[0] ? `<span class="cli-result busy">${icon("refresh", "s")}更新中…</span>` : '<span class="cli-result">等待更新</span>';
+    if (agentSettings.checking && !a.plugin) {
+      status = '<span class="cli-result">检测中…</span>';
+    } else if (queue.includes(key)) {
+      status = key === queue[0] ? `<span class="cli-result"><span class="cli-track active"><i></i></span>更新中…</span>` : '<span class="cli-result">等待更新</span>';
     } else if (updates.includes(key)) {
       if (failed === key) status = '<span class="cli-result issue">更新失败，网络连接超时</span>';
       else if (a.status === "outdated") status = `<span class="cli-result issue">需要 ${a.minVersion} 或更高版本</span>`;
       status += `<button class="cli-update" data-act="cli-update" data-k="${key}" aria-disabled="${agentSettings.checking || busy}" aria-label="${failed === key ? "重试" : ""}更新 ${a.name} 到 ${latest[key]}">${icon(failed === key ? "refresh" : "download", "xs")}${failed === key ? "重试" : "更新到 " + latest[key]}</button>`;
     } else if (done.has(key)) status = `<span class="cli-result done">${icon("check","s")}已更新</span>`;
+    else if (!a.plugin) status = '<span class="cli-result">已是最新</span>';
     if (a.status === "login") status += '<span class="cli-result issue">需要登录</span><button class="b sm" data-act="fix-agent" data-k="' + key + '">在终端里登录</button>';
     if (!a.enabled) status += '<span class="cli-result">已停用</span>';
     return `<div class="cli-row"${a.plugin ? ' id="settings-plugin-agents"' : ""}>
@@ -11489,8 +11549,13 @@ const msModels = p => p.models;
 const msGroupsFor = k => AGENTS[k].models || Object.keys(pickerGroups).filter(g => !g.startsWith("um-"));
 const umScene = location.hash.startsWith("#settings-models") ? location.hash.slice("#settings-models".length) : "";
 const umMagpie = {id:"magpie",name:"Magpie",managed:true,selected:"codex/gpt-6.3-astra",url:"http://127.0.0.1:3425",v1:"http://127.0.0.1:3425/v1",offline:umScene==="-offline",
-  models:[{id:"codex/gpt-6.3-astra",name:"GPT-6.3-Astra",ctx:500000,think:true,image:true},
+  models:[{id:"codex/gpt-6.3-astra",group:"codex",name:"GPT-6.3-Astra",ctx:500000,think:true,image:true},
     ...pickerModels.filter(m=>["auto","yyh","codex","workbuddy","qoder","trae-cn"].includes(m.group)).map(m=>({...m}))]};
+function umGroupLabel(p, m) {
+  if (p.id !== "magpie") return "";
+  const group = m.group || m.id.split("/")[0];
+  return group === "auto" ? "路由组" : pickerGroups[group]?.[0] || group;
+}
 function umPreset(id) {
   const preset = MS_PRESETS.find(x=>x.k===id);
   return {...preset,id,key:preset.noKey?"":"••••3f2a",models:MS_FOUND[id].map(m=>({...m}))};
@@ -11628,7 +11693,7 @@ function umChoose(s=null,k=s?agentKey(s):agentSettings.defaultAgent,swap=false,a
   const showEffort = Boolean(s && !swap && k !== "gemini");
   panel.innerHTML = `<div class="title">${icon("sparkle")}${esc(titleText)}${viaText}<button class="esc" aria-label="关闭">esc</button></div>
     ${swapBar}
-    <label class="search">${icon("search")}<input aria-label="搜索模型名称或 ID" placeholder="搜索模型名称或 ID…"></label>
+    <label class="search">${icon("search")}<input aria-label="搜索模型、分组或 ID" placeholder="搜索模型、分组或 ID…"></label>
     <div class="body"><nav aria-label="供应商"><div class="caption">供应商</div></nav>
     <section><div class="colHead"><span>模型名称</span><span>上下文</span></div><div class="rows"></div></section></div>
     ${showEffort ? `<footer class="footer"><div class="effort">${icon("brain","s")}思考强度<div class="efforts" role="radiogroup" aria-label="思考强度">${EFFORTS.map(e=>`<button class="eff-opt ${e===state.effort?"on":""}" role="radio" aria-checked="${e===state.effort}" data-effort="${e}">${e}</button>`).join("")}</div></div></footer>` : ""}`;
@@ -11645,15 +11710,17 @@ function umChoose(s=null,k=s?agentKey(s):agentSettings.defaultAgent,swap=false,a
     const out=[];
     const targetProviders = activeProvider==="all" ? providers : providers.filter(p=>p.id===activeProvider);
     for(const p of targetProviders) {
-      const pRoutes = routes.map((r,idx)=>({r,idx})).filter(({r})=>r.p===p && `${r.m.name} ${p.name} ${r.m.id}`.toLowerCase().includes(q));
+      const pRoutes = routes.map((r,idx)=>({r,idx})).filter(({r})=>r.p===p && `${r.m.name} ${umGroupLabel(p,r.m)} ${p.name} ${r.m.id}`.toLowerCase().includes(q));
       const rows = [];
       for(const {r,idx} of pRoutes) {
         const why = umWhy(r,k);
         if(why && !q && activeProvider==="all") continue;
         const active = pickedKey===r.key;
         const isLast = swap && !why && r.key===lastKey && !active;
-        const duplicate = p.models.some(n=>n!==r.m && n.name===r.m.name);
-        rows.push(`<button class="model ${active?"active":""} ${why?"is-disabled":""}" data-index="${idx}" ${why?"disabled":""} title="${esc(r.m.id)}"><span class="name">${esc(r.m.name)}${r.m.free?'<span class="free">免费</span>':""}${isLast?'<span class="last-tag">上次使用</span>':""}${duplicate?`<em>${esc(r.m.id)}</em>`:""}</span>${why?`<span class="why-tag">${esc(why)}</span>`:`<span class="cap">${msCompact(r.m.ctx)}</span>`}${active?icon("check","s check"):""}</button>`);
+        const group = umGroupLabel(p,r.m);
+        const duplicate = p.models.some(n=>n!==r.m && n.name===r.m.name && umGroupLabel(p,n)===group);
+        const detail = duplicate ? [group,r.m.id].filter(Boolean).join(" · ") : group;
+        rows.push(`<button class="model ${active?"active":""} ${why?"is-disabled":""}" data-index="${idx}" ${why?"disabled":""} title="${esc(r.m.id)}"><span class="name">${esc(r.m.name)}${r.m.free?'<span class="free">免费</span>':""}${isLast?'<span class="last-tag">上次使用</span>':""}${detail?`<em>${esc(detail)}</em>`:""}</span>${why?`<span class="why-tag">${esc(why)}</span>`:`<span class="cap">${msCompact(r.m.ctx)}</span>`}${active?icon("check","s check"):""}</button>`);
       }
       if(rows.length) {
         const showFollow = !s && p.managed && !q && !umWhy(umRoute(umLinkedKey()),k);
@@ -11662,6 +11729,7 @@ function umChoose(s=null,k=s?agentKey(s):agentSettings.defaultAgent,swap=false,a
     }
     list.innerHTML = out.join("") || '<div class="empty">没有匹配的模型，可切换左侧供应商查看原因</div>';
     list.scrollTop = 0;
+    if (!q) list.querySelector(".model.active")?.scrollIntoView({block:"nearest"});
   }
   function closeAndReturn() {
     closeMenu();
@@ -13601,7 +13669,7 @@ const EX_CONTENT_PAGE = { server: "MCP 服务", wand: "技能", "file-text": "�
 const EX_PAGES = {
   "插件": { sub: "一个插件可以带来技能、MCP 服务和知识库，启用后按生效范围交给对话。",
     btns: [["ex-add-plugin", "folder", "安装插件"], ["ex-browse-market", "grid", "浏览市场"]] },
-  "MCP 服务": { sub: "Agent 能调用的外部工具。由 Dolina 统一交给 Agent，不改 Agent 自己的配置；密钥存在系统钥匙串，每次调用都有记录。", scan: true,
+  "MCP 服务": { sub: "把已有服务共享给其他 Agent，或添加新服务。Dolina 保留各 Agent 的原配置。", scan: true,
     btns: [["ex-add-mcp", "plus", "手动添加"], ["ex-market", "search", "从 MCP 注册表找", "mcp"]] },
   "技能": { sub: "带 SKILL.md 的文件夹。Agent 按描述自己选用，也会出现在 / 菜单里。", scan: true,
     btns: [["ex-add-skill", "folder", "手动添加"], ["ex-market", "search", "从 skills.sh 找", "skill"]] },
@@ -13836,18 +13904,18 @@ function exMcpCard(m) {
   const where = m.cmd ? `<span class="mono" title="${esc(m.cmd)}">${esc(m.cmd)}</span>` : `<span class="mono" title="${esc(m.url)}">${esc(m.url)}</span>`;
   const key = m.secret ? `<span class="dot">·</span><span class="key">${icon("key")}${esc(m.secret)} 存在钥匙串</span>` : "";
   const uses = m.allAgents ? `<span class="ms-use">所有 Agent</span>` : m.agents.map(a => `<span class="ms-use">${agentMark(a)}${esc(AGENTS[a].name)}${m.skip?.[a] ? `<span class="api">${esc(m.skip[a])}</span>` : ""}</span>`).join("");
-  const manage = m.src === "dolina" ? `<button class="b sm wide-only" data-act="ex-edit-mcp" data-id="${m.id}">${icon("edit", "s")}编辑</button>` : "";
+  const manage = m.src === "dolina" ? `<button class="b sm wide-only" data-act="ex-edit-mcp" data-id="${m.id}">${icon("edit", "s")}${m.origin ? "共享设置" : "编辑"}</button>` : "";
   const log = m.log?.length ? `<div class="ex-log-h"><span class="grow">最近调用</span><span>完整记录在各对话的阶段日志里，密钥字段已打码</span></div>
       <div class="ex-tools ex-log">${m.log.map(([tm, tool, ag, dur, st]) => `<div class="ex-tool"><span class="tm">${tm}</span><span class="tn mono">${esc(tool)}</span>
         <span class="ag">${agentMark(ag)}${esc(AGENTS[ag].name)}</span><span class="du">${dur}</span><span class="ex-rw ${st === "ok" ? "r" : "w"}">${st === "ok" ? "完成" : "你拒绝了"}</span></div>`).join("")}</div>` : "";
   return `<section class="ms-card ex-card ${open ? "open" : ""}" data-ex="${m.id}">
     <div class="ms-top" data-act="ex-toggle" data-id="${m.id}">
       <span class="ex-ic">${icon("server")}</span>
-      <div class="body"><div class="nm">${esc(m.name)}${exSrcTag(m)}${status}</div>
+      <div class="body"><div class="nm">${exServiceName(m.name)}${m.origin ? `<span class="kind">来自 ${esc(AGENTS[m.origin].name)}</span>` : exSrcTag(m)}${status}</div>
         <div class="meta">${where}${key}<span class="dot">·</span><span>${m.tools.length} 个工具 · ${ro} 个只读</span></div></div>
       <div class="ctl">${manage}${exSwitch("mcp", m, `启用 ${m.name}`, blocked)}
         <button class="icon-btn chev" data-act="ex-toggle" data-id="${m.id}" aria-expanded="${open}" aria-controls="ex-fold-${m.id}" aria-label="${open ? "收起" : "展开"} ${esc(m.name)} 的工具" title="${open ? "收起" : "展开"}工具">${icon("down", "s")}</button></div>
-      <div class="ms-uses">${uses}${exScope("mcp", m)}</div>
+      <div class="ms-uses">${uses}<button class="ms-use ex-goto" data-act="ex-mcp-status" data-name="${esc(m.name)}">生效情况${icon("right","s")}</button>${exScope("mcp", m)}</div>
     </div>
     <div class="ms-fold" id="ex-fold-${m.id}"><div><div class="ms-inner">
       <div class="ms-note">${icon("shield")}<span>经 Dolina 代理交给 Agent：密钥不出钥匙串，每次调用都记在对话里，点停止后立即拒绝后续调用。只读模式下只开放标为只读的工具，没标注的按会改动处理。</span></div>
@@ -13917,14 +13985,17 @@ function exHtml(page) {
     <div class="grp-h ex-grp">Dolina 管理<span class="n">${S.mcp.length}</span><span class="grow"></span><span>点开看工具和最近调用，开关决定 Agent 能不能用</span></div>
     ${S.mcp.map(exMcpCard).join("")}
     ${m2Scene() === "mcp" ? m2ProjectRows("mcp") : ""}
-    <div class="grp-h ex-grp">Agent 自己配置的<span class="n">${S.ownMcp.length}</span><span class="grow"></span><span>由 Agent 自己加载，这里只读</span></div>
-    <div class="list">${S.ownMcp.map(o => `<div class="ex-row"><span class="ex-ic">${icon("server")}</span><div class="body"><div class="nm">${esc(o.name)}</div><div class="d"><span class="mono">${esc(o.file)}</span></div></div>
-        <div class="ctl"><span class="own">${agentMark(o.agent)} ${esc(AGENTS[o.agent].name)} 自己加载</span></div></div>`).join("")}</div>`;
+    ${exFoundMcp(S)}`;
   return `${head}
     <div class="grp-h">交给 Agent 的方式</div>
     <div class="list">${flag("skillIndex", "技能目录", S.skillIndex
       ? "开场只交给 Agent 一份技能目录（名称和描述），用到哪个再读全文"
       : "每个技能单独交给 Agent。技能多时，开场的技能列表会很长")}</div>
+    <div class="grp-h ex-grp">技能依赖</div>
+    <div class="list ex-discover"><div class="ex-row"><span class="ex-ic amber">${icon("wand")}</span><div class="body">
+      <div class="nm">QueryCraft <span class="kind">MCP 服务</span></div>
+      <div class="d">${exQuerycraftHint(S)}</div></div>
+      <button class="b sm" data-act="ex-mcp-status" data-name="querycraft">生效情况</button></div></div>
     <div class="grp-h ex-grp">Dolina 管理<span class="n">${S.skills.length}</span><span class="grow"></span><span>同名时以 Agent 自带的为准</span></div>
     <div class="list">${S.skills.map(exSkillRow).join("")}</div>
     ${m2Scene() === "skills" ? m2ProjectRows("skills") : ""}
@@ -14580,9 +14651,23 @@ function exItems(s) {
       page: "插件", name, go: p?.status === "driver" ? "去安装" : p?.status === "auth" ? "去授权" : "去开启" };
   };
   const mcpOk = m => {
+    if (S.ownMcp.some(o => o.agent === ag && o.name === m.name)) return false;
+    if (m.origin && !["所有项目","只在手动开启时",s.project].includes(m.scope)) {
+      blocked.push({ic:"server",n:m.name,why:`仅限项目 ${m.scope}`,page:"MCP 服务",name:m.name,go:"查看范围"});
+      return false;
+    }
     if (m.src === "plugin") { const why = pluginWhy(m.plugin); if (why) { blocked.push({ ic: m.id === "cua" ? "monitor" : "server", n: m.id === "cua" ? "电脑控制" : m.name, ...why }); return false; } }
     if (!m.on) { blocked.push({ ic: "server", n: m.name, why: "已在设置里停用", page: "MCP 服务", name: m.name, go: "去开启" }); return false; }
     if (!m.allAgents && !m.agents.includes(ag)) { blocked.push({ ic: "server", n: m.name, why: `没有交给 ${AGENTS[ag].name}`, page: "MCP 服务", name: m.name, go: "去设置" }); return false; }
+    if (m.origin) {
+      const st = exSess(s);
+      const key = `${m.id}:scope`;
+      const scope = `${ag}/${m.scope}/${m.revision || 0}`;
+      if (st[key] !== scope) {
+        st[key] = scope;
+        st[m.id] = m.scope !== "只在手动开启时";
+      }
+    }
     return available(m);
   };
   const mcpDs = m => {
@@ -14598,6 +14683,8 @@ function exItems(s) {
   ] : S.mcp.filter(m => m.id !== "cua" && mcpOk(m))
     .map(m => ({ k: m.id, ic: "server", n: m.name, ds: mcpDs(m) }));
   const own = group || ag !== "codex" ? [] : S.ownMcp.map(o => ({ n: o.name, ds: o.file }));
+  if (!group && ag === "pi" && !S.mcp.some(m => m.name === "querycraft"))
+    blocked.unshift({ic:"server",n:"QueryCraft",why:exQuerycraftHint(S),page:"MCP 服务",name:"querycraft",go:"去纳管"});
   const KB_DS = { api: "214 个文件 · 全文 + 语义", design: "正在建索引 62%，先用已完成的部分", history: "只检索本项目" };
   const kbOk = k => {
     if (group) return k.on && available(k);
@@ -15460,6 +15547,246 @@ function exReleaseSettings() {
     toast("已保存发版工具包设置", { icon: "check-circle" });
   });
   panel.focus();
+}
+
+function exQuerycraftHint(S) {
+  const m = S.mcp.find(m => m.name === "querycraft");
+  if (!m) return "Pi 已有数据库技能，还缺少对应的 MCP 服务";
+  if (!m.on) return "Dolina 已停止共享，Codex 仍可使用原配置";
+  if (!m.allAgents && !m.agents.includes("pi")) return "已纳管，尚未共享给 Pi";
+  return `已共享给 Pi · ${m.scope} · ${m.checked ? "已检测" : "等待加载"}`;
+}
+function exFoundMcp(S) {
+  const found = S.ownMcp.filter(o => !S.mcp.some(m => m.name === o.name));
+  if (!found.length) return "";
+  return `<div class="grp-h ex-grp">从 Agent 发现<span class="n">${found.length}</span><span class="grow"></span>
+    ${found.length>1 ? '<button class="b sm" data-act="ex-batch-mcp">批量纳管</button>' : ""}</div>
+    <div class="list ex-discover">${found.map(o => `<div class="ex-row" data-ex="native-${o.name}">
+      <span class="ex-ic ${o.name==="querycraft"?"amber":"slate"}">${icon("server")}</span>
+      <div class="body"><div class="nm">${exServiceName(o.name)} <span class="kind">${agentMark(o.agent)} ${AGENTS[o.agent].name}</span></div>
+      <div class="d">${o.name==="querycraft" ? exQuerycraftHint(S) : "仅 Codex 可用 · "+esc(o.file)}</div></div>
+      <div class="ctl"><button class="b sm ghost" data-act="ex-mcp-status" data-name="${o.name}">生效情况</button><button class="b sm" data-act="ex-import-mcp" data-name="${o.name}">纳入管理</button></div>
+    </div>`).join("")}</div>`;
+}
+const exServiceName = name => name === "querycraft" ? "QueryCraft" : esc(name);
+function exShareTargets(origin, service) {
+  const choices = Object.keys(AGENTS).filter(a => a !== origin && (usable(a) || service?.agents.includes(a)));
+  let mode = service ? (service.allAgents ? "all" : "some") : null;
+  const selected = new Set(mode === "some" ? service.agents.filter(a => a !== origin) : []);
+  const chip = (id, label, on) => `<button type="button" class="agent-chk ${on ? "on" : ""}" role="checkbox" aria-checked="${on}" data-to="${id}"><span class="box2">${icon("check")}</span>${label}</button>`;
+  const hint = () => {
+    const scope = mode === "all" ? "当前和以后接入的 Agent 都能使用。"
+      : mode === "some" ? "仅共享给勾选的 Agent，新增 Agent 不会自动加入。" : "";
+    return scope + AGENTS[origin].name + " 继续使用原配置，不重复加载。";
+  };
+  return {
+    html: `<div class="field"><label>共享给哪些 Agent</label>
+      <div class="seg" role="radiogroup" aria-label="共享给哪些 Agent">
+        ${[["all","所有 Agent"],["some","指定 Agent"]].map(([id,label]) =>
+          `<button type="button" role="radio" data-share-mode="${id}" class="${mode === id ? "on" : ""}" aria-checked="${mode === id}" tabindex="${(mode || "all") === id ? 0 : -1}">${label}</button>`).join("")}
+      </div>
+      <div class="share-targets"><div class="agents-pick" role="group" aria-label="指定共享名单" ${mode === "some" ? "" : "hidden"}>
+        ${choices.map(a => chip(a, agentMark(a) + esc(AGENTS[a].name), selected.has(a))).join("")}
+      </div><div class="hint" data-target-hint aria-live="polite">${esc(hint())}</div></div></div>`,
+    get valid() { return mode === "all" || (mode === "some" && selected.size > 0); },
+    get label() { return mode === "all" ? "所有 Agent" : [...selected].map(a => AGENTS[a].name).join("、"); },
+    value() { return { allAgents: mode === "all", agents: mode === "all" ? [] : [...selected] }; },
+    bind(panel, sync) {
+      const modes = [...panel.querySelectorAll("[data-share-mode]")];
+      modes.forEach((button, index) => {
+        button.onclick = () => {
+          mode = button.dataset.shareMode;
+          modes.forEach(b => {
+            b.classList.toggle("on", b === button);
+            b.setAttribute("aria-checked", String(b === button));
+            b.tabIndex = b === button ? 0 : -1;
+          });
+          panel.querySelector(".agents-pick").hidden = mode !== "some";
+          panel.querySelector("[data-target-hint]").textContent = hint();
+          sync();
+        };
+        button.onkeydown = e => {
+          if (!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)) return;
+          e.preventDefault();
+          const next = modes[1 - index];
+          next.focus();
+          next.click();
+        };
+      });
+      panel.querySelectorAll("[data-to]").forEach(button => button.onclick = () => {
+        const id = button.dataset.to;
+        if (selected.has(id)) selected.delete(id); else selected.add(id);
+        button.classList.toggle("on", selected.has(id));
+        button.setAttribute("aria-checked", String(selected.has(id)));
+        sync();
+      });
+    }
+  };
+}
+function exImportMcp(names) {
+  const S=exS(), anchor=document.activeElement;
+  const rows=S.ownMcp.filter(o=>!S.mcp.some(m=>m.name===o.name)&&(!names || names.includes(o.name)));
+  const targets = exShareTargets("codex");
+  const {el,close}=overlay(`<section class="dialog pv ex-sharing" role="dialog" aria-modal="true" aria-labelledby="import-title" tabindex="-1">
+    <h3 id="import-title">${icon("server")}纳入 Dolina 管理</h3>
+    <div class="pv-body"><div class="ex-contents">${rows.map(o=>`<label class="ex-row">
+      ${names ? '<span class="ex-ic amber">'+icon("server")+'</span>' : '<input type="checkbox" data-service="'+o.name+'">'}
+      <div class="body"><div class="nm">${exServiceName(o.name)}</div><div class="d">${o.name==="querycraft"?"本机 HTTP · 数据库工具":"HTTP · 协作文档"} · ${esc(o.file)}</div></div>
+      <span class="ms-use">${agentMark(o.agent)} Codex</span></label>`).join("")}</div>
+      ${targets.html}
+      <div class="field"><label for="import-scope">生效范围</label><div class="box pick"><select id="import-scope"><option value="" disabled selected>选择项目或启用方式</option>${[...PROJECTS.map(p=>p.name),"所有项目","只在手动开启时"].map(p=>`<option>${esc(p)}</option>`).join("")}</select>${icon("down","s ic")}</div></div>
+      <div class="ms-note">${icon("shield")}<span>只共享标为只读的工具。原有密钥不会复制，需要登录的服务会单独提示。</span></div>
+      <div class="hint" role="status"></div>
+    </div><div class="foot"><span class="write">样例预览 · 不连接实际服务</span><span class="grow"></span><button class="b" data-cancel>取消</button><button class="b primary" data-ok disabled>确认纳管</button></div>
+  </section>`,"",()=> (anchor?.isConnected ? anchor : $("#page .ms-head h1"))?.focus({preventScroll:true}));
+  const panel=el.querySelector(".dialog"),ok=panel.querySelector("[data-ok]"),scope=panel.querySelector("select");
+  const picked=()=>names || [...panel.querySelectorAll("input:checked")].map(i=>i.dataset.service);
+  const sync=()=>{
+    ok.disabled = !targets.valid || !picked().length || !scope.value;
+    panel.querySelector("[role=status]").textContent = !picked().length ? "请选择要纳管的服务。" : !targets.valid ? "请选择接收服务的 Agent。" : !scope.value ? "请选择共享服务的生效范围。" :
+      `将向 ${targets.label} 共享 ${picked().length} 个服务 · ${scope.value}`;
+  };
+  targets.bind(panel, sync);
+  panel.onchange=sync;
+  panel.querySelector("[data-cancel]").onclick=close;
+  ok.onclick=()=>{
+    const list=picked(),to=targets.value(),project=scope.value;
+    panel.querySelector(".pv-body").inert=true;
+    ok.disabled=true;
+    ok.textContent="正在检查…";
+    panel.focus();
+    setTimeout(()=>{
+      if (!el.isConnected||el.classList.contains("closing")) return;
+      for (const name of [...list].reverse()) {
+        const tools=(name==="querycraft"?[["querycraft_list_connections","查看授权连接"],["querycraft_list_databases","查看数据库"],["querycraft_list_tables","列出数据表"]]:[["list_documents","查看文档"],["search","搜索内容"]]).map(([name,desc])=>({name,desc,rw:"r",on:true}));
+        S.mcp.unshift({id:"import-"+name,name,origin:"codex",src:"dolina",url:name==="querycraft"?"本机 HTTP":"HTTP · 钉钉",on:true,scope:project,allAgents:to.allAgents,agents:[...to.agents],tools});
+      }
+      close();
+      settingsTab="MCP 服务";
+      if(state.view==="settings")renderPage();else openPage("settings");
+      if (list.length === 1) exMcpStatus(list[0]);
+      else exImportResults(list);
+    },500);
+  };
+  sync();
+  exMcpFocus(panel);
+}
+
+function exImportResults(names) {
+  const {el,close} = overlay(`<section class="dialog pv ex-sharing" role="dialog" aria-modal="true" aria-labelledby="batch-result" tabindex="-1">
+    <h3 id="batch-result">${icon("check-circle")}已纳管 ${names.length} 个服务</h3>
+    <div class="pv-body"><div class="hint">原配置已保留。选择服务查看各 Agent 的生效情况。</div>
+      <div class="ex-contents">${names.map(name => {
+        const m = exS().mcp.find(x => x.name === name);
+        return `<button type="button" data-view="${esc(name)}" class="ex-row"><span class="ex-ic green">${icon("server")}</span>
+          <span class="body"><span class="nm">${exServiceName(name)}</span><span class="d">${m.allAgents ? "所有 Agent" : m.agents.map(a => esc(AGENTS[a].name)).join("、")} · ${esc(m.scope)}</span></span>
+          <span class="st ok">已连接</span>${icon("right","s")}</button>`;
+      }).join("")}</div><div class="ms-note">本次检查仅模拟读取工具列表。不会执行任何工具。</div></div>
+    <div class="foot"><button class="b" data-close>完成</button></div></section>`, "", () => $("#page .ms-head h1")?.focus({preventScroll:true}));
+  el.querySelector("[data-close]").onclick = close;
+  el.querySelectorAll("[data-view]").forEach(b => b.onclick = () => { close(); exMcpStatus(b.dataset.view); });
+  exMcpFocus(el.querySelector(".dialog"));
+}
+
+function exMcpStatus(name) {
+  const S=exS(), m=S.mcp.find(x=>x.name===name), anchor=document.activeElement;
+  const native=S.ownMcp.find(o=>o.name===name);
+  const agents=Object.keys(AGENTS).filter(a=>AGENTS[a].group==="installed" || m?.agents.includes(a));
+  const {el,close}=overlay(`<section class="dialog pv ex-sharing" role="dialog" aria-modal="true" aria-labelledby="status-title" tabindex="-1">
+    <h3 id="status-title">${icon("server")}${exServiceName(name)} · 生效情况</h3>
+    <div class="pv-body"><div class="hint">${m? "生效范围 · "+esc(m.scope) : "仅 Codex 自己加载，其他 Agent 还不能使用。"} </div>
+      <div class="ex-contents" data-result aria-live="polite"></div>
+      <div class="ms-note">${icon("shield")}<span>${native?"Codex 直接使用原配置，权限由 Codex 和服务本身管理。":"Dolina 按项目和对话权限提供工具。"}检查只读取工具列表。</span></div>
+    </div>
+    <div class="foot"><button class="b ghost" data-probe>${icon("refresh","s")}重新检测</button><span class="grow"></span>
+      <button class="b" data-close>关闭</button>${!m?'<button class="b primary" data-next>纳入管理</button>':m.origin?'<button class="b" data-adjust>共享设置</button>':""}</div></section>`,"",()=> (anchor?.isConnected ? anchor : $("#page .ms-head h1"))?.focus({preventScroll:true}));
+  const panel=el.querySelector(".dialog"),probe=panel.querySelector("[data-probe]");
+  const draw=(verified=false)=>{
+    panel.querySelector("[data-result]").innerHTML=agents.map(a=>{
+      const [status,desc,kind]=native?.agent===a ? ["原生配置",native.file,"ok"]
+        : !m || (!m.allAgents&&!m.agents.includes(a)) ? ["未分配",!m && a==="pi" && name==="querycraft"?"已找到技能，缺少 MCP 工具":"未选择该 Agent","off"]
+        : m.needs&&!exPluginOn(m.needs) ? ["未启用","请先开启插件","off"]
+        : !m.on ? ["已停用","请在服务页打开开关","off"]
+        : !usable(a) ? ["不可用","检查 Agent 安装状态","off"]
+        : m.scope==="只在手动开启时" ? ["需手动开启","在对话的扩展中开启","off"]
+        : !m.tools.some(t=>t.on) ? ["无可用工具","所有工具已关闭","off"]
+        : verified || !m.origin ? ["已加载","通过 Dolina 加载 · "+m.tools.filter(t=>t.on).length+" 个工具","ok"]
+        : ["待生效","下一轮加载，可先模拟检测","warn"];
+      return `<div class="ex-row">${agentMark(a)}<div class="body"><div class="nm">${esc(AGENTS[a].name)}</div><div class="d">${esc(desc)}</div></div><span class="st ${kind}">${status}</span></div>`;
+    }).join("");
+  };
+  draw(!!m?.checked);
+  panel.querySelector("[data-close]").onclick=close;
+  panel.querySelector("[data-next]")?.addEventListener("click",()=>{close();exImportMcp([name]);});
+  panel.querySelector("[data-adjust]")?.addEventListener("click",()=>{close();exShareSettings(m,anchor);});
+  probe.onclick=()=>{
+    probe.disabled=true;
+    probe.textContent="检测中…";
+    setTimeout(()=>{if(!el.isConnected)return; if(m)m.checked=true;draw(true);probe.textContent="重新检测";probe.disabled=false;},500);
+  };
+  exMcpFocus(panel);
+}
+
+function exShareSettings(m, anchor) {
+  const source = AGENTS[m.origin].name;
+  const targets = exShareTargets(m.origin, m);
+  const { el, close } = overlay(`<section class="dialog pv ex-sharing" role="dialog" aria-modal="true" aria-labelledby="share-title" tabindex="-1">
+    <h3 id="share-title">${icon("server")}共享设置 · ${exServiceName(m.name)}</h3>
+    <div class="pv-body">
+      <div class="ex-contents"><div class="ex-row">${agentMark(m.origin)}<div class="body"><div class="nm">${esc(source)} 保留原配置</div>
+        <div class="d">这里的调整只影响通过 Dolina 共享的副本。</div></div></div></div>
+      ${targets.html}
+      <div class="field"><label for="share-scope">生效范围</label><div class="box pick"><select id="share-scope">${[...new Set([m.scope, ...PROJECTS.map(p => p.name), "所有项目", "只在手动开启时"])].map(s => `<option>${esc(s)}</option>`).join("")}</select>${icon("down","s ic")}</div></div>
+      <div class="hint" role="status"></div>
+    </div>
+    <div class="foot"><button class="b ghost" data-stop>停止共享</button><span class="grow"></span><button class="b" data-cancel>取消</button><button class="b primary" data-save>保存</button></div>
+  </section>`, "", () => (anchor?.isConnected ? anchor : document.querySelector("#page .ms-head h1"))?.focus({preventScroll:true}));
+  const panel = el.querySelector(".dialog"), save = panel.querySelector("[data-save]"), stop = panel.querySelector("[data-stop]");
+  const sync = () => {
+    save.disabled = !targets.valid;
+    panel.querySelector("[role=status]").textContent = targets.valid ? "已有对话将在下一条消息时应用更改。" : "请至少选择一个 Agent，或停止共享。";
+  };
+  targets.bind(panel, sync);
+  panel.querySelector("[data-cancel]").onclick = close;
+  stop.onclick = () => {
+    panel.querySelector(".pv-body").innerHTML = `<div class="ex-warn" style="margin-bottom:18px">${icon("warn")}停止共享后，其他 Agent 将无法通过 Dolina 使用 ${exServiceName(m.name)}。${esc(source)} 仍可使用原配置。</div>`;
+    stop.hidden = true;
+    stop.style.display = "none";
+    save.disabled = false;
+    save.textContent = "确认停止共享";
+    save.className = "b destroy";
+    panel.focus();
+  };
+  save.onclick = () => {
+    if (stop.hidden) {
+      const S = exS();
+      S.mcp = S.mcp.filter(item => item !== m);
+      S.open.delete(m.id);
+    } else {
+      m.checked = false;
+      m.revision = (m.revision || 0) + 1;
+      Object.assign(m, targets.value());
+      m.scope = panel.querySelector("select").value;
+    }
+    renderPage();
+    close();
+    toast(stop.hidden ? "已停止共享，原配置保留" : "已更新共享设置");
+  };
+  sync();
+  exMcpFocus(panel);
+}
+
+function exMcpFocus(panel) {
+  panel.focus({preventScroll:true});
+  panel.addEventListener("keydown", e => {
+    if (e.key !== "Tab") return;
+    const items = [...panel.querySelectorAll("button:enabled,input:enabled,select:enabled,a[href],[tabindex='0']")].filter(n => n.tabIndex >= 0 && n.getClientRects().length);
+    const edge = e.shiftKey ? items[0] : items.at(-1);
+    if (document.activeElement === edge || document.activeElement === panel) {
+      e.preventDefault();
+      (e.shiftKey ? items.at(-1) : items[0])?.focus();
+    }
+  });
 }
 
 function exMcpDialog(seed = {}) {
@@ -16382,6 +16709,9 @@ function exGoto(page, name) {
   });
 }
 const EX_ACTIONS = {
+  "ex-import-mcp": d => exImportMcp([d.name]),
+  "ex-batch-mcp": () => exImportMcp(),
+  "ex-mcp-status": d => exMcpStatus(d.name),
   "ex-release-settings": exReleaseSettings,
   "ex-toggle": d => {
     const S = exS();
@@ -16397,6 +16727,7 @@ const EX_ACTIONS = {
     const item = exFind(d.kind, d.id);
     if (d.kind === "plugin" && item.status === "auth" && !item.on) { ACTIONS["ex-auth"](); return; }
     item.on = !item.on;
+    if (item.origin) item.checked = false;
     renderPage();
     exFocusAfterRender(`[data-act="ex-switch"][data-kind="${d.kind}"][data-id="${d.id}"]`);
     toast(`${item.on ? "已启用" : "已停用"}「${esc(item.name)}」，从下一次对话启动起生效`, { icon: item.on ? "check-circle" : "x" });
@@ -16435,9 +16766,10 @@ const EX_ACTIONS = {
   "ex-scope": (d, target) => {
     const item = exFind(d.kind, d.id);
     const opts = [{ label: "所有项目", icon: "grid" }, ...PROJECTS.map(p => ({ label: p.name, icon: "folder" })), { sep: true },
-      ...(d.kind === "plugin" ? [{ label: "只在手动开启时", icon: "target", desc: "默认关闭，在输入框的「扩展」里按对话打开" }] : [])];
+      ...(["plugin", "mcp"].includes(d.kind) ? [{ label: "只在手动开启时", icon: "target", desc: "默认关闭，在输入框的「扩展」里按对话打开" }] : [])];
     showMenu(target, [{ header: "默认在哪些项目里开启" }, ...opts.map(o => o.sep ? o : { ...o, checked: o.label === item.scope })], e => {
       item.scope = e.label;
+      if (item.origin) { item.checked = false; item.revision = (item.revision || 0) + 1; }
       renderPage();
       exFocusAfterRender(`[data-act="ex-scope"][data-kind="${d.kind}"][data-id="${d.id}"]`);
     }, true);
@@ -16590,7 +16922,11 @@ const EX_ACTIONS = {
       toast(`原型里还没做「${e.label}」`, { kind: "warn", icon: "sparkle" });
     }, true);
   },
-  "ex-edit-mcp": () => exMcpDialog({ name: "fetch", cmd: "uvx mcp-server-fetch", test: false }),
+  "ex-edit-mcp": (d, anchor) => {
+    const m = exFind("mcp", d.id);
+    if (m?.origin) return exShareSettings(m, anchor);
+    exMcpDialog({ name: "fetch", cmd: "uvx mcp-server-fetch", test: false });
+  },
   "ex-skill-update": d => exSkillUpdate(exS().skills.find(k => k.id === d.id)),
   "ex-rescan": () => {
     const S = exS();
@@ -19750,7 +20086,8 @@ if (location.hash === "#extensions-review") {
       ["待审核 · 编辑一条记忆", "行内展开：内容、类型、范围、标签、原因，置顶、归档和删除。", "#settings-memory-edit"],
       ["待审核 · 批量处理记忆", "选择后勾选多条，一起确认、归档或删除；支持 Shift 连选。", "#settings-memory-pick"],
       ["插件", "我安装的、内置、市场", "#settings-plugins"],
-      ["MCP 服务", "统一配置；会话只控制当次生效范围。", "#settings-mcp"],
+      ["待审核 · 统一管理 MCP 服务", "从 Codex 发现 QueryCraft，选择共享给哪些 Agent 和项目，再查看生效情况。", "#settings-mcp"],
+      ["待审核 · 共享 QueryCraft", "直接预览单个服务的权限与范围选择。", "#settings-mcp-import"],
       ["技能", "管理来源、启用范围和手动技能。", "#settings-skills"],
       ["待审核 · 只给某个 Agent 的技能", "专属某个 Agent 的记忆做成技能后，只交给这个 Agent；技能行标出「只给 pi」，悬停说明其他 Agent 用不到。", "#settings-skills-agent"],
       ["待审核 · 把专属 Agent 的记忆做成技能", "这条流程只给 pi；点「做成技能」后提示只交给 pi，技能页出现同样标注。", "#settings-memory-skill-agent"],
@@ -19948,6 +20285,7 @@ if (/^#settings-(plugins|mcp|skills|knowledge|memory)/.test(location.hash)) {
   $("#page .ms-head h1").focus({ preventScroll: true });
   setTimeout(() => {
     if (h === "#settings-mcp-add") exMcpDialog();
+    if (h === "#settings-mcp-import") exImportMcp(["querycraft"]);
     if (h === "#settings-mcp-oauth-client") exMcpDialog({ how: "http", name: "acme-docs", url: "https://mcp.acme.dev/mcp", needsClient: true });
     if (h === "#settings-mcp-oauth-change") exOAuthClientDialog(S.mcp.find(m => m.id === "acme-docs"));
     if (h === "#settings-mcp-oauth-revert") EX_ACTIONS["ex-oauth-auto"]({ id: "acme-docs" }, $('#page [data-act="ex-oauth-auto"][data-id="acme-docs"]'));

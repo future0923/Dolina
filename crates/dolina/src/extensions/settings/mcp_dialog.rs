@@ -1,4 +1,5 @@
 use super::*;
+use crate::extensions::{Mcp, same_server};
 use crate::model_settings::dialogs::{self as dialog_style, Look};
 use crate::{agents::AgentKind, host::AgentHost};
 use gpui_kit::base::Disableable as _;
@@ -12,6 +13,186 @@ enum Auth {
     Auto,
     Own,
     Header,
+}
+
+pub(super) struct Edit {
+    pub original: Mcp,
+    pub keep_auth: bool,
+}
+
+pub(super) fn check_target(
+    state: &Library,
+    name: &str,
+    edit: Option<&Edit>,
+) -> Result<Option<usize>> {
+    super::super::validate_server_name(name)?;
+    let index = if let Some(edit) = edit {
+        let m = &edit.original;
+        if m.owner.is_some()
+            || m.options.imported_from.is_some()
+            || matches!(m.transport, Transport::Plugin { .. })
+        {
+            return Err("请从来源管理此服务".into());
+        }
+        Some(
+            state
+                .mcp
+                .iter()
+                .position(|s| s == m)
+                .ok_or("服务已变化，请重新打开编辑窗口")?,
+        )
+    } else {
+        None
+    };
+    if state
+        .mcp
+        .iter()
+        .enumerate()
+        .any(|(i, m)| Some(i) != index && same_server(&m.name, name))
+    {
+        return Err("已有同名 MCP 服务".into());
+    }
+    Ok(index)
+}
+
+pub(super) fn upsert<'a>(
+    state: &'a mut Library,
+    name: &str,
+    transport: Transport,
+    edit: Option<&Edit>,
+) -> Result<&'a mut Mcp> {
+    let index = check_target(state, name, edit)?;
+    let (Some(i), Some(edit)) = (index, edit) else {
+        state.add_mcp(name, transport)?;
+        return state.mcp.last_mut().ok_or_else(|| "未添加 MCP 服务".into());
+    };
+    let m = &mut state.mcp[i];
+    let changed = m.transport != transport || m.name != name;
+    if changed && edit.keep_auth {
+        return Err("名称或连接已改变，请重新填写认证信息".into());
+    }
+    if !edit.keep_auth {
+        m.secret_name = None;
+        m.options.secret_bundle = None;
+        m.options.dynamic_registration = None;
+        m.options.relogin = None;
+        m.oauth_client = None;
+    }
+    if changed || !edit.keep_auth {
+        m.ask_writes = false;
+        state.mcp_write_rules.retain(|r| r.server != m.name);
+    }
+    m.name = name.to_owned();
+    m.transport = transport;
+    Ok(m)
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+
+    fn server() -> (tempfile::TempDir, Mcp) {
+        let d = tempfile::tempdir().unwrap();
+        let m = Library::update(d.path(), |s| {
+            s.add_mcp("manual", Transport::parse("sample --arg 'two words'")?)?;
+            s.add_mcp("already-used", Transport::parse("second")?)?;
+            let m = &mut s.mcp[0];
+            m.per_session = true;
+            m.on = false;
+            m.idle_minutes = 30;
+            m.ask_writes = true;
+            m.blocked.insert("disabled".into());
+            Ok(m.clone())
+        })
+        .unwrap();
+        (d, m)
+    }
+
+    #[test]
+    fn saves_in_place_and_refuses_stale_edits() {
+        let (d, m) = server();
+        let draft = || McpTest::Add {
+            name: m.name.clone(),
+            transport: m.transport.clone(),
+            scope: m.scope.clone(),
+            edit: Some(Box::new(Edit {
+                original: m.clone(),
+                keep_auth: true,
+            })),
+            secrets: vec![],
+            oauth_client: None,
+        };
+        let save = || {
+            draft().save(
+                d.path(),
+                vec![bridge::ToolSummary {
+                    name: "disabled".into(),
+                    description: "Example".into(),
+                    read_only: true,
+                }],
+                None,
+                Some((
+                    super::super::super::McpOptions {
+                        agents: Some(["pi".to_owned()].into()),
+                        manual: true,
+                        ..Default::default()
+                    },
+                    m.blocked.clone(),
+                )),
+                &AtomicBool::new(false),
+            )
+        };
+        assert!(save().is_ok());
+        let saved = Library::load(d.path()).unwrap().mcp;
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[0].name, m.name);
+        assert!(saved[0].options.manual && saved[0].ask_writes && !saved[0].on);
+        assert_eq!(saved[0].options.agents, Some(["pi".to_owned()].into()));
+        assert_eq!(saved[0].blocked, m.blocked);
+        assert!(saved[0].per_session && saved[0].idle_minutes == 30);
+        assert!(save().is_err());
+        assert_eq!(Library::load(d.path()).unwrap().mcp, saved);
+    }
+
+    #[test]
+    fn changed_identity_never_reuses_secrets_or_write_grants() {
+        let (d, mut m) = server();
+        let mut l = Library::load(d.path()).unwrap();
+        m.secret_name = Some("EXAMPLE_KEY".into());
+        m.options.secret_bundle = Some("fixture".into());
+        l.mcp[0] = m.clone();
+        let mut edit = Edit {
+            original: m.clone(),
+            keep_auth: true,
+        };
+        assert!(upsert(&mut l, "ALREADY_used", m.transport.clone(), Some(&edit)).is_err());
+        let changed = Transport::parse("another").unwrap();
+        assert!(upsert(&mut l, "renamed", changed.clone(), Some(&edit)).is_err());
+        assert_eq!(
+            upsert(&mut l, &m.name, m.transport.clone(), Some(&edit)).unwrap(),
+            &m
+        );
+        edit.keep_auth = false;
+        let saved = upsert(&mut l, "renamed", changed, Some(&edit)).unwrap();
+        assert_eq!(saved.name, "renamed");
+        assert!(
+            saved.secret_name.is_none()
+                && saved.options.secret_bundle.is_none()
+                && !saved.ask_writes
+        );
+        assert_eq!(l.mcp.len(), 2);
+        for plugin in [true, false] {
+            let mut other = m.clone();
+            if plugin {
+                other.owner = Some("plugin".into())
+            } else {
+                other.options.imported_from = Some("codex".into())
+            }
+            l.mcp[0] = other.clone();
+            edit.original = other;
+            assert!(check_target(&l, "manual", Some(&edit)).is_err());
+        }
+    }
 }
 
 pub(super) fn login_row(
@@ -215,11 +396,13 @@ impl McpDialog {
     ) -> Self {
         let (name, target) = match &kind {
             FormKind::Mcp { name, transport } => (name.clone(), transport.clone()),
-            FormKind::McpAuto(s) | FormKind::McpClient(s) => (s.name.clone(), s.transport.label()),
+            FormKind::McpAuto(s) | FormKind::McpClient(s) | FormKind::McpEdit(s) => {
+                (s.name.clone(), s.transport.label())
+            }
             _ => unreachable!(),
         };
         let old = match &kind {
-            FormKind::McpClient(s) => s.oauth_client.as_ref(),
+            FormKind::McpClient(s) | FormKind::McpEdit(s) => s.oauth_client.as_ref(),
             _ => None,
         };
         let http = target.starts_with("https://") || target.starts_with("http://");
@@ -272,7 +455,13 @@ impl McpDialog {
                 window,
                 cx,
             ),
-            redirect: field(redirect, "http://localhost:53682/callback", false, window, cx),
+            redirect: field(
+                redirect,
+                "http://localhost:53682/callback",
+                false,
+                window,
+                cx,
+            ),
             pairs: vec![],
             subscriptions: vec![],
             pair_subscriptions: vec![],
@@ -296,6 +485,37 @@ impl McpDialog {
             blocked: Default::default(),
             error: None,
         };
+        if let FormKind::McpEdit(m) = &dialog.kind {
+            dialog.scope_index = if m.options.manual {
+                dialog.projects.len() + 1
+            } else if let Scope::Project { root } = &m.scope {
+                dialog
+                    .projects
+                    .iter()
+                    .position(|(_, path)| path == root)
+                    .map(|i| i + 1)
+                    .unwrap_or_else(|| {
+                        dialog
+                            .projects
+                            .push((crate::store::project_name(root), root.clone()));
+                        dialog.projects.len()
+                    })
+            } else {
+                0
+            };
+            if let Some(ids) = &m.options.agents {
+                dialog.all_agents = false;
+                dialog.agents = ids.clone();
+            }
+            dialog.blocked = m.blocked.clone();
+            dialog.auth = if http && m.secret_name.is_some() {
+                Auth::Header
+            } else if m.oauth_client.is_some() {
+                Auth::Own
+            } else {
+                Auth::Auto
+            };
+        }
         for field in [
             &dialog.name,
             &dialog.command,
@@ -327,7 +547,11 @@ impl McpDialog {
                         this.needs_client = false;
                         this.known_url = None;
                     }
-                    if *field == this.id {
+                    if *field == this.id
+                        || *field == this.url
+                        || *field == this.name
+                        || *field == this.redirect
+                    {
                         this.drop_key = false;
                         this.update_hint(window, cx);
                     }
@@ -360,18 +584,27 @@ impl McpDialog {
     }
     fn initial_focus(&self, cx: &App) -> FocusHandle {
         match self.kind {
-            FormKind::Mcp { .. } => self.name.focus_handle(cx),
+            FormKind::Mcp { .. } | FormKind::McpEdit(_) => self.name.focus_handle(cx),
             FormKind::McpClient(_) => self.id.focus_handle(cx),
             _ => self.focus.clone(),
         }
     }
     fn old(&self) -> Option<&oauth::OAuthClient> {
         match &self.kind {
-            FormKind::McpClient(s) => s.oauth_client.as_ref(),
+            FormKind::McpClient(s) | FormKind::McpEdit(s) => s.oauth_client.as_ref(),
             _ => None,
         }
     }
     fn keepable(&self, cx: &App) -> bool {
+        if let FormKind::McpEdit(m) = &self.kind
+            && (m.name != text(&self.name, cx).trim()
+                || m.transport.label() != text(&self.url, cx).trim()
+                || self
+                    .old()
+                    .is_some_and(|c| c.redirect() != text(&self.redirect, cx)))
+        {
+            return false;
+        }
         self.old()
             .is_some_and(|old| old.has_secret && old.client_id == text(&self.id, cx).trim())
     }
@@ -398,7 +631,6 @@ impl McpDialog {
         self.cancel_token.store(true, Ordering::Release);
         self.cancel_token = Default::default();
         self.tested = None;
-        self.blocked.clear();
         self.busy = false;
         self.waiting = false;
         self.error = None;
@@ -415,7 +647,9 @@ impl McpDialog {
             return false;
         }
         match &self.kind {
-            FormKind::Mcp { .. } => self.tested.is_some() && (self.all_agents || !self.agents.is_empty()),
+            FormKind::Mcp { .. } | FormKind::McpEdit(_) => {
+                self.tested.is_some() && (self.all_agents || !self.agents.is_empty())
+            }
             FormKind::McpAuto(server) => server.options.dynamic_registration == Some(true),
             FormKind::McpClient(_) => {
                 !text(&self.id, cx).trim().is_empty()
@@ -478,11 +712,47 @@ impl McpDialog {
                 }
                 secrets.push((key, value));
             }
-            if self.http && secrets.is_empty() {
-                return Err("请至少填写一组请求头名称和值".into());
-            }
         }
-        let oauth_client = if self.http && self.auth == Auth::Own {
+        let edit = if let FormKind::McpEdit(m) = &self.kind {
+            let keep_auth = m.name == name
+                && m.transport == transport
+                && secrets.is_empty()
+                && (!self.http
+                    || match self.auth {
+                        Auth::Header => m.secret_name.is_some(),
+                        Auth::Auto => m.secret_name.is_none() && m.oauth_client.is_none(),
+                        Auth::Own => {
+                            !self.drop_key
+                                && text(&self.secret, cx).is_empty()
+                                && m.oauth_client.as_ref().is_some_and(|old| {
+                                    old.client_id == text(&self.id, cx).trim()
+                                        && old.redirect() == text(&self.redirect, cx)
+                                })
+                        }
+                    });
+            if !keep_auth
+                && self.http
+                && self.auth == Auth::Own
+                && !self.drop_key
+                && self
+                    .old()
+                    .is_some_and(|c| c.has_secret && c.client_id == text(&self.id, cx).trim())
+                && text(&self.secret, cx).is_empty()
+            {
+                return Err("连接或客户端已变化，请重新输入密钥".into());
+            }
+            Some(Box::new(Edit {
+                original: m.clone(),
+                keep_auth,
+            }))
+        } else {
+            None
+        };
+        let reuse = edit.as_ref().is_some_and(|e| e.keep_auth);
+        if self.http && self.auth == Auth::Header && secrets.is_empty() && !reuse {
+            return Err("请至少填写一组请求头名称和值".into());
+        }
+        let oauth_client = if self.http && self.auth == Auth::Own && !reuse {
             let value = text(&self.secret, cx);
             Some((
                 oauth::OAuthClient::new(
@@ -496,6 +766,7 @@ impl McpDialog {
             None
         };
         Ok(McpTest::Add {
+            edit,
             name,
             transport,
             scope: self.scope(),
@@ -551,8 +822,25 @@ impl McpDialog {
                         this.job(false, window, cx, move || test.finish(pending, &token));
                     }
                     Ok(Outcome::Tested(result)) => {
+                        if let FormKind::McpEdit(m) = &this.kind
+                            && let Some(allowed) = &m.allowed
+                        {
+                            this.blocked.extend(
+                                result
+                                    .tools
+                                    .iter()
+                                    .filter(|t| !allowed.contains(&t.name))
+                                    .map(|t| t.name.clone()),
+                            );
+                        }
                         this.tested = Some(result);
                         this.needs_client = false;
+                    }
+                    Ok(Outcome::Next(next)) => {
+                        McpChecks::from_form(&next, window, cx);
+                        this.closed = true;
+                        window.close_dialog(cx);
+                        with_workspace(window, cx);
                     }
                     Ok(_) => {
                         this.closed = true;
@@ -577,7 +865,7 @@ impl McpDialog {
             return;
         }
         match self.kind.clone() {
-            FormKind::Mcp { .. } => {
+            FormKind::Mcp { .. } | FormKind::McpEdit(_) => {
                 let Some(tested) = self.tested.take() else {
                     return;
                 };
@@ -618,7 +906,11 @@ impl McpDialog {
                     } else {
                         (!value.is_empty()).then_some(value)
                     };
-                    oauth::replace_client(&root(), &server, Some((&id, &redirect, value.as_deref())))?;
+                    oauth::replace_client(
+                        &root(),
+                        &server,
+                        Some((&id, &redirect, value.as_deref())),
+                    )?;
                     Ok(Outcome::Done)
                 });
             }
@@ -650,7 +942,7 @@ fn segment(id: &'static str, label: &'static str, selected: bool) -> Button {
         .when(selected, |b| b.bg(color(theme::RAISED_2)))
         .label(label)
 }
-fn rail() -> Div {
+pub(super) fn rail() -> Div {
     h_flex()
         .flex_none()
         .self_start()
@@ -738,6 +1030,7 @@ impl McpDialog {
                                     "不用密钥"
                                 })
                                 .on_click(cx.listener(|this, _, window, cx| {
+                                    this.reset();
                                     this.drop_key = !this.drop_key;
                                     this.secret.update(cx, |s, cx| s.set_value("", window, cx));
                                     this.update_hint(window, cx);
@@ -776,7 +1069,9 @@ impl McpDialog {
                                 .icon(IconName::Copy)
                                 .disabled(redirect_error.is_some())
                                 .on_click(cx.listener(move |_, _, window, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(redirect.clone()));
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        redirect.clone(),
+                                    ));
                                     window.push_notification("已复制回调地址", cx);
                                 })),
                         ),
@@ -935,7 +1230,13 @@ impl McpDialog {
             }
             body = body.child(labeled(
                 label,
-                Some("值存进钥匙串，Agent 看不到"),
+                Some(
+                    if matches!(&self.kind, FormKind::McpEdit(m) if m.secret_name.is_some()) {
+                        "原连接留空沿用已存密钥，填写后整组替换"
+                    } else {
+                        "值存进钥匙串，Agent 看不到"
+                    },
+                ),
                 pairs.child(
                     Button::new("mcp-add-kv")
                         .ghost()
@@ -985,17 +1286,14 @@ impl McpDialog {
                 dialog_style::agent_check(format!("mcp-agent-{id}"), agent, checked, enabled, why)
                     .when(enabled, |chip| {
                         chip.on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
-                            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
-                                if matches!(e.keystroke.key.as_str(), "space" | "enter") {
-                                    cx.stop_propagation();
-                                    toggle(this, cx);
-                                }
-                            }))
                     }),
             );
         }
         let mut agent_scope = rail();
-        for (all, label, id) in [(true, "所有 Agent", "mcp-agent-all"), (false, "指定 Agent", "mcp-agent-some")] {
+        for (all, label, id) in [
+            (true, "所有 Agent", "mcp-agent-all"),
+            (false, "指定 Agent", "mcp-agent-some"),
+        ] {
             agent_scope = agent_scope.child(segment(id, label, self.all_agents == all).on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.all_agents = all;
@@ -1003,12 +1301,20 @@ impl McpDialog {
                 }),
             ));
         }
-        let agent_field = v_flex().gap(px(if self.all_agents { 6. } else { 8. })).child(agent_scope);
-        let agent_field = if self.all_agents {
-            agent_field.child(dim("以后新接入的 Agent 也会使用这个服务").text_color(color(theme::FAINT)))
-        } else {
-            agent_field.child(agents)
-        };
+        let agent_field = v_flex().gap(px(8.)).child(agent_scope);
+        let slot = v_flex()
+            .id("mcp-agent-choices")
+            .flex_none()
+            .h(px(74.))
+            .overflow_y_scroll();
+        let agent_field =
+            if self.all_agents {
+                agent_field.child(slot.child(
+                    dim("以后新接入的 Agent 也会使用这个服务").text_color(color(theme::FAINT)),
+                ))
+            } else {
+                agent_field.child(slot.child(agents.flex_none()))
+            };
         let needs = self.needs_client && self.auth == Auth::Auto;
         let (hint, label) = if self.waiting {
             ("等待浏览器完成 OAuth 登录…".to_owned(), "测试并登录")
@@ -1022,7 +1328,10 @@ impl McpDialog {
                     "找到 {} 个工具 · {} 个只读 · 已开放 {} 个",
                     t.tools.len(),
                     t.tools.iter().filter(|tool| tool.read_only).count(),
-                    t.tools.len() - self.blocked.len()
+                    t.tools
+                        .iter()
+                        .filter(|tool| !self.blocked.contains(&tool.name))
+                        .count()
                 ),
                 "重新读取",
             )
@@ -1158,18 +1467,25 @@ impl McpDialog {
                 );
             }
         }
-        body.child(line("给哪些 Agent 用", agent_field)).child(labeled(
-            "工具",
-            Some("没标只读的按会改动处理，只读模式下不开放"),
-            results,
-        ))
+        body.child(line("给哪些 Agent 用", agent_field))
+            .child(labeled(
+                "工具",
+                Some("没标只读的按会改动处理，只读模式下不开放"),
+                results,
+            ))
     }
 }
 impl Render for McpDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let add = matches!(self.kind, FormKind::Mcp { .. });
+        let add = matches!(self.kind, FormKind::Mcp { .. } | FormKind::McpEdit(_));
         let revert = matches!(self.kind, FormKind::McpAuto(_));
         let (title, icon, label, body) = match &self.kind {
+            FormKind::McpEdit(_) => (
+                "编辑 MCP 服务".into(),
+                IconName::Server,
+                "保存",
+                self.add_fields(window, cx),
+            ),
             FormKind::Mcp { .. } => (
                 "添加 MCP 服务".into(),
                 IconName::Server,

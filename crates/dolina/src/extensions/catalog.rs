@@ -40,6 +40,7 @@ pub(crate) struct OwnedEntry {
 pub(crate) struct Owned {
     pub mcp: Vec<OwnedEntry>,
     pub skills: Vec<OwnedEntry>,
+    pub requirements: Vec<(Option<&'static str>, String)>,
 }
 
 pub(crate) fn agent_owned() -> Owned {
@@ -95,6 +96,9 @@ pub(crate) fn agent_owned() -> Owned {
     ] {
         for child in directories(&path).take(512) {
             if let Ok(skill) = inspect_skill(&child) {
+                if let Some(service) = required_mcp(&skill.description) {
+                    result.requirements.push((agent, service));
+                }
                 result.skills.push(OwnedEntry {
                     name: skill.name,
                     agent,
@@ -104,6 +108,26 @@ pub(crate) fn agent_owned() -> Owned {
         }
     }
     result
+}
+
+/// A dependency hint only. A skill name alone does not establish a
+/// dependency, and a description never grants access to a server.
+pub(super) fn required_mcp(description: &str) -> Option<String> {
+    let text = description.to_ascii_lowercase();
+    let server = if let Some((_, rest)) = text.split_once("requires a configured ") {
+        rest.split_once(" mcp server")?.0
+    } else {
+        text.split_once("requires mcp:")?.1.split_whitespace().next()?.trim_end_matches('.')
+    };
+    valid_id(server).then(|| server.replace('_', "-"))
+}
+
+#[test]
+fn only_explicit_service_requirements_are_hints() {
+    assert_eq!(required_mcp("Requires a configured QueryCraft MCP server.").as_deref(), Some("querycraft"));
+    assert_eq!(required_mcp("Requires MCP: dev_ops.").as_deref(), Some("dev-ops"));
+    assert_eq!(required_mcp("Support QueryCraft and other MCP servers"), None);
+    assert_eq!(required_mcp("Requires MCP: https://example.org"), None);
 }
 
 fn directories(path: &Path) -> impl Iterator<Item = PathBuf> + use<> {

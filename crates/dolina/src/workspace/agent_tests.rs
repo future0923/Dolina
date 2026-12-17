@@ -4512,6 +4512,51 @@ fn open_add_provider(window: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
+fn magpie_picker_reveals_the_selected_route_on_open_and_filter(cx: &mut TestAppContext) {
+    let ModelsFixture { _root, _cwd, mut window, workspace, .. } = models_fixture(cx);
+    window.update(|window, cx| {
+        window.press("escape", cx);
+        let config = &mut cx.global_mut::<AgentHost>().catalog;
+        let provider = &mut config.providers[0];
+        provider.id = "magpie".into();
+        provider.name = "Magpie".into();
+        provider.managed = true;
+        provider.models = (0..19).map(|i| crate::model_config::ProviderModel {
+            id: format!("group{i}/flash"), name: format!("DeepSeek V4.1 · 分组{i}"), ..Default::default()
+        }).collect();
+        config.default_model = Some(("pg-magpie".into(), "group17/flash".into()));
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("model-picker-trigger", cx);
+    });
+    window.run_until_parked();
+    for filter in [false, true] {
+        window.update(|window, cx| {
+            if filter { window.click(("model-group", 1usize), cx); }
+            window.render_frame(cx);
+            let bounds = window.find("model-rows").bounds();
+            let row = window.find(("model-row", 17usize));
+            assert_eq!(row.label(), Some("DeepSeek V4.1 · 分组17"));
+            assert!(bounds.contains(&row.bounds().center()), "{bounds:?} {:?}", row.bounds());
+        });
+        window.run_until_parked();
+    }
+    window.update(|window, cx| {
+        window.input("分组3", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(("model-row", 0usize)).label(), Some("DeepSeek V4.1 · 分组3"));
+        window.click(("model-row", 0usize), cx);
+    });
+    window.run_until_parked();
+    window.update(|_, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        assert_eq!(session.read(cx).model(cx).unwrap().id, "group3/flash");
+    });
+}
+
+#[gpui_kit::test]
 fn gemini_without_google_login_keeps_the_shared_model_and_draft(cx: &mut TestAppContext) {
     let ModelsFixture { _root, _cwd, mut window, workspace, .. } = models_fixture(cx);
     window.update(|window, cx| {

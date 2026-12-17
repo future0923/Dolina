@@ -16,8 +16,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Role,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
-    Window, div, point, px, relative,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
+    Window, div, px, relative,
 };
 
 use crate::agents::{self, AgentKind};
@@ -46,7 +46,7 @@ struct Picker {
     agent: Option<AgentKind>,
     search: Entity<InputState>,
     group: Option<String>,
-    scroll: ScrollHandle,
+    scroll: pane::PickerScroll,
     highlight: Option<(String, String)>,
     effort: Option<Effort>,
 }
@@ -72,12 +72,12 @@ impl ModelsPage {
     }
 
     pub fn with_paths(paths: Paths, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型名称或 ID…"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型、分组或 ID…"));
         let subscription = cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => this.choose_highlighted(window, cx),
             InputEvent::Change => {
                 this.picker.highlight = None;
-                this.picker.scroll.set_offset(point(px(0.), px(0.)));
+                this.picker.scroll.reset();
                 cx.notify();
             }
             _ => {}
@@ -98,7 +98,7 @@ impl ModelsPage {
                 agent: None,
                 search,
                 group: None,
-                scroll: ScrollHandle::new(),
+                scroll: pane::PickerScroll::default(),
                 highlight: None,
                 effort: None,
             },
@@ -174,23 +174,10 @@ impl ModelsPage {
         self.picker.agent = agent;
         self.picker.effort = None;
         self.picker.highlight = None;
-        if let Some(agent) = agent {
-            let current = self.current_default(agent, cx);
+        if agent.is_some() {
             self.picker.group = None;
-            self.picker
-                .search
-                .update(cx, |search, cx| search.set_value("", window, cx));
-            let visible = pane::picker_models(&self.picker_models(agent, cx), self.picker.group.as_deref(), "");
-            if let Some(position) = current
-                .as_ref()
-                .and_then(|model| pane::highlighted_position(&visible, Some(&pane::model_key(model))))
-            {
-                self.picker.scroll.scroll_to_item(pane::picker_row_index(
-                    &visible,
-                    position,
-                    self.picker.group.is_none(),
-                ));
-            }
+            self.picker.search.update(cx, |search, cx| search.set_value("", window, cx));
+            self.picker.scroll.reset();
         }
         cx.notify();
     }
@@ -214,9 +201,7 @@ impl ModelsPage {
         let position = pane::highlighted_position(&visible, self.picker.highlight.as_ref());
         let next = pane::move_selection(position, delta, visible.len());
         self.picker.highlight = Some(pane::model_key(&visible[next]));
-        self.picker
-            .scroll
-            .scroll_to_item(pane::picker_row_index(&visible, next, self.picker.group.is_none()));
+        self.picker.scroll.reveal();
         cx.notify();
     }
 
@@ -471,7 +456,7 @@ impl ModelsPage {
                                 page.update(cx, |page, cx| {
                                     page.picker.group = group;
                                     page.picker.highlight = None;
-                                    page.picker.scroll.set_offset(point(px(0.), px(0.)));
+                                    page.picker.scroll.reset();
                                     page.picker.search.update(cx, |search, cx| {
                                         search.set_value("", window, cx);
                                         search.focus(window, cx);

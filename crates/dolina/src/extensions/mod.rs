@@ -4,6 +4,7 @@ mod bridge;
 mod work;
 pub(crate) mod work_plan;
 pub(crate) mod work_context;
+mod sharing;
 pub(crate) mod jobs;
 pub(crate) mod native_commands;
 #[cfg(test)]
@@ -185,6 +186,8 @@ impl Transport {
 #[serde(default)]
 pub(crate) struct McpOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub imported_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dynamic_registration: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relogin: Option<String>,
@@ -221,6 +224,15 @@ pub(crate) struct Mcp {
     pub per_session: bool,
     #[serde(default = "default_mcp_idle")]
     pub idle_minutes: u16,
+}
+
+impl Mcp {
+    // Imported catalogs require an explicitly inspected set. A missing
+    // allowlist on a manually configured server retains its original meaning.
+    fn listed_tool(&self, name: &str) -> bool {
+        self.allowed.as_ref().map_or(self.options.imported_from.is_none(),
+            |names| names.iter().any(|tool| tool == name))
+    }
 }
 
 pub(crate) mod read_recovery;
