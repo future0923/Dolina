@@ -3,6 +3,9 @@ use crate::host::AgentStatus;
 use agent_core::{Effort, ModelInfo, PermissionMode};
 use gpui_kit::{TestAppContext, VisualTestContext, test::TestWindowExt as _};
 
+#[path = "handoff_tests.rs"]
+mod handoff_tests;
+
 #[path = "instruction_tests.rs"]
 mod instructions;
 
@@ -522,6 +525,24 @@ fn native_handoff_delivers_previous_turns_after_reopening(cx: &mut TestAppContex
     wait_loopback(&mut window, "restored handoff", |window| window.update(|_, cx| !resumed.read(cx).loading));
     submit(&mut window, &resumed, note);
     settled(&mut window, &resumed, 3);
+    // Simulate a crash between receiving the reply and recording acceptance.
+    // Restoring the native thread should repair the receipt without replaying.
+    let mut pending = index.load(id).unwrap();
+    let delivery = pending.handoffs[0].delivery.as_mut().unwrap();
+    assert!(delivery.accepted);
+    delivery.accepted = false;
+    index.update(&pending).unwrap();
+    let resumed = window.update(|_, cx| {
+        resumed.update(cx, |s, cx| s.release_if_idle(cx));
+        let summary = index.load(id).unwrap();
+        let mut saved = resumed.read(cx).summary().unwrap();
+        saved.record = Some(summary);
+        cx.new(|cx| Session::open(&saved, AgentKind::Codex, Vec::new(), cx))
+    });
+    wait_loopback(&mut window, "reconcile receipt", |window| window.update(|_, cx| {
+        !resumed.read(cx).loading && !resumed.read(cx).reading_state
+    }));
+    assert!(index.load(id).unwrap().handoffs[0].delivery.as_ref().unwrap().accepted);
     submit(&mut window, &resumed, "只说优先级。");
     settled(&mut window, &resumed, 4);
     let sent = StageLog::read_stages(&index.phase(id, 1)).into_iter().flatten().filter_map(|record| match record {
@@ -534,11 +555,66 @@ fn native_handoff_delivers_previous_turns_after_reopening(cx: &mut TestAppContex
     assert_eq!(sent[1], "只说优先级。");
     window.update(|_, cx| resumed.update(cx, |s, cx| {
         assert!(s.items.iter().any(|item| matches!(&item.kind, ItemKind::User { text } if text == note)));
+        // A partial replay must never silently replace a damaged frozen prefix.
+        std::fs::write(index.handoff_file(id, 1), "damaged").unwrap();
+        let error = s.request_handoff(AgentKind::Pi, "继续".into(), cx).unwrap_err();
+        assert!(error.contains("无法校验上一阶段"));
+        assert_eq!(s.agent, AgentKind::Codex);
+        assert_eq!(index.load(id).unwrap().handoffs.len(), 1);
+        assert!(!index.handoff_file(id, 2).exists());
+        std::fs::write(index.handoff_file(id, 1), &archive).unwrap();
         s.request_handoff(AgentKind::Pi, "继续".into(), cx).unwrap();
     }));
     let archive = std::fs::read_to_string(index.handoff_file(id, 2)).unwrap();
     assert!(archive.contains(first) && archive.contains(second) && archive.contains("只说优先级。"));
     assert_eq!(archive.matches(first).count(), 1, "do not carry previous hidden payloads recursively");
+    let returned = index.load(id).unwrap();
+    assert_eq!(returned.handoffs[1].resumed_from, Some(1));
+    assert!(returned.resume.as_ref().unwrap().same_session(returned.handoffs[0].resume.as_ref().unwrap()));
+    // Restart before the first returning prompt. The original Pi history should
+    // appear once in the timeline and never consume the new handoff receipt.
+    let pi = window.update(|_, cx| {
+        let saved = resumed.read(cx).summary().unwrap();
+        cx.new(|cx| Session::open(&saved, AgentKind::Pi, Vec::new(), cx))
+    });
+    wait_loopback(&mut window, "restored returning Pi", |window| window.update(|_, cx| {
+        !pi.read(cx).loading && !pi.read(cx).reading_state
+    }));
+    submit(&mut window, &pi, "核对增量。 [qa:reply]");
+    settled(&mut window, &pi, 5);
+    let payloads = StageLog::read_stages(&index.phase(id, 2)).into_iter().flatten().filter_map(|record| match record {
+        Record::Out { frame, .. } if frame["type"] == "prompt" => frame["message"].as_str().map(str::to_owned),
+        _ => None,
+    }).collect::<Vec<_>>();
+    assert_eq!(payloads.len(), 1);
+    assert!(payloads[0].contains("只说优先级。") && !payloads[0].contains(first) && !payloads[0].contains(second));
+    assert!(index.load(id).unwrap().handoffs[1].delivery.as_ref().unwrap().accepted);
+    // Exercise the real dialog on the restored conversation. Confirming alone
+    // must not start Gemini or send the note to a provider.
+    window.simulate_resize(gpui_kit::size(px(1060.), px(820.)));
+    window.update(|window, cx| {
+        assert_eq!(pi.read(cx).items.iter().filter(|i| matches!(&i.kind, ItemKind::User { text } if text == first)).count(), 1);
+        cx.global_mut::<AgentHost>().replace(AgentKind::Gemini, AgentRuntime {
+            status: AgentStatus::Ready, binary: Some(cwd.join("never-launch")), ..Default::default()
+        });
+        crate::handoff::open(pi.clone(), window, cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        let gemini = ("handoff-agent", AgentKind::Gemini.index());
+        window.click(gemini, cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(gemini).selected(), Some(true));
+        assert_ne!(window.find("confirm-handoff").disabled(), Some(true));
+        window.click("confirm-handoff", cx);
+        assert!(!window.has_active_dialog(cx));
+        assert_eq!(pi.read(cx).agent, AgentKind::Gemini);
+    });
+    let saved = index.load(id).unwrap();
+    assert_eq!(saved.agent, "gemini");
+    assert!(saved.resume.is_none() && saved.handoffs[2].delivery.is_none());
+    assert!(StageLog::read_stages(&index.phase(id, 3)).is_empty());
 }
 
 #[gpui_kit::test]
@@ -1166,6 +1242,66 @@ fn handoff_dialog_tab_leaves_note_and_enter_activates_the_focused_button(cx: &mu
 }
 
 #[gpui_kit::test]
+fn handoff_dialog_offers_gemini_without_widening_permissions(cx: &mut TestAppContext) {
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    cx.update(|cx| {
+        let host = cx.global_mut::<AgentHost>();
+        host.set_fixture_default(AgentKind::Pi);
+        for agent in AgentKind::BUILTIN {
+            host.replace(agent, AgentRuntime {
+                status: AgentStatus::Ready, binary: Some(cwd.path().join("fixture-agent")),
+                ..Default::default()
+            });
+        }
+    });
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    let gemini = AgentKind::Gemini;
+    let row = ("handoff-agent", gemini.index());
+    let session = window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        assert_eq!(session.read(cx).handoff_mode(gemini), Some(PermissionMode::Ask));
+        crate::handoff::open(session.clone(), window, cx);
+        session
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(row).label(), Some("Gemini CLI"));
+        assert_ne!(window.find(row).selected(), Some(true));
+        assert_ne!(window.find("confirm-handoff").focused(), Some(true));
+        window.click(row, cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(row).selected(), Some(true));
+        assert_ne!(window.find("confirm-handoff").focused(), Some(true));
+        window.click("cancel-handoff", cx);
+        assert_eq!(session.read(cx).agent, AgentKind::Pi);
+        assert!(!window.has_active_dialog(cx));
+        session.update(cx, |s, cx| s.set_approval(PermissionMode::ReadOnly, cx));
+        assert_eq!(session.read(cx).handoff_mode(gemini), None);
+        crate::handoff::open(session.clone(), window, cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(row, cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(row).selected(), Some(true));
+        assert_eq!(window.find("confirm-handoff").disabled(), Some(true));
+        window.click("cancel-handoff", cx);
+        assert_eq!(session.read(cx).mode(), PermissionMode::ReadOnly);
+    });
+    use PermissionMode::*;
+    for agent in AgentKind::BUILTIN {
+        if agent == gemini { continue; }
+        for (source, expected) in [(Ask, Some(Ask)), (ReadOnly, None), (Plan, None), (AcceptEdits, Some(AcceptEdits)),
+            (Auto, Some(AcceptEdits)), (Bypass, Some(Bypass))] {
+            assert_eq!(gemini.descriptor().inherited_mode(agent.descriptor(), source), expected);
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn handoff_dialog_scrolls_only_the_body_in_a_short_window(cx: &mut TestAppContext) {
     use agent_core::Record;
     use serde_json::json;
@@ -1175,7 +1311,7 @@ fn handoff_dialog_scrolls_only_the_body_in_a_short_window(cx: &mut TestAppContex
     cx.update(|cx| {
         cx.set_reduce_motion(true);
         let host = cx.global_mut::<AgentHost>();
-        for agent in [AgentKind::Pi, AgentKind::Codex, AgentKind::OpenCode, AgentKind::Claude] {
+        for agent in AgentKind::BUILTIN {
             host.replace(agent, AgentRuntime {
                 status: AgentStatus::Ready,
                 binary: Some(cwd.path().join("fixture-agent")),

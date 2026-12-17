@@ -6,7 +6,7 @@
 
 [功能总清单与施工顺序](../DELIVERY_PLAN.md) · [成员对话、待办、预算、审批和工作流](desktop-collaboration.md)
 
-[同一对话换 Agent 时的交接设计提案](conversation-handoff.md)说明接手方能看到哪些历史、首轮如何选取内容，以及怎样回查和恢复。
+[同一对话换 Agent 时的交接与验收](conversation-handoff.md)说明接手方能看到哪些历史、首轮如何选取内容，以及怎样回查和恢复。
 
 [代码变更与独立工作区技术设计](../WORKSPACE_CHANGES.md) · [分批实施与验收计划](../WORKSPACE_ROADMAP.md) · [macOS 执行器与快照探针](sandbox-probe.md)。以主仓库 `026fa74` 为基准，普通会话和委派已共用租约、项目轮转与结果收件箱。下文保留早期分支和独立验证的记录。
 

@@ -65,7 +65,31 @@ pub struct ForkOrigin {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffDelivery {
+    /// Correlates the first ordinary request, never a credential or raw prompt.
+    pub request_hash: String,
+    pub accepted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffCheckpoint {
+    pub revision: Option<ConversationId>,
+    pub tokens: Option<u64>,
+    pub window: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handoff {
+    /// Source session was confirmed on this revision when the snapshot was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<HandoffCheckpoint>,
+    /// One-based phase whose native thread the destination continues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_from: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<HandoffDelivery>,
     pub from: String,
     pub to: String,
     pub resume: Option<NativeResume>,
@@ -542,7 +566,7 @@ mod tests {
         meta.resume = Some(resume.clone());
         store.create(&meta).unwrap();
         let from = meta.agent.clone();
-        meta.handoffs.push(Handoff {
+        meta.handoffs.push(Handoff { checkpoint: None, resumed_from: None, archive_hash: None, delivery: None,
             from, to: "pi".into(), note: "目标：继续验收".into(), resume: meta.resume.take(),
             at: meta.updated_at + 1, mode: crate::PermissionMode::ReadOnly,
         });

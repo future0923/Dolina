@@ -804,6 +804,27 @@ pub(crate) struct Stage {
 }
 
 impl Stage {
+    /// Called only for an actual handoff, after the ordinary tool set is resolved.
+    /// Keep the reader out of catalogs, previews, unrelated sessions and workers.
+    pub(crate) fn attach_handoff(&self, set: &mut ExtensionSet, source: crate::session::handoff_context::Source) -> Result<()> {
+        let name = crate::session::handoff_context::SERVER;
+        if set.mcp.iter().any(|m| same_server(&m.name, name)) {
+            return Err("交接工具与已有 MCP 服务重名".into());
+        }
+        let path = self._files.path().join(format!("{name}.json"));
+        write_json(&path, &bridge::Target::Handoff(source))?;
+        set.mcp.push(McpLaunch {
+            name: name.into(), command: headless_program()?,
+            args: vec!["--mcp-bridge".into(), path.to_str().ok_or("扩展路径不是 UTF-8")?.into()],
+        });
+        set.approved_mcp.push(name.into());
+        Ok(())
+    }
+
+    pub(crate) fn has_handoff_reader(&self) -> bool {
+        self._files.path().join(format!("{}.json", crate::session::handoff_context::SERVER)).is_file()
+    }
+
     pub(crate) fn take_task_proposal(&self) -> Option<crate::task_sources::Proposal> {
         let path = self._files.path().join("task-proposal.json");
         let proposal = crate::task_sources::read(&path, 160 * 1024);

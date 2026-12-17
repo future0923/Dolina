@@ -298,6 +298,23 @@ impl StageRunner {
         self.write_with_log(frames, Some(dir), note)
     }
 
+    /// Handoff-only submission. Commit the intent after driver validation but
+    /// before the first possible write. An ordinary turn never takes this path.
+    pub fn send_handoff(
+        &mut self, message: &UserMessage, dir: PathBuf, note: Option<&str>,
+        before_write: impl FnOnce() -> Result<(), Rejection>,
+    ) -> Result<bool, Rejection> {
+        if self.process.is_none() || self.driver.queues(message) {
+            return Err(Rejection("交接需要等待接手的智能体就绪".into()));
+        }
+        let frames = self.driver.send(message)?;
+        if frames.is_empty() {
+            return Err(Rejection("接手的智能体没有生成发送请求".into()));
+        }
+        before_write()?;
+        self.write_with_log(frames, Some(dir), note)
+    }
+
     fn queue(&mut self, message: &UserMessage) {
         self.record(Record::Queue { at: now_ms(), text: message.text.clone(), references: message.references.clone(), images: message.images.clone() });
         self.pump();

@@ -141,7 +141,7 @@ impl HandoffDialog {
             _ => {}
         });
         let from = source.read(cx).agent;
-        let target = AgentKind::BUILTIN.into_iter().find(|agent| *agent != from && *agent != AgentKind::Gemini && cx.global::<AgentHost>().usable(*agent))
+        let target = AgentKind::BUILTIN.into_iter().find(|agent| *agent != from && cx.global::<AgentHost>().usable(*agent))
             .map(Target::Agent);
         let observe = cx.observe(&source, |_, _, cx| cx.notify());
         Self { source, note, scroll: ScrollHandle::new(), opened, target, external, sending: false, error: String::new(),
@@ -203,14 +203,14 @@ impl Render for HandoffDialog {
         let from = source.agent;
         let busy = source.status();
         let host = cx.global::<AgentHost>();
-        let choices = AgentKind::BUILTIN.into_iter().filter(|agent| *agent != from && *agent != AgentKind::Gemini && host.usable(*agent))
+        let choices = AgentKind::BUILTIN.into_iter().filter(|agent| *agent != from && host.usable(*agent))
             .map(|agent| {
                 let runtime = host.get(agent);
                 let model = runtime.default_model.as_ref().map(|model|
                     if model.name.is_empty() { model.id.as_str() } else { model.name.as_str() }).unwrap_or("默认模型");
                 (agent, format!("{}{} · 用 {model}", runtime.version.as_ref().map(|version| format!("{version} · ")).unwrap_or_default(), runtime.status.label()))
             }).collect::<Vec<_>>();
-        let unavailable = AgentKind::BUILTIN.into_iter().filter(|agent| *agent != from && *agent != AgentKind::Gemini && !host.usable(*agent))
+        let unavailable = AgentKind::BUILTIN.into_iter().filter(|agent| *agent != from && !host.usable(*agent))
             .map(AgentKind::setup)
             .chain(host.candidates.iter().filter(|(setup, binary)| setup.install.is_some() && binary.is_none()).map(|(setup, _)| *setup))
             .collect::<Vec<_>>();
@@ -250,7 +250,7 @@ impl Render for HandoffDialog {
         let focus_border = color(theme::BORDER_HOVER);
         let choices = choices.into_iter().map(|(agent, details)| {
             let selected = agent_target == Some(agent);
-            h_flex().id(("handoff-agent", agent.index())).role(Role::RadioButton).aria_selected(selected)
+            h_flex().id(("handoff-agent", agent.index())).test_support().role(Role::RadioButton).aria_selected(selected)
                 .aria_label(agent.descriptor().label).aria_description(details.clone()).tab_index(0)
                 .w_full().min_h(px(58.)).px(px(12.)).py(px(10.)).gap(px(12.)).rounded(px(11.)).border_1()
                 .bg(color(if selected { selected_background } else { theme::DIALOG_FIELD }))

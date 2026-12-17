@@ -35,6 +35,7 @@ const TOOLS_CACHE_AGE: Duration = Duration::from_secs(30);
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Target {
+    Handoff(crate::session::handoff_context::Source),
     Work { gate: super::approval::Client },
     Schedules {root:PathBuf,project:PathBuf,providers:Vec<String>},
     Knowledge {
@@ -1828,6 +1829,7 @@ impl Bridge {
         let string = json!({"type":"string"});
         let integer = json!({"type":"integer","minimum":1,"maximum":20});
         match &self.config {
+            Target::Handoff(_) => Ok(vec![crate::session::handoff_context::descriptor()]),
             Target::Work { .. } => Ok(vec![super::work::descriptor()]),
             Target::Schedules { .. } => Ok(vec![
                 tool("list_scheduled_jobs","List schedulable plugin presets for the current project.",&[],json!({}),true),
@@ -1965,6 +1967,10 @@ impl Bridge {
             .as_u64()
             .map(|value| value.clamp(1, 20) as usize);
         match &self.config {
+            Target::Handoff(source) => {
+                if name != crate::session::handoff_context::TOOL { return Err("未知交接工具".into()); }
+                text(source.read(args)?)
+            }
             Target::Work { gate } => {
                 if name != super::work::TOOL { return Err("未知任务检查工具".into()); }
                 text(gate.checkpoint(args)?)
@@ -2291,7 +2297,7 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
                             (root.as_path(), Origin::Tool),
                         Target::Schedules{root,..}=>(root.as_path(), Origin::Tool),
                         Target::Tasks(source) => (source.data_root(), Origin::Tool),
-                        Target::Crew { .. } | Target::Work { .. } => return result,
+                        Target::Crew { .. } | Target::Work { .. } | Target::Handoff(_) => return result,
                     };
                     images::record(root, origin, &mut result);
                     result

@@ -264,7 +264,7 @@ Codex 带图分叉实机定位并修复了 macOS 后台线程启动进程时继�
 
 ## Gemini CLI 接入与原生验收（2026-12-06）
 
-[新对话与权限](../design/dolina-prototype.html#gemini-ready) · [需要登录](../design/dolina-prototype.html#gemini-login) · [版本过旧](../design/dolina-prototype.html#gemini-outdated)已审核并接入。智能体设置与对话使用已有的检测和提示样式；Gemini 默认使用自身的默认审批策略，不开放规划模式、只读自动化或交接目标。登录和升级都需要用户明确启动，重新检测不会发送草稿。默认模型由 Gemini CLI 的配置决定；应用内可换当前会话的模型，不替 Gemini 写全局模型配置。
+[新对话与权限](../design/dolina-prototype.html#gemini-ready) · [需要登录](../design/dolina-prototype.html#gemini-login) · [版本过旧](../design/dolina-prototype.html#gemini-outdated)已审核并接入。智能体设置与对话使用已有的检测和提示样式；Gemini 沿用 CLI 的默认审批策略，不开放规划模式或只读自动化。首版未开放交接目标，现已支持[交给 Gemini CLI](multi-agent/conversation-handoff.md#多引擎交接验收)，仅在能继承权限时可确认。登录和升级都需要用户明确启动，重新检测不会发送草稿。默认模型由 Gemini CLI 的配置决定；应用内可换当前会话的模型，不替 Gemini 写全局模型配置。
 
 - **适配层**：首版最低版本为 0.72.0，使用 Gemini CLI 的 ACP 1 接口。不自动调用登录。模型探测使用独立临时目录，仅读取所需的认证和模型设置，不发送提示词。脚本帧覆盖认证缺失、模型切换确认、初始权限配置失败不发送、原生恢复与本地日志去重。旧 CLI 的恢复回放时序不再作为 0.72.0 的限制。
 - **原生窗口 · 真实模型**：Gemini CLI 0.72.0 连接本机已配置的网关模型 DeepSeek-V4-Flash，不是模拟模型，也不代表直连 Google 模型已验收。使用隔离项目、Gemini 配置副本和新会话。在 1440×900 点窗口看到回复从第 1 行逐步增长到第 8 行，日志记录 628 次文字增量，最终 `end_turn`。关闭标签后从侧栏打开，第一轮历史可见且不重复；第二轮未提供口令，模型仍返回第一轮口令。日志有一次 `session/load`，两次 `session/prompt` 都指向同一个原生会话 ID，两轮均以 `end_turn` 结束。

@@ -30,7 +30,7 @@ use crate::{queue_journal, store};
 
 pub(crate) mod approval;
 pub(crate) mod command_rule;
-mod handoff_context;
+pub(crate) mod handoff_context;
 mod delegation;
 mod team_history;
 mod changes;
@@ -762,19 +762,25 @@ impl Session {
         let handoffs = summary.record.as_ref().map(|record| record.handoffs.clone()).unwrap_or_default();
         let has_handoffs = !handoffs.is_empty();
         let has_resume = resume.is_some();
+        let continued = handoffs.last().is_some_and(|h| h.resumed_from.is_some());
         let queued_first = summary.record.as_ref().is_some_and(|record| record.awaiting_first_prompt);
         let automation = summary.record.as_ref().and_then(|record| record.automation);
         cx.spawn(async move |this, cx| {
             // Start the native probe in parallel. A complete local Codex stage can
             // already populate the scroller while the CLI opens the native thread.
             let native_read = cx.background_spawn(async move {
+                // A reused native thread spans multiple Dolina phases. Its full
+                // transcript belongs to none of them individually.
+                if continued { return Ok(serde_json::Value::Null); }
                 resume.as_ref().ok_or_else(|| "没有已保存的原生恢复引用".to_string())
                     .and_then(|reference| agent.adapter().load_history(reference).map_err(|error| error.to_string()))
             });
             let (mut stages, archives, queued, automation_run, review_changes, isolated, teams) = cx.background_spawn(async move {
                 let store = store::conversation_store();
                 let archives = meta.as_ref().map(|meta| handoffs.iter().enumerate().map(|(phase, handoff)| {
-                    let native = AgentKind::from_id(&handoff.from).and_then(|agent| handoff.resume.as_ref()
+                    let native = AgentKind::from_id(&handoff.from)
+                        .filter(|_| !handoff_context::shared_phase(&handoffs, phase))
+                        .and_then(|agent| handoff.resume.as_ref()
                         .and_then(|resume| agent.adapter().load_history(resume).ok()));
                     (native, StageLog::read_stages(&store.revision_phase(meta, phase)))
                 }).collect::<Vec<_>>()).unwrap_or_default();
@@ -818,7 +824,7 @@ impl Session {
                 this.restore_handoffs(archives, cx);
                 match history {
                     Ok(native) => {
-                        this.runner.driver_mut().restore((automation.is_none() || has_resume).then_some(native), &stages);
+                        this.runner.driver_mut().restore((!continued && (automation.is_none() || has_resume)).then_some(native), &stages);
                         if let Some(run) = automation_run {
                             this.runner.note(Level::Error, run.detail.clone());
                             if let Some(item) = this.runner.driver().items().last() {
@@ -842,6 +848,7 @@ impl Session {
                         this.reading_state = false;
                     }
                 }
+                this.confirm_handoff_delivery();
                 this.restore_teams(teams, cx);
                 #[cfg(target_os = "macos")]
                 match isolated {
@@ -1056,7 +1063,6 @@ impl Session {
     }
 
     pub fn handoff_mode(&self, target: AgentKind) -> Option<PermissionMode> {
-        if target == AgentKind::Gemini { return None; }
         let descriptor = target.descriptor();
         descriptor.inherited_mode(self.descriptor(), self.mode())
     }
@@ -1102,17 +1108,22 @@ impl Session {
         let dir = path.parent().ok_or("交接文件路径无效")?;
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
         let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|error| error.to_string())?;
-        let history = handoff_context::transcript(self);
-        file.write_all(handoff_context::archive_prefix(&note).as_bytes())
-            .and_then(|()| file.write_all(history.as_bytes()))
+        let note = handoff_context::redact(&note);
+        let archive = handoff_context::snapshot(self, &note)?;
+        file.write_all(archive.as_bytes())
             .map_err(|error| error.to_string())?;
         file.as_file().sync_all().map_err(|error| error.to_string())?;
         file.persist_noclobber(&path).map_err(|error| error.to_string())?;
         record.title = self.title().to_string();
         let at = agent_core::now_ms();
-        record.handoffs.push(agent_core::Handoff { from: record.agent.clone(), to: target.descriptor().id.into(),
+        let returning = handoff_context::returning(&record, target);
+        let checkpoint = self.handoff_checkpoint(&record);
+        record.handoffs.push(agent_core::Handoff {
+            checkpoint, resumed_from: returning.as_ref().map(|(phase, _)| *phase),
+            archive_hash: Some(handoff_context::digest(&archive)), delivery: None,
+            from: record.agent.clone(), to: target.descriptor().id.into(),
             resume: self.resume.clone(), note, at, mode });
-        record.resume = None;
+        record.resume = returning.map(|(_, reference)| reference);
         let route = self.route.clone().filter(|m| cx.global::<AgentHost>().catalog.why(target, m).is_none());
         record.model_route = route.as_ref().map(crate::pane::model_key);
         record.agent = target.descriptor().id.into();
@@ -1130,8 +1141,8 @@ impl Session {
         self.launch_timeout = None;
         self.record = Some(record);
         self.archive_phase(number - 1, Some(Instant::now()), cx);
-        self.resume = None;
-        self.native_observed = false;
+        self.resume = self.record.as_ref().and_then(|r| r.resume.clone());
+        self.native_observed = self.resume.is_some();
         self.recovery_error = None;
         self.reading_state = false;
         self.wrote_conversation = false;
@@ -1147,7 +1158,8 @@ impl Session {
         self.usage_task = None;
         self.context_progress = false;
         self.modified = Some(SystemTime::now());
-        let options = DriverOptions { title: Some(self.title().to_string()), resume: None, mode };
+        let resume = self.resume.as_ref().and_then(|r| target.adapter().resume_argument(r).ok());
+        let options = DriverOptions { title: Some(self.title().to_string()), resume, mode };
         self.grants.archive();
         self.agent = target;
         self.route=route; self.launched=None;
@@ -1493,7 +1505,7 @@ impl Session {
                 self.follow_ups.insert(index, self.dispatched.pop().unwrap());
                 return;
             }
-            let error = self.commit_submission(message, project).err();
+            let error = self.commit_submission(message, project, cx).err();
             if error.is_some() { self.recover_dispatched(); }
             error
         };
@@ -1871,7 +1883,7 @@ impl Session {
             }
             Ok(false) => {}
         }
-        self.commit_submission(message, project)
+        self.commit_submission(message, project, cx)
     }
 
     fn search_publication(&self) -> Option<impl FnOnce() -> std::io::Result<()> + Send + 'static> {
@@ -1976,7 +1988,7 @@ impl Session {
         }
     }
 
-    fn commit_submission(&mut self, mut message: UserMessage, project: PathBuf) -> Result<(), String> {
+    fn commit_submission(&mut self, mut message: UserMessage, project: PathBuf, cx: &App) -> Result<(), String> {
         self.confirm_recovery()?;
         self.turn_jobs.clear();
         let index = store::conversation_store();
@@ -1997,13 +2009,8 @@ impl Session {
             self.record = Some(record);
             if let Err(error) = self.save_extension_overrides() { self.runner.note(Level::Warning, error); }
         }
+        let handoff = self.prepare_handoff_prompt(&mut message, cx)?;
         let record = self.record.as_ref().expect("record registered before send");
-        if let Some(handoff) = record.handoffs.last()
-            && !self.runner.driver().items().iter().any(|item| matches!(item.kind, ItemKind::User { .. }))
-        {
-            let path = index.handoff_file(record.id, record.handoffs.len());
-            handoff_context::append(&mut message, &handoff.note, &path, || handoff_context::transcript(self));
-        }
         let gate = self.extension_stage.as_ref().and_then(|stage| stage.gate.as_ref());
         let begin = self.runner.driver().activity() == Activity::Idle;
         let review_start = begin.then(|| self.start_changes(record.id)).flatten();
@@ -2029,7 +2036,7 @@ impl Session {
                     context.push(note);
                 }
             }
-            if context.is_empty() && let Some(note)=crate::extensions::work_context::recap(self.items.iter().map(|i| &i.kind),stage.restore_work) {
+            if handoff.is_none() && context.is_empty() && let Some(note)=crate::extensions::work_context::recap(self.items.iter().map(|i| &i.kind),stage.restore_work) {
                 context.push(note);
             }
             context.extend(stage.preflight.iter().cloned());
@@ -2045,7 +2052,18 @@ impl Session {
             }
         }
         let note = crate::extensions::work_context::bounded_note(&context);
-        let sent = self.runner.send_recorded_with_context(&message, index.active_stages(record), note.as_deref());
+        let mut attempted = None;
+        let sent = if let Some(delivery) = handoff {
+            self.runner.send_handoff(&message, index.active_stages(record), note.as_deref(), || {
+                let mut updated = record.clone();
+                updated.handoffs.last_mut().unwrap().delivery = Some(delivery);
+                index.update(&updated).map_err(|e| agent_core::Rejection(format!("保存交接请求失败：{e}")))?;
+                attempted = Some(updated);
+                Ok(())
+            })
+        } else {
+            self.runner.send_recorded_with_context(&message, index.active_stages(record), note.as_deref())
+        };
         if let Some(mut snapshot) = instructions {
             use crate::extensions::base_prompt::Delivery;
             let delivery = if sent.is_ok() { Delivery::Sent } else { Delivery::Failed };
@@ -2070,6 +2088,7 @@ impl Session {
                 Err(error) => log::warn!("cannot roll back unsent conversation {}: {error}", record.id),
             }
         }
+        if let Some(updated) = attempted { self.record = Some(updated); }
         let warnings = std::mem::take(&mut self.pending_claude_warnings);
         sent.map_err(|error| error.to_string())?;
         if begin { self.review_changes.start = review_start; }
@@ -2524,6 +2543,14 @@ impl Session {
         let (mut extensions, stage) = crate::extensions::resolve_for(&root, &project, self.descriptor().id,
             read_only, group, &self.extension_overrides, &conversation, &self.extra_dirs, resolution)
             .map_err(|error| format!("无法准备会话扩展：{error}"))?;
+        if let Some(record) = self.record.as_ref().filter(|r| !r.handoffs.is_empty())
+            && !linked && self.link.is_none() && self.automation_id().is_none()
+            && !self.extension_overrides.mcp_off.contains(handoff_context::SERVER)
+            && let Some(stage) = stage.as_ref()
+            && let Some(source) = handoff_context::Source::new(crate::host::data_dir(), record)
+        {
+            stage.attach_handoff(&mut extensions, source)?;
+        }
         let mut pending = None;
         let fresh = resume.is_none() && self.record.as_ref().is_none_or(|r| r.awaiting_first_prompt && r.fork_origin.is_none());
         if base_prompt::eligible(agent, linked, self.record.as_ref()) {
@@ -2887,6 +2914,7 @@ impl Session {
             self.open_code_stream = None;
             self.open_code_subagents.clear();
         }
+        self.confirm_handoff_delivery();
         self.sync_metadata(cx);
         self.sync_rows(Some(Instant::now()), cx);
         if finished {

@@ -4537,7 +4537,7 @@ const AGENTS = {
     name: "Gemini CLI", mark: "G", bg: "#2d3450", fg: "#b3c3f5", group: "available", status: "missing",
     about: "Google 的编码 Agent，可使用统一模型",
     install: "npm install -g @google/gemini-cli", login: "gemini", minVersion: "0.72.0",
-    account: "可使用统一模型或原生账号", models: ["gemini"], defaultModel: "gemini/auto", defaultMode: "ask", handoffTarget: false,
+    account: "可使用统一模型或原生账号", models: ["gemini"], defaultModel: "gemini/auto", defaultMode: "ask",
     modes: { ask: ["请求审批", "按 Gemini CLI 默认策略，需要权限时询问"], edits: ["自动接受编辑", "自动批准编辑工具，其他操作仍按 Gemini CLI 策略"], full: ["完全访问", "自动批准工具操作"] },
   },
   // Declared by a plugin's `agents` contribution and driven by the generic ACP adapter. Single conversations only.
@@ -10736,14 +10736,16 @@ function handoffRows(s) {
 
 // Plugins with a `handoffTargets` contribution receive only the note the user confirms here.
 const HANDOFF_PLUGINS = [{ plugin: "禅道", id: "task", title: "建成禅道任务", desc: "把交接说明建成任务，指派给自己" }];
-function handoffDialog(s) {
+function handoffDialog(s, initialTarget) {
   const from = agentKey(s);
-  const targets = Object.keys(AGENTS).filter(key => key !== from && AGENTS[key].handoffTarget !== false && usable(key));
-  const others = Object.keys(AGENTS).filter(key => key !== from && AGENTS[key].handoffTarget !== false && !usable(key) && AGENTS[key].group !== "unsupported");
-  let target = targets.find(usable);
+  const candidates = ["pi", "codex", "opencode", "claude", "gemini"].filter(key => key !== from);
+  const targets = candidates.filter(usable);
+  const others = candidates.filter(key => !usable(key) && AGENTS[key].group !== "unsupported");
+  let target = targets.includes(initialTarget) ? initialTarget : targets.find(usable);
   const busy = isBusy(s);
   const pending = pendingAsk(s);
-  const modeFor = key => AGENTS[key].modes[modeOf(s)] ? modeOf(s) : AGENTS[key].modes.read ? "read" : null;
+  const modeFor = key => key === "gemini" && modeOf(s) === "auto" ? "edits"
+    : AGENTS[key].modes[modeOf(s)] ? modeOf(s) : AGENTS[key].modes.read ? "read" : null;
   const n = (s.stage || 1) + 1;
   const note = handoffRows(s).map(([k, v]) => `${k}：${v}`).join("\n") + "\n补充：";
   const { el, close } = overlay(`<div class="dialog hf">
@@ -12633,6 +12635,7 @@ const NEXT_REVIEW = [
   ["next-fork", "7 · Codex 消息分叉", "复用原来的分叉按钮：新对话显示来源，选中消息回到草稿，不替用户发送。"],
   ["next-filter", "8 · 侧栏筛选", "按项目及运行中／未读过滤，可一键清除。"],
   ["next-shortcuts", "8 · 快捷键页", "按工作区、标签与审查、输入框分组，说明生效范围。"],
+  ["handoff-gemini", "交给 Gemini CLI", "沿用交接弹窗，展示模型与权限。没有匹配的安全权限时不可交接。"],
   ["next-handoff", "9 · 交接审批与权限边界", "显示待取消的审批和权限变化，不复用同意，也不自动扩大权限。"],
   ["next-handoff-entry", "等待审批时的交接入口", "审批卡底部右侧直接放「交给其他 Agent…」；点开进入同一个交接弹窗，确认前不处理当前请求。"],
 ];
@@ -18712,7 +18715,13 @@ if (["#codex-approval", "#codex-approval-session", "#codex-file-approval", "#cod
   }
   demoPane("scroll");
 }
-if (["#agent-menu", "#handoff"].includes(location.hash)) demoPane("rpc");
+if (["#agent-menu", "#handoff", "#handoff-gemini"].includes(location.hash)) demoPane("rpc");
+if (location.hash === "#handoff-gemini") {
+  Object.assign(AGENTS.gemini, { group: "installed", enabled: true, status: "ready", version: "0.72.0", bin: "gemini" });
+  pickerGroups.gemini = ["Gemini CLI", "G", "#2d3450", "#b3c3f5"];
+  pickerModels.push({ id: "gemini/auto", group: "gemini", name: "Auto", free: false, ctx: 0, price: null });
+  findSession("rpc").mode = "ask";
+}
 if (location.hash === "#context-feedback") {
   demoPane("rpc");
   const s = findSession("rpc");
@@ -20144,6 +20153,7 @@ if (["#message-actions", "#message-edit"].includes(location.hash)) setTimeout(()
 }, 300);
 if (location.hash === "#next-shortcuts") { settingsTab = "快捷键"; openPage("settings"); }
 if (location.hash === "#next-handoff") handoffDialog(current());
+if (location.hash === "#handoff-gemini") handoffDialog(current(), "gemini");
 if (openOnNewChat) focusedEl("textarea.input").focus({ preventScroll: true });
 if (location.hash === "#agent-picker") setTimeout(() => { newChat("kestrel-db"); setTimeout(() => agentMenu(focusedEl(".agent-btn")), 200); }, 200);
 if (location.hash === "#agent-menu") setTimeout(() => agentMenu(focusedEl(".agent-btn")), 300);
