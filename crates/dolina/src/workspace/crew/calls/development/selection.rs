@@ -35,7 +35,9 @@ pub(in crate::workspace::crew::calls) fn roster(
     let available=roles.iter().filter(|r|call::developer(r)).map(|r|
         serde_json::json!({"name":r.name,"purpose":r.desc,"engine":r.engine,"model":r.model})
     ).collect::<Vec<_>>();
-    Ok(serde_json::json!({"roles":available,"previous_newest_first":prior}).to_string())
+    Ok(serde_json::json!({"active_task_id":s.development_job,
+        "recent_task_ids":s.development_log.values().rev().filter_map(|t| t.progress.job_id).take(8).collect::<Vec<_>>(),
+        "roles":available,"previous_newest_first":prior}).to_string())
 }
 
 pub(super) struct Choice {
@@ -57,7 +59,7 @@ impl Choice {
         };
         let agent = AgentKind::from_id(&role.engine)
             .filter(|a| call::developer(role) && cx.global::<AgentHost>().usable(*a))
-            .ok_or_else(|| format!("{} 需要允许自动调用、读取项目和可用的只读引擎", role.name))?;
+            .ok_or_else(|| format!("{} 需要允许自动调用、读取项目和可用的开发引擎", role.name))?;
         let model = if role.model.is_empty() {
             cx.global::<AgentHost>().default_choice(agent)
         } else {
@@ -116,12 +118,7 @@ impl Choice {
         let context = if choice.reference.is_none() {
             let mut lines = vec![];
             let mut remaining = 24000;
-            for item in old.items.iter().rev() {
-                let (speaker, text) = match &item.kind {
-                    ItemKind::Assistant { text, .. } => ("成员", text),
-                    ItemKind::User { text } => ("任务", text),
-                    _ => continue,
-                };
+            for (speaker, text) in old.member_dialogue() {
                 let part = text.chars().take(remaining.min(6000)).collect::<String>();
                 remaining -= part.chars().count();
                 lines.push(format!("{speaker}：{part}"));
@@ -165,7 +162,7 @@ impl Choice {
             None
         };
         let member = cx.new(|cx| {
-            let mut member = Session::member(dir, self.agent, Some(room), cx);
+            let mut member = Session::development_member(dir, self.agent, room, cx);
             member.development_root = Some(root);
             member.extension_overrides.memory_off = !self.role.as_ref().is_some_and(|r| r.memory);
             member

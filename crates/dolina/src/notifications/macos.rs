@@ -6,6 +6,7 @@ use std::{
 
 unsafe extern "C" {
     fn pg_notifications_prepare();
+    fn pg_notifications_badge(count: usize);
     fn pg_notifications_check(request: bool);
     fn pg_notifications_show(tag: *const c_char, body: *const c_char, sound: bool);
     fn pg_notifications_remove(tag: *const c_char);
@@ -60,6 +61,7 @@ pub(super) fn start(rx: async_channel::Receiver<Command>, events: Sender<Event>)
                             pg_notifications_show(tag.as_ptr(), body.as_ptr(), sound)
                         }
                     }
+                    Command::Badge(count) => pg_notifications_badge(count),
                     Command::Remove(tag) => {
                         if let Ok(tag) = CString::new(tag) {
                             pg_notifications_remove(tag.as_ptr())

@@ -1,12 +1,12 @@
 use super::*;
 
 fn development_call(item: &Item) -> Option<&str> {
-    use crate::crew::development::{FOLLOW_UP, TOOL};
+    use crate::crew::development::{FOLLOW_UP, STATUS, TOOL};
     let ItemKind::Tool(tool) = &item.kind else {
         return None;
     };
     let (server, method, _) = mcp_identity(tool)?;
-    (matches!(server, "dolina-crew" | "dolina_crew") && matches!(method, TOOL | FOLLOW_UP))
+    (matches!(server, "dolina-crew" | "dolina_crew") && matches!(method, TOOL | FOLLOW_UP | STATUS))
         .then_some(method)
 }
 

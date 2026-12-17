@@ -1,9 +1,48 @@
+#[path = "tests_live.rs"]
+mod live;
 use super::*;
+use agent_core::ApprovalChoice;
 use crate::crew::development as dev;
 use crate::host::{AgentRuntime, AgentStatus};
 use crate::workspace::ui_tests::{fixture_window, palette_host, wait_model};
 use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use std::{fs, process::Command};
+
+#[test]
+fn only_stalled_members_expire() {
+    assert!(!expired(Duration::from_secs(299)));
+    assert!(expired(Duration::from_secs(300)));
+}
+
+#[gpui_kit::test]
+fn steering_does_not_replace_an_active_development_anchor(cx: &mut TestAppContext) {
+    use agent_core::Record;
+    use serde_json::json;
+    palette_host(cx);
+    let cwd = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        let session = cx.new(|cx| Session::restored_update_draft(cwd.path().into(), AgentKind::Codex, None, cx));
+        session.update(cx, |s, cx| {
+            let input = |frame| Record::In { at: 1, frame };
+            let send = |id, method: &str, text: &str| Record::Out { at: 1,
+                frame: json!({"id":id,"method":method,"params":{"input":[{"type":"text","text":text}]}}) };
+            let user = |text: &str| input(json!({"method":"item/completed","params":{"item":{
+                "type":"userMessage","id":text,"content":[{"type":"text","text":text}]
+            }}}));
+            s.apply_records_for_test(&[
+                Record::Start { at: 0 }, send(1, "turn/start", "first"),
+                input(json!({"method":"turn/started","params":{"turn":{"id":"t"}}})), user("first"),
+            ], false, cx);
+            let anchor = user_id(s).unwrap();
+            s.development_user = Some(anchor);
+            s.apply_records_for_test(&[send(2, "turn/steer", "steer"), user("steer")], false, cx);
+            assert_eq!(s.items.iter().filter(|i| matches!(&i.kind, ItemKind::User {..})).count(), 2);
+            assert_eq!(user_id(s), Some(anchor));
+            s.apply_records_for_test(&[input(json!({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed"}}}))], false, cx);
+            assert!(s.development_user.is_none());
+        });
+    });
+}
 
 #[test]
 fn retry_only_invalid_json_once_and_retain_peers() {
@@ -291,8 +330,15 @@ class Requirements(unittest.TestCase):
             let teams = &workspace.read(cx).crew.calls.teams;
             for team in teams {
                 assert_eq!(team.cwd, state.cwd);
-                for member in &team.members {
-                    assert_eq!(member.read(cx).mode(), PermissionMode::ReadOnly);
+                for (i, member) in team.members.iter().enumerate() {
+                    let m = member.read(cx);
+                    let inherits = team.roles[i].as_ref().is_none_or(|r| r.access == data::Access::Inherit);
+                    let expected = if inherits && team.prompts.contains_key(&i) {
+                        m.descriptor().inherited_mode(state.descriptor(), state.mode()).unwrap()
+                    } else {
+                        crate::group::member_mode(m.agent)
+                    };
+                    assert_eq!(m.mode(), expected);
                     assert_ne!(member.read(cx).cwd, state.cwd);
                     assert!(member.read(cx).cwd.starts_with(member.read(cx).development_root.as_ref().unwrap().path()));
                 }
@@ -367,7 +413,7 @@ class Extra(unittest.TestCase):
                 if tool.name=="bash" && tool.output.contains("test_inner_spaces") && tool.status==agent_core::ToolStatus::Failed {
                     failed=true;
                 }
-                if tool.name.contains(dev::TOOL) {
+                if tool.name.contains(dev::STATUS) && tool.output.contains("peer_messages") {
                     eprintln!("{}",tool.output);
                     if case == Case::FollowUp && tool.status == agent_core::ToolStatus::Done {
                         let report: serde_json::Value = serde_json::from_str(tool.output.lines().last().unwrap()).unwrap();
@@ -504,6 +550,17 @@ class Extra(unittest.TestCase):
     });
     wait_model(&mut window, "reopened parent history", |w| {
         w.update(|_, cx| !restored.read(cx).loading)
+    });
+    let reopened = window.update(|_,cx| {
+        let members = restored.read(cx).development_log.first_key_value().unwrap().1.members.clone();
+        for member in &members {
+            assert!(member.read(cx).items.is_empty());
+            member.update(cx, |s,cx| s.load_member_history(cx));
+        }
+        members
+    });
+    wait_model(&mut window, "selected member history", |w| {
+        w.update(|_,cx| reopened.iter().all(|member| !member.read(cx).loading))
     });
     window.update(|_, cx| {
         let old = &session.read(cx).development_log[&turn];
@@ -728,4 +785,240 @@ fn is_test(cmd: &str) -> bool {
             | "python3 -m unittest discover -v"
             | "python3 -B -m unittest discover -v"
     )
+}
+
+#[gpui_kit::test]
+#[ignore = "requires an isolated Codex CLI and local fixture provider"]
+fn temporary_codex_can_review_without_native_history(cx: &mut TestAppContext) {
+    use crate::workspace::ui_tests::wait_loopback;
+    use crate::session::Submission;
+    cx.executor().allow_parking();
+    let cwd = PathBuf::from(std::env::var_os("DOLINA_STEER_QA").unwrap()).canonicalize().unwrap();
+    assert!(cwd.starts_with("/private/tmp") || cwd.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    let native = crate::model_config::Paths::detect().codex.canonicalize().unwrap();
+    let data = agent_core::data_dir().canonicalize().unwrap();
+    assert!(native.starts_with(cwd.parent().unwrap()) && data.starts_with(cwd.parent().unwrap()));
+    assert!(fs::read_to_string(native.join("config.toml")).unwrap().contains("http://127.0.0.1:"));
+    palette_host(cx);
+    let (mut window, _workspace) = fixture_window(cx, &cwd);
+    let member = window.update(|_, cx| {
+        let runtime = crate::workspace::ui_tests::loopback_runtime(AgentKind::Codex);
+        cx.global_mut::<AgentHost>().replace(AgentKind::Codex, runtime);
+        cx.new(|cx| Session::development_member(cwd.clone(), AgentKind::Codex,
+            agent_core::ConversationId::new_v4(), cx))
+    });
+    for (i, prompt) in ["Write a draft", "Review the draft"].into_iter().enumerate() {
+        window.update(|_, cx| member.update(cx, |s, cx| {
+            assert!(s.submit(prompt.into(), Submission::Send, cwd.clone(), false, cx));
+        }));
+        wait_loopback(&mut window, prompt, |window| window.update(|_, cx| {
+            let state = member.read(cx);
+            state.status() == Status::Idle && state.turns() == i + 1
+                && matches!(state.items.last().map(|row| &row.kind), Some(ItemKind::Assistant { .. }))
+        }));
+    }
+    window.update(|_, cx| {
+        let state = member.read(cx);
+        assert!(state.fork_source().is_none());
+        let dir = crate::store::conversation_store().stages(state.conversation_id().unwrap());
+        assert!(!agent_core::StageLog::read_stages(&dir).is_empty());
+    });
+    assert!(!native.join("sessions").exists());
+    assert!(!data.join("codex-home/sessions").exists());
+}
+
+#[test]
+fn retry_only_transient_member_errors() {
+    assert!(retryable("stream disconnected before completion"));
+    assert!(retryable("HTTP 503 Service Unavailable"));
+    for error in [
+        "permission denied",
+        "stop",
+        "拒绝：502 Bad Gateway",
+        "approval timed out",
+    ] {
+        assert!(!retryable(error));
+    }
+    let mut retry = FormatRetry::default();
+    for i in [0, 1] {
+        assert_eq!(
+            retry.collect(Mail::from([(i, "invalid".into())])).unwrap(),
+            [i]
+        );
+        assert!(retry.collect(Mail::from([(i, "invalid".into())])).is_err());
+    }
+}
+
+// Remove each batch inside a single UI update, before the asynchronous
+// dispatcher can launch a member. Feed recorded parent events instead.
+#[gpui_kit::test]
+fn background_jobs_poll_once_and_stop_invalidates_late_answers(cx: &mut TestAppContext) {
+    use agent_core::Record;
+    use serde_json::json;
+    palette_host(cx);
+    let root = tempfile::tempdir().unwrap();
+    let (mut window, workspace) = fixture_window(cx, root.path());
+    window.update(|_,cx| {
+        cx.global_mut::<AgentHost>().set_fixture_concurrency(8,8);
+        workspace.update(cx, |w,cx| {
+            for case in ["poll","stop","mode_change","early_finish"] {
+                let origin = cx.new(|cx| Session::restored_update_draft(root.path().into(), AgentKind::Codex,
+                    Some(PermissionMode::AcceptEdits),cx));
+                let input = |frame| Record::In { at:1,frame };
+                origin.update(cx,|s,cx| {
+                    s.register_development_fixture();
+                    s.apply_records_for_test(&[
+                        Record::Start{at:0},
+                        Record::Out{at:1,frame:json!({"id":1,"method":"turn/start","params":{"input":[{"type":"text","text":"first"}]}})},
+                        input(json!({"method":"turn/started","params":{"turn":{"id":"t"}}})),
+                        input(json!({"method":"item/completed","params":{"item":{"type":"userMessage","id":"u","content":[{"type":"text","text":"first"}]}}})),
+                    ],false,cx);
+                });
+                let (reply,rx) = mpsc::channel();
+                let mut req = Request { conversation: "test".into(), tool:dev::TOOL.into(),
+                    args:json!({"goal":"demo","tasks":["one","two"]}),reply };
+                let receipt=w.start_development(origin.clone(),&req,cx).unwrap();
+                let id=origin.read(cx).development_job.unwrap();
+                assert_eq!(serde_json::from_str::<serde_json::Value>(&receipt).unwrap()["task_id"],id.to_string());
+                assert!(w.start_development(origin.clone(),&req,cx).is_err());
+                req.tool=dev::STATUS.into();
+                req.args=json!({"task_id":id,"wait_seconds":0});
+                assert!(w.development_status(origin.clone(),&req,cx).unwrap().unwrap().contains("running"));
+                if case=="early_finish" {
+                    origin.update(cx,|s,cx|s.apply_records_for_test(&[input(json!({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed"}}}))],false,cx));
+                    assert_eq!(origin.read(cx).status(),Status::Running);
+                    assert!(!origin.read(cx).state().running);
+                } else {
+                    req.args["wait_seconds"]=json!(30);
+                    assert!(w.development_status(origin.clone(),&req,cx).is_none());
+                    assert!(rx.try_recv().is_err());
+                }
+                let batch=w.crew.calls.teams.pop().unwrap();
+                if case=="stop" {origin.update(cx,|s,cx|s.stop(cx));}
+                if case=="mode_change" {origin.update(cx,|s,cx|s.set_approval(PermissionMode::ReadOnly,cx));}
+                batch.finish(Ok("ready".into()),cx);
+                assert!(origin.read(cx).development_job.is_none());
+                match case {
+                    "stop" | "mode_change" => {
+                        assert!(rx.try_recv().unwrap().is_err());
+                        assert!(origin.read(cx).development_result.is_none());
+                    }
+                    "poll" => {
+                        let result=rx.try_recv().unwrap().unwrap();
+                        assert!(result.contains("completed"));
+                        assert_eq!(w.development_status(origin.clone(),&req,cx).unwrap().unwrap(),result);
+                        assert!(rx.try_recv().is_err());
+                    }
+                    _ => {
+                        assert!(origin.read(cx).development_result.is_some());
+                        assert_eq!(origin.read(cx).status(),Status::Idle);
+                    }
+                }
+            }
+        });
+    });
+}
+
+#[gpui_kit::test]
+#[ignore = "requires an isolated Codex CLI and local fixture provider"]
+fn codex_background_result_wakes_idle_parent_once(cx: &mut TestAppContext) {
+    use crate::workspace::ui_tests::wait_loopback;
+    use serde_json::json;
+    cx.executor().allow_parking();
+    let cwd = PathBuf::from(std::env::var_os("DOLINA_STEER_QA").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(
+        cwd.starts_with("/private/tmp")
+            || cwd.starts_with(std::env::temp_dir().canonicalize().unwrap())
+    );
+    let native = crate::model_config::Paths::detect()
+        .codex
+        .canonicalize()
+        .unwrap();
+    let data = agent_core::data_dir().canonicalize().unwrap();
+    assert!(native.starts_with(cwd.parent().unwrap()) && data.starts_with(cwd.parent().unwrap()));
+    assert!(
+        fs::read_to_string(native.join("config.toml"))
+            .unwrap()
+            .contains("http://127.0.0.1:")
+    );
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, &cwd);
+    let origin = window.update(|_, cx| {
+        let runtime = crate::workspace::ui_tests::loopback_runtime(AgentKind::Codex);
+        cx.global_mut::<AgentHost>()
+            .replace(AgentKind::Codex, runtime);
+        cx.global_mut::<AgentHost>().set_fixture_concurrency(8, 8);
+        let s = cx.new(|cx| {
+            Session::restored_update_draft(
+                cwd.clone(),
+                AgentKind::Codex,
+                Some(PermissionMode::AcceptEdits),
+                cx,
+            )
+        });
+        s.update(cx, |s, cx| {
+            assert!(s.submit(
+                "Read layout.rs".into(),
+                Submission::Send,
+                cwd.clone(),
+                false,
+                cx
+            ))
+        });
+        s
+    });
+    wait_loopback(&mut window, "active parent", |w| {
+        w.update(|_, cx| {
+            let s = origin.read(cx);
+            s.state().running && user_id(s).is_some()
+        })
+    });
+    let batch = window.update(|_, cx| {
+        workspace.update(cx, |w, cx| {
+            let (reply, _) = mpsc::channel();
+            let req = Request {
+                conversation: "test".into(),
+                tool: dev::TOOL.into(),
+                args: json!({"goal":"demo","tasks":["one","two"]}),
+                reply,
+            };
+            w.start_development(origin.clone(), &req, cx).unwrap();
+            // Control exactly when the simulated members reply.
+            w.crew.calls.teams.pop().unwrap()
+        })
+    });
+    let id = batch.id;
+    wait_loopback(&mut window, "parent yielded", |w| {
+        w.update(|_, cx| !origin.read(cx).state().running)
+    });
+    window.update(|_, cx| {
+        workspace.update(cx, |_, cx| {
+            assert_eq!(origin.read(cx).development_job, Some(id));
+            batch.finish(Ok("mock result".into()), cx);
+            origin.update(cx, |s, cx| s.wake_development(id, cx));
+        })
+    });
+    wait_loopback(&mut window, "parent resumed", |w| {
+        w.update(|_, cx| {
+            let s = origin.read(cx);
+            s.status() == Status::Idle && s.turns() >= 2
+        })
+    });
+    window.update(|_, cx| {
+        let s = origin.read(cx);
+        assert_eq!(s.turns(), 2);
+        assert_eq!(
+            s.items
+                .iter()
+                .filter(
+                    |i| matches!(&i.kind,ItemKind::User{text} if text.contains(&id.to_string()))
+                )
+                .count(),
+            1
+        );
+        assert!(s.development_job.is_none());
+        assert!(s.development_members.is_empty());
+    });
 }

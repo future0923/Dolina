@@ -10,6 +10,8 @@ use agent_core::{
 use serde_json::{Value, json};
 
 use crate::driver::{CodexDriver, effort, initialize, request};
+mod history;
+pub use history::{managed_home, is_managed, show_in_codex};
 
 pub struct CodexAdapter;
 pub static CODEX: CodexAdapter = CodexAdapter;
@@ -25,17 +27,27 @@ static DESCRIPTOR: AgentDescriptor = AgentDescriptor {
             description: "只能读文件，命令在只读沙箱里跑",
         },
         ModeEntry {
+            mode: PermissionMode::Ask,
+            label: "请求审批",
+            description: "可直接读取和搜索，改文件或执行其他命令前询问",
+        },
+        ModeEntry {
             mode: PermissionMode::AcceptEdits,
-            label: "自动",
-            description: "在项目目录里直接改、直接跑，越界才问你",
+            label: "自动接受编辑",
+            description: "工作区内可改文件、跑命令，越界时问你",
+        },
+        ModeEntry {
+            mode: PermissionMode::Auto,
+            label: "自动审批",
+            description: "工作区内直接执行，越界请求交给 AI 审核",
         },
         ModeEntry {
             mode: PermissionMode::Bypass,
-            label: "全部放行",
-            description: "不再询问，也不限制沙箱",
+            label: "完全访问",
+            description: "直接执行命令和编辑，不限制沙箱",
         },
     ],
-    default_mode: PermissionMode::AcceptEdits,
+    default_mode: PermissionMode::Ask,
     read_only_mode: Some(PermissionMode::ReadOnly),
     capabilities: Capabilities {
         steer: true,
@@ -131,8 +143,15 @@ impl Probe {
     }
 
     fn with_capabilities(program: &Path, experimental_api: bool) -> Result<Self, String> {
-        let (process, output) =
-            Process::spawn(&spawn(program, home())).map_err(|e| e.to_string())?;
+        Self::connect(program, experimental_api, None)
+    }
+
+    fn connect(program: &Path, experimental_api: bool, directory: Option<&Path>) -> Result<Self, String> {
+        let mut spec = spawn(program, home());
+        if let Some(directory) = directory {
+            history::isolate(&mut spec, directory);
+        }
+        let (process, output) = Process::spawn(&spec).map_err(|e| e.to_string())?;
         let mut probe = Self {
             process,
             output,
@@ -201,21 +220,18 @@ pub fn fork_before(program: &Path, reference: &NativeResume, turn: &str, mode: P
 
 pub fn fork_before_with_history(program: &Path, reference: &NativeResume, turn: &str, mode: PermissionMode) -> io::Result<(NativeResume, Value)> {
     let thread = CODEX.resume_argument(reference)?;
-    let mut probe = Probe::with_capabilities(program, true).map_err(io::Error::other)?;
+    let mut probe = history::probe_for(program, reference).map_err(io::Error::other)?;
     let source = probe.call("thread/read", json!({"threadId":thread,"includeTurns":true})).map_err(io::Error::other)?;
     let prefix = source["thread"]["turns"].as_array()
         .filter(|_| source["thread"]["id"] == thread)
         .and_then(|turns| turns.iter().position(|item| item["id"] == turn))
         .ok_or_else(|| io::Error::other("无法确认原线程和选中的原生轮次"))?;
-    let (sandbox, approval) = match mode {
-        PermissionMode::AcceptEdits => ("workspace-write", "on-request"),
-        PermissionMode::Bypass => ("danger-full-access", "never"),
-        _ => ("read-only", "never"),
-    };
-    let fork = probe.call("thread/fork", json!({
+    let mut params = json!({
         "threadId":thread,"beforeTurnId":turn,"deferGoalContinuation":true,"ephemeral":false,
-        "sandbox":sandbox,"approvalPolicy":approval
-    })).map_err(io::Error::other)?;
+        "sandbox":crate::driver::sandbox_mode(mode)
+    });
+    crate::driver::apply_approval(&mut params, mode);
+    let fork = probe.call("thread/fork", params).map_err(io::Error::other)?;
     let new = &fork["thread"];
     let id = new["id"].as_str().filter(|id| *id != thread && uuid::Uuid::parse_str(id).is_ok())
         .ok_or_else(|| io::Error::other("Codex 没有返回独立的分支线程"))?;
@@ -304,7 +320,7 @@ impl AgentAdapter for CodexAdapter {
         let binary = self
             .locate()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "未找到 Codex"))?;
-        let response = Probe::open(&binary)
+        let response = history::probe_for(&binary, reference)
             .and_then(|mut probe| {
                 probe.call("thread/read", json!({"threadId":id,"includeTurns":true}))
             })
@@ -324,6 +340,9 @@ impl AgentAdapter for CodexAdapter {
 
     fn command(&self, program: &Path, launch: &Launch) -> Spawn {
         let mut spec = spawn(program, launch.cwd.clone());
+        if let agent_core::SessionPersistence::Managed(dir) = &launch.extensions.persistence {
+            history::isolate(&mut spec, dir);
+        }
         if let Some(injection) = &launch.extensions.model_injection
             && let Some(provider) = injection.active_provider()
         {

@@ -49,7 +49,8 @@ enum Request {
 pub fn mode_arg(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::ReadOnly | PermissionMode::Plan => "read",
-        PermissionMode::Ask | PermissionMode::AcceptEdits => "ask",
+        PermissionMode::Ask | PermissionMode::Auto => "ask",
+        PermissionMode::AcceptEdits => "edits",
         PermissionMode::Bypass => "full",
     }
 }
@@ -63,6 +64,9 @@ pub struct PiDriver {
     next_request: u64,
     requests: HashMap<String, Request>,
     pending_prompts: std::collections::BTreeMap<String, String>,
+    // RPC acknowledgement and message_start can arrive in either order.
+    prompt_echo: Option<(String, String)>,
+    native_prompts: HashMap<u64, String>,
     connected: bool,
     running: bool,
     /// A prompt was sent and pi has not confirmed a run yet.
@@ -81,7 +85,6 @@ pub struct PiDriver {
     tool_items: HashMap<String, usize>,
     command_handles: HashMap<u64, String>,
     command_ends: HashMap<u64, CommandEnd>,
-    user_times: HashMap<usize, u64>,
 }
 
 impl PiDriver {
@@ -98,6 +101,8 @@ impl PiDriver {
             next_request: 1,
             requests: HashMap::new(),
             pending_prompts: std::collections::BTreeMap::new(),
+            prompt_echo: None,
+            native_prompts: HashMap::new(),
             connected: false,
             running: false,
             starting: false,
@@ -112,7 +117,6 @@ impl PiDriver {
             tool_items: HashMap::new(),
             command_handles: HashMap::new(),
             command_ends: HashMap::new(),
-            user_times: HashMap::new(),
         }
     }
 
@@ -170,12 +174,18 @@ impl PiDriver {
         self.push(ItemKind::Notice { level, text });
     }
 
-    fn push_user(&mut self, message: &AgentMessage) {
-        let index = self.push(ItemKind::User { text: message.content.plain_text() });
-        self.items[index].sent_at = message.timestamp;
-        if let Some(at) = message.timestamp {
-            self.user_times.insert(index, at);
+    fn push_user(&mut self, message: &AgentMessage, original: Option<String>) {
+        let mut text = message.content.plain_text();
+        // Only a suffix beyond the complete local submission belongs to Dolina.
+        // A heading pasted by the user, even in an external turn, is ordinary text.
+        if let Some(original) = original
+            && text.strip_prefix(&original).and_then(|s| s.strip_prefix("\n\n"))
+                .is_some_and(|s| s.starts_with(agent_core::REFERENCE_HEADER))
+        {
+            self.native_prompts.insert(self.next_item, std::mem::replace(&mut text, original));
         }
+        let index = self.push(ItemKind::User { text });
+        self.items[index].sent_at = message.timestamp;
     }
 
     fn push_recovered(&mut self, mut kind: ItemKind) {
@@ -294,6 +304,9 @@ impl PiDriver {
                 } else {
                     if let Some(id) = id {
                         self.pending_prompts.insert(id.to_owned(), message.to_owned());
+                        if frame["streamingBehavior"].is_null() {
+                            self.prompt_echo = Some((id.to_owned(), message.to_owned()));
+                        }
                     }
                     if self.items.is_empty() && self.state.session_ref.is_none() {
                         self.state.title = Some(first_line(message));
@@ -382,6 +395,9 @@ impl PiDriver {
                 self.starting = false;
                 let text = response.id.as_ref().and_then(|id| self.pending_prompts.remove(id));
                 if !response.success {
+                    if self.prompt_echo.as_ref().is_some_and(|(id, _)| Some(id) == response.id.as_ref()) {
+                        self.prompt_echo = None;
+                    }
                     if let Some(text) = text { self.signals.push(Signal::RestoreDraft(text)); }
                     self.notice(Level::Error, format!("发送失败：{failure}"));
                 } else if response.data.get("disposition").and_then(Value::as_str) == Some("started") {
@@ -504,6 +520,7 @@ impl PiDriver {
                 }
             }
             Event::AgentSettled { aborted } => {
+                self.prompt_echo = None;
                 self.running = false;
                 self.streaming_blocks.clear();
                 self.settle_open_tools();
@@ -517,7 +534,10 @@ impl PiDriver {
                 self.refresh_owed = true;
             }
             Event::MessageStart { message } => match message.role.as_str() {
-                "user" => self.push_user(&message),
+                "user" => {
+                    let original = self.prompt_echo.take().map(|(_, text)| text);
+                    self.push_user(&message, original);
+                }
                 "assistant" => self.streaming_blocks.clear(),
                 _ => {}
             },
@@ -758,11 +778,11 @@ impl PiDriver {
 
     /// Messages already in the session file, oldest first.
     fn import(&mut self, frame: &Value) {
-        self.import_with_questions(frame, HashMap::new(), Vec::new());
+        self.import_with_questions(frame, HashMap::new(), Vec::new(), HashMap::new());
     }
 
     fn import_with_questions(&mut self, frame: &Value, mut questions: HashMap<(u64, String), Vec<Question>>,
-        mut feedback: Vec<(Option<(u64, String)>, String)>) {
+        mut feedback: Vec<(Option<(u64, String)>, String)>, mut originals: HashMap<(u64, String), String>) {
         let messages: Vec<AgentMessage> = frame
             .get("messages")
             .and_then(Value::as_array)
@@ -780,10 +800,10 @@ impl PiDriver {
                             false
                         } else { true }
                     });
-                    self.push_user(&message);
                     anchor = message.timestamp.map(|at| (at, message.content.plain_text()));
-                    if let Some(at) = message.timestamp
-                        && let Some(answers) = questions.remove(&(at, message.content.plain_text()))
+                    self.push_user(&message, anchor.as_ref().and_then(|key| originals.remove(key)));
+                    if let Some(key) = &anchor
+                        && let Some(answers) = questions.remove(key)
                     {
                         for question in answers { self.push(ItemKind::Question(question)); }
                     }
@@ -866,6 +886,7 @@ impl PiDriver {
     }
 
     fn exited(&mut self, at: u64, code: Option<i32>) {
+        self.prompt_echo = None;
         self.connected = false;
         if self.in_turn() {
             self.notice(Level::Error, code.map_or_else(|| "pi 意外退出。".to_owned(),
@@ -981,12 +1002,17 @@ impl ChatDriver for PiDriver {
             // branches and compaction). Local approvals belong on the same
             // tool call, not on a duplicate transcript from the stage log.
             let mut questions = HashMap::<_, Vec<Question>>::new();
+            let mut originals = HashMap::new();
             let mut feedback = Vec::new();
             let mut anchor = None;
-            for (index, item) in recorded.items.iter().enumerate() {
+            for item in &recorded.items {
                 match &item.kind {
                     ItemKind::User { text } => {
-                        anchor = recorded.user_times.get(&index).map(|at| (*at, text.clone()));
+                        let native = recorded.native_prompts.get(&item.id);
+                        anchor = item.sent_at.map(|at| (at, native.unwrap_or(text).clone()));
+                        if let (Some(_), Some(key)) = (native, &anchor) {
+                            originals.insert(key.clone(), text.clone());
+                        }
                     }
                     ItemKind::Question(question) if let Some(key) = &anchor => {
                         let mut question = question.clone();
@@ -999,7 +1025,7 @@ impl ChatDriver for PiDriver {
                     _ => {}
                 }
             }
-            self.import_with_questions(&native, questions, feedback);
+            self.import_with_questions(&native, questions, feedback, originals);
             for item in &recorded.items {
                 if let ItemKind::Tool(saved) = &item.kind
                     && let Some(&index) = self.tool_items.get(&saved.call_id)
@@ -1040,8 +1066,8 @@ impl ChatDriver for PiDriver {
                 && let Some(at) = user.timestamp
                 && let Some((index, ItemKind::User { text })) = recorded.items.iter().enumerate().rev()
                     .find_map(|(index, item)| matches!(item.kind, ItemKind::User { .. }).then_some((index, &item.kind)))
-                && recorded.user_times.get(&index) == Some(&at)
-                && *text == user.content.plain_text()
+                && recorded.items[index].sent_at == Some(at)
+                && *recorded.native_prompts.get(&recorded.items[index].id).unwrap_or(text) == user.content.plain_text()
             {
                 for item in recorded.items.drain(index + 1..) {
                     if !matches!(&item.kind, ItemKind::Question(_))
@@ -1059,6 +1085,9 @@ impl ChatDriver for PiDriver {
             // No native file: local output is still useful to read, but the
             // host must not restart the conversation from these frames.
             for item in recorded.items {
+                if let Some(native) = recorded.native_prompts.remove(&item.id) {
+                    self.native_prompts.insert(self.next_item, native);
+                }
                 self.push_recovered(item.kind);
                 if let Some(&end) = recorded.command_ends.get(&item.id) {
                     self.command_ends.insert(self.items.last().unwrap().id, end);
@@ -1118,6 +1147,10 @@ impl ChatDriver for PiDriver {
 
     fn items(&self) -> &[ChatItem] {
         &self.items
+    }
+
+    fn native_fork_prompt(&self, id: u64) -> Option<&str> {
+        self.native_prompts.get(&id).map(String::as_str)
     }
 
     fn state(&self) -> &ChatState {
@@ -1667,6 +1700,57 @@ mod tests {
         assert_eq!(stopped.approval, Some(ApprovalOutcome::Cancelled));
         assert_eq!(stopped.approval_request, None);
         assert_eq!(restored.activity(), Activity::Idle);
+    }
+
+    #[test]
+    fn prompt_context_is_native_only_during_live_replay_and_restore() {
+        let original = "继续\n\n【Dolina · 参考上下文】\n我自己粘贴的内容";
+        let wire = format!("{original}\n\n{}历史摘要", agent_core::REFERENCE_HEADER);
+        let mut stage = Stage::new(options(None));
+        stage.start();
+        stage.send(original);
+        stage.input(response("p1", "prompt", json!({"disposition":"started"})));
+        stage.input(json!({"type":"agent_start"}));
+        let echo = user_message(&wire);
+        stage.input(echo.clone());
+        stage.input(json!({"type":"message_end","message":echo["message"]}));
+        let check = |driver: &PiDriver| {
+            let row = &driver.items()[0];
+            assert_eq!(row.kind, ItemKind::User { text: original.into() });
+            assert_eq!(driver.native_fork_prompt(row.id), Some(wire.as_str()));
+        };
+        check(&stage.live);
+        stage.assert_replays();
+        for native in [None, Some(json!({"messages":[echo["message"],
+            {"role":"user","timestamp":2,"content":wire}]}))] {
+            let mut reopened = PiDriver::new(options(None));
+            reopened.restore(native.clone(), std::slice::from_ref(&stage.log));
+            check(&reopened);
+            if native.is_some() {
+                assert_eq!(reopened.items()[1].kind, ItemKind::User { text: wire.clone() });
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_and_queued_prompts_keep_literal_context_headings() {
+        let literal = "继续\n\n【Dolina · 参考上下文】\n例子";
+        let mut stage = Stage::new(options(None));
+        stage.start();
+        stage.send(literal);
+        stage.input(user_message(literal));
+        stage.input(json!({"type":"agent_start"}));
+        stage.send("继续");
+        stage.send(literal);
+        stage.input(user_message("继续"));
+        stage.input(user_message(literal));
+        let users: Vec<_> = stage.live.items().iter().filter_map(|item| match &item.kind {
+            ItemKind::User { text } => Some(text.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(users, [literal, "继续", literal]);
+        assert!(stage.live.native_prompts.is_empty());
+        stage.assert_replays();
     }
 
     #[test]

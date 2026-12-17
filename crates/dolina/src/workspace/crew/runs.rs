@@ -1,4 +1,4 @@
-//! Running delegations. Every member is a hidden read-only `Session` that shares
+//! Running delegations. Each member is a hidden `Session` that shares
 //! the desktop's agent slots. Runs and each attempt's session lease are saved to
 //! the `agent_orchestration` database after each change, and shown as `.ma-run`
 //! cards in their conversation and in 运行中心.
@@ -47,6 +47,7 @@ struct Member {
     attempt: u32,
     agent: AgentKind,
     session: Entity<Session>,
+    name: String,
     users_before: usize,
     started: Instant,
     seen_busy: bool,
@@ -56,7 +57,7 @@ struct Member {
     lease: Option<SessionTicket>,
     phase: String,
     notice: Option<String>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Runs {
@@ -265,6 +266,7 @@ impl Workspace {
     fn crew_start(&mut self, id: &str, job: Option<usize>, agent: AgentKind, cx: &mut Context<Self>) -> bool {
         let now = agent_core::now_ms();
         let history = self.direct_history(id);
+        let origin = self.crew_origin(id, cx);
         let journal = &mut self.crew.runs.journal;
         let Some(next) = journal.run(id).and_then(|run| match job { Some(index) => run.jobs.get(index), None => run.lead.as_ref() })
             .map(|target| target.attempt + 1) else { return true };
@@ -324,10 +326,13 @@ impl Workspace {
             if let Some(lease) = lease { self.crew.runs.journal.observe(id, lease, Lease::Exited); }
             return true;
         }
-        let session = cx.new(|cx| Session::member(cwd.clone(), agent, Some(room), cx));
+        let session = cx.new(|cx| Session::delegate(cwd.clone(), agent, Some(room), cx));
         session.update(cx, |session, cx| {
+            if role.access == data::Access::Inherit && let Some(origin) = &origin {
+                session.inherit_permissions(origin, cx);
+            }
             if let Some(Some(model)) = model { session.set_model(model, cx); }
-            session.extension_overrides.memory_off = true;
+            session.extension_overrides.memory_off |= !role.memory;
         });
         let users_before = session.read(cx).turns();
         let observe = cx.observe(&session, |this, member, cx| this.crew_member_changed(member, cx));
@@ -338,9 +343,26 @@ impl Workspace {
                 slot.notice = Some(text.to_string());
             }
         });
+        let mut subscriptions = vec![observe, events];
+        // A member may still be running without a pending approval when
+        // the parent switches permissions. Stop the old grant immediately.
+        if session.read(cx).inherited && let Some(parent) = &origin {
+            let mode = parent.read(cx).mode();
+            let engine = parent.read(cx).agent;
+            let run_id = id.to_owned();
+            subscriptions.push(cx.observe(parent, move |this, parent, cx| {
+                let state = parent.read(cx);
+                if (state.mode() != mode || state.agent != engine)
+                    && this.crew.runs.members.iter().any(|m| m.run == run_id && !m.cancel)
+                {
+                    this.crew_stop_now(&run_id, cx);
+                    this.crew_changed(cx);
+                }
+            }));
+        }
         let job_id = job.map(|index| run.jobs[index].id.clone());
-        self.crew.runs.members.push(Member { run: id.to_owned(), job: job_id, attempt, agent, session: session.clone(), users_before,
-            started: Instant::now(), seen_busy: false, cancel: false, lease, phase: "正在启动".into(), notice: None, _subscriptions: [observe, events] });
+        self.crew.runs.members.push(Member { run: id.to_owned(), name: role.name, job: job_id, attempt, agent, session: session.clone(), users_before,
+            started: Instant::now(), seen_busy: false, cancel: false, lease, phase: "正在启动".into(), notice: None, _subscriptions: subscriptions });
         let sent = session.update(cx, |session, cx| session.submit(prompt, Submission::Send, cwd, false, cx));
         if !sent {
             let Some(index) = self.crew.runs.members.iter().position(|member| member.session == session) else { return true };
@@ -377,14 +399,21 @@ impl Workspace {
 
     fn crew_member_changed(&mut self, member: Entity<Session>, cx: &mut Context<Self>) {
         let Some(index) = self.crew.runs.members.iter().position(|slot| slot.session == member) else { return };
-        let pending = member.read(cx).pending().map(|pending| match pending {
+        let slot = &self.crew.runs.members[index];
+        let parent = self.crew_origin(&slot.run, cx);
+        if let Some(parent) = &parent {
+            let pending = !slot.cancel && member.read(cx).has_request();
+            parent.update(cx, |s,cx| s.relay_request(&member, &slot.name, pending, cx));
+        }
+        // Detached runs have no interactive owner. Never silently allow them.
+        let pending = member.read(cx).pending().filter(|_| parent.is_none()).map(|pending| match pending {
             Pending::Approval { item_id, .. } => (item_id, true),
             Pending::Dialog { item_id, .. } => (item_id, false),
         });
         if let Some((item_id, approval)) = pending {
             member.update(cx, |session, cx| {
                 if approval {
-                    session.answer_approval(item_id, ApprovalChoice::Deny, None, "委派成员只读，不能改动任何东西；请直接回答。".into(), cx);
+                    session.answer_approval(item_id, ApprovalChoice::Deny, None, "主会话已关闭，无法取得审批。".into(), cx);
                 } else {
                     session.answer_dialog(item_id, QuestionAnswer::Cancelled, cx);
                 }

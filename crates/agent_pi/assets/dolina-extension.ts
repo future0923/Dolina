@@ -18,7 +18,7 @@
 
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "tool_search"]);
 const EDIT_TOOLS = new Set(["edit", "write"]);
-const MODES = ["read", "ask", "full"];
+const MODES = ["read", "ask", "edits", "full"];
 
 export const ALLOW = "allow";
 export const ALLOW_SESSION = "allow-session";
@@ -38,7 +38,7 @@ function parseAnswer(raw: string | undefined): { choice?: string; command?: stri
 // ambiguous invocation, a pipeline, stdin, or an explicit timeout.
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, join } from "node:path";
+import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 function customShell(cwd: string): boolean {
   const agent = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
@@ -320,7 +320,66 @@ function commandControl(pi: any, runtime?: ReturnType<typeof runtimeSearch>) {
   });
 }
 
+// The MCP response is authoritative. A model-supplied path, a cached root
+// from another launch or a similarly named tool must never grant write access.
+function testWorkspace(pi: any, service: string) {
+  const merged = service.startsWith("dolina__");
+  const name = merged ? service.slice("dolina__".length) : service;
+  let root: string | undefined;
+  pi.on("tool_result", (event: any, ctx: any) => {
+    if (merged ? event.toolName !== "mcp__dolina__tool_call" || event.input?.name !== name + ".project_inspect"
+               : event.toolName !== "mcp__" + name.replace(/[^A-Za-z0-9_]/g, "_") + "__project_inspect") return;
+    root = undefined;
+    if (event.isError) return;
+    try {
+      const { project, tests } = JSON.parse(event.content.find((part: any) => part.type === "text").text);
+      if (realpathSync(project) !== realpathSync(ctx.cwd) || !isAbsolute(tests)) return;
+      const dir = resolve(tests);
+      if (dir === resolve(project) || dir === join(project, "testlab") ||
+          /[/\\]teams[/\\][^/\\]+[/\\][^/\\]+$/.test(dir)) root = dir;
+    } catch { /* A failed or malformed inspection cannot establish a writable root. */ }
+  });
+  return (cwd: string, file: unknown) => {
+    if (!root || typeof file !== "string" || !file || /^(~|@|file:)/.test(file)) return false;
+    const path = resolve(cwd, file);
+    const local = relative(root, path);
+    if (!local || isAbsolute(local) || local.split(sep).some(x => x === ".." || x === ".git")) return false;
+    // A Playwright config can coexist with a product at the repo root.
+    if (resolve(cwd) === root && !/^(tests|rules|kit|fixtures|flows|helpers|pages)([/\\]|$)|^(playwright\.config\.[cm]?[jt]s|testlab\.[\w.-]+|package(-lock)?\.json|tsconfig\.json|\.gitignore)$/.test(local)) return false;
+    let part = root;
+    try {
+      if (lstatSync(root, {throwIfNoEntry:false})?.isSymbolicLink()) return false;
+      for (const segment of local.split(sep)) {
+        part = join(part, segment);
+        const stat = lstatSync(part, {throwIfNoEntry:false});
+        if (!stat) break;
+        if (stat.isSymbolicLink() || (!stat.isDirectory() && (!stat.isFile() || stat.nlink > 1))) return false;
+      }
+      return true;
+    } catch { return false; }
+  };
+}
+
+// Do not let "accept edits" implicitly authorize editing outside the checkout.
+function workspaceEdit(cwd: string, file: unknown): boolean {
+  if (typeof file !== "string" || !file || /^(~|@|file:)/.test(file)) return false;
+  const local = relative(cwd, resolve(cwd, file));
+  if (!local || isAbsolute(local) || local.split(sep).some(x => x === ".." || x === ".git")) return false;
+  try {
+    let part = cwd;
+    for (const segment of local.split(sep)) {
+      part = join(part, segment);
+      const stat = lstatSync(part, {throwIfNoEntry:false});
+      if (!stat) break;
+      if (stat.isSymbolicLink() || (!stat.isDirectory() && (!stat.isFile() || stat.nlink > 1))) return false;
+    }
+    return true;
+  } catch { return false; }
+}
+
 export default function (pi: any) {
+  const withinTests = process.env.DOLINA_TEST_SERVICE ? testWorkspace(pi, process.env.DOLINA_TEST_SERVICE) : undefined;
+  delete process.env.DOLINA_TEST_SERVICE;
   let mode = MODES.includes(process.env.DOLINA_APPROVAL ?? "") ? process.env.DOLINA_APPROVAL : "ask";
   const injectedProviders = process.env.DOLINA_PI_PROVIDERS;
   delete process.env.DOLINA_PI_PROVIDERS;
@@ -380,6 +439,27 @@ export default function (pi: any) {
       approvedPrefixes.push(`mcp__${String(name).replace(/[^A-Za-z0-9_]/g, "_")}__`);
     }
   } catch {}
+  // Native errors never pass through the MCP bridge. Keep only per-turn
+  // digests, and leave the tool's own evidence and status intact.
+  if (approvedPrefixes.includes("mcp__dolina_work__")) {
+    const failures = new Set<string>();
+    let warned = false;
+    pi.on("agent_start", () => { failures.clear(); warned = false; });
+    pi.on("tool_result", (event: any, ctx: any) => {
+      if (ctx.mode !== "rpc" || mode === "read" || warned || !event.isError ||
+          !["read", "ls", "grep", "find", "bash"].includes(event.toolName) ||
+          !Array.isArray(event.content)) return;
+      const message = event.content.find((part: any) => part.type === "text")?.text;
+      if (typeof message !== "string" || !message || /cancel|abort|denied|declined|reject|interrupt|拒绝|停止|取消/i.test(message)) return;
+      const digest = createHash("sha256").update(event.toolName).update(message.slice(0, 4096)).digest("hex");
+      if (!failures.has(digest)) {
+        if (failures.size < 12) failures.add(digest);
+        return;
+      }
+      warned = true;
+      return {content: [...event.content, {type:"text", text:"Dolina · 同类失败已重复。核对条件和首个错误，按授权范围换方法验证，保留待办。"}]};
+    });
+  }
   if (servers && typeof pi.registerMcpServer === "function") {
     for (const [name, config] of Object.entries(JSON.parse(servers))) {
       try {
@@ -391,14 +471,19 @@ export default function (pi: any) {
       }
     }
   }
-  // read: block everything but reading. ask: confirm commands. full: never ask.
+  // Session grants belong to one mode only.
   const allowedForSession = new Set<string>();
+  const builtin = (name: string) => {
+    const info = pi.getAllTools?.().find((item: any) => item.name === name);
+    return !info?.sourceInfo || info.sourceInfo.path === `builtin:${name}`;
+  };
 
   pi.registerCommand("dolina-approval", {
-    description: "Set Dolina permission mode: read, ask, or full",
+    description: "Set Dolina permission mode: read, ask, edits, or full",
     handler: async (args: string) => {
       const next = (args ?? "").trim();
       if (MODES.includes(next) && next !== mode) {
+        allowedForSession.clear();
         mode = next;
         runtime?.invalidate();
       }
@@ -406,16 +491,25 @@ export default function (pi: any) {
   });
 
   pi.on("tool_call", async (event: any, ctx: any) => {
-    if (ctx.mode !== "rpc" || mode === "full") return;
+    if (ctx.mode !== "rpc") return;
     const tool = event.toolName as string;
-    if (READ_ONLY_TOOLS.has(tool)) return;
+    if (withinTests && mode !== "read" && EDIT_TOOLS.has(tool) && !withinTests(ctx.cwd, event.input?.path)) {
+      const file = String(event.input?.path ?? "");
+      const allowed = file && await ctx.ui.confirm("允许本次修改测试工程以外的文件？", file);
+      if (!allowed) return {block:true, reason:"仅允许在 project_inspect 确认的测试工程内编写用例。业务工程只读，请勿通过命令绕过。"};
+      return;
+    }
+    if (mode === "full") return;
+    if (READ_ONLY_TOOLS.has(tool) && builtin(tool)) return;
     if (tool === "mcp__dolina_images__view_image" && approvedPrefixes.includes("mcp__dolina_images__")) return;
-    // The called agent only reads; Dolina runs it read-only.
+    // Dolina caps each delegate at the calling session’s permissions.
     if (tool.startsWith("mcp__dolina_crew__") && approvedPrefixes.includes("mcp__dolina_crew__")) return;
     if (mode === "read") {
       return { block: true, reason: "Dolina is in read-only mode. Only read and search tools are allowed." };
     }
-    if (EDIT_TOOLS.has(tool) || allowedForSession.has(tool)) return;
+    if (mode === "edits" && builtin(tool) && EDIT_TOOLS.has(tool) &&
+        (withinTests || workspaceEdit(ctx.cwd, event.input?.path))) return;
+    if (allowedForSession.has(tool)) return;
     if (approvedPrefixes.some((prefix) => tool.startsWith(prefix))) return;
 
     const answer = parseAnswer(await ctx.ui.select(`dolina-approval:${event.toolCallId}`, [ALLOW, ALLOW_SESSION, DENY]));

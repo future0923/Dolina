@@ -23,10 +23,11 @@ pub static DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     cli: "pi",
     modes: &[
         ModeEntry { mode: PermissionMode::ReadOnly, label: "只读", description: "只读文件和搜索，不做任何改动" },
-        ModeEntry { mode: PermissionMode::AcceptEdits, label: "执行命令前询问", description: "改文件直接进行，运行命令前问你" },
+        ModeEntry { mode: PermissionMode::Ask, label: "请求审批", description: "改文件和运行命令前问你" },
+        ModeEntry { mode: PermissionMode::AcceptEdits, label: "自动接受编辑", description: "自动接受编辑，运行命令前问你" },
         ModeEntry { mode: PermissionMode::Bypass, label: "完全访问", description: "不再询问，直接改文件和运行命令" },
     ],
-    default_mode: PermissionMode::AcceptEdits,
+    default_mode: PermissionMode::Ask,
     read_only_mode: Some(PermissionMode::ReadOnly),
     capabilities: Capabilities { steer: true, follow_up: true, compact: true, auto_compaction: true, fork: true, export_html: true },
 };
@@ -47,6 +48,7 @@ impl PiAdapter {
                     .ok()
             })
             .as_deref()
+            .filter(|path| path.is_file())
     }
 
     pub fn commands_at(&self, program: &Path, cwd: &Path) -> Result<Vec<AgentCommand>, String> {
@@ -175,9 +177,17 @@ impl AgentAdapter for PiAdapter {
         if let Some(excluded) = excluded_mcp_tools(&launch.extensions.disabled_mcp) {
             args.extend(["--exclude-tools".into(), excluded]);
         }
-        if let Some(extension) = self.extension() {
+        let extension = self.extension();
+        if let Some(extension) = extension {
             args.push("--extension".to_string());
             args.push(extension.display().to_string());
+        }
+        match &launch.extensions.persistence {
+            agent_core::SessionPersistence::Ephemeral if launch.resume.is_none() => args.push("--no-session".into()),
+            agent_core::SessionPersistence::Managed(dir) => {
+                args.extend(["--session-dir".into(), dir.display().to_string()]);
+            }
+            _ => {}
         }
         if let Some(session) = &launch.resume {
             args.push("--session".to_string());
@@ -193,7 +203,7 @@ impl AgentAdapter for PiAdapter {
                     injection.model_id.clone(),
                 ]);
             }
-            if !injection.providers.is_empty() && self.extension().is_some() {
+            if !injection.providers.is_empty() && extension.is_some() {
                 let mut specs = Vec::with_capacity(injection.providers.len());
                 for (index, provider) in injection.providers.iter().enumerate() {
                     let key_env = provider
@@ -245,11 +255,14 @@ impl AgentAdapter for PiAdapter {
                 env.push(("DOLINA_PI_PROVIDERS".into(), Value::Array(specs).to_string()));
             }
         }
-        if self.extension().is_some() {
+        if extension.is_some() {
+            if let Some(server) = &launch.extensions.test_service {
+                env.push(("DOLINA_TEST_SERVICE".into(), server.clone()));
+            }
             env.push(("DOLINA_COMMAND_CONTROL".into(), "1".into()));
             env.push(("DOLINA_RUNTIME_SEARCH".into(), if launch.extensions.runtime_search { "1" } else { "0" }.into()));
         }
-        if let Some(text) = &launch.extensions.user_preferences && self.extension().is_some() {
+        if let Some(text) = &launch.extensions.user_preferences && extension.is_some() {
             env.push(("DOLINA_USER_PREFERENCES".into(), text.clone()));
         }
         if !launch.extensions.mcp.is_empty() {

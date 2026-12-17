@@ -588,12 +588,13 @@ pub fn split_risk(reply: &str) -> (String, Option<bool>) {
     }
 }
 
-/// The message a member receives. It only reads and answers.
+/// The member receives its own pinned role scope and selected attachments.
 pub fn prompt(run: &Run, index: usize) -> String {
     let job = &run.jobs[index];
     let role = &job.seat.role;
-    let mut out = format!("你是「{}」。Dolina 把一项只读任务委派给你，你的回答会返回给发起任务的对话。\n\n## 角色指令\n{}\n",
-        role.name, role.task.trim());
+    let scope = if role.access == Access::Inherit { "任务" } else { "只读任务" };
+    let mut out = format!("{}\n你是「{}」。Dolina 把一项{scope}委派给你，你的回答会返回给发起任务的对话。\n\n## 角色指令\n{}\n",
+        crate::extensions::work_context::MEMBER, role.name, role.task.trim());
     let task = job.seat.task.trim();
     if !task.is_empty() { out.push_str(&format!("\n## 本次任务\n{task}\n")); }
     out.push_str(&format!("\n## 用户的请求\n{}\n", run.text.trim()));
@@ -609,9 +610,13 @@ pub fn prompt(run: &Run, index: usize) -> String {
             for other in earlier { out.push_str(&format!("### {}\n{}\n", other.seat.role.name, clip(&other.out))); }
         }
     }
+    if role.access == Access::Inherit {
+        out.push_str(&format!("\n按主会话授权完成任务，需要权限时等待用户审批，不再委派。说明实际操作、验证和遗留风险。最后单独一行写「{RISK_YES}」或「{RISK_NO}」。\n"));
+        return out;
+    }
     let scope = match role.access {
         Access::Input => "只依据上面的任务和列出的材料作答，可以只读打开这些材料，不要浏览其他文件。",
-        Access::Snapshot => "可以只读查看当前项目，不要修改任何东西。",
+        Access::Snapshot | Access::Inherit => "可以只读查看当前项目，不要修改任何东西。",
     };
     out.push_str(&format!("\n## 要求\n- {scope}\n- 不写入文件，不运行会改变状态的命令，不再委派给其他智能体。\n- 给出结论、证据位置和仍需核实的事项。\n- 最后单独一行写「{RISK_YES}」或「{RISK_NO}」，表示是否发现需要处理的风险。\n"));
     out
@@ -619,13 +624,17 @@ pub fn prompt(run: &Run, index: usize) -> String {
 
 /// The message a member receives when the main agent calls it while it works.
 pub fn call_prompt(role: &Role, task: &str) -> String {
+    if role.access == Access::Inherit {
+        return format!("{}\n你是「{}」。在主会话授权范围内完成分工，必要时使用工具、执行命令并等待主会话审批。不得再次委派。\n## 角色指令\n{}\n## 主 Agent 的任务\n{}",
+            crate::extensions::work_context::MEMBER, role.name, role.task.trim(), task.trim());
+    }
     let scope = match role.access {
         Access::Input => "只依据下面的任务作答，不要浏览任务里没有提到的文件。",
-        Access::Snapshot => "可以只读查看当前项目，不要修改任何东西。",
+        Access::Snapshot | Access::Inherit => "可以只读查看当前项目，不要修改任何东西。",
     };
-    format!("你是「{}」。主 Agent 正在工作，它把一项只读子任务交给你，你的回答会原样交还给它。\n\n## 角色指令\n{}\n\n## 主 Agent 的任务\n{}\n\n\
+    format!("{}\n你是「{}」。主 Agent 正在工作，它把一项只读子任务交给你，你的回答会原样交还给它。\n\n## 角色指令\n{}\n\n## 主 Agent 的任务\n{}\n\n\
         ## 要求\n- {scope}\n- 不写入文件，不运行会改变状态的命令，不再委派给其他智能体。\n- 直接给出结论、证据位置和仍需核实的事项，简洁回答。\n",
-        role.name, role.task.trim(), task.trim())
+        crate::extensions::work_context::MEMBER, role.name, role.task.trim(), task.trim())
 }
 
 /// The question the main agent answers in 自主调度: whom to call, if anyone.
@@ -891,6 +900,16 @@ mod tests {
     }
 
     fn run(plan: Plan) -> Run { Run::new(plan, "审查退款重试".into(), vec![], PathBuf::from("/tmp"), None, 0, 1) }
+
+    #[test]
+    fn delegated_prompts_retain_goal_and_scope() {
+        let member = role("甲", "pi");
+        let run = run(Plan::roles(vec![member.clone()], false));
+        for text in [prompt(&run, 0), call_prompt(&member, &run.text)] {
+            assert!(text.contains(&run.text) && text.contains("只读"));
+            assert!(text.contains(crate::extensions::work_context::MEMBER));
+        }
+    }
 
     #[test]
     fn operation_identity_survives_member_reordering_and_legacy_restore() {

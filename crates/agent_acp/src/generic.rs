@@ -48,8 +48,8 @@ fn session_lost(message: &str) -> bool {
 fn mode_entry(mode: PermissionMode) -> ModeEntry {
     match mode {
         PermissionMode::AcceptEdits => ModeEntry { mode, label: "自动接受编辑", description: "自动批准编辑，其他操作仍会询问" },
-        PermissionMode::Bypass => ModeEntry { mode, label: "全部自动批准", description: "自动批准所有工具操作" },
-        _ => ModeEntry { mode: PermissionMode::Ask, label: "询问", description: "需要权限时询问" },
+        PermissionMode::Bypass => ModeEntry { mode, label: "完全访问", description: "自动批准所有工具操作" },
+        _ => ModeEntry { mode: PermissionMode::Ask, label: "请求审批", description: "需要权限时询问" },
     }
 }
 

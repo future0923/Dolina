@@ -120,6 +120,7 @@ impl Render for DraggedTab {
 /// Selection state of the panel that replaces the composer.
 #[derive(Default)]
 struct Dock {
+    owner: Option<gpui_kit::EntityId>,
     item_id: Option<u64>,
     /// The MCP write request Dolina itself is asking about.
     extension: Option<u64>,
@@ -609,7 +610,7 @@ impl Pane {
 
     /// Put keyboard focus where the user types next: the panel when the agent waits, the composer otherwise.
     pub fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let waiting = self.active_session().is_some_and(|session| session.read(cx).pending().is_some());
+        let waiting = self.active_session().is_some_and(|session| session.read(cx).status() == Status::NeedsApproval);
         if !waiting {
             self.composer.update(cx, |composer, cx| composer.focus(window, cx));
         } else if self.dock.saying {
@@ -977,7 +978,11 @@ impl Pane {
             window.push_notification(format!("插件命令 /{alias} 已不可用，草稿已保留"), cx);
             return;
         }
-        if text.is_empty() && session.read(cx).draft_attachments.is_empty() {
+        if session.read(cx).draft_attachments.is_empty() && (text.is_empty()
+            || content.tokens().first().is_some_and(|span| span.range().start == 0
+                && content.text()[span.range().end..].trim().is_empty()
+                && slash::plugin_token(span.token()).is_some_and(|(owner, alias)|
+                    crate::extensions::plugin_task::reference(owner, alias).is_some()))) {
             return;
         }
         let state=session.read(cx);
@@ -1117,6 +1122,7 @@ impl Pane {
             PermissionMode::ReadOnly | PermissionMode::Plan => "plan",
             PermissionMode::Ask => "default",
             PermissionMode::AcceptEdits => "acceptEdits",
+            PermissionMode::Auto => "auto",
             PermissionMode::Bypass => "bypassPermissions",
         };
         let agent = state.agent;
@@ -1258,7 +1264,7 @@ impl Pane {
 
     pub(crate) fn insert_plugin_command(&mut self, name: &str, plugin: &str, window: &mut Window, cx: &mut Context<Self>) {
         let composer = self.composer.read(cx);
-        if composer.is_composing() || self.active_session().is_none_or(|session| session.read(cx).pending().is_some()) {
+        if composer.is_composing() || self.active_session().is_none_or(|session| session.read(cx).status() == Status::NeedsApproval) {
             window.push_notification("请先结束输入或处理当前审批", cx);
             return;
         }
@@ -1552,9 +1558,14 @@ impl Pane {
     // The panel that replaces the composer
     // -----------------------------------------------------------------------
 
+    fn dock_session(&self, cx: &App) -> Option<Entity<Session>> {
+        let session = self.active_session()?;
+        Some(session.read(cx).request_owner().map_or(session, |(_, member)| member).clone())
+    }
+
     /// Reset the panel when the request it shows changes.
     fn sync_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.active_session().cloned() else {
+        let Some(session) = self.dock_session(cx) else {
             return;
         };
         let extension = session.read(cx).extension_prompt().map(|prompt| prompt.id);
@@ -1563,11 +1574,12 @@ impl Pane {
             Pending::Dialog { item_id, question, .. } => (item_id, None, Some(question.prefill.clone().unwrap_or_default())),
         });
         let current = pending.as_ref().map(|(id, _, _)| *id);
-        if current == self.dock.item_id && extension == self.dock.extension {
+        let owner = (current.is_some() || extension.is_some()).then(|| session.entity_id());
+        if self.dock.owner == owner && current == self.dock.item_id && extension == self.dock.extension {
             return;
         }
         let had_dock = self.dock.item_id.is_some() || self.dock.extension.is_some();
-        self.dock = Dock { item_id: current, extension, shown: Some(Instant::now()), ..Dock::default() };
+        self.dock = Dock { owner, item_id: current, extension, shown: Some(Instant::now()), ..Dock::default() };
         match pending {
             Some((_, command, prefill)) => {
                 let command = command.unwrap_or_default();
@@ -1590,11 +1602,14 @@ impl Pane {
     }
 
     fn dock_options(&self, cx: &App) -> Vec<(SharedString, bool)> {
-        let Some(session) = self.active_session() else {
+        let Some(session) = self.dock_session(cx) else {
             return Vec::new();
         };
         let session = session.read(cx);
         if let Some(prompt) = session.extension_prompt() {
+            if prompt.member_tests.is_some() {
+                return vec![("仅允许这一次".into(), false), ("本次对话允许相同的子智能体测试".into(), false), ("拒绝".into(), true)];
+            }
             if prompt.app.is_some() {
                 return vec![("仅本次允许".into(), false), ("始终允许".into(), false), ("拒绝".into(), true)];
             }
@@ -1613,8 +1628,11 @@ impl Pane {
         match session.pending() {
             Some(Pending::Approval { tool, .. }) if tool.approval_prompt.is_some() => {
                 let prompt = tool.approval_prompt.as_ref().unwrap();
-                prompt.choices.iter().map(|choice| {
+                let offer = session.command_offer(tool);
+                let local = offer.is_some();
+                let mut options: Vec<_> = prompt.choices.iter().map(|choice| {
                     let label = match choice {
+                        ApprovalChoice::Allow if local => "仅允许这一次",
                         ApprovalChoice::Allow if prompt.allow_for_turn => "仅本轮允许",
                         ApprovalChoice::Allow if tool.name == "fileChange" => "允许修改",
                         ApprovalChoice::Allow => "允许运行",
@@ -1623,7 +1641,15 @@ impl Pane {
                         ApprovalChoice::Deny => "拒绝",
                     };
                     (label.into(), *choice == ApprovalChoice::Deny)
-                }).collect()
+                }).collect();
+                if let Some(offer) = offer {
+                    let label = match offer.label() {
+                        Some(rule) => format!("本对话内不再询问 {rule}").into(),
+                        None => "本次对话允许相同命令".into(),
+                    };
+                    options.insert(1, (label, false));
+                }
+                options
             }
             Some(Pending::Approval { .. }) => {
                 let edited = self.command_edited(cx);
@@ -1674,13 +1700,17 @@ impl Pane {
     }
 
     fn dock_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.active_session().cloned() else {
+        let Some(session) = self.dock_session(cx) else {
             return;
         };
-        if self.dock.leaving.is_some() { return; }
+        if self.dock.leaving.is_some() || self.dock.owner != Some(session.entity_id()) { return; }
         if let Some(prompt) = session.read(cx).extension_prompt().filter(|prompt| self.dock.extension == Some(prompt.id)) {
             let (id, remembers) = (prompt.id, prompt.project_rule.is_some() || prompt.app.is_some());
             let Some(selected) = self.dock.selected else { return; };
+            if prompt.member_tests.is_some() && selected == 1 {
+                self.leave_dock(session, cx, move |s, cx| s.allow_tests_here(id, cx));
+                return;
+            }
             if prompt.category.is_some() && remembers { match selected {0=>self.leave_dock(session,cx,move|s,cx|s.decide_extension(id,true,cx)),1=>self.leave_dock(session,cx,move|s,cx|s.remember_session_extension(id,cx)),2=>self.leave_dock(session,cx,move|s,cx|s.remember_extension(id,cx)),_=>self.leave_dock(session,cx,move|s,cx|s.decide_extension(id,false,cx))};return;}
             match (selected, remembers) {
                 (0, _) => self.leave_dock(session, cx, move |s, cx| s.decide_extension(id, true, cx)),
@@ -1694,15 +1724,25 @@ impl Pane {
         };
         let selected = self.dock.selected;
         let (kind, options) = match session.read(cx).pending() {
-            Some(Pending::Approval { tool, .. }) if tool.approval_prompt.is_some() => {
+            Some(Pending::Approval { item_id: pending_id, tool }) if tool.approval_prompt.is_some() => {
                 let prompt = tool.approval_prompt.as_ref().unwrap();
-                let Some(choice) = selected.and_then(|i| prompt.choices.get(i)).copied() else { return; };
+                if item_id != pending_id { return; }
+                let Some(mut index) = selected else { return };
+                if session.read(cx).command_offer(tool).is_some() {
+                    if index == 1 {
+                        let Some(request) = tool.approval_request.clone() else { return };
+                        self.leave_dock(session, cx, move |s, cx| s.allow_command_here(item_id, &request, cx));
+                        return;
+                    }
+                    if index > 1 { index -= 1; }
+                }
+                let Some(choice) = prompt.choices.get(index).copied() else { return };
                 self.leave_dock(session, cx, move |s, cx| s.answer_approval(item_id, choice, None, String::new(), cx));
                 return;
             }
-            Some(Pending::Approval { .. }) => (None, Vec::new()),
-            Some(Pending::Dialog { question, .. }) => (Some(question.kind), question.options.clone()),
-            None => return,
+            Some(Pending::Approval { item_id: id, .. }) if id == item_id => (None, Vec::new()),
+            Some(Pending::Dialog { item_id: id, question, .. }) if id == item_id => (Some(question.kind), question.options.clone()),
+            _ => return,
         };
         let Some(kind) = kind else {
             let edited = self.command_edited(cx).then(|| self.dock_command.read(cx).value().trim().to_string());
@@ -1741,7 +1781,7 @@ impl Pane {
 
     fn leave_dock<R: 'static>(&mut self, session: Entity<Session>, cx: &mut Context<Self>,
         answer: impl FnOnce(&mut Session, &mut Context<Session>) -> R + 'static) {
-        if self.dock.leaving.is_some() { return; }
+        if self.dock.leaving.is_some() || self.dock.owner != Some(session.entity_id()) { return; }
         let key = (self.dock.item_id, self.dock.extension);
         if cx.reduce_motion() {
             session.update(cx, answer);
@@ -1751,9 +1791,14 @@ impl Pane {
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(200)).await;
-            session.update(cx, answer);
+            // An old animated click must not approve a replacement request.
+            let valid = this.read_with(cx, |pane, cx| {
+                pane.dock_session(cx).as_ref() == Some(&session)
+                    && (pane.dock.item_id, pane.dock.extension) == key
+            }).unwrap_or(false);
+            if valid { session.update(cx, answer); }
             this.update(cx, |pane, cx| {
-                if pane.active_session() == Some(&session) && (pane.dock.item_id, pane.dock.extension) == key {
+                if pane.dock.owner == Some(session.entity_id()) && (pane.dock.item_id, pane.dock.extension) == key {
                     pane.dock.leaving = None;
                     pane.dock.selected = None;
                 }
@@ -1763,7 +1808,7 @@ impl Pane {
     }
 
     fn dock_skip(&mut self, cx: &mut Context<Self>) {
-        let (Some(session), Some(item_id)) = (self.active_session().cloned(), self.dock.item_id) else {
+        let (Some(session), Some(item_id)) = (self.dock_session(cx), self.dock.item_id) else {
             return;
         };
         self.leave_dock(session, cx, move |s, cx| s.answer_dialog(item_id, QuestionAnswer::Skipped, cx));
@@ -2016,7 +2061,7 @@ impl Pane {
     fn render_thread(&self, session: &Entity<Session>, gutter: Pixels, side_inset: f32, cx: &mut Context<Self>) -> AnyElement {
         let (loading, scroller, group) = {
             let session = session.read(cx);
-            (session.loading, session.scroller.clone(), session.group.is_some())
+            (session.loading && session.items.is_empty(), session.scroller.clone(), session.group.is_some())
         };
         if loading {
             return v_flex().flex_1().items_center().justify_center().child(running_mark(16.)).into_any_element();
@@ -2055,6 +2100,8 @@ impl Pane {
                     }
                     let state = render_session.read(cx);
                     let progress = state.context_progress() && index == state.items.len() + usize::from(state.gate);
+                    let launch = state.launch_row()
+                        && index == state.items.len() + usize::from(state.gate) + usize::from(state.context_progress());
                     let gate = state.gate && index == state.items.len();
                     div()
                         .w_full()
@@ -2063,6 +2110,8 @@ impl Pane {
                         .when(index == 0, |this| this.pt(px(6.)))
                         .child(if progress {
                             timeline::compaction_progress_row()
+                        } else if launch {
+                            timeline::launch_row(&render_session, window, cx)
                         } else if gate {
                             render_gate(&render_session, &probe_owner, &pane, cx)
                         } else {
@@ -2412,14 +2461,20 @@ impl Pane {
         let show_thinking = state.agent != AgentKind::Gemini
             || model.as_ref().is_some_and(|model| !model.supported_efforts.is_empty());
         let approval = state.mode();
-        let modes = state.descriptor().modes;
+        let descriptor = state.descriptor();
         let approval_label = state.descriptor().mode(approval).map_or("", |entry| entry.label);
         let reading_state = state.reading_state;
         let context_percent = if reading_state { None } else { state.context_percent() };
         let supports = attachments::supports_images(state.agent, model.as_ref());
         let can_send = can_send && state.work_target != WorkTarget::Creating && self.claude_check.is_none() && state.composer_job.is_none() && !state.draft_attachments.iter().any(|file| file.blocked(supports))
             && state.group.as_ref().is_none_or(|group| group.seats.len() >= crate::group::GROUP_MIN);
-        let has_text = !self.composer.read(cx).value().trim().is_empty() || !state.draft_attachments.is_empty();
+        let input = self.composer.read(cx);
+        let task_ref = input.tokens().first().filter(|span| span.range().start == 0)
+            .and_then(|span| slash::plugin_token(span.token()))
+            .and_then(|(owner, alias)| crate::extensions::plugin_task::reference(owner, alias));
+        let task_only = task_ref.is_some() && input.tokens().first()
+            .is_some_and(|span| input.value()[span.range().end..].trim().is_empty());
+        let has_text = (!task_only && !input.value().trim().is_empty()) || !state.draft_attachments.is_empty();
         let composer_focused = self.composer.read(cx).focus_handle(cx).contains_focused(window, cx);
         let narrow = self.width < 620.;
         let very_narrow = self.width < 480.;
@@ -2443,7 +2498,7 @@ impl Pane {
                 let label = state.descriptor().label;
                 move |mut menu, _, _| {
                 menu = menu.check_side(gpui_kit::component::Side::Right).label(format!("{label} 的权限模式"));
-                for entry in modes {
+                for entry in descriptor.conversation_modes() {
                     let mode = entry.mode;
                     let session = mode_session.clone();
                     menu = menu.item(
@@ -2526,7 +2581,11 @@ impl Pane {
         let group = state.group.is_some();
         let crew_chip = crate::workspace::crew_chip(&self.workspace, session, cx);
         let (agent_picker, mode_picker, model_picker) = match crew_chip.as_ref().and_then(|chip| chip.role.as_ref()) {
-            Some(role) => crate::workspace::crew_locks(role, self.width <= 560., cx),
+            Some(role) => {
+                let (engine, locked, model) = crate::workspace::crew_locks(role, self.width <= 560., cx);
+                let mode = if role.access == crate::crew::Access::Inherit { mode_picker.into_any_element() } else { locked };
+                (engine, mode, model)
+            }
             None => (agent_picker, mode_picker.into_any_element(), model_picker),
         };
         let (plugin_bar, plugin_menu) = composer_plugins::entries(self, state, cx);
@@ -2677,7 +2736,10 @@ impl Pane {
         });
 
         let mono = cx.theme().mono_font_family.clone();
-        let command_hint = {
+        let command_hint = if let Some((task, label, _)) = &task_ref {
+            task_only.then(|| (px(32. + label.chars().map(|c| if c.is_ascii() { 7.1 } else { 14.5 }).sum::<f32>()),
+                task.spec.placeholder.clone()))
+        } else {
             let value = self.composer.read(cx).value();
             slash::leading(&value, slash::commands(state, cx))
                 .filter(|(_, end)| value[*end..].trim().is_empty()
@@ -2802,6 +2864,13 @@ impl Pane {
                 })
                 .token(move |context, window, cx| {
                     let Some(name) = slash::token_name(context.token()) else { return file_reference_label(context).into_any_element(); };
+                    if let Some((task, label, icon)) = &task_ref
+                        && slash::plugin_token(context.token()) == Some((&task.owner, &task.alias))
+                    {
+                        return slash::plugin_label(label.clone(), icon.as_deref(), token_hover, context.is_selected())
+                            .h(context.line_height()).max_w(context.available_width())
+                            .id("composer-plugin-reference").test_support().into_any_element();
+                    }
                     let progress = entrance(token_shown, Duration::from_millis(320), window, cx);
                     let cap = (context.available_width() - px(8.)).max(px(24.));
                     h_flex().relative().h(context.line_height()).pr(px(7.)).max_w(context.available_width())
@@ -3216,7 +3285,7 @@ impl Pane {
                             .when(uncertain, |column| column.child(div().text_size(px(11.)).text_color(color(theme::ACCENT_TEXT))
                                 .child("发送结果未知 · 先核对对话，可编辑后重发")))
                             .when(!body.trim().is_empty(), |column| column.child(
-                                crate::message_refs::body(body, &state.cwd, &self.mention_files, true,
+                                crate::message_refs::body(body, state.extension_overrides.task.as_ref(), &state.cwd, &self.mention_files, true,
                                     slash::commands(state, cx), cx.theme().mono_font_family.clone())))
                             .when(has_files, |column| column.child(attachments::queue_tiles(files))))
                         .when_some(cancel_id.filter(|_| owned && can_steer && !uncertain), |row, id| row.child(
@@ -3291,13 +3360,26 @@ impl Pane {
     }
 
     fn render_dock(&self, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let state = session.read(cx);
+        let delegate = session.read(cx).request_owner();
+        let state = delegate.map_or(session, |(_, member)| member).read(cx);
         let extension = state.extension_prompt().cloned();
         let pending = state.pending().filter(|_| extension.is_none());
         if extension.is_none() && pending.is_none() {
             return None;
         }
         let options = self.dock_options(cx);
+        let command_offer = match &pending {
+            Some(Pending::Approval { tool, .. }) => state.command_offer(tool),
+            _ => None,
+        };
+        let scope_hint: Option<SharedString> = if extension.as_ref().is_some_and(|p| p.member_tests.is_some()) {
+            Some("仅限本项目的隔离目录。测试命令变化时再询问，可随时撤回。".into())
+        } else if let Some(offer) = &command_offer {
+            Some(match offer.names() {
+                Some(names) => format!("仅限本对话和当前目录。以 {names} 开头的命令都会直接运行，参数和脚本不同也不再询问，可随时撤回。").into(),
+                None => "仅限当前目录。参数或脚本内容变化时再询问，可随时撤回。".into(),
+            })
+        } else { None };
         let mono = cx.theme().mono_font_family.clone();
         let saying = self.dock.saying;
         let selected = self.dock.selected;
@@ -3321,7 +3403,7 @@ impl Pane {
             }
             (Some(prompt), _) => {
                 let setup = state.agent.setup();
-                let single = state.agent == AgentKind::Pi && !state.mcp_prompt_asked_by_agent(prompt.id);
+                let single = prompt.member_tests.is_none() && state.agent == AgentKind::Pi && !state.mcp_prompt_asked_by_agent(prompt.id);
                 let via = h_flex().flex_wrap().gap(px(6.)).ml(px(4.)).mb(px(2.)).text_size(px(12.)).text_color(color(theme::MUTED))
                     .child(agents::mark(setup, 16.))
                     .child(match prompt.source.as_deref().filter(|_| prompt.category.is_some()) {
@@ -3347,7 +3429,14 @@ impl Pane {
                     tool.input["paths"].as_array().into_iter().flatten().filter_map(|path| path.as_str()).collect::<Vec<_>>().join("
 ")
                 } else { prompt.target.clone() };
-                let body = v_flex().when(!target.is_empty(), |r| r.child(h_flex()
+                let multiline = command && scope_hint.is_some() && target.contains('\n');
+                let body = v_flex().when(multiline, |r| r.child(h_flex().id("approval-script").test_support()
+                    .mt(px(12.)).gap(px(8.)).px(px(12.)).py(px(9.)).rounded(px(11.)).bg(color(theme::FIELD))
+                    .items_start().max_h(px(130.)).overflow_y_scroll().border_1().border_color(color(theme::LINE_SOFT))
+                    .font_family(mono.clone()).text_size(px(13.)).line_height(relative(1.6))
+                    .child(div().text_color(color(theme::ACCENT)).child("$"))
+                    .child(div().flex_1().min_w_0().child(target.clone()))))
+                    .when(!multiline && !target.is_empty(), |r| r.child(h_flex()
                     .mt(px(12.)).gap(px(8.)).px(px(12.)).py(px(9.)).rounded(px(11.)).bg(color(theme::FIELD))
                     .border_1().border_color(color(theme::LINE_SOFT)).font_family(mono.clone()).text_size(px(13.))
                     .when(command, |r| r.child(div().text_color(color(theme::ACCENT)).child("$"))
@@ -3458,7 +3547,11 @@ impl Pane {
                             .text_size(px(12.))
                             .child((index + 1).to_string()),
                     )
-                    .child(label.clone())
+                    .map(|row| match scope_hint.clone().filter(|_| index == 1) {
+                        Some(hint) => row.child(v_flex().flex_1().min_w_0().gap(px(3.)).child(label.clone())
+                            .child(div().text_size(px(12.)).line_height(relative(1.5)).text_color(color(theme::MUTED)).child(hint))),
+                        None => row.child(label.clone()),
+                    })
                     .when(extension.as_ref().is_some_and(|prompt| prompt.project_rule.is_some() && index == if prompt.category.is_some(){2}else{1}), |this| {
                         this.child(div().ml_auto().flex_none().text_size(px(11.5)).text_color(color(theme::FAINT)).child("可在设置里撤回"))
                     })
@@ -3486,7 +3579,12 @@ impl Pane {
             format!("{left} {suffix}")
         });
 
-        let handoff = (state.can_handoff() && crate::plugins::worker::points::on(crate::plugins::worker::points::HANDOFF)).then(|| {
+        let title = match delegate {
+            Some((name, _)) if title == "运行这条命令？" => format!("允许「{name}」运行这条命令？").into(),
+            Some((name, _)) => format!("「{name}」 · {title}").into(),
+            None => title,
+        };
+        let handoff = (delegate.is_none() && state.can_handoff() && crate::plugins::worker::points::on(crate::plugins::worker::points::HANDOFF)).then(|| {
             h_flex().id("dock-handoff").test_support().role(Role::Button).aria_label("交给其他 Agent…").tab_index(0)
                 .flex_none().h(px(30.)).px(px(10.)).gap(px(6.)).rounded(px(9.)).border_1()
                 .border_color(gpui_kit::transparent_black()).whitespace_nowrap().cursor_pointer()
@@ -3973,7 +4071,8 @@ impl Render for Pane {
         let isolated_only = false;
         let empty = {
             let session = session.read(cx);
-            if group { !started && !session.loading } else { session.items.is_empty() && !session.loading && !session.gate && !crew_only && !isolated_only }
+            if group { !started && !session.loading } else { session.items.is_empty() && !session.loading && !session.gate
+                && !session.launch_row() && !crew_only && !isolated_only }
         };
         let chat = store::is_chat_dir(&session.read(cx).cwd);
         let compact = self.width <= COMPACT_WIDTH;
@@ -5255,7 +5354,9 @@ pub(crate) fn mode_icon(mode: PermissionMode) -> Lucide {
     match mode {
         PermissionMode::ReadOnly => Lucide::Lock,
         PermissionMode::Plan => Lucide::ListChecks,
-        PermissionMode::Ask | PermissionMode::AcceptEdits => Lucide::ShieldCheck,
+        PermissionMode::Ask => Lucide::CircleCheck,
+        PermissionMode::AcceptEdits => Lucide::Shield,
+        PermissionMode::Auto => Lucide::Sparkles,
         PermissionMode::Bypass => Lucide::Zap,
     }
 }
@@ -5263,7 +5364,7 @@ pub(crate) fn mode_icon(mode: PermissionMode) -> Lucide {
 pub(crate) fn mode_color_of(mode: PermissionMode) -> Hsla {
     match mode {
         PermissionMode::ReadOnly | PermissionMode::Plan => color(theme::SLATE),
-        PermissionMode::Ask | PermissionMode::AcceptEdits => color(theme::ACCENT_TEXT),
+        PermissionMode::Ask | PermissionMode::AcceptEdits | PermissionMode::Auto => color(theme::ACCENT_TEXT),
         PermissionMode::Bypass => color(theme::ORANGE),
     }
 }

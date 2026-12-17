@@ -496,3 +496,209 @@ fn run_real_cli(cx: &mut TestAppContext, search: bool) {
         session.update(cx, |s, cx| s.release_if_idle(cx));
     });
 }
+
+#[gpui_kit::test]
+fn streamed_commands_only_change_fold_on_user_input(cx: &mut TestAppContext) {
+    use agent_core::Record;
+    use serde_json::json;
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    let session = window.update(|_, cx| workspace.read(cx).focused_session(cx).unwrap());
+    let frame = |frame| Record::In { at: 1, frame };
+    for (call, manual, failed) in [("silent", false, false), ("stream", false, true), ("inspect", true, true)] {
+        let id = window.update(|w, cx| {
+            session.update(cx, |s,cx| s.apply_records_for_test(&[
+                frame(json!({"type":"tool_execution_start","toolName":"bash","toolCallId":call,"args":{"command":"fixture"}})),
+                frame(json!({"type":"tool_execution_update","toolCallId":call,"partialResult":{"content":"first"}})),
+            ], false,cx));
+            let id = session.read(cx).items.last().unwrap().id;
+            w.render_frame(cx);
+            assert!(!session.read(cx).items.last().unwrap().expanded);
+            if manual { w.click(("step", id), cx); }
+            id
+        });
+        window.run_until_parked();
+        window.update(|w, cx| {
+            session.update(cx, |s,cx| s.apply_records_for_test(&[
+                frame(json!({"type":"tool_execution_update","toolCallId":call,"partialResult":{"content":"more"}})),
+                frame(json!({"type":"tool_execution_end","toolName":"bash","toolCallId":call,"isError":failed,"result":{"content":"done"}})),
+            ], false,cx));
+            w.render_frame(cx);
+            let s = session.read(cx);
+            assert_eq!(s.items[s.index_of(id).unwrap()].expanded, manual);
+        });
+    }
+}
+
+#[cfg(unix)]
+fn pending_rule(session: &Entity<Session>, cx: &App) -> Option<String> {
+    let s = session.read(cx);
+    let Some(Pending::Approval { tool, .. }) = s.pending() else { return None };
+    s.command_offer(tool)?.label()
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn command_session_grants_use_prefixes_and_can_be_revoked(cx: &mut TestAppContext) {
+    use agent_core::{ApprovalOutcome, Record};
+    use serde_json::json;
+    let (cwd, mut window, session, _workspace) = send_to_slow_codex(cx, "");
+    cx.update(|cx| cx.set_reduce_motion(true));
+    wait_for(&mut window, "mock Codex thread", Duration::from_secs(15), |w| {
+        w.update(|_, cx| session.read(cx).items.iter().any(|row| matches!(row.kind, ItemKind::User { .. })))
+    });
+    let started = std::cell::Cell::new(0u64);
+    let ask = |window: &mut VisualTestContext, call: &str, script: &str| {
+        started.set(started.get() + 1);
+        let argv = json!(["/bin/zsh", "-lc", script]);
+        window.update(|w, cx| {
+            session.update(cx, |s, cx| {
+                s.apply_records_for_test(&[Record::In { at: agent_core::now_ms(), frame: json!({
+                "id":call,"method":"item/commandExecution/requestApproval",
+                "params":{"kind":"command","threadId":"0193b5a2-7c1e-7a51-9c3f-1d2e3f4a5b6c","itemId":call,"turnId":call,
+                    "startedAtMs":started.get(),"environmentId":"local","reason":"预览原型",
+                    "cwd":cwd.path(),"command":format!("/bin/zsh -lc \"{}\"", script.replace('"', "\\\"")),
+                    "proposedExecpolicyAmendment":argv,
+                    "availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":argv}},"cancel"]}
+            }) }],false,cx)
+            });
+            w.render_frame(cx);
+            session
+                .read(cx)
+                .items
+                .iter()
+                .find(|i| matches!(&i.kind, ItemKind::Tool(t) if t.call_id == call))
+                .unwrap()
+                .id
+        })
+    };
+    let script = "ego-browser nodejs <<'EOF'\nconst t=await taskSpace(2);console.log(`${t}`)\nEOF";
+    let once = ask(&mut window, "once", script);
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        assert_eq!(pending_rule(&session, cx).as_deref(), Some("ego-browser nodejs …"));
+        w.click(("dock-option", 0usize), cx);
+        assert!(session.read(cx).grant_line(once).is_none());
+    });
+    window.simulate_resize(gpui_kit::size(px(900.), px(560.)));
+    window.run_until_parked();
+    let original = ask(&mut window, "one", script);
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("approval-script").visible());
+        for n in 0..3usize {
+            let option = w.find(("dock-option", n)).bounds();
+            assert!(option.right() <= px(900.) && option.bottom() <= px(560.));
+        }
+        w.press("enter", cx);
+        assert!(session.read(cx).pending().is_some());
+        w.click(("dock-option", 1usize), cx);
+    });
+    window.run_until_parked();
+    window.simulate_resize(gpui_kit::size(px(1400.), px(860.)));
+    window.run_until_parked();
+    // A different script, a later timestamp and a new turn still match the prefix.
+    let repeated = ask(&mut window, "two", &script.replace("taskSpace(2)", "taskSpace(\"审核\")"));
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        let s = session.read(cx);
+        assert!(s.pending().is_none());
+        assert!(s.grant_line(original).unwrap().1);
+        let (summary, active, reused) = s.grant_line(repeated).unwrap();
+        assert!(active && reused && summary == "ego-browser nodejs …");
+        assert!(matches!(&s.items[s.index_of(repeated).unwrap()].kind, ItemKind::Tool(t)
+            if matches!(t.approval, Some(ApprovalOutcome::Allowed { always:false, .. }))));
+    });
+    // Every part of a compound command must be covered.
+    ask(&mut window, "mixed", &format!("{script}\nrm -rf build"));
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(session.read(cx).pending().is_some());
+        assert_eq!(pending_rule(&session, cx).as_deref(), Some("ego-browser nodejs …、rm …"));
+        w.click(("dock-option", 0usize), cx);
+    });
+    window.run_until_parked();
+    // Revoking from any row that used the grant ends it; the next request asks again.
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        w.click(("revoke-session", repeated), cx);
+        assert!(!session.read(cx).grant_line(original).unwrap().1);
+    });
+    ask(&mut window, "three", script);
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(session.read(cx).pending().is_some());
+        w.click(("dock-option", 2usize), cx);
+        assert!(session.read(cx).pending().is_none());
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+fn member_session_grants_are_scoped_to_isolated_tests(cx: &mut TestAppContext) {
+    use crate::{crew::development::scratch::MemberTest, extensions::approval::Gate};
+    let cwd = tempfile::tempdir().unwrap();
+    let manifest = "Cargo.toml".to_owned();
+    std::fs::write(cwd.path().join(&manifest), "[workspace]\n").unwrap();
+    let cmd = agent_orchestration::isolated_edit::member_test(
+        cwd.path(),
+        cwd.path(),
+        &[manifest].into_iter().collect(),
+        &[],
+        &std::env::var_os("PATH").unwrap(),
+    )
+    .unwrap();
+    palette_host(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    let session = window.update(|_, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        let gate = Gate::listen().unwrap();
+        gate.begin(true);
+        session.update(cx, |s, cx| s.attach_gate_for_test(gate, cx));
+        session
+    });
+    let ask = |w: &mut VisualTestContext, member| {
+        let permit =
+            w.update(|_, cx| session.read(cx).extension_gate_for_test().unwrap().member_permission().unwrap());
+        let command = cmd.clone();
+        std::thread::spawn(move || {
+            permit(vec![MemberTest { member, label: command.display().to_owned(), command }])
+        })
+    };
+    let wait_prompt = |w: &mut VisualTestContext| {
+        wait_for(w, "isolated tests", Duration::from_secs(3), |w| {
+            w.update(|_, cx| session.read(cx).extension_prompt().is_some())
+        })
+    };
+    let first = ask(&mut window, 1);
+    wait_prompt(&mut window);
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        assert_eq!(session.read(cx).extension_prompt().unwrap().preview, "成员 1 · cargo test");
+        w.press("down", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+        assert!(session.read(cx).extension_prompt().is_none());
+    });
+    assert!(first.join().unwrap());
+    window.update(|_, cx| session.read(cx).extension_gate_for_test().unwrap().begin(true));
+    let next = ask(&mut window, 2);
+    wait_for(&mut window, "remembered member test", Duration::from_secs(3), |_| next.is_finished());
+    assert!(next.join().unwrap());
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        let s = session.read(cx);
+        let row = s.items.last().unwrap().id;
+        assert!(s.grant_line(row).unwrap().2);
+        w.click(("revoke-session", row), cx);
+    });
+    let revoked = ask(&mut window, 2);
+    wait_prompt(&mut window);
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        w.click(("dock-option", 2usize), cx);
+    });
+    assert!(!revoked.join().unwrap());
+}

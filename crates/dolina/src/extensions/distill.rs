@@ -96,14 +96,18 @@ const SECRETS: [&str; 10] = [
     "密钥",
 ];
 
+pub(super) fn looks_sensitive(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    SECRETS.iter().any(|key| low.contains(key))
+}
+
 /// The newest user messages the model may read: at most 20, 1500
 /// characters each and 9000 in all, skipping anything that looks like a secret.
 pub(crate) fn excerpts(user: &[String]) -> Vec<String> {
     let mut remaining = 9_000;
     let mut picked = vec![];
     for text in user.iter().rev() {
-        let low = text.to_ascii_lowercase();
-        if SECRETS.iter().any(|key| low.contains(key)) {
+        if looks_sensitive(text) {
             continue;
         }
         let excerpt = text.chars().take(remaining.min(1500)).collect::<String>();
@@ -299,6 +303,7 @@ fn run_with_paths(root: &Path, snapshot: Snapshot, paths: &Paths) -> Result<usiz
             session: snapshot.id.clone(),
             dir: project.display().to_string(),
             quote: candidate.quote.trim().to_owned(),
+            environment: String::new(),
             at: 0,
         };
         if matches!(memory::save(root, input, memory::FROM_INFERRED, Some(source))?, memory::Saved::Added(_)) {

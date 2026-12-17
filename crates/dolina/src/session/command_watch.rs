@@ -135,9 +135,6 @@ impl Session {
         if output_changed {
             watch.last_output = now;
             watch.waiting = false;
-            if row.toggled.is_none() && !tool.output.is_empty() {
-                row.expanded = true;
-            }
         }
         if watch.phase == Phase::Ending {
             return;

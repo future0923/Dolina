@@ -95,7 +95,7 @@ fn read(store: &ConversationStore, room: ConversationId, path: &Path) -> io::Res
             ));
         }
         let agent = AgentKind::from_id(&meta.agent).ok_or(io::ErrorKind::InvalidData)?;
-        let stages = StageLog::read_stages(&store.active_stages(&meta));
+        let stages = Vec::new(); // Indexed members load only when opened or resumed.
         members.push(History {
             meta,
             agent,
@@ -188,6 +188,42 @@ impl Session {
         true
     }
 
+    pub(crate) fn load_member_history(&mut self, cx: &mut Context<Self>) {
+        if self.loading { return; }
+        let Some(dir) = self.member_history.clone() else { return };
+        self.loading = true;
+        cx.spawn(async move |this,cx| {
+            let stages = cx.background_spawn(async move { StageLog::read_stages(&dir) }).await;
+            let _ = this.update(cx, |member,cx| {
+                member.loading = false;
+                member.member_history = None;
+                member.runner.driver_mut().restore(None, &stages);
+                if stages.is_empty() {
+                    member.runner.note(Level::Warning, "子智能体的本地对话记录不可用".into());
+                }
+                member.sync_rows(None, cx);
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    pub(crate) fn member_dialogue(&self) -> Vec<(String,String)> {
+        let line = |kind: &ItemKind| match kind {
+            ItemKind::Assistant { text, .. } => Some(("成员".into(), text.clone())),
+            ItemKind::User { text } => Some(("任务".into(), text.clone())),
+            _ => None,
+        };
+        if let Some(dir) = &self.member_history {
+            let mut driver = self.agent.adapter().create_driver(DriverOptions {
+                title: None, resume: None, mode: PermissionMode::ReadOnly,
+            });
+            driver.restore(None, &StageLog::read_stages(dir));
+            driver.items().iter().rev().filter_map(|item| line(&item.kind)).collect()
+        } else {
+            self.items.iter().rev().filter_map(|item| line(&item.kind)).collect()
+        }
+    }
+
     pub(super) fn restore_teams(&mut self, mut teams: Vec<SavedTeam>, cx: &mut Context<Self>) {
         if teams.is_empty() {
             return;
@@ -217,11 +253,10 @@ impl Session {
                             self.conversation_id(),
                             cx,
                         );
-                        member.runner.driver_mut().restore(None, &history.stages);
                         if history.stages.is_empty() {
-                            member
-                                .runner
-                                .note(Level::Warning, "子智能体的本地对话记录不可用".into());
+                            member.member_history = Some(store::conversation_store().active_stages(&history.meta));
+                        } else {
+                            member.runner.driver_mut().restore(None, &history.stages);
                         }
                         member.resume.clone_from(&history.meta.resume);
                         member.record = Some(history.meta.clone());

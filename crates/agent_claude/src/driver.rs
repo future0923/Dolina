@@ -883,7 +883,35 @@ fn content_text(value: &Value) -> String {
     })
 }
 
+#[derive(Default)]
+struct FailureHints {
+    seen: std::collections::HashSet<u64>,
+    warned: bool,
+}
+
+impl FailureHints {
+    fn repeated(&mut self, input: &Value) -> bool {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let Some(tool @ ("Read" | "Grep" | "Glob" | "Bash")) = input["tool_name"].as_str() else { return false; };
+        let Some(error) = input["error"].as_str() else { return false; };
+        if self.warned || error.is_empty() || error.len() > 8192 { return false; }
+        let lower = error.to_ascii_lowercase();
+        if ["cancel", "abort", "denied", "declined", "reject", "interrupt", "拒绝", "停止", "取消"]
+            .iter().any(|s| lower.contains(s)) { return false; }
+        let mut hash = DefaultHasher::new();
+        (tool, error).hash(&mut hash);
+        let key = hash.finish();
+        if self.seen.contains(&key) {
+            self.warned = true;
+            return true;
+        }
+        if self.seen.len() < 12 { self.seen.insert(key); }
+        false
+    }
+}
+
 struct SearchHooks {
+    failures: Option<FailureHints>,
     key: String,
     session: Option<String>,
     last: Option<agent_core::runtime::SearchSnapshot>,
@@ -895,6 +923,7 @@ impl ChatDriver for ClaudeDriver {
     fn configure_extensions(&mut self, extensions: &ExtensionSet) {
         self.preferences.clone_from(&extensions.user_preferences);
         self.runtime = extensions.runtime_search.then(|| SearchHooks {
+            failures: extensions.approved_mcp.iter().any(|s| s == "dolina_work").then(FailureHints::default),
             key: ConversationId::new_v4().to_string(),
             session: self.resume.clone(),
             last: None,
@@ -944,6 +973,7 @@ impl ChatDriver for ClaudeDriver {
         }
         if event == "UserPromptSubmit" {
             hooks.session = Some(session.into());
+            if let Some(failures) = &mut hooks.failures { *failures = FailureHints::default(); }
         } else if hooks.session.is_none() || !input["tool_use_id"].as_str().is_some_and(|id| self.tools.contains_key(id)) {
             return Some(empty());
         }
@@ -956,9 +986,17 @@ impl ChatDriver for ClaudeDriver {
             probe.invalidate();
         }
         let (snapshot, _) = probe.snapshot(self.state.mode);
-        if hooks.last == Some(snapshot) { return Some(empty()); }
-        hooks.last = Some(snapshot);
-        Some(permission(id, json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":snapshot.text()}})))
+        let mut context = Vec::new();
+        if hooks.last != Some(snapshot) {
+            hooks.last = Some(snapshot);
+            context.push(snapshot.text());
+        }
+        if event == "PostToolUseFailure" && !matches!(self.state.mode, PermissionMode::ReadOnly | PermissionMode::Plan)
+            && hooks.failures.as_mut().is_some_and(|h| h.repeated(input)) {
+            context.push("Dolina · 同类失败已重复。核对条件和首个错误，按授权范围换方法验证，保留待办。".into());
+        }
+        if context.is_empty() { return Some(empty()); }
+        Some(permission(id, json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":context.join("\n")}})))
     }
 
     fn apply(&mut self, record: &Record) {
@@ -1309,6 +1347,19 @@ mod tests {
             json!({"type":"control_response","response":{"subtype":"success","request_id":"initialize",
             "response":{"account":{"email":"private"},"models":[{"value":"default"}],"commands":[]}}}),
         );
+    }
+
+    #[test]
+    fn repeated_failure_feedback_is_bounded_and_excludes_denials() {
+        let mut hints = FailureHints::default();
+        for error in ["user declined", "permission denied", "cancelled", "用户拒绝"] {
+            let failure = json!({"tool_name":"Read","error":error});
+            for _ in 0..3 { assert!(!hints.repeated(&failure)); }
+        }
+        let error = json!({"tool_name":"Read","error":"not found"});
+        assert!(!hints.repeated(&error));
+        assert!(hints.repeated(&error));
+        assert!(!hints.repeated(&error));
     }
 
     #[test]

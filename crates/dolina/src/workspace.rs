@@ -899,7 +899,8 @@ impl Workspace {
         record.model_route = state.summary().and_then(|s|s.record).and_then(|r|r.model_route);
         record.opencode_runtime = state.summary().and_then(|s| s.record).is_some_and(|r| r.opencode_runtime);
         record.fork_mode = Some(mode);
-        let draft = prompts.last().cloned().unwrap_or_default();
+        let Some(selected) = prompts.last() else { return; };
+        let draft = selected.text.clone();
         let extra_dirs = state.extra_dirs.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(async move {
@@ -911,7 +912,7 @@ impl Workspace {
                     let id = record.id.to_string();
                     let path = store.stages(record.id).with_file_name("pi-fork.jsonl");
                     let timestamp = chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).to_rfc3339();
-                    agent_pi::fork_before(&reference, &prompts, &path, &id, &timestamp)?;
+                    agent_pi::fork_conversation(&reference, &prompts, &path, &id, &timestamp)?;
                     record.resume = Some(agent_core::NativeResume::Provider { id, path: Some(path.clone()) });
                     if let Err(error) = store.create(&record) { std::fs::remove_file(path).ok(); return Err(error); }
                 }

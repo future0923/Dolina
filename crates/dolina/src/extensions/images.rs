@@ -7,7 +7,7 @@ use image::ImageDecoder as _;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Result, err};
+use super::{Result, err, open_scoped};
 
 pub(super) const SERVER: &str = "dolina-images";
 const MARK: &str = "[Dolina image] ";
@@ -80,30 +80,6 @@ fn scoped_image(project: &Path, input: &Path) -> Result<PathBuf> {
     let path = project.join(input);
     if !check(&path) { return Err("只能查看当前项目内的普通图片路径；外部图片请作为附件发送".into()); }
     Ok(path)
-}
-
-#[cfg(unix)]
-fn open_scoped(project: &Path, path: &Path) -> Result<File> {
-    use rustix::fs::{Mode, OFlags, open, openat};
-    let relative = path.strip_prefix(project).map_err(err)?;
-    let mut components = relative.components().peekable();
-    let mut current = open(project, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).map_err(err)?;
-    while let Some(Component::Normal(part)) = components.next() {
-        let mut flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        if components.peek().is_some() { flags |= OFlags::DIRECTORY; } else { flags |= OFlags::NONBLOCK; }
-        current = openat(&current, part, flags, Mode::empty())
-            .map_err(|_| "无法打开图片；不读取符号链接或项目外的路径")?;
-    }
-    Ok(File::from(current))
-}
-
-#[cfg(not(unix))]
-fn open_scoped(project: &Path, path: &Path) -> Result<File> {
-    let resolved = path.canonicalize().map_err(err)?;
-    if resolved != path || !resolved.starts_with(project) {
-        return Err("不读取符号链接或项目外的路径".into());
-    }
-    File::open(resolved).map_err(err)
 }
 
 fn encode_project_image(file: File) -> Result<(Vec<u8>, &'static str, (u32, u32))> {

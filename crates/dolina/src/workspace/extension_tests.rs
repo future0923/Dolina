@@ -13,6 +13,8 @@ fn composer_plugin_entries_follow_consent_width_and_voice_switch(cx: &mut TestAp
     catalog::copy_tree(&source, fixture.path()).unwrap();
     let manifest = fixture.path().join("dolina-plugin.json");
     let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    // This synthetic worker only returns in-memory data and never invokes screencapture.
+    config["capabilities"] = serde_json::json!([]);
     config["contributes"]["views"].as_array_mut().unwrap().push(serde_json::json!({
         "id":"sample","title":"选测试附件…","surface":"composerSource"
     }));
@@ -504,12 +506,77 @@ fn mcp_project_rules_revoke_after_confirmation_and_memory_week_folds(cx: &mut Te
         workspace.update(cx, |workspace, cx| workspace.show_settings(SettingsTab::Memory, window, cx));
         window.render_frame(cx);
         assert!(window.find("memory-usage-stats").visible());
-        assert!(window.try_find("memory-usage-days").is_none());
-        window.click("memory-stats-toggle", cx);
+        assert!(window.try_find("km-plot").is_none());
+        window.click(("km-chart", 0usize), cx);
         window.render_frame(cx);
-        assert!(window.find("memory-usage-days").visible());
-        window.click("memory-stats-toggle", cx);
+        assert!(window.find("km-plot").visible());
+        window.click(("km-chart", 0usize), cx);
         window.render_frame(cx);
-        assert!(window.try_find("memory-usage-days").is_none());
+        assert!(window.try_find("km-plot").is_none());
     });
+}
+
+#[gpui_kit::test]
+#[ignore = "fresh isolated DOLINA_DATA_DIR, offline"]
+fn plugin_task_inline_reference_is_atomic_and_scope_survives_reopen(cx: &mut TestAppContext) {
+    use crate::extensions::{self, Library, catalog, plugin_task, root};
+    let data = root().canonicalize().unwrap();
+    assert!(data.starts_with(std::env::temp_dir().canonicalize().unwrap()) || data.starts_with("/private/tmp"));
+    assert!(Library::load(&data).unwrap().plugins.is_empty());
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/release-kit");
+    let fixture = tempfile::tempdir().unwrap();
+    catalog::copy_tree(&source, fixture.path()).unwrap();
+    let manifest = fixture.path().join("dolina-plugin.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    config["name"] = "Test Lab".into();
+    config["icon"] = "flask-conical".into();
+    config["api"] = "^1.6".into();
+    config["contributes"]["mcpServers"] = serde_json::json!({"lab":{"command":"fixture-no-launch"}});
+    config["contributes"]["slashCommands"][0]["session"] = serde_json::json!({
+        "skill":"release-check","server":"lab","scope":"tests","placeholder":"想测试哪个功能？"
+    });
+    std::fs::write(manifest, config.to_string()).unwrap();
+    catalog::install_plugin(&data, catalog::read_plugin(fixture.path()).unwrap()).unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let (handle, workspace) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply_test(cx);
+        cx.bind_keys(key_bindings());
+        cx.bind_keys(crate::pane::key_bindings());
+        cx.set_global(AgentHost::fixture());
+        gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Workspace::new_with(window, cx, Some(project.path().into()), Some(Vec::new())))
+        }).unwrap()
+    });
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    for width in [1100., 510.] {
+        visual.simulate_resize(gpui_kit::size(px(width), px(760.)));
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            let pane = workspace.read(cx).panes[0].clone();
+            let session = pane.read(cx).active_session().unwrap().clone();
+            pane.update(cx, |pane,cx| pane.insert_plugin_command("release-check","example.release-kit",window,cx));
+            window.render_frame(cx);
+            assert!(window.find("composer-plugin-reference").visible());
+            window.press("enter",cx);
+            assert!(session.read(cx).items.is_empty());
+            assert!(session.read(cx).extension_overrides.task.is_none());
+            window.press("backspace",cx);
+            assert_eq!(pane.read(cx).draft_text_for_test(cx),"");
+            assert!(plugin_task::selection(session.read(cx),"testlab",cx).unwrap().is_none());
+            let task = plugin_task::selection(session.read(cx),"/release-check 帮我测试通勤地址",cx).unwrap().unwrap();
+            assert!(task.member_rules().contains("业务代码"));
+            let expanded = crate::slash::expand_managed("/release-check 帮我测试通勤地址",project.path(),session.read(cx),cx).unwrap();
+            assert_eq!(crate::plugins::strip_notes(&expanded), "Test Lab 帮我测试通勤地址");
+            let id = uuid::Uuid::new_v4();
+            extensions::overrides::save(id,&extensions::Overrides { task:Some(task), ..Default::default() }).unwrap();
+            let mut choices = extensions::overrides::load(id);
+            let resolve = |choices: &extensions::Overrides| extensions::resolve_for(&data,project.path(),"pi",false,false,choices,"",&[],extensions::Resolution::Preview);
+            let (set,_) = resolve(&choices).unwrap();
+            assert!(set.instructions.unwrap().contains("project_inspect"));
+            assert!(set.test_service.unwrap().ends_with("lab"));
+            choices.mcp_off.insert("lab".into());
+            assert!(resolve(&choices).is_err());
+        });
+    }
 }

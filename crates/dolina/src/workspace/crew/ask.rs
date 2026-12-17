@@ -47,7 +47,7 @@ impl Ask {
         if !cx.global::<AgentHost>().usable(agent) { return Err(format!("{} 当前不可用", agent.setup().name)); }
         if !owner.read(cx).crew_slot(agent, cx) { return Err("可用名额已满，请等正在执行的任务结束后再试。".into()); }
         let cwd = scratch();
-        let session = cx.new(|cx| Session::member(cwd.clone(), agent, Some(uuid::Uuid::new_v4()), cx));
+        let session = cx.new(|cx| Session::delegate(cwd.clone(), agent, Some(uuid::Uuid::new_v4()), cx));
         session.update(cx, |session, cx| {
             if let Some(model) = model { session.set_model(model, cx); }
             session.extension_overrides.memory_off = true;

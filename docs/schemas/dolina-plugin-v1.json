@@ -449,6 +449,16 @@
               "description": {
                 "$ref": "#/$defs/displayLabel"
               },
+              "session": {
+                "type": "object", "additionalProperties": false,
+                "required": ["server", "skill", "scope", "placeholder"],
+                "properties": {
+                  "server": {"type": "string", "minLength": 1},
+                  "skill": {"type": "string", "minLength": 1},
+                  "scope": {"enum": ["plugin", "tests"]},
+                  "placeholder": {"$ref": "#/$defs/displayLabel"}
+                }
+              },
               "prompt": {
                 "type": "string",
                 "minLength": 1,
@@ -804,6 +814,14 @@
                       "type": "string",
                       "minLength": 1,
                       "maxLength": 300
+                    },
+                    "subdirectory": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                    },
+                    "pluginData": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,64}$"
                     },
                     "url": {
                       "type": "string",

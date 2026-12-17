@@ -99,21 +99,22 @@ impl Category {
             None => format!("· {detail}"),
         }
     }
-    pub(super) fn resolve(library:&Library, server:&Mcp, descriptor:&Value, args:&Value, project:&Path)->Option<Self>{
+    pub(super) fn resolve(library:&Library, server:&Mcp, descriptor:&Value, args:&Value, project:&Path, profile:&Path)->Option<Self>{
         let plugin=library.plugins.iter().find(|p|Some(&p.id)==server.owner.as_ref() && p.active(project,&Default::default()))?;
-        Self::from_active(plugin, server, descriptor, args, project, false)
+        Self::from_active(plugin, server, descriptor, args, project, profile, false)
     }
 
     // The broker already checked this installation with the current turn's
     // grants. A manual grant still requires a bound destination for this call.
-    pub(super) fn native_external(
+    pub(super) fn bound_external(
         plugin: &super::Plugin,
         server: &Mcp,
         descriptor: &Value,
         args: &Value,
         project: &Path,
+        profile: &Path,
     ) -> Result<Self> {
-        Self::from_active(plugin, server, descriptor, args, project, true)
+        Self::from_active(plugin, server, descriptor, args, project, profile, true)
             .filter(|c| c.destination.is_some() && c.digest.is_some())
             .ok_or_else(|| "请配置有效的项目环境后重试".into())
     }
@@ -124,6 +125,7 @@ impl Category {
         descriptor: &Value,
         args: &Value,
         project: &Path,
+        profile: &Path,
         require_binding: bool,
     ) -> Option<Self> {
         let tool=descriptor["name"].as_str()?;
@@ -132,22 +134,37 @@ impl Category {
         let reset=!spec.destructive_when.is_empty() && spec.destructive_when.iter().all(|(key,value)|args[key].as_str()==Some(value.as_str()));
         let kind=if descriptor["annotations"]["destructiveHint"]==true || reset {"destructive"}else{spec.category?.key()};
         if !matches!(kind,"execute"|"device"|"destructive"|"external"){return None;}
-        // Escalating a native external tool to destructive removes all saved
+        // Escalating an external tool to destructive removes all saved
         // grants, but must not remove the original environment binding.
         let target = spec.target.as_ref().filter(|_| kind == "external" || require_binding);
         let environment=target.and_then(|t|args[t.argument.as_str()].as_str())
             .filter(|s|s.len()<=128 && !s.is_empty() && !s.chars().any(char::is_control)).map(str::to_owned);
         let binding=target.and_then(|target| {
-            let path=project.join(&target.file);
-            let mut options=std::fs::OpenOptions::new();
-            options.read(true);
-            #[cfg(unix)] {
-                use std::os::unix::fs::OpenOptionsExt;
-                use rustix::fs::OFlags;
-                options.custom_flags((OFlags::NONBLOCK | OFlags::NOFOLLOW).bits() as i32);
-            }
-            if !std::fs::symlink_metadata(&path).ok()?.is_file(){return None;}
-            let file=options.open(path).ok()?;
+            // A tool can select a reviewed location, never supply a path. No
+            // fallback when an advertised workspace is missing or changed.
+            let selection = descriptor["_meta"]["dolina/environmentRoot"].as_str();
+            let (scope, base) = if selection == Some("plugin-data") {
+                let storage = target.plugin_data.as_deref()?;
+                let relative = descriptor["_meta"]["dolina/environmentDirectory"].as_str()?;
+                let mut parts = relative.split('/');
+                if parts.next() != Some(storage) || parts.any(|part|
+                    part.is_empty() || part.len() > 128
+                        || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+                { return None; }
+                (profile, profile.join(relative))
+            } else {
+                let base = match target.subdirectory.as_deref() {
+                    None => project.to_owned(),
+                    Some(dir) if super::valid_id(dir) => match selection {
+                        Some("project") => project.to_owned(),
+                        Some("subdirectory") => project.join(dir),
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                (project, base)
+            };
+            let file = super::open_scoped(scope, &base.join(&target.file)).ok()?;
             let meta=file.metadata().ok()?;
             if !meta.is_file() || meta.len()>65536{return None;}
             let mut bytes=Vec::new();use std::io::Read;file.take(65537).read_to_end(&mut bytes).ok()?;if bytes.len()>65536{return None;}
@@ -222,7 +239,7 @@ impl Rule {
 
     #[cfg(test)]
     pub(crate) fn fixture_category(project: &Path, library: &Library, server: &Mcp, tools: &[Value]) -> Self {
-        let category = Category::resolve(library, server, &tools[0], &Value::Null, project).unwrap();
+        let category = Category::resolve(library, server, &tools[0], &Value::Null, project, project).unwrap();
         Self::for_category(project, server, tools, &category).expect("a reviewed category")
     }
 
@@ -271,4 +288,137 @@ pub(super) fn prune(library: &mut Library) {
     library
         .mcp_write_rules
         .retain(|rule| library.mcp.iter().any(|server| rule.applies_to(server)));
+}
+
+#[cfg(test)]
+mod environment_tests {
+    use super::*;
+    use crate::extensions::catalog;
+    use serde_json::json;
+    use std::fs;
+
+    #[test]
+    fn external_target_uses_only_the_reviewed_directory_and_rechecks_the_digest() {
+        let package = tempfile::tempdir().unwrap();
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let nested = root.join("suite");
+        fs::create_dir(&nested).unwrap();
+        let file = "environments.json";
+        let root_bytes = r#"{"dev":{"baseURL":"https://root.example/"}}"#;
+        let nested_bytes = r#"{"dev":{"baseURL":"https://suite.example/"}}"#;
+        fs::write(root.join(file), root_bytes).unwrap();
+        fs::write(nested.join(file), nested_bytes).unwrap();
+        let mut doc = json!({
+            "manifestVersion":1,"id":"example.env","name":"Env","version":"1.0.0",
+            "execution":"declarative","api":"^1.6",
+            "contributes":{
+                "mcpServers":{"svc":{"command":"fixture"}},
+                "tools":{"svc":{"get":{"category":"external","target":{
+                    "argument":"environment", "url":"baseURL", "file":file
+                }}}}
+            }
+        });
+        let parse = |doc: &Value| {
+            fs::write(package.path().join("dolina-plugin.json"), doc.to_string()).unwrap();
+            catalog::read_plugin(package.path())
+        };
+        let args = json!({"environment":"dev", "directory":"../../secret"});
+        let resolve = |draft: &catalog::PluginDraft, selection: &str| {
+            let descriptor = json!({"name":"get","_meta":{"dolina/environmentRoot":selection}});
+            Category::bound_external(&draft.plugin, &draft.mcp[0], &descriptor, &args, &root, &root)
+        };
+        let legacy = parse(&doc).unwrap();
+        assert_eq!(resolve(&legacy, "subdirectory").unwrap().destination.as_deref(), Some("https://root.example/"));
+        for invalid in ["", "..", "../other", "/tmp", "a/b", "a\\b"] {
+            doc["contributes"]["tools"]["svc"]["get"]["target"]["subdirectory"] = json!(invalid);
+            assert!(parse(&doc).is_err());
+        }
+        doc["contributes"]["tools"]["svc"]["get"]["target"]["subdirectory"] = json!("suite");
+        let draft = parse(&doc).unwrap();
+        assert_eq!(resolve(&draft, "project").unwrap().destination.as_deref(), Some("https://root.example/"));
+        for invalid in ["", "other", "../suite", "unavailable"] {
+            assert!(resolve(&draft, invalid).is_err());
+        }
+        let selected = || resolve(&draft, "subdirectory");
+        let approved = selected().unwrap();
+        assert_eq!(approved.destination.as_deref(), Some("https://suite.example/"));
+        assert_eq!(approved.digest, Some(format!("{:x}", Sha256::digest(nested_bytes))));
+        fs::write(nested.join(file), format!("{nested_bytes}\n")).unwrap();
+        assert_ne!(selected().unwrap(), approved);
+        fs::write(nested.join(file), "{}").unwrap();
+        assert!(selected().is_err());
+        fs::remove_file(nested.join(file)).unwrap();
+        assert!(selected().is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(root.join(file), nested.join(file)).unwrap();
+            assert!(selected().is_err());
+            fs::remove_file(nested.join(file)).unwrap();
+            fs::remove_dir(&nested).unwrap();
+            symlink(&root, &nested).unwrap();
+            assert!(selected().is_err());
+        }
+    }
+
+    #[test]
+    fn private_working_copy_uses_only_the_declared_plugin_data_root() {
+        let package = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let work = profile.path().join("testlab").join("project").join("teams").join("member").join("draft");
+        fs::create_dir_all(&work).unwrap();
+        let bytes = r#"{"dev":{"baseURL":"https://team.example/"}}"#;
+        fs::write(work.join("environments.json"), bytes).unwrap();
+        let mut doc = json!({
+            "manifestVersion":1,"id":"example.env","name":"Env","version":"1.0.0",
+            "execution":"declarative","api":"^1.6",
+            "contributes":{
+                "mcpServers":{"svc":{"command":"fixture"}},
+                "tools":{"svc":{"publish":{"category":"external","target":{
+                    "argument":"environment", "url":"baseURL", "file":"environments.json", "pluginData":"testlab"
+                }}}}
+            }
+        });
+        let read = |doc: &Value| {
+            fs::write(package.path().join("dolina-plugin.json"), doc.to_string()).unwrap();
+            catalog::read_plugin(package.path())
+        };
+        let legacy_project = json!({
+            "name":"publish", "_meta":{"dolina/environmentRoot":"project"}
+        });
+        let bad = read(&doc).unwrap();
+        assert!(Category::bound_external(
+            &bad.plugin, &bad.mcp[0], &legacy_project, &json!({"environment":"dev"}),
+            project.path(), profile.path()
+        ).is_err(), "a project file must not stand in for a private working copy");
+        let draft = read(&doc).unwrap();
+        let directory = "testlab/project/teams/member/draft";
+        let descriptor = |directory: &str| json!({
+            "name":"publish", "_meta":{
+                "dolina/environmentRoot":"plugin-data", "dolina/environmentDirectory":directory
+            }
+        });
+        let approved = Category::bound_external(
+            &draft.plugin, &draft.mcp[0], &descriptor(directory), &json!({"environment":"dev"}),
+            project.path(), profile.path()
+        ).unwrap();
+        assert_eq!(approved.destination.as_deref(), Some("https://team.example/"));
+        assert_eq!(approved.digest, Some(format!("{:x}", Sha256::digest(bytes))));
+        for invalid in ["", "other/project", "testlab/../other", "/testlab/project", "testlab//project"] {
+            assert!(Category::bound_external(
+                &draft.plugin, &draft.mcp[0], &descriptor(invalid), &json!({"environment":"dev"}),
+                project.path(), profile.path()
+            ).is_err(), "accepted invalid private directory {invalid:?}");
+        }
+        fs::write(work.join("environments.json"), format!("{bytes}\n")).unwrap();
+        let changed = Category::bound_external(
+            &draft.plugin, &draft.mcp[0], &descriptor(directory), &json!({"environment":"dev"}),
+            project.path(), profile.path()
+        ).unwrap();
+        assert_ne!(changed.digest, approved.digest);
+        doc["contributes"]["tools"]["svc"]["publish"]["target"]["subdirectory"] = json!("testlab");
+        assert!(read(&doc).is_ok(), "a reviewed tool may select its project or private working copy");
+    }
 }

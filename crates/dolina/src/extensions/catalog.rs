@@ -523,6 +523,11 @@ pub(crate) fn read_plugin(source: &Path) -> Result<PluginDraft> {
             }
         }
     }
+    for task in plugin.declarations.slash_commands.iter().filter_map(|command| command.session.as_ref()) {
+        if !skills.iter().any(|skill| skill.name == task.skill && !skill.slash_only) {
+            return Err(format!("未找到插件会话声明的自动加载技能 {}", task.skill));
+        }
+    }
     let mut mcp = Vec::new();
     if let Some(path) = manifest
         && metadata.pointer("/dolina/runtime").is_some()

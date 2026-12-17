@@ -61,7 +61,7 @@ fn read_role(text: &str) -> Option<data::Role> {
     let task = ask::clip(&get("task"), data::TASK_MAX);
     if name.is_empty() || task.is_empty() { return None; }
     let desc = match ask::clip(&get("desc"), 48) { desc if desc.is_empty() => ask::clip(&task, 48), desc => desc };
-    Some(data::Role { id: data::new_id(), version: 0, name, desc, task, glyph: Glyph::Sparkle, hue: Hue::Violet, engine: "pi".into(), auto: true, ..Default::default() })
+    Some(data::Role { id: data::new_id(), version: 0, name, desc, task, glyph: Glyph::Sparkle, hue: Hue::Violet, engine: String::new(), auto: true, access: data::Access::Inherit, tools: data::Tools::Search, ..Default::default() })
 }
 
 /// The flow in a reply, using only roles that exist.
@@ -196,6 +196,7 @@ mod tests {
     fn a_fenced_role_reply_becomes_a_violet_draft() {
         let role = read_role("好的：\n```json\n{\"name\":\"上线检查员\",\"desc\":\"\",\"task\":\"核对回滚方案。\"}\n```").unwrap();
         assert_eq!((role.name.as_str(), role.desc.as_str(), role.version), ("上线检查员", "核对回滚方案。", 0));
+        assert_eq!(role.access, data::Access::Inherit);
         assert_eq!((role.glyph, role.hue), (Glyph::Sparkle, Hue::Violet));
         assert!(read_role("{\"name\":\"\",\"task\":\"x\"}").is_none());
     }

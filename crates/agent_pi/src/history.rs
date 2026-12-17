@@ -5,7 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
-use agent_core::NativeResume;
+use agent_core::{ForkPrompt, NativeResume};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -85,16 +85,27 @@ pub(crate) fn load(reference: &NativeResume) -> io::Result<Value> {
 
 pub fn fork_before(reference: &NativeResume, prompts: &[String], destination: &Path, id: &str, timestamp: &str) -> io::Result<()> {
     if prompts.is_empty() { return Err(io::Error::new(io::ErrorKind::InvalidData,"没有选中的 Pi 消息")); }
-    fork(reference,prompts,destination,id,timestamp,None)
+    fork(reference, prompts.iter().map(|s| (s.as_str(), None)), destination, id, timestamp, None)
+}
+
+/// A new conversation has no local stage log to identify inherited recaps.
+/// Validate the exact native branch first, then omit only those recaps in the copy.
+pub fn fork_conversation(reference: &NativeResume, prompts: &[ForkPrompt], destination: &Path, id: &str, timestamp: &str) -> io::Result<()> {
+    let prompts = prompts.iter().map(|p| match &p.native {
+        Some(wire) => (wire.as_str(), Some(p.text.as_str())),
+        None => (p.text.as_str(), None),
+    });
+    fork(reference, prompts, destination, id, timestamp, None)
 }
 
 /// Continue the entire active branch in a fresh directory. Never append to
 /// the transcript attached to an earlier parent turn.
 pub fn fork_member(reference:&NativeResume,destination:&Path,id:&str,timestamp:&str,cwd:&Path)->io::Result<()> {
-    fork(reference,&[],destination,id,timestamp,Some(cwd))
+    fork(reference, std::iter::empty(), destination, id, timestamp, Some(cwd))
 }
 
-fn fork(reference:&NativeResume,prompts:&[String],destination:&Path,id:&str,timestamp:&str,cwd:Option<&Path>)->io::Result<()> {
+fn fork<'a>(reference: &NativeResume, prompts: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+    destination: &Path, id: &str, timestamp: &str, cwd: Option<&Path>) -> io::Result<()> {
     let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
     open(reference)?;
     let source = reference.path().ok_or_else(|| invalid("缺少 Pi 原生会话路径"))?;
@@ -126,21 +137,32 @@ fn fork(reference:&NativeResume,prompts:&[String],destination:&Path,id:&str,time
         header["cwd"]=json!(cwd);
         branch.len()
     }else{
-    let users = branch.iter().enumerate().filter(|(_, entry)| entry["type"] == "message" && entry["message"]["role"] == "user");
-    let mut cutoff = None;
-    for (index, expected) in users.zip(prompts) {
-        let content = &index.1["message"]["content"];
-        let text = content.as_str().map(str::to_owned).unwrap_or_else(|| {
-            content.as_array().into_iter().flatten().filter(|block| block["type"] == "text")
-                .filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n")
-        });
-        if text != *expected { return Err(invalid("Pi 的活动分支和窗口记录不一致，未创建副本")); }
-        cutoff = Some((index.0, expected));
-    }
-    let (cutoff, _) = cutoff.ok_or_else(|| invalid("Pi 尚未保存这条消息"))?;
-    let matched = branch[..=cutoff].iter().filter(|entry| entry["type"] == "message" && entry["message"]["role"] == "user").count();
-    if matched != prompts.len() { return Err(invalid("Pi 尚未保存这条消息")); }
-    cutoff
+        let mut users = branch.iter_mut().enumerate()
+            .filter(|(_, entry)| entry["type"] == "message" && entry["message"]["role"] == "user");
+        let mut cutoff = None;
+        for (expected, original) in prompts {
+            let (index, entry) = users.next().ok_or_else(|| invalid("Pi 尚未保存这条消息"))?;
+            let content = &mut entry["message"]["content"];
+            let text = content.as_str().map(str::to_owned).unwrap_or_else(|| {
+                content.as_array().into_iter().flatten().filter(|block| block["type"] == "text")
+                    .filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n")
+            });
+            if text != expected { return Err(invalid("Pi 的活动分支和窗口记录不一致，未创建副本")); }
+            if let Some(original) = original {
+                let suffix = expected.strip_prefix(original)
+                    .filter(|s| s.strip_prefix("\n\n").is_some_and(|n| n.starts_with(agent_core::REFERENCE_HEADER)))
+                    .ok_or_else(|| invalid("无法核对 Pi 原始消息"))?;
+                let block = if let Some(blocks) = content.as_array_mut() {
+                    &mut blocks.iter_mut().rev().find(|b| b["type"] == "text")
+                        .ok_or_else(|| invalid("缺少 Pi 消息正文"))?["text"]
+                } else { content };
+                let body = block.as_str().and_then(|t| t.strip_suffix(suffix))
+                    .ok_or_else(|| invalid("无法核对 Pi 消息正文"))?;
+                *block = json!(body);
+            }
+            cutoff = Some(index);
+        }
+        cutoff.ok_or_else(|| invalid("没有选中的 Pi 消息"))?
     };
     header["id"] = json!(id);
     header["timestamp"] = json!(timestamp);
@@ -192,6 +214,28 @@ mod tests {
             resume_argument(&original).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn new_branch_checks_native_text_but_inherits_only_user_input_and_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let native = format!("hello\n\n{}summary", agent_core::REFERENCE_HEADER);
+        let image = json!({"type":"image","data":"AA==","mimeType":"image/png"});
+        let source = [
+            json!({"type":"session","id":"source"}),
+            json!({"type":"message","id":"a","message":{"role":"user","content":[
+                {"type":"text","text":native},image]}}),
+            json!({"type":"message","id":"b","parentId":"a","message":{"role":"user","content":native}}),
+        ].map(|entry| entry.to_string()).join("\n");
+        fs::write(&path, &source).unwrap();
+        let reference = NativeResume::Provider { id: "source".into(), path: Some(path.clone()) };
+        let prompts = [(); 2].map(|_| ForkPrompt { text: "hello".into(), native: Some(native.clone()) });
+        let output = dir.path().join("copy.jsonl");
+        fork_conversation(&reference, &prompts, &output, "copy", "").unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), source);
+        let copy = load(&NativeResume::Provider { id: "copy".into(), path: Some(output) }).unwrap();
+        assert_eq!(copy["messages"], json!([{"role":"user","content":[{"type":"text","text":"hello"},image]}]));
     }
 
     #[test]

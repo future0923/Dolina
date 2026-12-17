@@ -271,6 +271,38 @@ pub(super) fn meta(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
+pub(super) fn disclosure<T: 'static>(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    description: &str,
+    open: bool,
+    cx: &mut Context<T>,
+    toggle: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> AnyElement {
+    h_flex()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(format!("{}{description}", if open { "收起" } else { "展开" }))
+        .aria_expanded(open)
+        .tab_index(0)
+        .cursor_pointer()
+        .min_h(px(22.))
+        .gap(px(4.))
+        .px(px(2.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .hover(|s| s.bg(color(theme::HOVER)))
+        .focus_visible(|s| s.border_color(color(theme::ACCENT_TEXT)))
+        .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+            .size(px(14.)).text_color(color(theme::MUTED)))
+        .child(label.into())
+        // GPUI already dispatches clicks for Enter and Space on key release.
+        .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
+        .into_any_element()
+}
+
 fn market_entry<'a>(plugin: &Plugin, page: &'a Page) -> Option<&'a catalog::MarketItem> {
     let Some(PluginSource::Market { market, entry }) = &plugin.source else {
         return None;
@@ -409,6 +441,9 @@ fn installed_card(
     let environment = project.as_deref().filter(|p| plugin.on && plugin.active(p, &Default::default())
         && plugin.declarations.environment().is_some())
         .map(|p| (p, super::service_environment::panel(plugin, p, window, cx)));
+    let details_key = format!("details:{}", plugin.id);
+    let show_details = environment.is_none() || workspace.plugin_pages_expanded.contains(&details_key);
+    // Keep keyed input state alive while the user folds and reopens the settings.
     let panels = project.as_deref().filter(|p| plugin.active(p, &Default::default()))
         .map(|p| crate::workspace::plugin_surface::settings_panels(plugin, p, window, cx))
         .unwrap_or_default();
@@ -551,7 +586,13 @@ fn installed_card(
                                 .min_h(px(22.))
                                 .text_size(px(14.5))
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(plugin.name.clone())
+                                .child(if environment.is_some() {
+                                    disclosure(format!("plugin-details-{}", plugin.id), plugin.name.clone(),
+                                        &format!("{} 详情", plugin.name), show_details, cx,
+                                        move |ws, cx| toggle(ws, &details_key, cx))
+                                } else {
+                                    plugin.name.clone().into_any_element()
+                                })
                                 .child(meta(format!("{} · {source}", plugin.version)))
                                 .when(!desktop && worker_status.is_none() && local_commands, |row| row.child(badge("本地代码插件")))
                                 .when(desktop || worker_status.is_some(), |row| row.child(
@@ -647,9 +688,9 @@ fn installed_card(
                 .child(div().flex_1())
                 .child(scope_menu(plugin, workspace)),
         )
-        .when_some(environment.as_ref(), |card, (_, panel)| card.child(panel.clone()))
-        .children(panels)
-        .when_some(environment, |card,(project, _)| {
+        .when_some(environment.as_ref().filter(|_| show_details), |card, (_, panel)| card.child(panel.clone()))
+        .when(show_details, |card| card.children(panels))
+        .when_some(environment.filter(|_| show_details), |card,(project, _)| {
             let grants=state.mcp_write_rules.iter().filter(|r|r.project==project && r.category.as_ref().is_some_and(|c|c.plugin==plugin.id && c.snapshot==plugin.dir)).collect::<Vec<_>>();
             let mut rows=v_flex().rounded(px(12.)).border_1().border_color(color(theme::LINE)).overflow_hidden();
             if grants.is_empty(){rows=rows.child(meta("还没有项目授权。Agent 第一次用到设备、执行或外部类工具时会问你。").p(px(14.)));}

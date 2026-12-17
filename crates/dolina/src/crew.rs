@@ -28,38 +28,10 @@ pub enum Hue { #[default] Blue, Violet, Teal, Orange, Green, Slate }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Access { #[default] Input, Snapshot }
+pub enum Access { #[default] Input, Snapshot, Inherit }
 
 impl Access {
-    pub fn label(self) -> &'static str { match self { Self::Input => "指定输入", Self::Snapshot => "只读快照" } }
-}
-
-/// The editor's 能看什么: one choice covering both [`Access`] and [`Tools`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sight { Input, Read, Search }
-
-impl Sight {
-    pub const ALL: [Self; 3] = [Self::Input, Self::Read, Self::Search];
-    pub fn of(role: &Role) -> Self {
-        match (role.access, role.tools) {
-            (Access::Input, _) => Self::Input,
-            (_, Tools::Search) => Self::Search,
-            _ => Self::Read,
-        }
-    }
-    pub fn label(self) -> &'static str {
-        match self { Self::Input => "只看交给它的内容", Self::Read => "可以读取当前项目", Self::Search => "可以读取并搜索当前项目" }
-    }
-    pub fn hint(self) -> &'static str {
-        match self { Self::Input => "委派时由你选择发给它的材料", Self::Read => "读取项目的只读快照", Self::Search => "读取并检索项目的只读快照" }
-    }
-    pub fn apply(self, role: &mut Role) {
-        (role.access, role.tools) = match self {
-            Self::Input => (Access::Input, Tools::None),
-            Self::Read => (Access::Snapshot, Tools::Read),
-            Self::Search => (Access::Snapshot, Tools::Search),
-        };
-    }
+    pub fn label(self) -> &'static str { match self { Self::Input => "指定输入", Self::Snapshot => "只读快照", Self::Inherit => "跟随主会话" } }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,6 +307,17 @@ mod tests {
 
     fn role(name: &str) -> Role {
         Role { id: new_id(), name: name.into(), task: "检查".into(), engine: "pi".into(), model: "m".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn stored_roles_never_gain_permissions_by_default() {
+        let mut saved = serde_json::to_value(role("审查员")).unwrap();
+        saved.as_object_mut().unwrap().remove("access");
+        assert_eq!(serde_json::from_value::<Role>(saved.clone()).unwrap().access, Access::Input);
+        for access in [Access::Input, Access::Snapshot, Access::Inherit] {
+            saved["access"] = serde_json::to_value(access).unwrap();
+            assert_eq!(serde_json::from_value::<Role>(saved.clone()).unwrap().access, access);
+        }
     }
 
     #[test]

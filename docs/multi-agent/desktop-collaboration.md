@@ -87,12 +87,12 @@
 
 **先区分三种动作。** 委派派出一份有限材料，主会话仍是原负责人。换引擎转移继续任务所需的上下文。工作区交接还要转移文件状态，另走[工作区交接协议](../WORKSPACE_CHANGES.md#6-交付与交接)。更换模型本身不移动文件，也不取消后台任务。
 
-[旧的交接实现](../../crates/dolina/src/session/handoff_context.rs)能够从用户、助手、提问和附件信息构建历史。[编排库 handoff](../../crates/agent_orchestration/src/handoff.rs)提供按授权转交成功尝试字段的能力。两者使用不同来源。在新目标中禁止直接复用旧会话完整归档或把归档文件路径交给新模型。参考 [T3 交接说明](https://github.com/pingdotgg/t3code/blob/main/docs/user/portable-handoffs.md)与[历史选取实现](https://github.com/pingdotgg/t3code/blob/2eca90e084b14975f8f2aae2bf84c0ddd6bf690b/apps/server/src/orchestration-v2/ContextHandoffService.ts#L374-L431)。
+[普通单聊交接](../../crates/dolina/src/session/handoff_context.rs)与[编排库的成员材料转交](../../crates/agent_orchestration/src/handoff.rs)范围不同。**同一对话换 Agent，接手方可以查看当前分支所有阶段的全部可见历史，不需要逐条授权。** 支持通过工具通读、检索或直接按归档路径读取。成员委派仍按任务范围转交材料。详见[同一对话交接提案](conversation-handoff.md)。参考 [T3 交接说明](https://github.com/pingdotgg/t3code/blob/main/docs/user/portable-handoffs.md)与[历史选取实现](https://github.com/pingdotgg/t3code/blob/2eca90e084b14975f8f2aae2bf84c0ddd6bf690b/apps/server/src/orchestration-v2/ContextHandoffService.ts#L374-L431)。
 
 1. 冻结源会话、阶段、目标引擎、任务版本和当前未决动作。若有活动写入者，先保留执行地点，要求核对或等待退出。
-2. 生成 `TransferManifest`。必选为当前请求、用户明确限制、已决定方案、执行地点和未决动作标识。可选为最近结论、证据摘要和本次允许交给目标的材料。排除推理过程、原始工具内部状态、附件实体、登录信息和旧批准。
-3. 先按目标权限过滤，再按目标上下文剩余量分配。建议保留 25% 给回复，初始交接正文最多 32 KiB，UTF-8 边界截断仅适用于可选段落。能用目标 tokenizer 时同步按 token 限制。必选项放不下则列出缺口，请用户调整。展示省略段数和可重新授权的引用。
-4. 确认后保存 `transfer_id + source_revision + target_identity + manifest_digest`。只有通过真实恢复验证的原生目标可以沿用原引用。否则开启新阶段，投递一次。若目标已收到但宿主中断，核对目标消息后补登记。回看引用仍需重新校验访问权。
+2. 生成 `TransferManifest`，覆盖全部可见历史。首轮必须保留当前请求、用户确认的说明、已知限制、已决定方案、执行地点和未决动作标识。历史批准只作记录，不得沿用。排除内部推理、底层协议帧和登录凭据，附件保留引用。
+3. 首轮能放下就按时间顺序传全。建议预留 25% 给后续工作。只有超窗或容量未知时才筛选首轮内容，容量未知时暂按 32 KiB 估算。首轮未包含的原文全部可回查。必选项超出目标硬上限时保留草稿并说明缺口。
+4. 确认后保存 `transfer_id + source_revision + target_identity + manifest_digest`。只有通过真实恢复验证的原生目标可以沿用原引用。否则开启新阶段，投递一次。若目标已收到但宿主中断，核对目标消息后补登记。回查限定在当前对话的有效分支。
 5. 从同一会话分叉时，记录分叉点与新阶段，不继承原任务的写权限。切回旧阶段只读浏览，继续写入需要重新取得写入占用。
 
 **并发上限为 1 的例子。** 父回合完成选人后请求暂停，确认原生进程退出和引用有效才归还名额。成员执行并关闭，报告进收件箱。父会话重新参与公平轮转，获得新代次后再发报告。[已有 Pi 单名额实验](host-runtime.md)仅覆盖已验证路径。无法证明暂停的引擎先让父轮次正常结束，报告等待下一条用户消息。不要让占着唯一名额的父任务同步等子任务。

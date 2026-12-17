@@ -577,7 +577,10 @@ async fn generate(
         mode,
         extra_dirs: vec![],
         resume: None,
-        extensions: Default::default(),
+        extensions: agent_core::ExtensionSet {
+            persistence: agent_core::SessionPersistence::Ephemeral,
+            ..Default::default()
+        },
     };
     let mut spawn = if generator.agent == AgentKind::Claude {
         agent_claude::CLAUDE.text_only_command(&generator.binary, &launch.cwd)
@@ -586,16 +589,12 @@ async fn generate(
     };
     if generator.agent == AgentKind::Pi {
         spawn.args.extend([
-            "--no-session".into(),
             "--no-tools".into(),
             "--provider".into(),
             generator.model.provider.clone(),
             "--model".into(),
             generator.model.id.clone(),
         ]);
-    }
-    if generator.agent == AgentKind::OpenCode {
-        spawn.env.push(("OPENCODE_DB".into(), ":memory:".into()));
     }
     let mut runner = StageRunner::new(
         adapter.create_driver(DriverOptions {

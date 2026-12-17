@@ -124,7 +124,8 @@ impl Session {
                     let id = revision.to_string();
                     let destination = path.with_file_name("pi-history.jsonl");
                     let timestamp = chrono::Utc::now().to_rfc3339();
-                    agent_pi::fork_before(&reference, &prompts, &destination, &id, &timestamp)?;
+                    let native_prompts = prompts.into_iter().map(|p| p.native.unwrap_or(p.text)).collect::<Vec<_>>();
+                    agent_pi::fork_before(&reference, &native_prompts, &destination, &id, &timestamp)?;
                     let resume = NativeResume::Provider { id, path: Some(destination) };
                     let native = agent.adapter().load_history(&resume)?;
                     (resume, native)
@@ -198,6 +199,7 @@ impl Session {
         self._subscriptions.clear();
         let old_turns = self.team_turns();
         let old_count = self.items.len() + usize::from(self.gate);
+        self.grants = Default::default();
         self.items.clear();
         self.gate = false;
         self.scroller.update(cx, |scroller, cx| scroller.splice(0..old_count, 0, cx));

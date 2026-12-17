@@ -10,7 +10,15 @@ use uuid::Uuid;
 #[path = "instruction_tests.rs"]
 mod tests;
 
-pub(crate) const BASE: &str = include_str!("prompts/base.md");
+pub(crate) const EXECUTION: &str = concat!(
+    include_str!("prompts/execution.md"),
+    include_str!("prompts/diagnosis.md")
+);
+pub(crate) const BASE: &str = concat!(
+    include_str!("prompts/base.md"),
+    include_str!("prompts/execution.md"),
+    include_str!("prompts/diagnosis.md")
+);
 pub(crate) const ENGINES: &[(&str, &str, &str)] = &[
     ("pi", "pi", include_str!("prompts/pi.md")),
     ("codex", "Codex", include_str!("prompts/codex.md")),
@@ -162,11 +170,12 @@ pub(crate) fn eligible(agent: &str, linked: bool, record: Option<&ConversationMe
     supported(agent) && ordinary_chat(linked, record)
 }
 
+pub(crate) fn execution_chat(linked:bool, record:Option<&ConversationMeta>) -> bool {
+    !linked && record.is_none_or(|r|r.group.is_none() && r.automation.is_none() && r.from_group.is_none())
+}
+
 pub(crate) fn ordinary_chat(linked: bool, record: Option<&ConversationMeta>) -> bool {
-    !linked
-        && record.is_none_or(|r| {
-            r.group.is_none() && r.automation.is_none() && r.from_group.is_none() && r.handoffs.is_empty()
-        })
+    execution_chat(linked,record) && record.is_none_or(|r|r.handoffs.is_empty())
 }
 
 impl Snapshot {

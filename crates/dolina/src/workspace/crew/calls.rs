@@ -1,6 +1,6 @@
 //! 主 Agent 自动调用: runs the agent a conversation's main agent called through
 //! `dolina-crew` and answers the call with the agent's reply. Each call is a
-//! hidden read-only member `Session` sharing the desktop's agent slots; the
+//! hidden member `Session` sharing the desktop's agent slots; the
 //! call itself shows as a step in the calling conversation's timeline.
 
 mod development;
@@ -10,7 +10,7 @@ use super::runs::reply;
 use crate::crew::call::{self, Request, Shown};
 use crate::group::Group;
 use crate::session::Submission;
-use agent_core::{ApprovalChoice, QuestionAnswer};
+use agent_core::PermissionMode;
 
 pub(in crate::workspace) struct Calls {
     live: Vec<Live>,
@@ -20,13 +20,15 @@ pub(in crate::workspace) struct Calls {
 struct Live {
     origin: WeakEntity<Session>,
     agent: AgentKind,
+    name: String,
+    parent_mode: PermissionMode,
     session: Entity<Session>,
     reply: std::sync::mpsc::Sender<Result<String, String>>,
     users_before: usize,
     started: Instant,
     seen_busy: bool,
     notice: Option<String>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl Calls {
@@ -63,7 +65,10 @@ impl Workspace {
             return Some(Err("找不到发起调用的对话。".into()));
         };
         if matches!(request.tool.as_str(), crate::crew::development::TOOL | crate::crew::development::FOLLOW_UP) {
-            return self.start_development(origin, request, cx).err().map(Err);
+            return Some(self.start_development(origin, request, cx));
+        }
+        if request.tool == crate::crew::development::STATUS {
+            return self.development_status(origin, request, cx);
         }
         let project = crate::extensions::canonical(origin.read(cx).project());
         let roles: Vec<data::Role> = self.crew.library.as_ref()
@@ -79,7 +84,7 @@ impl Workspace {
         }
         let name = request.args["name"].as_str().unwrap_or_default().trim();
         let task = request.args["task"].as_str().unwrap_or_default().trim().to_owned();
-        let Some(role) = roles.iter().find(|role| role.name == name).cloned() else {
+        let Some(mut role) = roles.iter().find(|role| role.name == name).cloned() else {
             return Some(Err(format!("没有名为「{name}」的可调用智能体。可以调用：\n{}", call::roster(&refs))));
         };
         if task.is_empty() { return Some(Err("请在 task 里写明要它做什么。".into())); }
@@ -97,12 +102,21 @@ impl Workspace {
             |model| if model.name.trim().is_empty() { model.id.clone() } else { model.name.clone() });
         call::remember(Shown { name: role.name.clone(), task: task.clone(),
             source: format!("{} · {} · {label}", role.revision_name(), engine_name(&role.engine)) });
+        if (request.args["read_only"].as_bool() == Some(true)
+            || matches!(origin.read(cx).mode(), PermissionMode::ReadOnly | PermissionMode::Plan))
+            && role.access == data::Access::Inherit {
+            role.access = data::Access::Snapshot;
+        }
+        let parent_mode = origin.read(cx).mode();
         let cwd = origin.read(cx).cwd.clone();
         let room = origin.read(cx).conversation_id();
-        let session = cx.new(|cx| Session::member(cwd.clone(), agent, room, cx));
+        let session = cx.new(|cx| Session::delegate(cwd.clone(), agent, room, cx));
         session.update(cx, |session, cx| {
+            if role.access == data::Access::Inherit {
+                session.inherit_permissions(&origin, cx);
+            }
             if let Some(model) = model { session.set_model(model, cx); }
-            session.extension_overrides.memory_off = !role.memory;
+            session.extension_overrides.memory_off |= !role.memory;
         });
         let users_before = session.read(cx).turns();
         let observe = cx.observe(&session, |this, member, cx| this.crew_call_changed(member, cx));
@@ -111,9 +125,19 @@ impl Workspace {
                 live.notice = Some(text.to_string());
             }
         });
-        self.crew.calls.live.push(Live { origin: origin.downgrade(), agent, session: session.clone(), reply: request.reply.clone(), users_before,
-            started: Instant::now(), seen_busy: false, notice: None, _subscriptions: [observe, events] });
-        let prompt = crate::crew_run::call_prompt(&role, &task);
+        let mut prompt = crate::crew_run::call_prompt(&role, &task);
+        if let Some(binding) = &origin.read(cx).extension_overrides.task {
+            prompt = format!("{}\n{prompt}", binding.member_rules());
+        }
+        let watch = cx.observe(&origin, |this, parent, cx| {
+            let invalid: Vec<_> = this.crew.calls.live.iter().filter(|call|
+                call.origin.entity_id() == parent.entity_id() &&
+                (!parent.read(cx).is_running() || parent.read(cx).mode() != call.parent_mode))
+                .map(|call| call.session.clone()).collect();
+            for child in invalid { this.crew_call_changed(child, cx); }
+        });
+        self.crew.calls.live.push(Live { origin: origin.downgrade(), agent, name: role.name.clone(), parent_mode, session: session.clone(), reply: request.reply.clone(), users_before,
+            started: Instant::now(), seen_busy: false, notice: None, _subscriptions: [observe, events, watch] });
         let sent = session.update(cx, |session, cx| session.submit(prompt, Submission::Send, cwd, false, cx));
         if !sent {
             let index = self.crew.calls.live.iter().position(|live| live.session == session)?;
@@ -126,23 +150,16 @@ impl Workspace {
 
     fn crew_call_changed(&mut self, member: Entity<Session>, cx: &mut Context<Self>) {
         let Some(index) = self.crew.calls.live.iter().position(|live| live.session == member) else { return };
-        let pending = member.read(cx).pending().map(|pending| match pending {
-            Pending::Approval { item_id, .. } => (item_id, true),
-            Pending::Dialog { item_id, .. } => (item_id, false),
-        });
-        if let Some((item_id, approval)) = pending {
-            member.update(cx, |session, cx| {
-                if approval {
-                    session.answer_approval(item_id, ApprovalChoice::Deny, None, "这次调用只读，不能改动任何东西；请直接回答。".into(), cx);
-                } else {
-                    session.answer_dialog(item_id, QuestionAnswer::Cancelled, cx);
-                }
-            });
-        }
         let live = &mut self.crew.calls.live[index];
-        // The main agent stopped waiting: its turn ended or the window closed it.
-        let abandoned = live.origin.upgrade().is_none_or(|origin| origin.read(cx).status() == Status::Idle)
-            || live.started.elapsed() > call::LIMIT;
+        let origin = live.origin.upgrade();
+        let abandoned = origin.as_ref().is_none_or(|origin| {
+            let s = origin.read(cx);
+            !s.is_running() || s.mode() != live.parent_mode || s.cwd != member.read(cx).cwd
+        }) || live.started.elapsed() > call::LIMIT;
+        if let Some(parent) = origin {
+            let pending = !abandoned && member.read(cx).has_request();
+            parent.update(cx, |s, cx| s.relay_request(&member, &live.name, pending, cx));
+        }
         let session = member.read(cx);
         let status = session.status();
         if status != Status::Idle { live.seen_busy = true; }

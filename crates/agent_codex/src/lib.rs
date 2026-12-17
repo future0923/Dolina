@@ -3,4 +3,4 @@
 mod adapter;
 mod driver;
 
-pub use adapter::{CODEX, CodexAdapter, fork_before, fork_before_with_history};
+pub use adapter::{is_managed, managed_home, show_in_codex, CODEX, CodexAdapter, fork_before, fork_before_with_history};

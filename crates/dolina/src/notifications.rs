@@ -187,6 +187,8 @@ pub(crate) enum Command {
         sound: bool,
     },
     Remove(String),
+    #[cfg(target_os = "macos")]
+    Badge(usize),
 }
 pub(crate) enum Event {
     Access(Access),

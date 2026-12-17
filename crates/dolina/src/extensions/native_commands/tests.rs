@@ -28,6 +28,7 @@ const PLUGIN: &str = "qa.native.commands.canary";
 const SERVER: &str = "qa_native_jobs";
 const READ: &str = "inspect_native";
 const START: &str = "launch_native";
+const DEVICE: &str = "manage_native";
 const BUTTON: &str = "button_native";
 const EXTERNAL: &str = "bind_native";
 const EMPTY: &str = r#"{"type":"object","additionalProperties":false,"properties":{}}"#;
@@ -142,6 +143,13 @@ fn registration(release: &Path) -> (&'static Canary, Registration) {
             handler: Handler::Job(canary),
         },
         Command {
+            name: DEVICE,
+            description: "Manage a simulated device",
+            input: INPUT,
+            category: Category::Device,
+            handler: Handler::Call(inspect),
+        },
+        Command {
             name: BUTTON,
             description: "Inspect a linked gesture",
             input: EMPTY,
@@ -190,6 +198,7 @@ fn fixture(base: &Path) -> Library {
             "tools":{(SERVER):{
                 (READ): {"category":"read"},
                 (START): {"category":"execute","notifyChanges":true},
+                (DEVICE): {"category":"device","destructiveWhen":{"kind":"reset"}},
                 (BUTTON): {"category":"device","userAction":true,"uiOnly":true},
                 (EXTERNAL): {
                     "category":"external",
@@ -254,9 +263,9 @@ fn installed_native_service_uses_one_approved_start_and_recovers_by_lookup() {
         false,
     )))
     .unwrap();
-    gate.begin_turn(true, false, Some(conversation));
+    gate.begin_turn(true, false, Some(conversation), false);
     let client = gate.client();
-    assert_eq!(client.tools(SERVER).unwrap().len(), 3);
+    assert_eq!(client.tools(SERVER).unwrap().len(), 4);
     let response = client.call(SERVER, READ, &json!({})).unwrap();
     let data = &response["structuredContent"];
     assert_eq!(
@@ -400,6 +409,27 @@ fn installed_native_service_uses_one_approved_start_and_recovers_by_lookup() {
     host_tools_require_a_linked_gesture_or_a_project_approval(
         &root, &project, &library, &gate, canary,
     );
+    gate.begin_turn(true, true, Some(conversation), true);
+    invoke(&gate, START, input.clone(), None).unwrap();
+    assert!(gate.take_events().is_empty());
+    assert!(Library::load(&root).unwrap().mcp_write_rules.is_empty());
+    assert!(invoke(&gate, BUTTON, json!({}), None).is_err());
+    invoke(&gate, DEVICE, json!({"kind":"boot"}), None).unwrap();
+    let deny = |prompt: &Prompt| assert!(gate.decide(prompt.id, false));
+    assert!(invoke(&gate, DEVICE, json!({"kind":"reset"}), Some(&deny)).is_err());
+    gate.set_full_access(false);
+    assert!(invoke(&gate, DEVICE, json!({"kind":"boot"}), Some(&|prompt| {
+        gate.set_full_access(true);
+        assert_eq!(gate.pending().unwrap().id, prompt.id);
+        deny(prompt);
+    })).is_err());
+    gate.set_full_access(false);
+    assert!(invoke(&gate, START, input.clone(), Some(&deny)).is_err());
+    gate.set_full_access(true);
+    invoke(&gate, START, input.clone(), None).unwrap();
+    gate.begin_turn(true, false, Some(conversation), true);
+    assert!(invoke(&gate, START, input.clone(), Some(&deny)).is_err());
+    gate.begin_turn(true, true, Some(conversation), true);
     external_tools_bind_and_recheck_the_reviewed_destination(&root, &project, &library, &gate);
 
     // A matching service name and a previously valid descriptor are not a

@@ -299,6 +299,9 @@
   .step-head .run-line { white-space: nowrap; }
   .step-head .run-line .cmd { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .step-head .took { font-size: 12.5px; }
+  .step-head > [data-watch-time] { margin-left:auto; font-variant-numeric:tabular-nums; }
+  .step-head:has(> [data-watch-time]) > .run-line { flex:0 1 auto; }
+  .step-head:focus-visible, .dk .opt:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
   .chips { display: flex; gap: 6px; }
   .chip { padding: 1px 7px; border-radius: 5px; background: var(--raised); color: var(--text-2); font-size: 12px; }
   .step-body { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .26s var(--ease), opacity .2s; }
@@ -325,6 +328,14 @@
   .resolved.cancel .ic { color: var(--faint); }
   .resolved .cmd { color: var(--text-2); font-size: 13px; }
   .resolved .ans { color: var(--text-2); }
+  .resolved.session-rule { flex-wrap:wrap; row-gap:3px; }
+  .session-rule .cmd, .waiting.session-request .cmd { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .session-rule .cmd { max-width:100%; }
+  .waiting.session-request .where, .waiting.session-request .ic { flex:none; }
+  .opt .scope-hint { display:block; margin-top:3px; color:var(--muted); font-size:12px; line-height:1.5; }
+  .dk .scope-code { max-height:130px; overflow:auto; align-items:flex-start; line-height:1.6; }
+  .dk .scope-code .approval-target { white-space:pre-wrap; overflow-wrap:anywhere; }
+  .dk .dk-head + .dk-via { margin-top:6px; }
   .note { display: flex; align-items: center; gap: 8px; color: var(--faint); font-size: 12.5px; }
   .note::before, .note::after { content: ""; flex: 1; border-top: 1px dashed var(--line); }
   .note::before { margin-right: 4px; }
@@ -1231,6 +1242,10 @@
   .composer textarea.has-cmd:placeholder-shown { overflow: hidden; }
   .composer textarea.has-cmd::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .cmd-tag { height: 22px; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px 0 3px; border-radius: 7px; color: rgb(var(--ink)); background: rgba(var(--hue),.14); box-shadow: inset 0 0 0 1px rgba(var(--hue),.3); font: 13px/1 "Plex Mono", monospace; white-space: nowrap; pointer-events: auto; cursor: default; }
+  .cmd-tag.plugin-inline { font: inherit; font-size: 14.5px; color: var(--blue); padding: 0; background: none; box-shadow: none; border-radius: 0; }
+  .cmd-tag.plugin-inline .ct-ic { background: none; width: 16px; height: 16px; }
+  .cmd-tag.plugin-inline .i { width: 16px; height: 16px; }
+  .cmd-tag.plugin-inline .ct-ic > * { transition: none; }
   .cmd-tag.in { animation: cmdTagIn .32s var(--ease); }
   @keyframes cmdTagIn { 0% { opacity: 0; transform: translateY(-14px) scale(.7); } 60% { opacity: 1; } }
   .cmd-tag .ct-ic { position: relative; width: 17px; height: 17px; display: grid; place-items: center; border-radius: 5px; background: rgba(var(--hue),.22); }
@@ -1574,7 +1589,7 @@
   .tl-bar .seg-pick .bad-n { color:var(--red); }
   .tl-bar .hint { margin-left:auto; color:var(--faint); font-size:12px; }
   .tl-crumb { display:flex; align-items:center; gap:8px; margin-bottom:14px; color:var(--faint); font-size:12.5px; }
-  .tl-crumb .mono { color:var(--text-2); font-size:12px; }
+  .tl-crumb .mono { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--text-2); font-size:12px; }
   .tl-crumb .b { color:var(--muted); }
 
   /* status glyphs, case strips, progress */
@@ -1694,6 +1709,14 @@
   .tl-lane .n { text-align:right; color:var(--muted); font:12px "Plex Mono", monospace; white-space:nowrap; }
   .tl-lane .n b { font-weight:500; color:var(--text-2); }
   .tl-lane .n.bad b { color:var(--red); }
+  .tl-crumb .tl-diag-link { margin-left:auto; flex:none; }
+  .dialog.pv.tl-diags { width:min(620px, calc(100vw - 32px)); }
+  .tl-diags .pv-body { padding-bottom:18px; }
+  .tl-diags .tl-diag { overflow-wrap:anywhere; }
+  .tl-diags .tl-delete { flex:none; margin-left:auto; color:var(--muted); }
+  .tl-diags .tl-delete:hover { color:var(--red); }
+  .tl-diags .tl-confirm { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:10px; color:var(--text-2); }
+  .tl-diags .tl-confirm span { flex:1 1 160px; }
   .tl-diag { display:flex; gap:12px; margin-top:12px; padding:12px 16px; border:1px solid rgba(143,163,191,.25); border-radius:12px; background:rgba(143,163,191,.06); font-size:13px; line-height:1.6; color:var(--text-2); animation:fade .25s ease-out; }
   .tl-diag > .i { flex:none; margin-top:3px; color:var(--slate); }
   .tl-diag .h { display:flex; align-items:center; flex-wrap:wrap; gap:8px; color:var(--muted); font-size:12px; margin-bottom:3px; }
@@ -1985,6 +2008,21 @@
   .tl-dev.busy { border-color:rgba(242,179,61,.35); background:radial-gradient(120% 80% at 0% 0%, rgba(242,179,61,.08), transparent 60%), var(--lane); }
   .tl-dev .tl-phone { --w:72px; box-shadow:0 0 0 1px #45454c, 0 8px 18px rgba(0,0,0,.35); }
   .tl-dev .tl-scr .s-sb { visibility:hidden; }
+  .tl-dev-shot { display:block; position:relative; align-self:start; border-radius:13px; cursor:zoom-in; }
+  .tl-dev-shot:is(:hover,:focus-visible) { outline:2px solid var(--accent-text); outline-offset:3px; }
+  .tl-dev-shot img { width:100%; height:100%; object-fit:cover; }
+  .tl-dev-shot.retry { cursor:pointer; }
+  .tl-dev [data-act="tl-dev-refresh"][aria-busy="true"] { opacity:.65; cursor:wait; }
+  .tl-dev [data-act="tl-dev-refresh"][aria-busy="true"] .i { animation:sidebar-spin .9s linear infinite; }
+  @media (prefers-reduced-motion:reduce) { .tl-dev [data-act="tl-dev-refresh"][aria-busy="true"] .i { animation:none; } }
+  .tl-dev .acts .b.sm { gap:6px; }
+  .tl-dev [data-act="tl-dev-delete"]:is(:hover,:focus-visible) { color:var(--red); }
+  .tl-dev .acts .b.sm .i { width:14px; height:14px; }
+  .tl-phone .tl-no-shot { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; background:#202024; color:#bdbdc5; font-size:11px; }
+  .tl-device-dialog { display:flex; flex-direction:column; gap:12px; max-width:calc(100vw - 36px); padding:16px; border-radius:18px; background:var(--raised); border:1px solid var(--line); color:var(--text); box-shadow:0 30px 80px rgba(0,0,0,.55); animation:pop .24s var(--ease); outline:none; }
+  .tl-device-dialog header { display:flex; align-items:center; gap:12px; font-weight:500; font-size:14px; }
+  .tl-device-dialog header span { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .tl-device-dialog img { width:auto; max-width:100%; height:auto; max-height:calc(100dvh - 120px); object-fit:contain; border-radius:9px; }
   .tl-dev .body { display:flex; flex-direction:column; gap:3px; min-width:0; }
   .tl-dev .nm { color:var(--text); font-size:14px; font-weight:500; }
   .tl-dev .os { color:var(--muted); font-size:12px; }
@@ -2101,6 +2139,11 @@
 
   /* settings: plugin card details */
   .tl-plug { display:grid; gap:18px; }
+  .tl-plug[hidden], .tl-plug .list[hidden] { display:none; }
+  .tl-fold { display:inline-flex; align-items:center; gap:4px; font:inherit; color:inherit; cursor:pointer; padding:0 3px; min-height:22px; border-radius:5px; }
+  .tl-fold:hover { background:var(--hover); }
+  .tl-fold:focus-visible { outline:2px solid var(--accent-text); outline-offset:1px; }
+  .tl-fold .i { width:14px; height:14px; color:var(--muted); }
   .tl-plug .ca-sec-h .b { margin-left:auto; }
   .tl-chkrow .ex-ic.ok { background:rgba(87,199,139,.11); color:var(--green); }
   .tl-chkrow .ex-ic.warning { background:rgba(242,179,61,.12); color:var(--accent-text); }
@@ -2807,6 +2850,10 @@
   .nt-demo select { flex:1; min-width:0; font:inherit; border-radius:7px; border:1px solid var(--line); background:var(--raised); color:var(--text); height:30px; padding:0 6px; cursor:pointer }
   .nt-demo p { line-height:1.6; color:var(--muted); font-size:12.5px }
   .nt-demo-output { display:grid; gap:11px; border-top:1px solid var(--line); padding-top:14px }
+  .nt-dock { display:flex; align-items:center; gap:16px; padding:5px 2px; }
+  .nt-dock-icon { display:block; position:relative; flex:none; width:50px; height:50px; }
+  .nt-dock-icon img { width:100%; border-radius:12px; }
+  .nt-dock-icon b { position:absolute; right:-6px; top:-6px; border-radius:22px; min-width:21px; height:21px; padding:0 5px; font:600 13px/21px -apple-system,sans-serif; color:white; background:#ff3b30; text-align:center; box-shadow:0 1px 3px #0004; }
   .nt-demo-output strong { font-weight:550; color:var(--text-2) }
   .nt-sample { display:flex; text-align:left; gap:10px; align-items:center; background:var(--raised-2); border:1px solid var(--line); padding:13px; border-radius:15px; box-shadow:0 4px 14px #0001; line-height:1.55; cursor:default }
   [data-theme="light"] .nt-sample { background:#fff }
@@ -4412,47 +4459,48 @@ const MODE_META = {
   plan: { icon: "text", color: "var(--slate)" },
   ask: { icon: "check-circle", color: "var(--accent-text)" },
   edits: { icon: "shield", color: "var(--accent-text)" },
+  auto: { icon: "sparkle", color: "var(--accent-text)" },
   full: { icon: "zap", color: "var(--orange)" },
 };
 // Mirrors the Rust registry: one entry per AgentKind. `group`, `status` and `version` come from environment detection.
 const AGENTS = {
   pi: {
     name: "pi", mark: "π", bg: "#2b3340", fg: "#a9bcd8", group: "installed", status: "ready", version: "1.7.0",
-    bin: "~/.local/bin/pi", account: "模型和密钥用 pi 自己的配置", enabled: true, models: null, defaultModel: "Claude Opus 5.5", defaultMode: "edits",
-    modes: { read: ["只读", "只读文件和搜索，不做任何改动"], edits: ["执行命令前询问", "改文件直接进行，运行命令前问你"], full: ["完全访问", "不再询问，直接改文件和运行命令"] },
+    bin: "~/.local/bin/pi", account: "模型和密钥用 pi 自己的配置", enabled: true, models: null, defaultModel: "Claude Opus 5.5", defaultMode: "ask",
+    modes: { ask: ["请求审批", "改文件和运行命令前问你"], edits: ["自动接受编辑", "自动接受编辑，运行命令前问你"], full: ["完全访问", "不再询问，直接改文件和运行命令"] },
   },
   codex: {
     name: "Codex", mark: "C", bg: "#31433b", fg: "#bbd8c8", group: "installed", status: "ready", version: "0.171.0",
-    bin: "/Applications/ChatGPT.app/…/codex", account: "已用 ChatGPT 账号登录", enabled: true, models: ["codex"], defaultModel: "codex/gpt-6.2-sol", defaultMode: "edits",
-    modes: { read: ["只读", "只能读文件，命令在只读沙箱里跑"], edits: ["自动", "在项目目录里直接改、直接跑，越界才问你"], full: ["全部放行", "不再询问，也不限制沙箱"] },
+    bin: "/Applications/ChatGPT.app/…/codex", account: "已用 ChatGPT 账号登录", enabled: true, models: ["codex"], defaultModel: "codex/gpt-6.2-sol", defaultMode: "ask",
+    modes: { ask: ["请求审批", "可直接读取和搜索，改文件或执行其他命令前询问"], edits: ["自动接受编辑", "工作区内可改文件、跑命令，越界时问你"], auto: ["自动审批", "工作区内直接执行，越界请求交给 AI 审核"], full: ["完全访问", "直接执行命令和编辑，不限制沙箱"] },
   },
   claude: {
     name: "Claude Code", mark: "✳", bg: "#48382d", fg: "#e3bd9b", group: "available", status: "missing",
     about: "Anthropic 的编码 Agent，用 Claude 订阅或 API Key 登录",
     install: "npm install -g @anthropic-ai/claude-code", models: ["Anthropic"], defaultModel: "Claude Opus 5.5", defaultMode: "ask",
-    modes: { plan: ["规划", "只读，先给方案，你同意后再动手"], ask: ["逐项确认", "改文件和运行命令前都问你"], edits: ["自动接受编辑", "改文件直接进行，运行命令前问你"], full: ["全部放行", "不再询问"] },
+    modes: { ask: ["请求审批", "改文件和运行命令前都问你"], edits: ["自动接受编辑", "自动接受编辑，运行命令前问你"], auto: ["自动审批", "由 Claude 审核操作风险，需要时问你"], full: ["完全访问", "不再询问"] },
   },
   gemini: {
     name: "Gemini CLI", mark: "G", bg: "#2d3450", fg: "#b3c3f5", group: "available", status: "missing",
     about: "Google 的编码 Agent，可使用统一模型",
     install: "npm install -g @google/gemini-cli", login: "gemini", minVersion: "0.72.0",
     account: "可使用统一模型或原生账号", models: ["gemini"], defaultModel: "gemini/auto", defaultMode: "ask", handoffTarget: false,
-    modes: { ask: ["默认询问", "按 Gemini CLI 默认策略，需要权限时询问"], edits: ["自动接受编辑", "自动批准编辑工具，其他操作仍按 Gemini CLI 策略"], full: ["YOLO", "自动批准工具操作"] },
+    modes: { ask: ["请求审批", "按 Gemini CLI 默认策略，需要权限时询问"], edits: ["自动接受编辑", "自动批准编辑工具，其他操作仍按 Gemini CLI 策略"], full: ["完全访问", "自动批准工具操作"] },
   },
   // Declared by a plugin's `agents` contribution and driven by the generic ACP adapter. Single conversations only.
   kimi: {
     name: "Kimi CLI", mark: "K", bg: "#38383d", fg: "#d6d6da", group: "installed", status: "ready", version: "1.2.0", plugin: "额外 Agent",
     bin: "~/.local/bin/kimi acp", account: "登录和模型用 Kimi CLI 自己的配置", enabled: true, models: ["kimi"], defaultModel: "kimi/kimi-k2.7", defaultMode: "ask",
     handoffTarget: false, groupMember: false,
-    modes: { ask: ["默认询问", "按 Kimi CLI 的默认策略，需要权限时询问"], full: ["YOLO", "自动批准工具操作"] },
+    modes: { ask: ["默认询问", "按 Kimi CLI 的默认策略，需要权限时询问"], full: ["完全访问", "自动批准工具操作"] },
   },
   opencode: {
     name: "OpenCode", mark: "O", bg: "#38383d", fg: "#d6d6da", group: "installed", status: "ready", version: "2.4.4",
     bin: "~/.opencode/bin/opencode", account: "模型和密钥用 OpenCode 自己的配置", enabled: true,
     about: "开源编码 Agent，模型和密钥用它自己的配置",
     install: "npm install -g @opencode/cli", login: "opencode auth login", minVersion: "2.0",
-    models: ["opencode"], defaultModel: "opencode/big-pickle", defaultMode: "edits",
-    modes: { read: ["只读", "只读文件和搜索，不改文件；运行命令前问你"], edits: ["自动", "改文件直接进行，运行命令前问你"], full: ["全部放行", "不再询问"] },
+    models: ["opencode"], defaultModel: "opencode/big-pickle", defaultMode: "ask",
+    modes: { ask: ["请求审批", "改文件和运行命令前问你"], edits: ["自动接受编辑", "自动接受编辑，运行命令前问你"], full: ["完全访问", "不再询问"] },
     // Sent by the agent once a session opens; names and descriptions are the agent's own.
     commands: [
       { name: "init", desc: "guided AGENTS.md setup" },
@@ -4478,7 +4526,7 @@ const usable = key => AGENTS[key].group === "installed" && AGENTS[key].status ==
 // A mode the agent lacks falls back to the agent's own default.
 const fitMode = (mode, key) => (AGENTS[key].modes[mode] ? mode : AGENTS[key].defaultMode);
 const modeOf = s => s.mode || fitMode(state.mode, agentKey(s));
-const modeLabel = (key, mode) => AGENTS[key].modes[mode][0];
+const modeLabel = (key, mode) => AGENTS[key].modes[mode]?.[0] || (mode === "read" ? "只读" : "请求审批");
 const allowsModel = (key, id) => {
   const groups = AGENTS[key].models;
   return !groups || groups.includes(pickerModels.find(m => m.id === id)?.group);
@@ -4498,7 +4546,7 @@ const sessions = [
       step("read", "浏览了 4 个文件", { chips: ["scroll.rs", "row_layout.rs", "grid.rs"], files: ["viewer/src/scroll.rs", "viewer/src/row_layout.rs", "viewer/src/grid.rs", "viewer/benches/scroll.rs"] }),
       { id: uid(), type: "say", text: "原因在 `ScrollState::scroll_by`：每滚动一帧都会重新布局全部 10 万行。我改成只布局视口内的行，并按行号区间缓存布局结果。" },
       step("edit", "编辑了 3 个文件", { useSessionFiles: true }),
-      step("run", "运行了", { cmd: "cargo bench -p viewer scroll", took: "38 秒", open: true, out: ["scroll/100k_rows   time:   [1.87 ms 1.91 ms 1.96 ms]", "                   change: [−91.4% −91.1% −90.8%]", "Performance has improved."] }),
+      step("run", "运行了", { cmd: "cargo bench -p viewer scroll", took: "38 秒", out: ["scroll/100k_rows   time:   [1.87 ms 1.91 ms 1.96 ms]", "                   change: [−91.4% −91.1% −90.8%]", "Performance has improved."] }),
       { id: uid(), type: "say", text: "单帧布局从 21.4 ms 降到 1.9 ms，快速滚动稳定在 120 fps。缓存改用 LRU 淘汰能把内存控制在固定上限，需要新增一个依赖。" },
       { id: uid(), type: "approval", cmd: "cargo add lru@0.12 -p viewer", why: "此命令需要越过沙箱访问 crates.io。", native: { kind: "command", decisions: ["allow", "stop"] }, state: "pending" },
     ],
@@ -4559,7 +4607,7 @@ const sessions = [
       step("read", "浏览了 3 个文件", { chips: ["mysql.rs", "driver.rs"], files: ["drivers/mysql/src/mysql.rs", "drivers/core/src/driver.rs", "drivers/mysql/Cargo.toml"] }),
       { id: uid(), type: "say", text: "我新增了 `Pool` 结构，用信号量限制并发连接数，后台任务按空闲时间回收连接。`MySqlDriver::query` 改为从池里借连接。" },
       step("edit", "编辑了 2 个文件", { useSessionFiles: true }),
-      step("run", "正在运行", { cmd: "cargo test -p driver-mysql", status: "running", open: true, out: ["   Compiling driver-mysql v0.4.0", "    Finished test [unoptimized] target(s) in 6.21s", "     Running unittests src/lib.rs", "test pool::tests::borrow_and_return ... ok"] }),
+      step("run", "正在运行", { cmd: "cargo test -p driver-mysql", status: "running", started: Date.now(), out: ["   Compiling driver-mysql v0.4.0", "    Finished test [unoptimized] target(s) in 6.21s", "     Running unittests src/lib.rs", "test pool::tests::borrow_and_return ... ok"] }),
     ],
     files: [
       file("drivers/mysql/src/pool.rs", [
@@ -4857,7 +4905,7 @@ const state = {
   model: "Claude Opus 5.5",
   effort: "高",
   // The last mode you picked. New chats start with it when their agent has it.
-  mode: "edits",
+  mode: "ask",
   view: "chat",
   recording: false,
   // Each pane shows one tab at a time. A session is open in at most one pane.
@@ -5368,12 +5416,13 @@ const ztMenuEntries = () => ztScene() ? [{ sep: true }, { header: "来自插件"
    回归运行不调用模型。工作区、卡片、审批和设置由 Dolina 绘制，数据来自插件的常驻服务 testlabd。
    页面里的 App、运行、设备和日志都是合成样例（Demo Shop 首单券）。 */
 const TL_SCENES = [
-  ["report", "报告 · 失败步骤", "ws"], ["runs", "运行列表", "ws"], ["empty", "还没有运行", "ws"], ["loading", "加载中", "ws"],
+  ["xcode", "可选安装 XcodeBuildMCP", "set"],
+  ["report", "报告 · 失败步骤", "ws"], ["runs", "运行列表", "ws"], ["empty", "还没有运行", "ws"], ["loading", "加载中", "ws"], ["offline", "断线自动恢复", "ws"], ["memory", "记忆查询", "chat"],
   ["compare", "两次对比", "ws"], ["rules", "按规则", "ws"], ["purged", "附件已清理", "ws"], ["narrow", "窄窗", "ws"],
   ["devices", "设备", "ws"], ["reset", "重置确认", "ws"],
   ["run", "运行卡片 · 实时", "chat"], ["cards", "运行卡片 · 各状态", "chat"], ["explore", "探索", "chat"], ["expiring", "探索快到期", "chat"], ["explored", "探索已结束", "chat"],
   ["approve", "审批 · 执行", "chat"], ["approve-ext", "审批 · 外部", "chat"], ["approve-destroy", "审批 · 破坏", "chat"], ["ask", "从步骤追问", "chat"], ["sent", "引用已发送", "chat"],
-  ["project", "首次在项目里测试", "chat"], ["source", "分仓 · 关联源码", "chat"], ["multi", "多目录项目", "chat"], ["multi-pick", "多目录 · 选工程", "chat"], ["install", "安装审核", "set"], ["plugin", "插件卡片与授权", "set"], ["fixing", "环境修复中", "set"],
+  ["write", "写用例 · 行内引用", "chat"], ["project", "首次在项目里测试", "chat"], ["source", "分仓 · 关联源码", "chat"], ["multi", "多目录项目", "chat"], ["multi-pick", "多目录 · 选工程", "chat"], ["install", "安装审核", "set"], ["plugin", "插件卡片与授权", "set"], ["fixing", "环境修复中", "set"],
 ];
 const TL_GROUPS = { ws: "工作区", chat: "对话", set: "设置" };
 function tlScene() {
@@ -5495,6 +5544,7 @@ const TL_EXPLORE = [
 ];
 const TL_CHECKS = [
   { id: "xcode", title: "Xcode 27.2", d: "iOS 27.2、27.1 模拟器运行时", state: "ok" },
+  { id: "xcodebuildmcp", title: "XcodeBuildMCP（可选）", d: "当前使用 Xcode 原生工具。安装到插件目录后，可辅助 Agent 识别工程和构建方案", state: "optional", fix: "安装" },
   { id: "node", title: "Node 26.14.0", d: "运行 testlabd 和测试工程", state: "ok" },
   { id: "agent-device", title: "agent-device 0.22.4", d: "用于 iOS 和 Android 探索与回归，安装到插件数据目录", state: "missing", fix: "安装" },
   { id: "java", title: "Java 21", d: "Android 构建", state: "ok" },
@@ -5511,18 +5561,23 @@ const tl = {
   view: "runs", tab: "runs", run: "run-104", plat: "ios", caseKey: "coupon-new", step: "s5", ev: "compare", only: "all",
   groups: { ios: true, android: false, api: false }, cases: { "ios:coupon-new": true }, picked: true,
   filter: "all", loading: false, empty: false, purged: false, logQ: "9c2e41", logCur: 0, reqOpen: 3, shot: "checkout",
-  diag: true, status: null, plugin: false, fixing: null,
+  diag: [
+    {at:"10:31", text:"接口返回的优惠金额为 1000 分，Android 和接口用例均通过。iOS 结算页显示为 ¥9.00，建议检查 PriceFormatter.swift 的金额格式化逻辑。"},
+    {at:"10:29", text:"iOS 首单券用例未通过，预期优惠 ¥10.00，页面显示 ¥9.00。需要核对接口返回值和页面截图。"}
+  ], status: null, plugin: false, fixing: null, detailsOpen: false, checksOpen: false,
   project: TL_PROJECT, remembered: TL_PROJECTS.map(p => p.name),
+  team: null,
   grants: [
     { cat: "execute", project: TL_PROJECT, when: "12-10 批准", uses: 14 },
     { cat: "device", project: TL_PROJECT, when: "12-10 批准", uses: 37 },
     { cat: "external", env: "staging", project: TL_PROJECT, when: "今天 09:12 批准", uses: 3 },
   ],
   devices: [
+    { id: "iphone-real", name: "iPhone 18 Pro Max", os: "iOS 27.2.1 · 真机", physical: true, state: "idle", note: "已连接，可以运行测试", capture: "0f5079db-ios-checkout.png" },
     { id: "ios-18pro", name: "iPhone 18 Pro", os: "iOS 27.2 · 模拟器", state: "busy", holder: "运行 run-105", from: TL_CHAT, left: "约 1 分钟", screen: "checkout" },
     { id: "ios-17", name: "iPhone 17", os: "iOS 27.1 · 模拟器", state: "idle", note: "已装 DemoShop a1f3c9e · 10:24 用过", screen: "home" },
     { id: "pixel-7", name: "Pixel 7", os: "Android 17 · 模拟器", state: "booting", pct: 62, note: "冷启动，通常 30 秒内完成" },
-    { id: "s25", name: "Galaxy S25", os: "Android 16 · 真机", state: "offline", note: "10:02 之后没有连接。检查 USB 线和手机上的调试授权。", screen: "home" },
+    { id: "s25", physical: true, name: "Galaxy S25", os: "Android 16 · 真机", state: "offline", note: "10:02 之后没有连接。检查 USB 线和手机上的调试授权。", screen: "home" },
   ],
 };
 const tlRun = id => (tl.live?.id === id ? tl.live : null) || TL_RUNS.find(r => r.id === id) || (typeof TL_COUPON_REPORTS !== "undefined" && TL_COUPON_REPORTS[id]) || TL_RUNS[1];
@@ -5580,12 +5635,22 @@ function tlHead() {
     <div class="sub"><span class="zt-dot"></span>testlabd 运行中 · agent-device 0.22.4 · ${tl.devices.filter(d => d.state === "idle").length} 台设备空闲${bad ? " · 1 台离线" : ""}</div></div>
     <div class="side"><button type="button" class="b sm" data-act="tl-agent">${icon("bot", "s")}让 Agent 写用例</button><button type="button" class="b sm primary" data-act="tl-run-menu">${icon("play", "s")}运行…</button></div></header>`;
 }
+const tlClearedProjects = new Set();
+const tlExperienceScope = () => esc(tl.project) + (tlProject(tl.project).runs ? " · 团队工作副本" : " · 本地模式");
+const tlExperienceEmpty = () => tlClearedProjects.has(tl.project) || !tlProject(tl.project).runs;
+function tlExperience() {
+  return `<section style="margin:0 0 16px;border:1px solid var(--line);border-radius:12px;padding:14px;display:grid;gap:10px;font-size:13px">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><b>项目经验</b><span style="color:var(--muted);flex:1">${tlExperienceScope()} · 仅保存在本机</span>
+    ${tlExperienceEmpty() ? "" : `<button type="button" class="b sm" data-act="tl-experience-clear">${icon("trash","s")}清空经验</button>`}</div>
+    ${tlExperienceEmpty() ? "暂无项目经验" : `<div><span style="color:var(--orange)">环境阻塞</span> · iOS 模拟器 · 未找到依赖 PaymentKit，检查工作区和依赖产物。</div><div>安装已验证 · iPhone · DemoShop · Debug</div><div>复验通过 · 登录弹窗遮挡入口 → 先处理弹窗，再定位入口。</div>`}
+    </section>`;
+}
 function tlTabsHtml() {
   const failing = TL_RULES.filter(r => Object.values(r.cells).includes("f")).length;
-  const tabs = [["runs", "运行", tl.empty ? 0 : TL_RUNS.length], ["rules", "规则", TL_RULES.length - 1, failing], ["devices", "设备", tl.devices.length]];
+  const tabs = [["runs", "运行", tl.empty ? 0 : TL_RUNS.length], ["rules", "规则", TL_RULES.length - 1, failing], ["devices", "设备", tl.devices.length], ["experience", "项目经验", tlExperienceEmpty() ? 0 : 3]];
   return `<div class="tl-bar"><span class="seg-pick" role="tablist" aria-label="测试工作区">${tabs.map(([k, l, n, bad]) =>
     `<button type="button" role="tab" id="tl-tab-${k}" aria-selected="${tl.tab === k}" tabindex="${tl.tab === k ? 0 : -1}" class="${tl.tab === k ? "on" : ""}" data-act="tl-tab" data-k="${k}">${l}<span class="n">${n}</span>${bad ? `<span class="n bad-n">${bad} 失败</span>` : ""}</button>`).join("")}</span>
-    <span class="hint">${{ runs: "回归运行按代码执行，不调用模型", rules: "期望值只写在规则文件里", devices: "Test Lab 创建的模拟器和登记的真机" }[tl.tab]}</span></div>`;
+    <span class="hint">${{ runs: "回归运行按代码执行，不调用模型", rules: "期望值只写在规则文件里", devices: "Test Lab 创建的模拟器和登记的真机", experience: "历史经验仅供参考，不授予操作权限" }[tl.tab]}</span></div>`;
 }
 function tlRunsHtml() {
   if (tl.empty) return `<div class="tl-empty"><div class="orb">${icon("flask")}</div><b>还没有运行记录</b>
@@ -5606,7 +5671,7 @@ function tlRunsHtml() {
       <span class="when">保留 30 天 · 附件保留 14 天</span></div>
     <div class="tl-runs" role="list">${runs.map(r => {
       const fails = tlCount(r.res, "f");
-      const tag = r.flaky ? `<span class="tl-tag warn">${r.flaky} 项不稳定</span>` : r.note ? `<span class="tl-tag bad">${esc(r.note)}</span>` : "";
+      const tag = r.status==="error" ? '<span class="tl-tag warn">环境阻塞</span>' : r.status==="failed" ? '<span class="tl-tag bad">断言失败</span>' : r.flaky ? `<span class="tl-tag warn">${r.flaky} 项不稳定</span>` : r.note ? `<span class="tl-tag bad">${esc(r.note)}</span>` : "";
       return `<button type="button" class="tl-run" role="listitem" data-act="tl-open" data-id="${r.id}" aria-label="${esc(r.title)} ${r.id}，${TL_STATUS[r.status]}${fails ? `，${fails} 项失败` : ""}">${tlGlyph(r.status)}
         <span class="main"><span class="t"><span>${esc(r.title)}</span><span class="id">${r.id}</span>${tag}</span><span class="d">${icon(r.by[0])}<span>${esc(r.by[1])} · ${r.commit}</span></span></span>
         <span class="plats">${Object.entries(r.res).map(([p, res]) => tlPlatPill(p, res)).join("")}</span>
@@ -5714,15 +5779,13 @@ function tlReportHtml() {
   const done = Object.values(run.res).join("").replace(/[^pf]/g, "").length;
   const chip = run.status === "running" ? `<span class="st warn">运行中 · ${done}/${total}</span>` : run.status === "error" ? `<span class="st bad">出错 · 没有执行用例</span>`
     : run.status === "cancelled" ? `<span class="st off">已取消 · 完成 ${done}/${total}</span>` : fails ? `<span class="st bad">${fails} 项失败</span>` : `<span class="st ok">全部通过${run.flaky ? ` · ${run.flaky} 项重试后通过` : ""}</span>`;
-  const diag = tl.diag && run.id === "run-104" ? `<div class="tl-diag">${icon("bot", "s")}<div><div class="h"><b>Agent 诊断</b><span>pi · 10:31 保存</span><button type="button" data-act="tl-open-chat">在${TL_CHAT}里看</button></div>
-      接口算对了，<span class="mono">discountCents</span> 是 1000。iOS 结算页按 3 位小数格式化优惠金额，显示成 ¥9.00，Android 和接口都通过，判断为 iOS 展示问题。疑似 a1f3c9e 中 <span class="mono">PriceFormatter.swift</span> 的改动。</div></div>` : "";
-  return `<div class="tl-crumb"><button type="button" class="b sm ghost" data-act="${run.cases ? "tl-compare" : "tl-back"}">${icon("left", "s")}${run.cases ? "两次对比" : "运行"}</button><span>/</span><span class="mono">${run.id}</span></div>
+  const diag = tl.diag.length && run.id === "run-104" ? `<button type="button" class="b sm ghost tl-diag-link" data-act="tl-diags" aria-haspopup="dialog">${icon("bot","s")}Agent 诊断 ${tl.diag.length}</button>` : "";
+  return `<div class="tl-crumb"><button type="button" class="b sm ghost" data-act="${run.cases ? "tl-compare" : "tl-back"}">${icon("left", "s")}${run.cases ? "两次对比" : "运行"}</button><span>/</span><span class="mono">${run.id}</span>${diag}</div>
     <section class="tl-hero ${fails || run.status === "error" ? "" : "passed"}">${tlRing(run.res)}
       <div><div class="top"><h2>${esc(run.title)}</h2>${chip}</div>
         <div class="meta"><span>${icon("clock")}${run.when} · 用时 ${run.dur}</span><span>${icon(run.by[0])}${esc(run.by[1])}</span>${run.cases ? "<span>local</span>" : `<span>${icon("branch")}demo-shop ${run.commit}</span>`}<span>${icon("zap")}不调用模型</span></div>
         <div class="tl-lanes">${total ? Object.entries(run.res).map(([p, res]) => tlLane(p, res, { device: !run.cases })).join("") : tlLane("ios", "")}</div></div>
       <div class="acts"><button type="button" class="b sm" data-act="tl-compare">${icon("swap", "s")}对比…</button>${fails ? `<button type="button" class="b sm" data-act="tl-rerun">${icon("refresh", "s")}重跑失败</button>` : ""}<button type="button" class="icon-btn" data-act="tl-report-more" aria-label="更多操作" title="更多操作">${icon("more", "s")}</button></div></section>
-    ${diag}
     <div class="tl-split">${tlTreeHtml(run)}${tlEvHtml()}</div>`;
 }
 function tlRecordedChecks(steps, step) {
@@ -5800,34 +5863,66 @@ function tlRulesHtml() {
       <span class="tl-hist" role="cell" aria-label="最近 10 次">${[...r.hist].map(ch => `<i class="${ch === "f" ? "f" : ""}"></i>`).join("")}</span></div>`).join("")}</div>
     <div class="tl-mx-note">${icon("shield")}<span>期望值只写在 rules/*.yaml 里，用例按规则 ID 核对。Agent 改规则要写依据，改过的规则在这里和报告里标出。</span></div>`;
 }
+function tlDeviceShot(d) {
+  if (d.state === "booting") return tlPhone("home", { boot:true }).replace("正在启动", d.creating ? "正在创建" : "正在启动");
+  const active = d.state !== "offline";
+  if (d.refreshing) return `<div class="tl-phone"><div class="tl-scr tl-no-shot"><span class="cx-spin"></span>截图中…</div></div>`;
+  const shot = !active || d.unavailable ? `<div class="tl-phone"><div class="tl-scr tl-no-shot">${icon(active ? "refresh" : "monitor")}<span>${active ? "重试截图" : "离线"}</span></div></div>`
+    : d.capture ? `<div class="tl-phone"><div class="tl-scr"><img src="./testlab/first-order/${d.capture}" alt=""></div></div>` : tlPhone(d.screen || "home");
+  return active ? `<button type="button" class="tl-dev-shot${d.unavailable ? " retry" : ""}" data-act="tl-dev-shot" data-id="${d.id}" aria-label="${d.unavailable ? "重试截图" : "放大截图"} · ${esc(d.name)}">${shot}</button>` : shot;
+}
 function tlDevicesHtml() {
   return `<div class="tl-devs">${tl.devices.map((d, i) => {
-    const st = { idle: `<span class="st ok">空闲</span>`, busy: `<span class="st busy">使用中</span>`, booting: `<span class="st warn">${d.resetting ? "正在重置" : "启动中"}</span>`, offline: `<span class="st off">离线</span>` }[d.state];
-    const note = d.state === "busy" ? `<div class="tl-dev-note">被 <b>${esc(d.holder)}</b> 占用 · ${esc(d.left)}后释放<br>来自 <button type="button" data-act="tl-open-chat">${esc(d.from)}</button></div>`
-      : d.state === "booting" ? `<div class="tl-prog"><span style="width:${d.pct}%"></span></div><div class="tl-dev-note">${esc(d.resetting ? "抹掉数据后重新启动" : d.note)}</div>` : `<div class="tl-dev-note">${esc(d.note)}</div>`;
-    const acts = d.state === "idle" ? `<button type="button" class="b sm" data-act="tl-dev-prepare" data-id="${d.id}">${icon("download", "s")}安装构建…</button><button type="button" class="b sm" data-act="tl-dev-reset" data-id="${d.id}">${icon("refresh", "s")}重置</button>`
-      : d.state === "busy" ? `<button type="button" class="b sm" data-act="tl-open" data-id="run-105">${icon("eye", "s")}看运行</button>`
-      : d.state === "offline" ? `<button type="button" class="b sm" data-act="tl-dev-probe" data-id="${d.id}">${icon("refresh", "s")}重新检测</button>` : "";
-    return `<section class="tl-dev ${d.state}" style="--i:${i}" aria-label="${esc(d.name)}">${tlPhone(d.screen || "home", { boot: d.state === "booting", off: d.state === "offline" })}
+    const st = { idle: `<span class="st ok">空闲</span>`, busy: `<span class="st busy">使用中</span>`, booting: `<span class="st warn">${d.resetting ? "正在重置" : d.creating ? "创建中" : "启动中"}</span>`, offline: `<span class="st off">离线</span>` }[d.state];
+    const refresh = `<button type="button" class="b sm" data-act="tl-dev-refresh" data-id="${d.id}" aria-busy="${!!d.refreshing}" aria-disabled="${!!d.refreshing}">${icon("refresh", "s")}刷新截图</button>`;
+    const note = d.unavailable && !d.refreshing && ["idle","busy"].includes(d.state) ? `<div class="tl-dev-note" role="status">${d.physical ? "请解锁设备后重试" : "截图失败，请重试"}</div>` : d.state === "busy" ? `<div class="tl-dev-note">被 <b>${esc(d.holder)}</b> 占用 · ${esc(d.left)}后释放<br>来自 <button type="button" data-act="tl-open-chat">${esc(d.from)}</button></div>`
+      : d.state === "booting" ? `<div class="tl-prog${d.pct == null ? " ind" : ""}"><span${d.pct == null ? "" : ` style="width:${d.pct}%"`}></span></div><div class="tl-dev-note">${esc(d.resetting ? "抹掉数据后重新启动" : d.note)}</div>` : `<div class="tl-dev-note">${esc(d.note)}</div>`;
+    const managed = !d.physical && d.os.startsWith("iOS") && d.managed !== false;
+    const maintenance = managed && ["idle","offline"].includes(d.state) ? `<button type="button" class="b sm" data-act="tl-dev-reset" data-id="${d.id}">${icon("refresh", "s")}重置</button><button type="button" class="b sm" data-act="tl-dev-delete" data-id="${d.id}">${icon("trash", "s")}删除模拟器</button>` : "";
+    const acts = d.state === "idle" ? `<button type="button" class="b sm" data-act="tl-dev-prepare" data-id="${d.id}">${icon("download", "s")}安装应用…</button>${refresh}${maintenance}`
+      : d.state === "busy" ? `<button type="button" class="b sm" data-act="tl-open" data-id="run-105">${icon("eye", "s")}看运行</button>${refresh}`
+      : d.state === "offline" ? `<button type="button" class="b sm" data-act="tl-dev-probe" data-id="${d.id}">${icon("refresh", "s")}重新检测</button>${maintenance}` : "";
+    return `<section class="tl-dev ${d.state}" data-device="${d.id}" style="--i:${i}" aria-label="${esc(d.name)}">${tlDeviceShot(d)}
       <div class="body"><span class="nm">${esc(d.name)}</span><span class="os">${esc(d.os)}</span>${st}${note}<div class="acts">${acts}</div></div></section>`;
   }).join("")}<button type="button" class="tl-dev-add" data-act="tl-dev-add">${icon("plus")}<b>添加设备</b><span>新建模拟器，或登记一台真机</span></button></div>`;
 }
 // Redraws one device card and the header's idle count in place, without replaying the grid's fade-in.
 function tlRedrawDevice(dev) {
-  const old = document.querySelector(`.tl-dev[aria-label="${dev.name}"]`);
+  const old = document.querySelector(`.tl-dev[data-device="${dev.id}"]`);
   if (!old) return;
   const tpl = document.createElement("template");
   tpl.innerHTML = tlDevicesHtml() + tlHead();
-  const fresh = tpl.content.querySelector(`.tl-dev[aria-label="${dev.name}"]`);
+  const fresh = tpl.content.querySelector(`.tl-dev[data-device="${dev.id}"]`);
   fresh.style.animation = "none";
   old.replaceWith(fresh);
   document.querySelector(".tl-page .pg-head .sub")?.replaceWith(tpl.content.querySelector(".pg-head .sub"));
 }
+// Only the prototype uses timers. The plugin waits for the platform boot signal.
+function tlCreateSimulator(choice, later) {
+  const dev = { ...choice, id:uid(), creating:true, state:"booting", note:"正在创建模拟器" };
+  tl.devices.push(dev);
+  const tpl = document.createElement("template");
+  tpl.innerHTML = tlDevicesHtml();
+  const card = tpl.content.querySelector(`[data-device="${dev.id}"]`);
+  card.style.animation = "none";
+  document.querySelector(".tl-dev-add").before(card);
+  document.querySelector("#tl-tab-devices .n").textContent = tl.devices.length;
+  card.scrollIntoView({block:"nearest"});
+  later(1800, () => {
+    Object.assign(dev, { creating:false, note:"正在启动系统" });
+    tlRedrawDevice(dev);
+    later(4800, () => {
+      Object.assign(dev, { state:"idle", note:"已连接，可以运行测试", screen:"home" });
+      tlRedrawDevice(dev);
+    });
+  });
+}
 function tlPageHtml() {
   let body;
-  if (tl.view === "report") body = tlReportHtml();
+  if (tl.offline) body = `<div role="status" style="display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:14px;color:var(--muted)">${icon("warn","s")}<div style="flex:1;min-width:0;font-size:13px"><div style="font-size:14px;color:var(--text);margin-bottom:4px">读取测试记录失败</div>暂时无法连接团队数据库，正在自动重试。</div><button type="button" class="b sm" data-act="tl-reconnect">重试</button></div>`;
+  else if (tl.view === "report") body = tlReportHtml();
   else if (tl.view === "compare") body = tlCompareViewHtml();
-  else body = tlTabsHtml() + `<div id="tl-tabpanel" role="tabpanel" aria-labelledby="tl-tab-${tl.tab}">${tl.tab === "rules" ? tlRulesHtml() : tl.tab === "devices" ? tlDevicesHtml() : tlRunsHtml()}</div>`;
+  else body = tlTabsHtml() + `<div id="tl-tabpanel" role="tabpanel" aria-labelledby="tl-tab-${tl.tab}">${tl.tab === "experience" ? tlExperience() : tl.tab === "rules" ? tlRulesHtml() : tl.tab === "devices" ? tlDevicesHtml() : tlRunsHtml()}</div>`;
   return `<div class="pg-body"><div class="pg-col m4-page tl-page">${tlHead()}<div class="tl ${tl.view === "report" && tl.picked ? "has-sel" : ""}">${body}</div></div></div>`;
 }
 function tlRender(focus) {
@@ -6019,7 +6114,7 @@ function tlPluginCard() {
     contents: [["server", "常驻服务 testlabd"], ["wrench", "25 个工具"], ["wand", "技能 test-lab"], ["flask", "侧栏页面 · 测试"], ["clock", "自动化 · 运行测试"]] };
 }
 function tlPluginStatus() {
-  const open = TL_CHECKS.filter(c => c.state !== "ok").length;
+  const open = TL_CHECKS.filter(c => !["optional", "ok"].includes(c.state)).length;
   return tl.fixing ? `<span class="st warn">正在修复环境</span>` : open ? `<span class="st warn">${open} 项环境要处理</span>` : `<span class="st ok">服务运行中</span>`;
 }
 // Progress ticks touch only the fixing row, so the settings page does not re-render or replay its fade-in.
@@ -6035,13 +6130,18 @@ function tlRedrawPluginCard() {
   const plugin = exS().plugins.find(p => p.tl);
   if (card && plugin) card.outerHTML = exPluginCard(plugin);
 }
+function tlFold(key, label) {
+  const open = tl[key];
+  const name = key === "detailsOpen" ? label + " 详情" : label;
+  return `<button type="button" class="tl-fold" data-act="tl-fold" data-key="${key}" aria-controls="tl-${key}" aria-label="${open ? "收起" : "展开"}${esc(name)}" aria-expanded="${open}">${icon(open ? "down" : "right")}${esc(label)}</button>`;
+}
 function tlPluginControls() {
-  const open = TL_CHECKS.filter(c => c.state !== "ok").length;
+  const open = TL_CHECKS.filter(c => !["optional", "ok"].includes(c.state)).length;
   const rows = TL_CHECKS.map(c => {
     const fixing = tl.fixing?.id === c.id;
-    const ic = fixing ? `<span class="ex-ic fixing"><span class="cx-spin"></span></span>` : `<span class="ex-ic ${c.state}">${icon({ ok: "check", warning: "warn", missing: "x" }[c.state])}</span>`;
-    const badge = { ok: "", warning: `<span class="kind warn">建议处理</span>`, missing: `<span class="kind warn" style="color:var(--red);background:rgba(234,107,99,.1)">缺少</span>` }[c.state];
-    const detail = fixing ? `${esc(c.id === "agent-device" ? "正在安装 agent-device" : "正在下载系统镜像")} · <span class="tl-fix-pct">${tl.fixing.pct}%</span><div class="tl-prog"><span style="width:${tl.fixing.pct}%"></span></div>` : esc(c.d);
+    const ic = fixing ? `<span class="ex-ic fixing"><span class="cx-spin"></span></span>` : `<span class="ex-ic ${c.state}">${icon({ optional: "minus", ok: "check", warning: "warn", missing: "x" }[c.state])}</span>`;
+    const badge = { optional: "", ok: "", warning: `<span class="kind warn">建议处理</span>`, missing: `<span class="kind warn" style="color:var(--red);background:rgba(234,107,99,.1)">缺少</span>` }[c.state];
+    const detail = fixing ? `${esc(c.id === "xcodebuildmcp" ? "正在安装 XcodeBuildMCP" : c.id === "agent-device" ? "正在安装 agent-device" : "正在下载系统镜像")} · <span class="tl-fix-pct">${tl.fixing.pct}%</span><div class="tl-prog"><span style="width:${tl.fixing.pct}%"></span></div>` : esc(c.d);
     const ctl = fixing ? `<button type="button" class="b sm" data-act="tl-fix-cancel">取消</button>` : c.fix ? `<button type="button" class="b sm" data-act="tl-fix" data-id="${c.id}">${icon(c.fix === "安装" ? "download" : "wrench", "s")}${c.fix}</button>` : "";
     return `<div class="ex-row tl-chkrow" data-check="${c.id}">${ic}<div class="body"><div class="nm">${esc(c.title)}${fixing ? "" : badge}</div><div class="d">${detail}</div></div><div class="ctl">${ctl}</div></div>`;
   }).join("");
@@ -6051,8 +6151,8 @@ function tlPluginControls() {
   const projects = tl.remembered.length ? tl.remembered.map(tlProject).map(p => `<div class="ex-row"><span class="ex-ic">${icon("folder")}</span><div class="body"><div class="nm">${esc(p.name)}<span class="kind">${p.dirs ? `${p.dirs.length} 个目录` : p.source ? "分仓" : "源码同仓"}</span></div><div class="d">测试 ${esc(p.tests)} · ${p.dirs ? tlSourceLine(p) : `${p.source ? `源码 ${esc(p.source)} · ` : ""}${esc(p.branch)} · <span class="mono">${esc(p.head)}</span>`}</div></div>
       <div class="ctl"><button type="button" class="b sm" data-act="tl-forget" data-name="${esc(p.name)}" aria-label="忘记 ${esc(p.name)}">忘记</button></div></div>`).join("")
     : `<div class="ex-row"><div class="body"><div class="d">还没有记住的项目。在任一项目的对话里用 Test Lab，会自动识别并记住。</div></div></div>`;
-  return `<div class="m4-access-details tl-plug">
-    <div><div class="ca-sec-h"><span class="lb">环境检查</span><span class="aside">${tl.fixing ? "修复完成后自动重新检查" : `12:41 检查 · ${open ? `${open} 项要处理` : "全部通过"}`}</span><button type="button" class="b sm" data-act="tl-recheck">${icon("refresh", "s")}重新检查</button></div><div class="list">${rows}</div></div>
+  return `<div class="m4-access-details tl-plug" id="tl-detailsOpen" ${tl.detailsOpen ? "" : "hidden"}>
+    <div><div class="ca-sec-h"><span class="lb">${tlFold("checksOpen", "环境检查")}</span><span class="aside">${tl.fixing ? "修复完成后自动重新检查" : `12:41 检查 · ${open ? `${open} 项要处理` : "全部通过"}`}</span><button type="button" class="b sm" data-act="tl-recheck">${icon("refresh", "s")}重新检查</button></div><div class="list" id="tl-checksOpen" ${tl.checksOpen ? "" : "hidden"}>${rows}</div></div>
     <div><div class="ca-sec-h"><span class="lb">后台运行</span><span class="aside">Dolina 退出后，testlabd 跑完进行中的运行再停止</span><button type="button" class="switch on" role="switch" aria-checked="true" aria-label="后台运行" data-act="tl-bg"></button></div></div>
     <div><div class="ca-sec-h" id="tl-projects-h" tabindex="-1"><span class="lb">记住的项目</span><span class="aside">在哪个项目里发起对话，就测哪个项目</span></div><div class="list">${projects}</div></div>
     <div><div class="ca-sec-h" id="tl-grants-h" tabindex="-1"><span class="lb">项目授权</span><span class="aside">插件大版本升级或工具有变化时重新询问</span></div><div class="list">${grants}</div>
@@ -6822,6 +6922,17 @@ function paintCommand(input, s) {
     s.cmd = null;
   }
   const c = s.cmd && findCommand(agent, s.cmd);
+  if (s.pluginRef && !c) {
+    slot.hidden = false;
+    if (slot.dataset.name !== s.pluginRef) {
+      slot.dataset.name = s.pluginRef;
+      slot.innerHTML = `<span class="cmd-tag plugin-inline"><span class="ct-ic">${icon("flask", "s")}<span class="ct-x" title="移除引用">${icon("x","s")}</span></span>${esc(s.pluginRef)}</span>`;
+    }
+    input.classList.add("has-cmd");
+    input.style.textIndent = `${slot.firstElementChild.offsetWidth + 7}px`;
+    slot.style.transform = `translateY(${-input.scrollTop}px)`;
+    return;
+  }
   if (!c) {
     slot.hidden = true;
     slot.dataset.name = "";
@@ -6844,6 +6955,7 @@ function paintCommand(input, s) {
   slot.style.transform = `translateY(${-input.scrollTop}px)`;
 }
 function clearCommand(input, s) {
+  s.pluginRef = null;
   s.cmd = null;
   autosize(input);
   renderComposer(s);
@@ -6851,7 +6963,7 @@ function clearCommand(input, s) {
 }
 // Typing "/review " by hand, or editing a queued command, turns it into the same tag.
 function liftCommand(input, s, atEnd = false) {
-  if (s.cmd) return;
+  if (s.cmd || s.pluginRef) return;
   const m = input.value.match(atEnd ? /^\/(\S+)(\s+|$)/ : /^\/(\S+)(\s+)/);
   if (!m || !findCommand(agentKey(s), m[1])) return;
   const cut = m[0].length;
@@ -6926,6 +7038,7 @@ function inlineRefs(text, parts, agent) {
   if (!hasRefs(parts)) return esc(text);
   return parts.map(p => {
     if (typeof p === "string") return esc(p);
+    if (p.plugin) return `<span class="cmd-tag plugin-inline"><span class="ct-ic">${icon("flask","s")}</span>${esc(p.plugin)}</span> `;
     const path = p.ref.replace(/^@/, "");
     return `<button class="ref-chip" data-act="ref-open" data-path="${esc(path)}" title="${esc(path)}" aria-label="查看 ${esc(path)}">${icon("file", "xs")}<span class="nm">${esc(p.label.replace(/^▤ /, ""))}</span>${p.source ? `<span class="source">${esc(p.source)}</span>` : ""}</button>`;
   }).join("");
@@ -6937,6 +7050,7 @@ function restoreParts(input, s, parts) {
   s.refs = [];
   for (const p of parts) {
     if (typeof p === "string") { text += p; continue; }
+    if (p.plugin) { s.pluginRef = p.plugin; continue; }
     s.refs.push({ start: text.length, end: text.length + p.label.length + p.source.length, label: p.label, source: p.source, ref: p.ref });
     text += p.label + p.source;
   }
@@ -6964,7 +7078,7 @@ document.addEventListener("keydown", ev => {
   const s = editingSession(input);
   const caret = input.selectionStart;
   if (input.selectionEnd !== caret) return;
-  if (ev.key === "Backspace" && caret === 0 && s?.cmd) {
+  if (ev.key === "Backspace" && caret === 0 && (s?.cmd || s?.pluginRef)) {
     ev.preventDefault();
     clearCommand(input, s);
     return;
@@ -7068,7 +7182,7 @@ function updateSlash(input) {
   const s = editingSession(input) || current();
   const agent = agentKey(s);
   const commands = AGENTS[agent].commands;
-  const m = !s.cmd && input.value.slice(0, input.selectionStart).match(/^\/([^\s/]*)$/);
+  const m = !s.pluginRef && !s.cmd && input.value.slice(0, input.selectionStart).match(/^\/([^\s/]*)$/);
   if (!m || !commands?.length) { closeSlash(); return; }
   const q = m[1].toLowerCase();
   const hits = commands.filter(c => c.name.toLowerCase().includes(q)).sort((a, b) => a.name.toLowerCase().startsWith(q) ? (b.name.toLowerCase().startsWith(q) ? 0 : -1) : 1);
@@ -7285,7 +7399,7 @@ function seedCommandWatch() {
   for (const [id,title,agent,watch,seconds,cmd,out,question,reply] of cases) {
     const s = id === "pool" ? source : {...source, id};
     const done = watch === "timeout", started = Date.now()-seconds*1000;
-    const item = step("run","正在运行",{cmd,out,open:out.length>0,status:done?"stopped":"running",watch,started,single:agent==="pi",elapsed:done?seconds:null,took:done?"30 秒":""});
+    const item = step("run","正在运行",{cmd,out,status:done?"stopped":"running",watch,started,single:agent==="pi",elapsed:done?seconds:null,took:done?"30 秒":""});
     const items = [{id:uid(),type:"user",text:question},{id:uid(),type:"say",text:reply}];
     if (id === "pool") items.push(step("run","运行了",{cmd:"ls -lh ./bin/agent",took:"1 秒",out:["-rwxr-xr-x  1 user  staff  293M  ./bin/agent"]}));
     items.push(item);
@@ -7324,14 +7438,44 @@ function renderStep(it, s) {
     head += ` <span class="mono cmd">${esc(it.kind === "call" ? it.tool : it.cmd)}</span>`;
     body = `<div class="out mono">${it.out.map(l => `<div class="line">${esc(l) || " "}</div>`).join("")}</div>`;
   }
-  const content = `${icon(kindIcon, "ic")}${head}${stepMeta(it)}${icon("right", "s chev")}`;
+  const command = it.kind === "run";
+  const clock = command && it.started && it.status === "running"
+    ? `<span class="took" data-watch-time>${commandDuration(commandElapsed(it))}</span>` : "";
+  const content = `${icon(kindIcon, "ic")}${head}${stepMeta(it)}`;
+  const label = it.status === "running" ? runningLine(content) : content;
   return `<div class="it step ${it.open ? "open" : ""}" data-item="${it.id}" aria-busy="${it.status === "running"}">
-    <button class="step-head" ${s?.memberIcon ? `aria-expanded="${it.open}"` : ""} data-act="toggle-step" data-id="${it.id}">${it.status === "running" ? runningLine(content) : content}</button>
-    <div class="step-body" ${s?.memberIcon && !it.open ? "inert" : ""}><div><div class="step-inner">${body}</div></div></div>
+    <button class="step-head" ${command || s?.memberIcon ? `aria-expanded="${it.open}"` : ""} data-act="toggle-step" data-id="${it.id}">${label}${clock}${icon("right", "s chev")}</button>
+    <div class="step-body" ${(command || s?.memberIcon) && !it.open ? "inert" : ""}><div><div class="step-inner">${body}</div></div></div>
   </div>`;
 }
 
-function renderApproval(it) {
+// Local grants live on the original conversation, never on a copied history item.
+const conversationRules = new WeakMap();
+function localScope(it) {
+  if (it.type !== "approval" || it.delegate) return;
+  if (it.mcp?.memberTest) return {
+    label: "本次对话允许相同的子智能体测试",
+    hint: "仅限本项目的隔离目录。测试命令变化时再询问，可随时撤回。",
+    summary: "子智能体测试 · " + it.mcp.memberTest,
+  };
+  if (it.native?.kind === "command" && it.native.decisions.includes("allow") && !it.native.decisions.includes("always")) return {
+    label: "本次对话允许相同命令",
+    hint: "仅限当前目录。参数或脚本内容变化时再询问，可随时撤回。",
+    summary: it.cmd.split("\n")[0],
+  };
+}
+function ruleKey(s, it) {
+  return JSON.stringify([s.project, agentKey(s), it.mcp?.server, it.mcp?.memberTest || it.cmd, it.cwd]);
+}
+function renderApproval(it, s) {
+  const scope = localScope(it);
+  if (scope && it.sessionRule && it.state === "allowed") {
+    const active = conversationRules.get(s)?.get(ruleKey(s, it)) === it.ruleId;
+    const action = active ? `<button class="m7-manage" data-act="revoke-session" data-id="${it.id}">撤回授权</button>` : "";
+    const label = it.revoked ? "已撤回本次对话授权" : it.auto ? "已按本次对话授权允许" : active ? "本次对话已允许" : "已允许";
+    return `<div class="it resolved session-rule ${it.revoked ? "cancel" : ""}" data-item="${it.id}" tabindex="-1">${icon("shield","ic")}${label}<span class="mono cmd" title="${esc(it.cmd)}">${esc(scope.summary)}</span>${action}</div>`;
+  }
+  if (scope && it.state === "pending" && !it.mcp) return `<div class="it waiting session-request" data-item="${it.id}">${icon("shield","ic")}等你批准 <span class="mono cmd">${esc(scope.summary)}</span><span class="where">在下方处理 ${icon("down","xs")}</span></div>`;
   if (it.mcp?.tl) return tlApprovalLine(it);
   if (it.mcp) {
     const call = `<span class="mono cmd">${esc(it.mcp.server)} · ${esc(it.mcp.tool)}</span>`;
@@ -7403,7 +7547,7 @@ function renderItem(it, s) {
   if (it.type === "failure") return `<section class="it ov-card" data-item="${it.id}">${icon("x", "s")}<div class="tt">${esc(it.title || "Agent 意外退出")}</div>
     <p class="ov-why">${esc(it.text)}</p><p class="ov-why">${esc(it.hint || "对话记录仍在。可以在下方编辑草稿，再决定是否重新发送。")}</p>
     ${s.failure ? '<button class="b sm" data-act="ack-failure">标为已处理</button>' : '<span class="ov-why">已处理</span>'}</section>`;
-  if (it.type === "approval") return renderApproval(it);
+  if (it.type === "approval") return renderApproval(it, s);
   if (it.type === "ask") return renderAskLine(it);
   if (it.type === "handoff") return renderHandoff(it);
   if (it.type === "plan") return renderPlan(it);
@@ -7833,6 +7977,7 @@ function renderComposer(s) {
   if (s.status === "running") placeholder = "运行中，回车把消息加入队列";
   if (state.recording && p.id === state.focus) placeholder = "正在听…";
   const cmdPicked = s.cmd && findCommand(ag, s.cmd);
+  if (s.pluginRef) placeholder = "想测试哪个功能？";
   if (cmdPicked) placeholder = [cmdPicked.hint, cmdPicked.desc].filter(Boolean).join(" · ");
   q("textarea.input").placeholder = placeholder;
   paintCommand(q("textarea.input"), s);
@@ -8264,6 +8409,17 @@ function renderHint(s) {
 function askOptions(it) {
   if (it.type === "approval") {
     if (it.mcp?.tl) return tlAskOptions(it);
+    const scope = localScope(it);
+    if (scope) {
+      const stop = it.native?.decisions.includes("stop");
+      const opts = [
+        { label:"仅允许这一次", value:"allow" },
+        { label:scope.label, hint:scope.hint, value:"session" },
+      ];
+      if (it.mcp || stop || it.native.decisions.includes("deny"))
+        opts.push({ label:stop ? "拒绝并停止本轮" : "拒绝", value:stop ? "stop" : "deny", no:true });
+      return opts;
+    }
     if (it.mcp) return [
       { label: "允许这一次", value: "allow" },
       { label: `在 ${it.mcp.project} 内总是允许 ${it.mcp.tool}`, value: "project", k: "可在设置里撤回" },
@@ -8306,7 +8462,7 @@ function dockHtml(it, dockState) {
   const keys = [];
   let title, iconName, body = "", buttons = "";
   if (it.type === "approval") {
-    title = it.mcp?.tl ? it.mcp.tl.title : it.mcp ? `允许 ${it.mcp.server} 执行 ${it.mcp.tool}？` : { file: "允许修改文件？", permission: "允许额外权限？" }[it.native?.kind] || "运行这条命令？";
+    title = it.delegate ? `允许「${it.delegate}」运行这条命令？` : it.mcp?.memberTest ? "允许子智能体在隔离目录里运行测试？" : it.mcp?.tl ? it.mcp.tl.title : it.mcp ? `允许 ${it.mcp.server} 执行 ${it.mcp.tool}？` : { file: "允许修改文件？", permission: "允许额外权限？" }[it.native?.kind] || "运行这条命令？";
     iconName = "shield";
     let action;
     if (it.mcp) {
@@ -8318,7 +8474,11 @@ function dockHtml(it, dockState) {
     } else {
       action = `<span class="approval-target">${esc(it.cmd)}</span>`;
     }
-    body = it.mcp?.tl ? tlDockBody(it) : it.mcp
+    if (it.mcp?.memberTest) {
+      body = `<div class="dk-via">${agentMark(it.mcp.agent)}<span>${esc(AGENTS[it.mcp.agent].name)} 要调用本机 MCP 服务 <span class="mono">dolina-crew</span> · 会改动数据</span></div><div class="dk-cmd mono scope-code">${action}</div>`;
+    } else if (localScope(it) && it.cmd.includes("\n")) {
+      body = `<div class="dk-cmd mono scope-code" tabindex="0"><span class="p">$</span><span class="approval-target">${esc(it.cmd)}</span></div><div class="dk-sub" style="margin-left:4px">${esc(it.why)}</div>`;
+    } else body = it.mcp?.tl ? tlDockBody(it) : it.mcp
       ? `<div class="dk-via">${agentMark(it.mcp.agent)}<span>${esc(AGENTS[it.mcp.agent].name)} 要调用本机 MCP 服务 <span class="mono">${esc(it.mcp.server)}</span> · 会改动数据 · 选一次就好，${esc(AGENTS[it.mcp.agent].name)} 不会再单独问你</span></div><div class="dk-cmd mono">${action}</div>`
       : `${it.subagent ? `<div class="dk-via">${claudeAgentMark(it.subagent, "sm")}<span>${esc(it.subagent.plugin)}的子 Agent <span class="mono">${esc(it.subagent.name)}</span> 请求运行</span></div>` : ""}<div class="dk-cmd mono">${action}</div><div class="dk-sub" style="margin-left:4px">${esc(it.why)}</div>`;
   } else {
@@ -8331,7 +8491,7 @@ function dockHtml(it, dockState) {
   const options = askOptions(it);
   if (options.length) {
     const rows = options.map((o, i) => {
-      const row = `<button class="opt ${i === sel ? "sel" : ""} ${o.no ? "no" : ""}" data-act="ask-pick" data-i="${i}"><span class="n">${i + 1}</span><span>${esc(o.label)}</span>${o.k ? `<span class="k">${o.k}</span>` : ""}</button>`;
+      const row = `<button class="opt ${i === sel ? "sel" : ""} ${o.no ? "no" : ""}" data-act="ask-pick" data-i="${i}"><span class="n">${i + 1}</span><span>${esc(o.label)}${o.hint ? `<span class="scope-hint">${esc(o.hint)}</span>` : ""}</span>${o.k ? `<span class="k">${o.k}</span>` : ""}</button>`;
       if (!(o.no && saying)) return row;
       return `<div class="opt-say">${row}<textarea class="say-input" rows="2" placeholder="告诉 Dolina 换个做法，可以留空"></textarea></div>`;
     });
@@ -8369,6 +8529,11 @@ function drawDock(s, it) {
   const dock = paneEl(p).querySelector(".dock");
   dock.innerHTML = dockHtml(it, p.dock);
   const card = dock.firstElementChild;
+  if (localScope(it)) card.addEventListener("focusin", event => {
+    if (!event.target.matches("button")) return;
+    p.dock.sel = event.target.matches(".opt") ? Number(event.target.dataset.i) : -1;
+    card.querySelectorAll(".opt").forEach(row => row.classList.remove("sel"));
+  });
   const cmd = card.querySelector(".cmd-input");
   if (cmd) cmd.addEventListener("input", () => {
     const edited = cmd.value.trim() !== it.cmd;
@@ -8388,6 +8553,7 @@ function moveDockSelection(delta) {
   const count = askOptions(it).length;
   if (!count || dockState.saying) return;
   dockState.sel = dockState.sel < 0 ? (delta > 0 ? 0 : count - 1) : (dockState.sel + delta + count) % count;
+  if (localScope(it)) focusedEl(".dock .dk").focus({preventScroll:true});
   paneEl(focusedPane()).querySelectorAll(".dock .opt").forEach((row, i) => row.classList.toggle("sel", i === dockState.sel));
 }
 
@@ -9139,20 +9305,16 @@ function appendOutput(s, it, line) {
   if (state.review && state.tab === "terminal" && isFocused(s)) renderReview();
 }
 
-async function finishCommand(s, r, it, took) {
+function finishCommand(s, it, took) {
   it.status = "ok";
   it.title = "运行了";
   it.took = took;
   refresh(s, it);
   renderStatus();
-  // Collapse finished output so the thread stays easy to scan.
-  await r.wait(700);
-  it.open = false;
-  inPane(s, `[data-item="${it.id}"]`)?.classList.remove("open");
 }
 
 async function runCommand(s, r, cmd, lines, took, pace = 420) {
-  const it = step("run", "正在运行", { cmd, status: "running", open: true, out: [] });
+  const it = step("run", "正在运行", { cmd, status: "running", started: Date.now(), out: [] });
   push(s, it);
   setActivity(s, `$ ${cmd}`);
   renderStatus();
@@ -9161,7 +9323,7 @@ async function runCommand(s, r, cmd, lines, took, pace = 420) {
     appendOutput(s, it, line);
   }
   await r.wait(300);
-  await finishCommand(s, r, it, took);
+  finishCommand(s, it, took);
 }
 
 async function editFiles(s, r, newFiles) {
@@ -9185,10 +9347,19 @@ async function editFiles(s, r, newFiles) {
   refresh(s, it);
 }
 
+function reuseApproval(s, it) {
+  if (!localScope(it)) return false;
+  const ruleId = conversationRules.get(s)?.get(ruleKey(s,it));
+  if (!ruleId) return false;
+  push(s, {...it, state:"allowed", sessionRule:true, ruleId, auto:true});
+  return true;
+}
+
 function askApproval(s, r, cmd, why) {
   if (modeOf(s) === "full" || s.alwaysAllow) return Promise.resolve({ verdict: "allow", cmd });
   const native = agentKey(s) === "codex" ? { kind: "command", decisions: ["allow", "stop"] } : undefined;
-  const it = { id: uid(), type: "approval", cmd, why, native, state: "pending" };
+  const it = { id: uid(), type: "approval", cmd, why, native, state: "pending", cwd:s.project };
+  if (reuseApproval(s, it)) return Promise.resolve({verdict:"allow", cmd});
   push(s, it);
   s.status = "approval";
   s.activity = `$ ${cmd}`;
@@ -9360,7 +9531,7 @@ function continuePool(s) {
       await r.wait(1400 + Math.random() * 900);
       appendOutput(s, it, line);
     }
-    await finishCommand(s, r, it, "14 秒");
+    finishCommand(s, it, "14 秒");
     await think(s, r, 900);
     await stream(s, r, "12 个测试全部通过。并发 64 个查询时只建立了 16 个连接，空闲连接 5 分钟后被回收。");
   });
@@ -9769,7 +9940,9 @@ function submitComposer(steer = false) {
     if (typeof parts[0] === "string") parts[0] = `/${s.cmd} ${parts[0]}`;
     else parts.unshift(`/${s.cmd}${parts.length ? " " : ""}`);
   }
+  if (s.pluginRef) parts.unshift({plugin: s.pluginRef, label:s.pluginRef, source:"", ref:s.pluginRef+" "});
   if (sendMessage(s, partsText(parts), steer, null, parts) === false) return;
+  s.pluginRef = null;
   input.value = "";
   s.text = "";
   s.refs = [];
@@ -9790,7 +9963,14 @@ function decide(itemId, choice, reason = "") {
     it.edited = true;
   }
   leaveDock(s, it, () => {
+    if (it.state !== "pending") return;
     it.state = verdict === "deny" ? "denied" : "allowed";
+    if (choice === "session" && localScope(it)) {
+      if (!conversationRules.has(s)) conversationRules.set(s, new Map());
+      it.sessionRule = true;
+      it.ruleId = it.id;
+      conversationRules.get(s).set(ruleKey(s, it), it.id);
+    }
     it.always = choice === "always";
     it.projectRule = choice === "project";
     if (it.mcp?.tl) {
@@ -11894,7 +12074,7 @@ const ntStart = ntReview?.[1];
 const ntDemo = {
   os: ntPlatforms[ntStart] ? ntStart : ntStart === "limited" ? "linux" : ntStart === "blocked" ? "mac" : Object.keys(ntPlatforms).find(k => ntPlatforms[k] === cliHost),
   access: ntStart === "limited" ? "limited" : ntStart === "blocked" ? "blocked" : "ready",
-  view:"away", event:"approval"
+  view:"away", event:"approval", pending:"both"
 };
 const ntShowDemo = ["windows","mac","linux","limited","demo"].includes(ntStart);
 const ntPrefs = {
@@ -11977,11 +12157,16 @@ function ntPreview() {
     sample = access === "limited" ? `<div class="nt-sample nt-linux">${content}</div>` : link(os === "windows" ? "nt-win" : "nt-" + os, content);
     note = access === "limited" ? text : "点击示例可跳到对应会话。" + (["approval","question"].includes(event) ? "只打开待办，仍需你亲自处理。" : "");
   }
+  const pending = ["approval","question"].filter(k => ntPrefs.enabled && canSend && ntPrefs[k] && (ntDemo.pending === "both" || ntDemo.pending === k)).length;
+  const dock = os === "mac" ? `${select("pending","待处理会话",{both:"审批、提问各 1 个",approval:"仅 1 个审批",question:"仅 1 个提问",none:"全部处理完"})}
+    <div class="nt-dock"><span class="nt-dock-icon"><img src="assets/app-icon.png" alt="Dolina">${pending ? `<b>${pending}</b>` : ""}</span><p>Dock 角标按待处理会话计数。打开通知后保留，处理完自动消失。</p></div>
+    <p>完全访问下，普通插件执行和设备操作直接放行。破坏性操作仍需确认，外部访问沿用环境授权。</p>` : "";
   return `<aside class="nt-demo" aria-label="通知演示"><h2>原型演示</h2>
     <div class="seg-pick">${Object.entries(ntPlatforms).map(([k,name]) => `<button data-act="nt" data-nt="${k}" class="${os === k ? "on" : ""}" aria-pressed="${os === k}">${name}</button>`).join("")}</div>
     ${select("access","系统状态",options)}
     ${select("view","窗口状态",{away:"切到其他应用",other:"正在看其他会话",here:"正在看当前会话"})}
     ${select("event","发生事件",Object.fromEntries(Object.entries(ntCases).map(([k,v]) => [k,v[0]])))}
+    ${dock}
     <div class="nt-demo-output" aria-live="polite"><strong>${result}</strong>${sample}<p>${note}</p><p>仅模拟效果，不发送真实通知。外观和声音由系统决定。</p></div>
   </aside>`;
 }
@@ -13264,13 +13449,25 @@ const ACTIONS = {
     if (!it) return;
     it.open = !it.open;
     const stepBox = target.closest(".step");
-    if (it.watch || member || it.type === "collaboration") {
+    if (it.watch || it.kind === "run" || member || it.type === "collaboration") {
       target.setAttribute("aria-expanded",String(it.open));
       stepBox.querySelector(".step-body").inert = !it.open;
     }
     stepBox.classList.toggle("open", it.open);
   },
   "jump-file": d => jumpToFile(d.path),
+  "revoke-session": d => {
+    const s = current(), it = s.items.find(item => item.id === d.id);
+    const rules = conversationRules.get(s);
+    if (!it?.ruleId || rules?.get(ruleKey(s,it)) !== it.ruleId) return;
+    rules.delete(ruleKey(s,it));
+    for (const row of s.items.filter(row => row.ruleId === it.ruleId)) {
+      row.revoked = row.id === it.ruleId;
+      refresh(s, row);
+    }
+    inPane(s, `[data-item="${it.id}"]`)?.focus({preventScroll:true});
+    toast("已撤回授权，下次会重新询问。");
+  },
   "ask-pick": d => pickOption(Number(d.i)),
   "ask-submit": submitDock,
   "ask-handoff": () => handoffDialog(current()),
@@ -13618,7 +13815,7 @@ function exPluginCard(p) {
   return `<section class="ms-card ex-card static" data-ex="${p.id}">
     <div class="ms-top">
       <span class="ex-ic ${p.tone}">${icon(p.ic)}</span>
-      <div class="body"><div class="nm">${esc(p.name)}<span class="kind">${esc(p.ver)}</span>${p.desktop ? `<span class="kind" title="在应用进程内运行，拥有 Dolina 的权限。">${icon("shield", "s")}本地原生插件</span>` : p.worker ? `<span class="kind" title="只能读写自己的数据；联网和运行本机程序按安装时确认的权限">${icon("shield", "s")}沙箱运行</span>` : ""}${status}</div><div class="meta about">${esc(p.about)}</div></div>
+      <div class="body"><div class="nm">${p.tl ? tlFold("detailsOpen", p.name) : esc(p.name)}<span class="kind">${esc(p.ver)}</span>${p.desktop ? `<span class="kind" title="在应用进程内运行，拥有 Dolina 的权限。">${icon("shield", "s")}本地原生插件</span>` : p.worker ? `<span class="kind" title="只能读写自己的数据；联网和运行本机程序按安装时确认的权限">${icon("shield", "s")}沙箱运行</span>` : ""}${status}</div><div class="meta about">${esc(p.about)}</div></div>
       <div class="ctl">${p.zt ? `<button class="b sm" data-act="zt-settings">${icon("cog", "s")}${zt.conn === "none" ? "去连接" : "连接设置"}</button>` : ""}${p.id === "release-kit" ? `<button class="b sm" data-act="ex-release-settings">${icon("cog", "s")}插件设置</button>` : ""}${p.status === "auth" ? `<button class="b sm" data-act="ex-auth">${icon("shield", "s")}去授权</button>` : ""}${p.upd ? `<button class="b sm" data-act="${p.worker ? 'm3-review-update' : 'ex-update'}" data-id="${p.id}">${icon("refresh", "s")}更新到 ${esc(p.upd)}</button>` : ""}${p.worker && p.status === "failed" ? `<button class="b sm" data-act="m3-retry">${icon("refresh", "s")}重试</button>` : ""}${p.expired ? '<button class="b sm" data-act="mw-refresh">重新验证</button>' : p.suspended ? "" : exSwitch("plugin", p, `启用插件 ${p.name}`)}
         <button class="icon-btn" data-act="ex-more" data-kind="plugin" data-id="${p.id}" aria-label="${esc(p.name)} 的更多操作" title="更多操作">${icon("more", "s")}</button></div>
       <div class="ms-uses">${p.contents.map(([ic, n]) => { const page = EX_CONTENT_PAGE[ic]; return page ? `<button type="button" class="ms-use ex-goto" data-act="ex-goto" data-page="${page}" data-name="${esc(n)}" title="去「${page}」设置 ${esc(n)}">${icon(ic)}${esc(n)}</button>` : `<span class="ms-use">${icon(ic)}${esc(n)}</span>`; }).join("")}${p.id === M4_ACCESS_ID ? m4AccessButtons() : ""}${cxCardButton(p)}${exScope("plugin", p)}</div>
@@ -18051,7 +18248,7 @@ setInterval(() => {
   for (const p of state.panes) {
     const s = findSession(p.active);
     if (s.live) renderHint(s);
-    for (const it of s.items.filter(i => i.watch && i.status === "running")) {
+    for (const it of s.items.filter(i => (i.watch || (i.kind === "run" && i.started)) && i.status === "running")) {
       if ((it.watch === "wait" && Date.now() >= it.remind) || (it.watch === "live" && commandElapsed(it) >= 60)) {
         it.watch = "late"; refresh(s,it);
       }
@@ -18103,6 +18300,50 @@ const demoPane = id => {
   findSession(id).loaded = true;
 };
 if (commandScenes.includes(location.hash)) seedCommandWatch();
+// Simulated requests only. Each tab retries once so revocation can be checked mid-run.
+if (location.hash === "#session-approval") {
+  document.title = "Dolina · 本次对话授权与命令折叠";
+  const browser = {...scrollSession, id:"browser-check", live:{...scrollSession.live}};
+  sessions.push(browser);
+  for (const s of [scrollSession, browser]) {
+    const crew = s === scrollSession;
+    const script = "ego-browser nodejs <<'EOF'\nconst task = await taskSpace('原型预览');\nconsole.log(await task.page('p1').title());\nEOF";
+    const request = () => ({
+      id:uid(),type:"approval",state:"pending",cwd:s.project,
+      ...crew ? {cmd:"成员 1 · cargo test", mcp:{server:"dolina-crew", agent:"codex", tool:"子智能体独立测试", memberTest:"cargo test"}}
+              : {cmd:script, native:{kind:"command",decisions:["allow","stop"]}, why:"允许在 Ego 浏览器中读取原型页面的标题吗？"},
+    });
+    const cmd = crew ? "cargo test" : "ego-browser nodejs";
+    const lines = crew ? ["running 12 tests","test viewer::layout ... ok","test viewer::scroll ... ok","test result: ok. 12 passed"]
+                       : ["Dolina · 统一原型"];
+    function resume({verdict}) {
+      if (verdict !== "allow") { finishTurn(s); return; }
+      runTurn(s, async r => {
+        await runCommand(s,r,cmd,lines,crew ? "4 秒" : "1 秒",900);
+        await r.wait(650);
+        const next = request();
+        if (!reuseApproval(s,next)) {
+          push(s,next);
+          s.status = "approval";
+          renderStatus();
+          const answer = await new Promise(resolve => { s.decide = resolve; });
+          if (!r.alive() || answer.verdict !== "allow") return;
+          s.status = "running";
+        }
+        await runCommand(s,r,cmd,lines,crew ? "4 秒" : "1 秒",900);
+      });
+    }
+    Object.assign(s, {title:crew ? "子智能体测试" : "浏览器命令",loaded:true,files:[],resume,
+      activity:cmd,items:[
+        {id:uid(),type:"user",text:crew ? "修好滚动测试后，让子智能体在隔离目录里复测两次。" : "连续两次读取原型页面标题，确认结果一致。"},
+        step("run","运行了",{cmd:crew ? "cargo test viewer::scroll" : "rg -n '<title>' design/dolina-prototype.html", bad:crew, status:crew ? "error" : "ok", took:"1 秒",
+          out:[crew ? "test viewer::scroll ... FAILED" : "<title>Dolina · 统一原型</title>"]}),
+        {id:uid(),type:"say",text:crew ? "已修正滚动位置的计算。接下来会在隔离目录里跑两次完整测试。" : "我会用同一段脚本检查两次。"},
+        request(),
+      ]});
+  }
+  state.panes = [{id:"p1",tabs:["scroll",browser.id],active:"scroll",grow:1,dock:null}];
+}
 if (location.hash === "#sidebar-command-approval") {
   Object.assign(scrollSession, { agent: "pi", model: AGENTS.pi.defaultModel, mode: "edits" });
   delete pendingAsk(scrollSession).native;
@@ -18214,6 +18455,22 @@ if (location.hash === "#next-handoff-entry") {
   delete AGENTS.pi.modes.edits;
 }
 if (["#handoff-done", "#agent-modes", "#agent-model"].includes(location.hash)) demoPane("csv");
+if (location.hash === "#agent-modes" || location.hash === "#member-command") {
+  document.title = "Dolina · 四档权限";
+  Object.assign(findSession("csv"), {agent:"codex",model:AGENTS.codex.defaultModel,mode:"ask"});
+  Object.assign(scrollSession, {mode:"ask",title:"子智能体命令审批",activity:"cargo test viewer::scroll",
+    resume:({verdict}) => runTurn(scrollSession, async r => {
+      if (verdict === "allow") await runCommand(scrollSession, r, "cargo test viewer::scroll", ["test viewer::scroll ... ok"], "1 秒", 600);
+      await stream(scrollSession, r, verdict === "allow" ? "滚动测试通过。" : "已拒绝这条命令，成员没有运行测试。");
+    }),
+    items:[
+      {id:uid(),type:"user",text:"让测试成员检查结果表的滚动问题。"},
+      {id:uid(),type:"say",text:"测试成员准备在独立副本里运行滚动测试。"},
+      {id:uid(),type:"approval",state:"pending",delegate:"测试成员",cmd:"cargo test viewer::scroll",
+       native:{kind:"command",decisions:["allow","deny"]},why:"pi · 独立副本 · kestrel-db"}
+    ]});
+  state.panes = [{id:"p1",tabs:["csv","scroll"],active:location.hash === "#agent-modes" ? "csv" : "scroll",grow:1,dock:null}];
+}
 if (location.hash === "#handoff-done") findSession("csv").items.find(it => it.type === "handoff").open = true;
 if (location.hash === "#overview") ["csv", "hero"].forEach(id => { findSession(id).unread = true; });
 if (location.hash === "#agents-checking") agentSettings.checking = true;
@@ -18690,6 +18947,47 @@ if (tlScene()) {
     return { s, it: s.items.find(x => x.id === id) };
   }
   Object.assign(ACTIONS, {
+    "tl-diags": (_, trigger) => {
+      const { el, close } = overlay(`<section class="dialog pv tl-diags" role="dialog" aria-modal="true" aria-labelledby="tlDiagTitle" tabindex="-1">
+        <h3 id="tlDiagTitle">${icon("bot")}Agent 诊断<span style="flex:1"></span><button class="icon-btn" aria-label="关闭" data-x="close">${icon("x","s")}</button></h3>
+        <div class="pv-body"></div></section>`, "", () => (trigger.isConnected ? trigger : document.querySelector(".tl-crumb .b"))?.focus({preventScroll:true}));
+      const panel = el.querySelector(".dialog"), body = panel.querySelector(".pv-body");
+      function draw(pending = -1) {
+        body.innerHTML = tl.diag.map(({at,text}, i) => `<article class="tl-diag" data-i="${i}">
+          <div style="flex:1;min-width:0"><div class="h"><b>pi · ${at} 保存</b><button data-x="chat">在对话里看</button></div>${esc(text)}
+          ${pending === i ? '<div class="tl-confirm"><span>删除这条诊断？原对话和报告会保留。</span><button class="b sm" data-x="cancel">取消</button><button class="b sm destroy" data-x="delete">删除</button></div>' : ""}</div>
+          ${pending === i ? "" : `<button class="icon-btn tl-delete" data-x="ask" title="删除这条诊断" aria-label="删除 ${at} 的诊断">${icon("trash","s")}</button>`}</article>`).join("");
+        panel.focus({preventScroll:true});
+      }
+      draw();
+      panel.addEventListener("click", e => {
+        const b=e.target.closest("[data-x]");
+        if (!b) return;
+        const i=Number(b.closest("article")?.dataset.i);
+        switch (b.dataset.x) {
+          case "close": close(); break;
+          case "chat": close(); ACTIONS["tl-open-chat"](); break;
+          case "ask": draw(i); break;
+          case "cancel": draw(); break;
+          case "delete":
+            tl.diag.splice(i,1);
+            if (!tl.diag.length) { trigger.remove(); close(); }
+            else { trigger.innerHTML=icon("bot","s")+"Agent 诊断 "+tl.diag.length; draw(); }
+            break;
+        }
+      });
+      panel.addEventListener("keydown", e => {
+        if (e.key !== "Tab") return;
+        const btns=panel.querySelectorAll("button"), first=btns[0], last=btns[btns.length-1];
+        if (e.shiftKey && [panel,first].includes(e.target)) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && e.target === last) { e.preventDefault(); first.focus(); }
+      });
+    },
+    "tl-experience-clear": () => tlConfirm({title:`清空 ${tlExperienceScope()} 的项目经验？`,iconName:"trash",ok:"清空经验",
+      body:'<p class="sub">清除当前项目和工作副本在本机记住的构建经验、处理方法和近期失败提示。用例、运行报告、设备和账号会保留。无法撤销。</p>',
+      back:()=>document.querySelector('[data-act="tl-experience-clear"]')||document.getElementById("tl-tab-experience"),
+      run:()=>{tlClearedProjects.add(tl.project);tlRender();toast("已清空项目经验");}}),
+    "tl-reconnect": () => { if (tl.offline) { tl.offline = false; tlRender("#tl-title"); } },
     "tl-tab": d => { tl.tab = d.k; tl.view = "runs"; tlRender(`#tl-tab-${d.k}`); },
     "tl-filter": d => { tl.filter = d.k; tlRender(`[data-act="tl-filter"][data-k="${d.k}"]`); },
     "tl-open": d => tlOpenRun(d.id),
@@ -18754,11 +19052,12 @@ if (tlScene()) {
       newChat(TL_PROJECT);
       const s = current();
       const input = focusedEl("textarea.input");
-      input.value = "用 Test Lab 补一条用例：老用户下单不能用首单券，iOS 和 Android 都要覆盖。先探索结算页再写代码。";
+      s.pluginRef = "Test Lab";
+      input.value = s.text = "";
       autosize(input);
       renderComposer(s);
       input.focus();
-      toast("已在 demo-shop-tests 新建对话，确认后再发送");
+
     },
     "tl-project-folder": d => {
       const session = current();
@@ -18804,24 +19103,68 @@ if (tlScene()) {
       state.panes = [{ id: "p1", tabs: [s.id], active: s.id, grow: 1, dock: null }];
       renderPanes();
     },
+    "tl-dev-refresh": (d, source) => {
+      const dev = tl.devices.find(x => x.id === d.id);
+      if (!dev || dev.refreshing || !["idle","busy"].includes(dev.state)) return;
+      const current = () => document.querySelector(`[data-act="tl-dev-refresh"][data-id="${dev.id}"]`);
+      const focused = source === document.activeElement;
+      dev.refreshing = true;
+      tlRedrawDevice(dev);
+      if (focused) current()?.focus({preventScroll:true});
+      later(1200, () => {
+        const restore = current() === document.activeElement;
+        dev.refreshing = false;
+        dev.unavailable = false;
+        if (dev.capture) dev.capture = dev.capture.includes("receipt") ? "0f5079db-ios-checkout.png" : "0f5079db-ios-receipt.png";
+        else dev.screen = dev.screen === "home" ? "checkout" : "home";
+        tlRedrawDevice(dev);
+        if (restore) current()?.focus({preventScroll:true});
+      });
+    },
+    "tl-dev-shot": (d, source) => {
+      const dev = tl.devices.find(x => x.id === d.id);
+      if (dev.unavailable) {
+        ACTIONS["tl-dev-refresh"](d, source); return;
+      }
+      const image = dev.capture ? `<img src="./testlab/first-order/${dev.capture}" alt="${esc(dev.name)} 截图">` : tlPhone(dev.screen || "home", { w:"min(330px, (100dvh - 120px) * .46, 75vw)" });
+      const { el, close } = overlay(`<section class="tl-device-dialog" tabindex="-1" role="dialog" aria-modal="true" aria-label="设备截图"><header><span>${esc(dev.name)}</span><button type="button" class="b sm" data-x="close">关闭</button></header>${image}</section>`, "", () => source.focus({preventScroll:true}));
+      const panel = el.querySelector("section"), button = panel.querySelector("button");
+      panel.focus(); button.addEventListener("click", close);
+      panel.addEventListener("keydown", ev => { if (ev.key === "Tab") { ev.preventDefault(); button.focus(); } });
+    },
+    "tl-dev-delete": d => {
+      const dev = tl.devices.find(x => x.id === d.id);
+      tlConfirm({ title: `删除 ${esc(dev.name)} 模拟器？`, iconName:"trash", ok:"删除模拟器",
+        body: `<p class="sub">从本机删除这台模拟器及其所有应用、数据和登录状态。所有项目都会移除这台设备，无法撤销。</p>`,
+        back: () => document.querySelector(`[data-act="tl-dev-delete"][data-id="${d.id}"]`) || document.getElementById("tl-tab-devices"),
+        run: () => {
+          tl.devices = tl.devices.filter(item => item !== dev);
+          tlRender("#tl-tab-devices");
+          toast("已删除模拟器");
+        } });
+    },
     "tl-dev-reset": d => {
       const dev = tl.devices.find(x => x.id === d.id);
       tlConfirm({ title: `重置 ${dev.name}？`, iconName: "refresh", ok: "重置",
-        body: `<p class="sub">抹掉这台模拟器里的 App、数据和登录状态，恢复到 Test Lab 创建时的样子，无法撤销。只有 Test Lab 创建的模拟器可以重置。</p><div class="ex-warn">${icon("warn")}<span>重置期间设备不能租用，排队的运行会等重置完成，通常 30 秒左右。</span></div>`,
-        back: () => document.querySelector(`[data-act="tl-dev-reset"][data-id="${d.id}"]`) || document.querySelector(`.tl-dev[aria-label="${dev.name}"]`),
+        body: `<p class="sub">保留这台模拟器，清空所有应用、数据和登录状态后重新启动。所有使用这台设备的项目都会受到影响，无法撤销。</p>`,
+        back: () => document.querySelector(`[data-act="tl-dev-reset"][data-id="${d.id}"]`) || document.querySelector(`.tl-dev[data-device="${dev.id}"]`),
         run: () => {
           Object.assign(dev, { state: "booting", resetting: true, pct: 8 });
           tlRedrawDevice(dev);
           const step = () => {
             dev.pct += 23;
-            if (dev.pct < 100) { document.querySelector(`.tl-dev[aria-label="${dev.name}"] .tl-prog span`)?.style.setProperty("width", `${dev.pct}%`); later(500, step); return; }
+            if (dev.pct < 100) { document.querySelector(`.tl-dev[data-device="${dev.id}"] .tl-prog span`)?.style.setProperty("width", `${dev.pct}%`); later(500, step); return; }
             Object.assign(dev, { state: "idle", resetting: false, note: "已重置 · 刚刚" }); tlRedrawDevice(dev); toast(`${dev.name} 已重置`); };
           later(500, step);
         } });
     },
-    "tl-dev-prepare": (d, target) => showMenu(target, [{ header: "安装哪个构建" }, { label: "DemoShop a1f3c9e", desc: "最新 · 10:20 构建", checked: true }, { label: "DemoShop 7d02b11", desc: "昨天 · run-103 用过" }], e => toast(`正在给设备安装 ${e.label}`), true),
+    "tl-dev-prepare": (d, target) => showMenu(target, [{ header: "选择要安装的应用" }, { label: "DemoShop a1f3c9e", desc: "最新 · 10:20 构建", checked: true }, { label: "DemoShop 7d02b11", desc: "昨天 · run-103 用过" }], e => toast(`正在给设备安装 ${e.label}`), true),
     "tl-dev-probe": () => toast("Galaxy S25 仍然没有连接 · 检查 USB 和调试授权", { icon: "warn" }),
-    "tl-dev-add": (d, target) => showMenu(target, [{ label: "新建 iOS 模拟器", icon: "monitor", desc: "选机型和系统版本" }, { label: "新建 Android 模拟器", icon: "monitor", desc: "需要先装对应系统镜像" }, { sep: true }, { label: "登记真机…", icon: "link", desc: "iOS 需要开发签名，Android 需要 USB 调试" }], e => toast(`原型演示：${e.label}`), true),
+    "tl-dev-add": (d, target) => showMenu(target, [{ label: "新建 iOS 模拟器", icon: "monitor", desc: "选机型和系统版本" }, { label: "新建 Android 模拟器", icon: "monitor", desc: "需要先装对应系统镜像" }, { sep: true }, { label: "登记真机…", icon: "link", desc: "iOS 需要开发签名，Android 需要 USB 调试" }], e => {
+      if (e.icon === "link") return toast(`原型演示：${e.label}`);
+      const items = e.label.includes("iOS") ? ["iPhone 18 Pro", "iPhone 17"].map(name => ({name, os:"iOS 27.2 · 模拟器"})) : [{name:"Pixel 7", os:"Android 17 · 模拟器"}];
+      showMenu(target, items.map(dev => ({label:dev.name, desc:dev.os, dev})), row => tlCreateSimulator(row.dev, later), true);
+    }, true),
     "tl-status": () => { tlOpenRun(tl.status === "failed" ? "run-104" : "run-105"); },
     "tl-card-open": d => { const { it } = tlCard(d.id); tlOpenRun(it?.run || "run-104"); },
     "tl-card-cancel": d => {
@@ -18834,16 +19177,23 @@ if (tlScene()) {
     "tl-card-retry": () => toast("已开始 run-106 · 卡片会出现在这条消息下面", { icon: "play" }),
     "tl-ex-end": d => { const { s, it } = tlCard(d.id); it.state = "ended"; it.count = TL_EXPLORE.length; clearInterval(it.timer); refresh(s, it); inPane(s, `[data-item="${it.id}"]`)?.focus({ preventScroll: true }); },
     "tl-ex-extend": d => { const { s, it } = tlCard(d.id); it.left = 600; it.state = "live"; refresh(s, it); toast("租约延长到 10 分钟"); },
-    "tl-goto-plugin": () => { settingsTab = "插件"; exS().pluginTab = "installed"; openPage("settings"); focusAfter("#tl-grants-h"); },
+    "tl-fold": ({ key }, button) => {
+      const open = tl[key] = !tl[key];
+      document.getElementById(button.getAttribute("aria-controls")).hidden = !open;
+      button.setAttribute("aria-expanded", String(open));
+      button.setAttribute("aria-label", (open ? "收起" : "展开") + button.getAttribute("aria-label").slice(2));
+      button.querySelector(".i").outerHTML = icon(open ? "down" : "right");
+    },
+    "tl-goto-plugin": () => { tl.detailsOpen = true; settingsTab = "插件"; exS().pluginTab = "installed"; openPage("settings"); focusAfter("#tl-grants-h"); },
     "tl-fix": d => {
       const c = TL_CHECKS.find(x => x.id === d.id);
       tl.fixing = { id: c.id, pct: 4 };
-      tlRedrawPluginCard(); focusAfter('[data-act="tl-fix-cancel"]');
+      tlRedrawPluginCard();
       const step = () => {
         if (tl.fixing?.id !== c.id) return;
         tl.fixing.pct = Math.min(100, tl.fixing.pct + 17);
         if (tl.fixing.pct < 100) { tlFixProgress(); later(600, step); return; }
-        tl.fixing = null; c.state = "ok"; c.d = c.id === "agent-device" ? "用于 iOS 和 Android 探索与回归" : "已安装 · 1.6 GB"; c.fix = "";
+        tl.fixing = null; c.state = "ok"; c.d = c.id === "xcodebuildmcp" ? "已接入 2.7.0 · 辅助 Agent 识别工程和构建方案" : c.id === "agent-device" ? "用于 iOS 和 Android 探索与回归" : "已安装 · 1.6 GB"; c.fix = "";
         tlRedrawPluginCard();
         toast(`${c.title} 已就绪`);
       };
@@ -18892,9 +19242,23 @@ if (tlScene()) {
   // Scene setup.
   if (group === "ws") {
     if (scene === "empty") tl.empty = true;
+    if (scene === "offline") {
+      tl.offline = true;
+      later(30000, () => { if (state.view === "tl" && tl.offline) { tl.offline = false; tlRender(); } });
+    }
     if (scene === "loading") tl.loading = true;
     if (scene === "rules") tl.tab = "rules";
+    if (scene === "runs" && new URLSearchParams(location.search).has("experience")) tl.tab = "experience";
     if (scene === "devices" || scene === "reset") tl.tab = "devices";
+    if (scene === "devices" && new URLSearchParams(location.search).has("manage")) {
+      tl.devices = [{...tl.devices[2], name:"iPhone 18 Pro", os:"iOS 27.2 · 模拟器", note:"已连接，可以运行测试"}];
+    }
+    if (scene === "devices" && new URLSearchParams(location.search).has("create")) tl.devices.splice(1);
+    if (scene === "devices" && new URLSearchParams(location.search).has("refresh")) {
+      tl.devices = [tl.devices[0], tl.devices[2]];
+      tl.devices[0].unavailable = true;
+    }
+    if (scene === "devices" && new URLSearchParams(location.search).has("retry")) tl.devices[0].unavailable = true;
     if (["report", "purged", "narrow"].includes(scene)) Object.assign(tl, { view: "report", picked: scene === "narrow" });
     if (scene === "purged") Object.assign(tl, { purged: true, ev: "shot" });
     if (scene === "compare") tl.view = "compare";
@@ -18906,6 +19270,12 @@ if (tlScene()) {
     if (scene === "reset") later(400, () => ACTIONS["tl-dev-reset"]({ id: "ios-17" }));
   } else if (group === "chat") {
     let s;
+    if (scene === "memory") s = tlSession([
+      step("call", "调用了", { tool: "记忆 · 按标签查看项目记忆", out: ["没有符合条件的项目记忆。"] }),
+      step("call", "调用了", { tool: "记忆 · 查看全局记忆", out: ["暂无全局记忆。"] }),
+      step("call", "调用了", { tool: "记忆 · 搜索「签名」", out: ["没有符合条件的记忆。"] })
+    ], "查询记忆", "看看之前记过哪些签名问题。");
+    if (scene === "write") ACTIONS["tl-agent"]();
     if (scene === "source") {
       s = tlSession([
         step("call", "调用了", { tool: "Test Lab · project_inspect", out: ["项目 demo-shop-tests · main · 9b1e07c", "没找到 iOS 或 Android 工程"] }),
@@ -19020,7 +19390,8 @@ if (tlScene()) {
     S.pluginTab = "installed";
     settingsTab = "插件";
     if (scene !== "install") S.plugins.unshift(tlPluginCard());
-    if (scene === "fixing") tl.fixing = { id: "agent-device", pct: 41 };
+    if (scene === "xcode") Object.assign(tl, { detailsOpen: true, checksOpen: true });
+    if (scene === "fixing") Object.assign(tl, { detailsOpen: true, checksOpen: true, fixing: { id: "agent-device", pct: 41 } });
     tlSession(agentSteps());
     openPage("settings");
     if (scene === "install") later(300, () => tlInstall());
@@ -19706,7 +20077,7 @@ if (["#mention-inline", "#mention-inline-dupe"].includes(location.hash)) setTime
   }
 }, 300);
 if (location.hash === "#sidebar-scroll") setTimeout(() => scrollTitle(document.querySelector('.session[data-id="ime"]')), 300);
-if (!ntReview && !location.hash.startsWith("#settings-models") && !agentsPreview && !["#sidebar-command-full", "#running-feedback", ...commandScenes].includes(location.hash)) continuePool(sessions.find(s => s.id === "pool"));
+if (!ntReview && !location.hash.startsWith("#settings-models") && !agentsPreview && !["#sidebar-command-full", "#running-feedback", "#session-approval", ...commandScenes].includes(location.hash)) continuePool(sessions.find(s => s.id === "pool"));
 if (location.hash === "#review") toggleReview();
 if (ISOLATED_SCENES.includes(location.hash) || PARALLEL_SCENES.includes(location.hash)) {
   const parallel = PARALLEL_SCENES.includes(location.hash);
@@ -20369,17 +20740,15 @@ window.crew = (() => {
   }
   function roleEdit(old,generated=false,heading="") {
     const r=clone(old||{...role("","bot","blue","pi","",[0],""),task:"",v:0});
-    const sees={input:["只看交给它的内容","委派时由你选择发给它的材料","指定输入","不使用工具"],read:["可以读取当前项目","读取项目的只读快照","只读快照","读取指定快照"],search:["可以读取并搜索当前项目","读取并检索项目的只读快照","只读快照","读取并检索指定快照"]};
-    const see=r.access==="指定输入"?"input":r.tools==="读取并检索指定快照"?"search":"read";
+    if(!r.v&&!r.file&&!r.temp){r.access="跟随主会话";r.tools="继承"}
     const autoDesc=!old||generated||r.temp||r.desc===r.task.slice(0,48);
     const models=`<select class="ma-in" name="model">${Object.keys(engines).map(k=>`<optgroup label="${E(AGENTS[k].name)}">${engines[k].map(m=>`<option value="${k}|${E(m)}" ${k===r.engine&&m===r.model?"selected":""}>${E(m)} · ${E(AGENTS[k].name)}</option>`).join("")}</optgroup>`).join("")}</select>`;
     const more=()=>`${r.scope} · ${r.memory?"读取项目记忆":"不读记忆"}`;
     const d=dialog(heading||(r.v?"编辑智能体":generated?"审核智能体草稿":"新建智能体"),
       field("名称",input("name",r.name,"例如，需求审查员"))+
       field("负责什么",area("task",r.task,5,"例如：对照验收条件检查代码，指出不一致的地方，并写明证据位置"))+
-      `<div class="ma-duo">${field("模型",models)}${field("能看什么",select("see",Object.entries(sees).map(([k,[l]])=>[k,l]),see))}</div>
-      <p id="ma-see" style="margin-top:-8px">${E(sees[see][1])} · 不写文件、不运行命令、不继续委派</p>
-      <div class="ma-stack" style="gap:8px">${check("auto",r.auto,"主 Agent 干活时可以自动调用它")}
+      field("模型",models)+
+      `<div class="ma-stack" style="gap:8px">${check("auto",r.auto,"主 Agent 干活时可以自动调用它")}
         <div id="ma-when" ${r.auto?"":"hidden"}>${field("什么时候调用",input("desc",autoDesc?"":r.desc,"留空时根据「负责什么」自动生成"))}</div></div>
       <details class="ma-box ma-detail"><summary class="ma-row"><b class="grow">更多设置</b><small id="ma-more">${E(more())}</small>${I("down","s")}</summary>
         <div class="ma-stack" style="padding:2px 16px 16px">${field("可见范围",select("scope",["个人","仅当前项目"],r.scope))}${check("memory",r.memory,"允许读取本项目已确认的记忆")}</div></details>
@@ -20387,7 +20756,6 @@ window.crew = (() => {
       btn("test","试跑样例","play","ghost")+`<span class="grow"></span>`+cancel()+btn("save",r.v?"保存为 v"+(r.v+1):"保存","","primary"),(a,i,d)=>{
         for(const k of ["name","desc","task","scope"])r[k]=val(d,k);
         [r.engine,r.model]=val(d,"model").split("|");
-        [,,r.access,r.tools]=sees[val(d,"see")];
         r.memory=!!checked(d,"memory").length;
         r.auto=!!checked(d,"auto").length;
         if(!r.name||!r.task)return fail("请填写名称和负责什么。");
@@ -20401,7 +20769,6 @@ window.crew = (() => {
         close();if(state.view==="crew")redraw();toast("已保存 "+E(revName(r)));
       },552);
     if(r.file||r.temp){r.v=0;delete r.file;delete r.temp;d.querySelector("[data-ma=save]").textContent="保存"}
-    d.querySelector("[name=see]").onchange=e=>{d.querySelector("#ma-see").textContent=sees[e.target.value][1]+" · 不写文件、不运行命令、不继续委派"};
     d.querySelector("[name=auto]").onchange=e=>{d.querySelector("#ma-when").hidden=!e.target.checked};
     d.querySelector(".ma-detail").onchange=()=>{r.scope=val(d,"scope");r.memory=!!checked(d,"memory").length;d.querySelector("#ma-more").textContent=more()};
     if(!r.name)d.querySelector("input").focus();
@@ -20619,8 +20986,8 @@ window.crew = (() => {
       agent.title="引擎随角色锁定。移除角色后可切换。";
       agent.disabled=true;
       const mode=inPane(s,".mode-btn");
-      mode.disabled=true;mode.title="仅接收本次确认的材料";
-      mode.innerHTML=`${I("lock","s")}<span class="lbl">指定输入</span>`;
+      mode.disabled=role.access!=="跟随主会话";if(mode.disabled)mode.title="仅接收本次确认的材料";
+      if(mode.disabled)mode.innerHTML=`${I("lock","s")}<span class="lbl">指定输入</span>`;
       agent.dataset.crewPin="true";
     }else{
       const agent=inPane(s,".agent-btn");
@@ -20638,13 +21005,13 @@ window.crew = (() => {
     }
     const ms=p.steps.flatMap(st=>st.members);
     const d=dialog(trial?"试运行流程":p.mode==="直接对话"?"确认角色与材料":"确认本次委派",`<div class="ma-line">${mark(flowIc(p),"ma-violet")}${details(p.name,p.mode+" · 最多 "+p.limit+" 项并行 · "+p.timeout+" 分钟")}${p.v?ver(p):""}</div>
-      ${note(p.mode==="自主调度"?"主 Agent 可从候选人里挑选，也可以独立作答。":"仅在原型中模拟执行。每位成员只收到任务和下列示例摘录，结果返回当前对话。",false,"shield")}
+      ${note(ms.some(m=>m.access==="跟随主会话")?"跟随主会话的成员可在当前权限内执行任务，审批由你处理。":p.mode==="自主调度"?"主 Agent 可从候选人里挑选，也可以独立作答。":"仅在原型中模拟执行。每位成员只收到任务和下列示例摘录，结果返回当前对话。",false,"shield")}
       <div class="ma-box">${ms.map((m,i)=>`<details class="ma-detail">
         <summary class="ma-row">${pic(m,true)}${details(m.name,AGENTS[m.engine].name+" · "+m.model)}<small>${m.src.length} 份材料</small>${I("down","s")}</summary>
         <div class="ma-stack" style="padding:0 16px 14px"><p class="ma-txt">${E(m.task)}</p>
         ${m.src.map(k=>`<div>${check("src"+i,true,sources[k],k)}<p class="ma-txt">${E(examples[k])}</p></div>`).join("")}
         ${p.steps.find(st=>st.members.includes(m)).share?note("额外接收前一步的结论。",true):""}</div></details>`).join("")}</div>
-      ${ms.some(m=>m.memory||m.access!=="指定输入")?note("本次收紧为仅指定输入，记忆和项目工具均关闭。",true):""}
+      ${!ms.some(m=>m.access==="跟随主会话")&&ms.some(m=>m.memory||m.access!=="指定输入")?note("本次收紧为仅指定输入，记忆和项目工具均关闭。",true):""}
       <fieldset class="ma-demo"><legend>原型演示 · 应用中不显示</legend>
       ${p.mode==="自主调度"?field("模拟主 Agent 决策",select("choice",[[1,"按任务选人，最多两位"],[0,"自行回答，不调用成员"]],1)):""}
       ${field("演示场景",select("scene",[[0,"正常完成"],[1,"最后一位中断"],[2,"失联后恢复"]],0))}

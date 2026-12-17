@@ -234,12 +234,18 @@ pub(crate) struct ToolSpec {
 /// Where the host itself reads the destination of an external call, so a
 /// grant binds to the reviewed address and not to what the plugin claims.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct ExternalTarget {
     /// Argument naming the entry, such as `environment`.
     pub argument: String,
-    /// JSON file relative to the project root.
+    /// JSON file relative to the project root by default.
     pub file: String,
+    /// Opt into a per-project choice between the root and this one reviewed directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subdirectory: Option<String>,
+    /// Opt into a private working copy below this directory in the plugin's data area.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_data: Option<String>,
     /// Field of the entry holding the base URL.
     pub url: String,
 }
@@ -439,6 +445,8 @@ pub(crate) struct SlashCommand {
     pub name: String,
     pub description: String,
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<extensions::plugin_task::Spec>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -612,7 +620,8 @@ impl Contributions {
         }
         let mut slash_names = BTreeSet::new();
         for slash in &self.slash_commands {
-            if !alias(&slash.name) || !label(&slash.description) || !slash_names.insert(slash.name.as_str())
+            if slash.session.as_ref().is_some_and(|task| !valid_id(&task.server) || !valid_id(&task.skill) || !label(&task.placeholder))
+                || !alias(&slash.name) || !label(&slash.description) || !slash_names.insert(slash.name.as_str())
                 || slash.prompt.trim().is_empty() || slash.prompt.len() > 8 * 1024
                 || slash.prompt.chars().any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
             {
@@ -820,6 +829,11 @@ pub(crate) fn expand(root: &Path, project: &Path, grants: &PluginGrants, name: &
     if !plugin.active(&project, grants) { return Err(format!("插件命令 /{name} 已停用或不在当前对话的范围内")); }
     let values = plugin.declarations.values(library.plugin_settings.get(&plugin.id));
     let mut prompt = render_prompt(&slash.prompt, &plugin.declarations.settings, &values)?;
+    if slash.session.is_some() {
+        // Keep the editable request and title distinct from the plugin's instructions.
+        let request = format!("{} {}", plugin.name, args.trim());
+        return Ok(Some(crate::plugins::attach_notes(request, &[prompt])));
+    }
     if !args.trim().is_empty() {
         prompt.push_str("\n\n");
         prompt.push_str(args.trim());

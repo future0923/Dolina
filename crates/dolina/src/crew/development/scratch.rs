@@ -12,7 +12,17 @@ use std::{
 };
 use tempfile::TempDir;
 
-pub type Permit = Box<dyn FnOnce(Vec<String>) -> bool + Send>;
+/// Only the isolated runner can construct the executable identity. The member
+/// number is for display and is not part of the permission.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberTest {
+    pub member: usize,
+    pub label: String,
+    #[cfg(target_os = "macos")]
+    pub command: agent_orchestration::isolated_edit::TestCommand,
+}
+
+pub type Permit = Box<dyn FnOnce(Vec<MemberTest>) -> bool + Send>;
 pub type Root = Arc<TempDir>;
 pub type Checks = Vec<(usize, String)>;
 
@@ -143,7 +153,13 @@ pub fn check(
             .join("candidate");
         let mut files =
             snapshot(&root.path().join("source"), &work, cancel).map_err(|e| e.to_string())?;
-        let changed = apply(&work, &proposal)?;
+        let changed = match apply(&work, &proposal) {
+            Ok(paths) => paths,
+            Err(e) => {
+                checks.push((i, format!("独立副本无法应用，请修正原文和替换范围：{e}")));
+                continue;
+            }
+        };
         files.extend(changed.iter().cloned());
         let info = format!("独立目录已写入 {}", changed.join("、"));
         if permit.is_none() {
@@ -164,7 +180,11 @@ pub fn check(
     if !jobs.is_empty() && !cancel.load(Ordering::Acquire) {
         let allowed = permit.unwrap()(
             jobs.iter()
-                .map(|(i, _, _, _, cmd)| format!("成员 {} · {}", i + 1, cmd.display()))
+                .map(|(i, _, _, _, cmd)| MemberTest {
+                    member: i + 1,
+                    label: cmd.display().to_owned(),
+                    command: cmd.clone(),
+                })
                 .collect(),
         );
         std::thread::scope(|scope| {

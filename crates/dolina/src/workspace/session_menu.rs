@@ -162,7 +162,8 @@ impl Workspace {
         };
         let viewport = window.viewport_size();
         let above = anchor_bottom + gap + px(height + WINDOW_MARGIN) > viewport.height;
-        let top = if above { anchor_top - px(height) - gap } else { anchor_bottom + gap };
+        let top = (if above { anchor_top - px(height) - gap } else { anchor_bottom + gap })
+            .max(px(WINDOW_MARGIN));
         let left = anchor_left.min(viewport.width - px(width + WINDOW_MARGIN)).max(px(WINDOW_MARGIN));
 
         let restore = self.session_menu.take().map_or_else(|| window.focused(cx), |menu| menu.restore);
@@ -280,6 +281,12 @@ impl Workspace {
             MenuConversation::Stored(summary) => (summary.id(), summary.title.clone(), summary.path().map(Path::to_path_buf),
                 summary.id().is_some() && !summary.archived(), false),
         };
+        let codex = match &conversation {
+            MenuConversation::Open(session) if session.read(cx).agent == AgentKind::Codex =>
+                session.read(cx).fork_source(),
+            MenuConversation::Stored(summary) if summary.agent() == "codex" => summary.resume.clone(),
+            _ => None,
+        };
         let file = file.filter(|path| path.is_file());
         let has_file = file.is_some();
         lines.push(Line::Rule);
@@ -288,6 +295,39 @@ impl Workspace {
         }).enabled(id.is_some())));
         lines.push(Line::Item(Entry::new("复制会话文件路径", Lucide::Copy,
             move |_, window, cx| copy_path(file.as_deref(), window, cx)).enabled(has_file)));
+        if matches!(location, crate::plugins::declarative::MenuLocation::Session)
+            && let Some(reference) = codex
+        {
+            let target = conversation.clone();
+            lines.push(Line::Item(Entry::new("在 Codex 中显示", Lucide::ExternalLink,
+                move |_, window, cx| {
+                    let title = match &target {
+                        MenuConversation::Open(session) => {
+                            let state = session.read(cx);
+                            if state.status() != Status::Idle || state.fork_source().as_ref() != Some(&reference) {
+                                window.push_notification("请在这轮结束后重新打开菜单", cx);
+                                return;
+                            }
+                            state.title().to_string()
+                        }
+                        MenuConversation::Stored(summary) => summary.title.clone(),
+                    };
+                    let Some(binary) = cx.global::<AgentHost>().get(AgentKind::Codex).binary.clone() else {
+                        window.push_notification("没有找到可用的 Codex", cx);
+                        return;
+                    };
+                    let source = reference.clone();
+                    cx.spawn_in(window, async move |this, cx| {
+                        let result = cx.background_spawn(async move {
+                            agent_codex::show_in_codex(&binary, &source, &title)
+                        }).await;
+                        this.update_in(cx, |_, window, cx| match result {
+                            Ok(id) => cx.open_url(&format!("codex://threads/{id}")),
+                            Err(e) => window.push_notification(format!("无法在 Codex 中显示：{e}"), cx),
+                        }).ok();
+                    }).detach();
+                }).enabled(!archive_blocked)));
+        }
         if focused {
             let actions = self.plugin_menu_rows(location, None, cx);
             if !actions.is_empty() {
@@ -406,4 +446,48 @@ fn render_row(
             row.opacity(0.45)
         })
         .into_any_element()
+}
+
+#[cfg(all(test, feature = "ui-test"))]
+#[gpui_kit::test]
+fn codex_history_action_only_in_context_menu(cx: &mut gpui_kit::TestAppContext) {
+    use crate::plugins::declarative::MenuLocation;
+    use crate::workspace::ui_tests::{fixture_window, palette_host};
+    use gpui_kit::test::TestWindowExt as _;
+    palette_host(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let (mut window, workspace) = fixture_window(cx, dir.path());
+    let mut record = agent_core::ConversationMeta::new("Fixture".into(), dir.path().into(),
+        dir.path().into(), "codex".into(), 1);
+    record.resume = Some(agent_core::NativeResume::Provider {
+        id: "1ec2c6dc-ab31-4c06-9758-7eb201e61ce8".into(), path: None,
+    });
+    let saved = MenuConversation::Stored(SessionSummary::from_record(record));
+    let action = |line: &Line| matches!(line, Line::Item(e) if e.label.as_ref() == "在 Codex 中显示");
+    for (width, height) in [(1440., 900.), (900., 560.)] {
+        window.simulate_resize(gpui_kit::size(px(width), px(height)));
+        window.update(|w, cx| {
+            w.render_frame(cx);
+            workspace.update(cx, |ws, cx| {
+                let draft = MenuConversation::Open(ws.focused_session(cx).unwrap());
+                assert!(!ws.session_menu_lines(draft, MenuLocation::Session, cx).iter().any(action));
+                assert!(!ws.session_menu_lines(saved.clone(), MenuLocation::Toolbar, cx).iter().any(action));
+                ws.open_session_menu(saved.clone(), None,
+                    MenuPlace::Pointer(point(px(width - 10.), px(height - 10.))), w, cx);
+            });
+        });
+        window.run_until_parked();
+        window.executor().advance_clock(Duration::from_millis(180));
+        window.update(|w, cx| {
+            w.render_frame(cx);
+            let menu = workspace.read(cx).session_menu.as_ref().unwrap();
+            let index = menu.lines.iter().position(action).unwrap();
+            let bounds = w.find(("session-menu-item", index)).bounds();
+            assert!(bounds.right() <= px(width) && bounds.bottom() <= px(height));
+            w.press("enter", cx);
+            assert!(workspace.read(cx).session_menu.is_some());
+            w.press("escape", cx);
+            assert!(workspace.read(cx).session_menu.is_none());
+        });
+    }
 }

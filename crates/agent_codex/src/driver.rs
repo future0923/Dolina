@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use agent_core::{
     Activity, Answer, ApprovalChoice, ApprovalOutcome, ApprovalPrompt, ChatDriver, ChatItem,
-    ChatOption, ChatState, ContextUsage, DriverOptions, Effort, ItemChange, ItemKind, Level,
+    ChatOption, ChatState, CommandScope, ContextUsage, DriverOptions, Effort, ItemChange, ItemKind, Level,
     LiveTurn, PermissionMode, Record, Rejection, SessionCommand, Signal, Stats, TokenTotals, Tool,
     ToolStatus, UserMessage,
 };
@@ -45,17 +45,22 @@ fn wire_effort(effort: Effort) -> &'static str {
     }
 }
 
-fn approval_policy(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::AcceptEdits => "on-request",
+pub(crate) fn apply_approval(params: &mut Value, mode: PermissionMode) {
+    let policy = match mode {
+        PermissionMode::Ask => "untrusted",
+        PermissionMode::AcceptEdits | PermissionMode::Auto => "on-request",
         _ => "never",
+    };
+    params["approvalPolicy"] = json!(policy);
+    if policy != "never" {
+        params["approvalsReviewer"] = json!(if mode == PermissionMode::Auto { "auto_review" } else { "user" });
     }
 }
 
-fn sandbox_mode(mode: PermissionMode) -> &'static str {
+pub(crate) fn sandbox_mode(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Bypass => "danger-full-access",
-        PermissionMode::AcceptEdits => "workspace-write",
+        PermissionMode::AcceptEdits | PermissionMode::Auto => "workspace-write",
         _ => "read-only",
     }
 }
@@ -64,10 +69,14 @@ fn text_input(text: &str) -> Value {
     json!([{"type":"text","text":text,"text_elements":[]}])
 }
 
-fn strip_preferences(items: &mut Vec<Value>) {
-    if items.len() > 1 && items.last().and_then(|item| item["text"].as_str())
-        .is_some_and(|text| text.starts_with(agent_core::PREFERENCE_HEADER)) {
-        items.pop();
+fn strip_prompt_extras(items: &mut Vec<Value>) {
+    // The wire order is user input (possibly with images), preferences, recap.
+    // Only remove separate trailing app blocks. Never split the user's text.
+    for header in [agent_core::REFERENCE_HEADER, agent_core::PREFERENCE_HEADER] {
+        if items.len() > 1 && items.last().and_then(|item| item["text"].as_str())
+            .is_some_and(|text| text.starts_with(header)) {
+            items.pop();
+        }
     }
 }
 
@@ -145,6 +154,43 @@ struct Pending {
     id: Value,
     row: usize,
     approval: Approval,
+    command_scope: Option<CommandScope>,
+}
+
+// A local grant only answers "accept". Do not synthesize acceptForSession or
+// persist an exec-policy amendment. Requests that add network access or other
+// permissions never get a local scope, so a rule cannot widen them.
+fn command_scope(method: &str, params: &Value, approval: &Approval) -> Option<CommandScope> {
+    if method != "item/commandExecution/requestApproval"
+        || !approval.choices().contains(&ApprovalChoice::Allow)
+        || approval.choices().contains(&ApprovalChoice::AllowForSession)
+        || !matches!(params["kind"].as_str(), None | Some("command" | "exec"))
+        || !params["networkApprovalContext"].is_null()
+        || !params["additionalPermissions"].is_null()
+        || !params["permissions"].is_null()
+        || !params["proposedNetworkPolicyAmendments"].is_null()
+        || params["command"].as_str()?.trim().is_empty()
+        || params["threadId"].as_str()?.is_empty()
+        || !std::path::Path::new(params["cwd"].as_str()?).is_absolute()
+    {
+        return None;
+    }
+    // Only fields that describe where and how the command runs. Per-request
+    // ids, timestamps, the reason and anything derived from the command stay out.
+    let context = json!({
+        "threadId": params["threadId"],
+        "cwd": params["cwd"],
+        "environmentId": params["environmentId"],
+        "kind": params["kind"],
+    });
+    let argv = params["proposedExecpolicyAmendment"].as_array().and_then(|words| {
+        words.iter().map(|word| word.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>()
+    }).filter(|words| !words.is_empty());
+    Some(CommandScope {
+        context: context.to_string(),
+        command: params["command"].as_str()?.to_owned(),
+        argv,
+    })
 }
 
 pub(crate) struct CodexDriver {
@@ -389,6 +435,27 @@ impl CodexDriver {
         }
     }
 
+    fn repeated_tool_timeout(&self, current: &Tool) -> bool {
+        let timed_out = |tool: &Tool| {
+            if tool.status != ToolStatus::Failed { return false; }
+            let error = tool.output.to_ascii_lowercase();
+            ["timed out", "timeout", "did not complete within", "超时"].iter().any(|p| error.contains(p))
+        };
+        if !timed_out(current) || !current.input["server"].is_string() || !current.input["tool"].is_string() {
+            return false;
+        }
+        let mut calls = self.items.iter().rev()
+            .take_while(|row| !matches!(row.kind, ItemKind::User { .. }))
+            .filter_map(|row| match &row.kind {
+                ItemKind::Tool(t) if t.name == current.name && t.input["server"] == current.input["server"]
+                    && t.input["tool"] == current.input["tool"] => Some(t),
+                _ => None,
+            });
+        if let Some(existing) = self.rows.get(&current.call_id).and_then(|i| self.tool(*i))
+            && existing.status == ToolStatus::Failed { return false; }
+        calls.by_ref().filter(|t| t.call_id != current.call_id).take(2).take_while(|t| timed_out(t)).count() == 1
+    }
+
     fn item(&mut self, item: &Value, done: bool, at: u64) {
         let Some(id) = item["id"].as_str() else {
             return;
@@ -427,11 +494,12 @@ impl CodexDriver {
                     self.runtime_sent = None;
                     self.state.compacting = compaction.manual;
                     self.state.compacted(compaction.post_tokens);
+                    self.report_auto_compaction();
                 }
             }
             "userMessage" => {
                 let mut content = item["content"].clone();
-                if let Some(items) = content.as_array_mut() { strip_preferences(items); }
+                if let Some(items) = content.as_array_mut() { strip_prompt_extras(items); }
                 let text = input_text(&content);
                 if text.is_empty() {
                     return;
@@ -565,6 +633,9 @@ impl CodexDriver {
                         _ => ToolStatus::Running,
                     }
                 };
+                if done && item_type == "mcpToolCall" && self.repeated_tool_timeout(&tool) {
+                    self.signals.push(Signal::Notify(format!("{} 已连续两次超时。请先检查操作是否已生效，避免重复执行。", tool.input["tool"].as_str().unwrap_or("外部工具"))));
+                }
                 self.upsert(id, ItemKind::Tool(tool));
                 if done && matches!(item_type, "fileChange" | "commandExecution") {
                     self.signals.push(Signal::FilesChanged);
@@ -772,6 +843,7 @@ impl CodexDriver {
             Pending {
                 id: id.clone(),
                 row,
+                command_scope: command_scope(method, params, &approval),
                 approval,
             },
         );
@@ -1094,6 +1166,7 @@ impl CodexDriver {
                 compaction.post_tokens = last.or(compaction.post_tokens);
             }
         }
+        self.report_auto_compaction();
         let window = usage["modelContextWindow"].as_u64().filter(|n| *n > 0)
             .or_else(|| self.state.stats.as_ref()?.context_usage.as_ref().map(|usage| usage.context_window))
             .unwrap_or_default();
@@ -1120,6 +1193,17 @@ impl CodexDriver {
 
     fn context_tokens(&self) -> Option<u64> {
         self.state.stats.as_ref()?.context_usage.as_ref()?.tokens
+    }
+
+    // An automatic compaction happens inside a running turn. Report it where
+    // it finished, as soon as its post-compaction size is known, instead of
+    // after the turn ends. A manual compaction is its own turn and is still
+    // reported when that turn completes.
+    fn report_auto_compaction(&mut self) {
+        if self.compaction.as_ref().is_some_and(|c| c.completed && !c.manual && c.post_tokens.is_some()) {
+            let compaction = self.compaction.take().unwrap();
+            self.signals.push(Signal::Compacted { before: compaction.before, after: compaction.post_tokens, auto: true });
+        }
     }
 
     fn begin_compaction(&mut self, manual: bool) {
@@ -1194,8 +1278,10 @@ impl CodexDriver {
                     self.state.effort = Some(effort);
                 }
                 self.state.mode = match params["sandboxPolicy"]["type"].as_str() {
+                    Some("workspaceWrite") if params["approvalsReviewer"] == "auto_review" => PermissionMode::Auto,
                     Some("workspaceWrite") => PermissionMode::AcceptEdits,
                     Some("dangerFullAccess") => PermissionMode::Bypass,
+                    Some("readOnly") if params["approvalPolicy"] == "untrusted" => PermissionMode::Ask,
                     Some("readOnly") => PermissionMode::ReadOnly,
                     _ => self.state.mode,
                 };
@@ -1229,9 +1315,9 @@ impl CodexDriver {
     fn open_thread(&self) -> Value {
         let mut params = json!({
             "cwd":self.cwd, "sandbox":sandbox_mode(self.state.mode),
-            "approvalPolicy":approval_policy(self.state.mode), "approvalsReviewer":"user"
         });
-        if self.state.mode == PermissionMode::AcceptEdits && !self.extra_dirs.is_empty() {
+        apply_approval(&mut params, self.state.mode);
+        if matches!(self.state.mode, PermissionMode::AcceptEdits | PermissionMode::Auto) && !self.extra_dirs.is_empty() {
             params["config"] =
                 json!({"sandbox_workspace_write":{"writable_roots":self.extra_dirs}});
         }
@@ -1286,6 +1372,13 @@ impl CodexDriver {
             params["excludeTurns"] = json!(true);
             request(self.next, "thread/resume", params)
         } else {
+            match self.extensions.persistence {
+                agent_core::SessionPersistence::Ephemeral => params["ephemeral"] = json!(true),
+                // Paginated forks reference the private parent's file and
+                // cannot stand alone when explicitly exported to Codex.
+                agent_core::SessionPersistence::Managed(_) => params["historyMode"] = json!("legacy"),
+                agent_core::SessionPersistence::Native => {}
+            }
             request(self.next, "thread/start", params)
         }
     }
@@ -1293,15 +1386,15 @@ impl CodexDriver {
     fn turn_start(&self, thread: &str, input: Value) -> Value {
         let sandbox = match self.state.mode {
             PermissionMode::Bypass => json!({"type":"dangerFullAccess"}),
-            PermissionMode::AcceptEdits => {
+            PermissionMode::AcceptEdits | PermissionMode::Auto => {
                 json!({"type":"workspaceWrite","writableRoots":self.extra_dirs})
             }
             _ => json!({"type":"readOnly"}),
         };
         let mut params = json!({
             "threadId":thread, "input":input, "sandboxPolicy":sandbox,
-            "approvalPolicy":approval_policy(self.state.mode), "approvalsReviewer":"user"
         });
+        apply_approval(&mut params, self.state.mode);
         if let Some(model) = &self.state.model {
             params["model"] = json!(model.id);
         }
@@ -1548,7 +1641,13 @@ impl ChatDriver for CodexDriver {
 
     fn due(&self) -> Vec<Value> {
         let control = match self.bootstrap {
-            Bootstrap::Initialize => vec![initialize(self.next)],
+            Bootstrap::Initialize => {
+                let mut hello = initialize(self.next);
+                if matches!(self.extensions.persistence, agent_core::SessionPersistence::Managed(_)) {
+                    hello["params"]["capabilities"]["experimentalApi"] = json!(true);
+                }
+                vec![hello]
+            }
             Bootstrap::Notify => {
                 let notice = json!({"method":"initialized"});
                 if self.extensions.skill_root.is_some() { vec![notice] } else { vec![notice, self.prepare_thread()] }
@@ -1639,6 +1738,10 @@ impl ChatDriver for CodexDriver {
         }
     }
 
+    fn command_approval_scope(&self, request_id: &str) -> Option<&CommandScope> {
+        self.pending.get(request_id)?.command_scope.as_ref()
+    }
+
     fn respond(&self, request_id: &str, answer: &Answer) -> Result<Vec<Value>, Rejection> {
         let pending = self
             .pending
@@ -1722,7 +1825,7 @@ impl ChatDriver for CodexDriver {
             let mut kept = frame.clone();
             if let Some(items) = kept["params"]["turn"]["items"].as_array_mut() {
                 for item in items.iter_mut().filter(|item| item["type"] == "userMessage") {
-                    if let Some(content) = item["content"].as_array_mut() { strip_preferences(content); }
+                    if let Some(content) = item["content"].as_array_mut() { strip_prompt_extras(content); }
                 }
             }
             return Some(kept);
@@ -1730,7 +1833,7 @@ impl ChatDriver for CodexDriver {
         if frame["params"]["item"]["type"] == "userMessage" {
             let mut kept = frame.clone();
             if let Some(items) = kept["params"]["item"]["content"].as_array_mut() {
-                strip_preferences(items);
+                strip_prompt_extras(items);
             }
             return Some(kept);
         }
@@ -1788,6 +1891,33 @@ mod tests {
     const OTHER: &str = "55b57d27-522e-48c4-81b9-b4cc4323abdb";
 
     #[test]
+    fn managed_history_supports_independent_exports() {
+        let mut d = driver(None);
+        d.configure_extensions(&agent_core::ExtensionSet {
+            persistence: agent_core::SessionPersistence::Managed("private".into()),
+            ..Default::default()
+        });
+        d.bootstrap = Bootstrap::Initialize;
+        assert_eq!(d.due()[0]["params"]["capabilities"]["experimentalApi"], true);
+        assert_eq!(d.open_thread()["params"]["historyMode"], "legacy");
+    }
+
+    #[test]
+    fn ephemeral_is_only_sent_on_explicit_temporary_starts() {
+        assert!(driver(None).open_thread()["params"].get("ephemeral").is_none());
+        for resume in [None, Some(THREAD)] {
+            let mut d = driver(resume);
+            d.configure_extensions(&agent_core::ExtensionSet {
+                persistence: agent_core::SessionPersistence::Ephemeral,
+                ..Default::default()
+            });
+            let frame = d.open_thread();
+            assert_eq!(frame["params"].get("ephemeral"), resume.is_none().then_some(&Value::Bool(true)));
+            assert_eq!(frame["params"]["threadId"].as_str(), resume);
+        }
+    }
+
+    #[test]
     fn instructions_merge_on_the_wire_and_config_values_never_enter_the_log() {
         for resume in [None, Some(THREAD)] {
             let mut d = driver(resume);
@@ -1814,6 +1944,32 @@ mod tests {
             assert_eq!(d.logged(&echo).unwrap()["params"]["item"]["content"], text_input("hello"));
             out(&mut d, turn.clone());
             assert!(d.wire_frame(&turn).is_none());
+        }
+    }
+
+    #[test]
+    fn context_echo_reuses_the_user_row_without_preference_or_recap_blocks() {
+        let mut d = driver(None);
+        let original = "【Dolina · 参考上下文】\n这是我粘贴的";
+        let turn = d.turn_start(THREAD, text_input(original));
+        out(&mut d, turn);
+        let mut content = text_input(original);
+        let blocks = content.as_array_mut().unwrap();
+        blocks.push(json!({"type":"image","url":"data:image/png;base64,AA=="}));
+        blocks.push(json!({"type":"text","text":format!("{}prefs",agent_core::PREFERENCE_HEADER)}));
+        blocks.push(json!({"type":"text","text":format!("{}history",agent_core::REFERENCE_HEADER)}));
+        let item = json!({"type":"userMessage","id":"echo","content":content});
+        for method in ["item/started", "item/completed"] {
+            let frame = json!({"method":method,"params":{"threadId":THREAD,"turnId":"turn","item":item}});
+            let kept = d.logged(&frame).unwrap();
+            assert_eq!(kept["params"]["item"]["content"], json!([content[0],content[1]]));
+            input(&mut d, frame);
+        }
+        let mut restored = driver(None);
+        restored.restore(Some(json!({"turns":[{"id":"turn","items":[item]}]})), &[]);
+        for driver in [&d, &restored] {
+            assert_eq!(driver.items().len(), 1);
+            assert_eq!(driver.items()[0].kind, ItemKind::User { text: original.into() });
         }
     }
 
@@ -1917,6 +2073,17 @@ mod tests {
             assert_eq!(params["model"],"upstream/id");
             assert_eq!(params["config"]["model_providers"]["dolina"]["env_key"],"DOLINA_CODEX_API_KEY");
             assert!(!frame.to_string().contains("never-on-wire"));
+        }
+    }
+
+    #[test]
+    fn repeated_timeout_only_warns_once_per_streak() {
+        let mut d = driver(None);
+        for (id, status, warn) in [("a","failed",false),("b","failed",true),("b","failed",false),
+            ("c","failed",false),("d","completed",false),("e","failed",false),("f","failed",true)] {
+            CodexDriver::item(&mut d, &json!({"type":"mcpToolCall","server":"cua_repl","tool":"js","id":id,"status":status,
+                "error":{"message":"input_required did not complete within 10 MRTR rounds"}}),true,1);
+            assert_eq!(d.take_signals().iter().any(|s| matches!(s, Signal::Notify(_))),warn,"{id}");
         }
     }
 
@@ -2061,6 +2228,31 @@ mod tests {
     }
 
     #[test]
+    fn automatic_compaction_is_reported_when_it_finishes_inside_the_turn() {
+        let mut d = driver(None);
+        start(&mut d, THREAD);
+        start_turn(&mut d);
+        notify(&mut d, "turn/started", json!({"threadId":THREAD,"turn":{"id":"t1"}}));
+        let usage = |last: Value| json!({"threadId":THREAD,"turnId":"t1",
+            "tokenUsage":{"last":last,"modelContextWindow":258400}});
+        notify(&mut d, "thread/tokenUsage/updated", usage(json!({"totalTokens":244734,"inputTokens":244600,
+            "outputTokens":134,"cachedInputTokens":244000,"reasoningOutputTokens":8})));
+        let item = json!({"threadId":THREAD,"turnId":"t1","item":{"type":"contextCompaction","id":"auto"}});
+        notify(&mut d, "item/started", item.clone());
+        assert!(d.state().compacting);
+        d.take_signals();
+        notify(&mut d, "thread/tokenUsage/updated", usage(json!({"totalTokens":19824,"inputTokens":0,
+            "outputTokens":0,"cachedInputTokens":0,"reasoningOutputTokens":0})));
+        notify(&mut d, "item/completed", item);
+        assert!(!d.state().compacting);
+        assert!(d.state().running);
+        assert_eq!(d.take_signals().into_iter().filter(|s| matches!(s, Signal::Compacted { .. })).collect::<Vec<_>>(),
+            [Signal::Compacted { before: Some(244734), after: Some(19824), auto: true }]);
+        notify(&mut d, "turn/completed", json!({"threadId":THREAD,"turn":{"id":"t1","status":"completed"}}));
+        assert!(!d.take_signals().iter().any(|s| matches!(s, Signal::Compacted { .. })));
+    }
+
+    #[test]
     fn manual_compaction_waits_for_native_completion_and_does_not_reuse_stale_usage() {
         let mut d = driver(None);
         start(&mut d, THREAD);
@@ -2121,10 +2313,35 @@ mod tests {
     }
 
     #[test]
+    fn permission_modes_survive_launch_and_turn_replay() {
+        use PermissionMode::*;
+        for (mode, sandbox, policy, reviewer) in [
+            (ReadOnly, "read-only", "never", None),
+            (Ask, "read-only", "untrusted", Some("user")),
+            (AcceptEdits, "workspace-write", "on-request", Some("user")),
+            (Auto, "workspace-write", "on-request", Some("auto_review")),
+            (Bypass, "danger-full-access", "never", None),
+        ] {
+            let mut d = driver(None);
+            d.state.mode = mode;
+            let open = d.open_thread();
+            let turn = d.turn_start("thread", text_input("hi"));
+            assert_eq!(open["params"]["sandbox"], sandbox);
+            for frame in [&open, &turn] {
+                assert_eq!(frame["params"]["approvalPolicy"], policy);
+                assert_eq!(frame["params"]["approvalsReviewer"].as_str(), reviewer);
+            }
+            let mut replay = driver(None);
+            out(&mut replay, turn);
+            assert_eq!(replay.state.mode, mode);
+        }
+    }
+
+    #[test]
     fn sandbox_model_and_effort_are_specific_to_codex() {
         let mut d = driver(None);
         assert!(
-            d.set_option(&ChatOption::Mode(PermissionMode::Ask))
+            d.set_option(&ChatOption::Mode(PermissionMode::Plan))
                 .is_err()
         );
         assert!(
@@ -2191,6 +2408,54 @@ mod tests {
         assert!(!d.pending.contains_key("42"));
         assert_eq!(d.tool(row).unwrap().status, ToolStatus::Stopped);
         assert_eq!(d.tool(d.children["child1"].row).unwrap().status, ToolStatus::Stopped);
+    }
+
+    #[test]
+    fn local_command_scope_separates_the_context_from_the_command() {
+        let method = "item/commandExecution/requestApproval";
+        let approval = Approval::Decision {
+            choices: vec![ApprovalChoice::Allow, ApprovalChoice::Deny],
+            cancel: "cancel",
+        };
+        let script = "ego-browser nodejs <<'EOF'\nconsole.log(1)\nEOF";
+        let params = json!({
+            "kind":"command", "threadId":THREAD, "itemId":"cmd", "turnId":"t1", "startedAtMs":1,
+            "environmentId":"local", "cwd":"/tmp/project", "reason":"preview",
+            "command":format!("/bin/zsh -lc \"{script}\""),
+            "commandActions":[{"type":"unknown","command":script}],
+            "proposedExecpolicyAmendment":["/bin/zsh","-lc",script],
+            "availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{
+                "execpolicy_amendment":["/bin/zsh","-lc",script]}},"cancel"]
+        });
+        let original = command_scope(method, &params, &approval).unwrap();
+        assert_eq!(original.argv.as_deref(), Some(&["/bin/zsh".to_owned(), "-lc".into(), script.into()][..]));
+        let mut repeat = params.clone();
+        for (field, value) in [("itemId", json!("cmd2")), ("turnId", json!("t2")), ("startedAtMs", json!(2)),
+            ("reason", json!("retry")), ("command", json!("other")), ("proposedExecpolicyAmendment", json!(["ls"]))] {
+            repeat[field] = value;
+        }
+        assert_eq!(command_scope(method, &repeat, &approval).unwrap().context, original.context);
+        for (field, value) in [("cwd", json!("/tmp/other")), ("threadId", json!("child")), ("environmentId", json!("remote"))] {
+            let mut other = params.clone();
+            other[field] = value;
+            assert_ne!(command_scope(method, &other, &approval).unwrap().context, original.context);
+        }
+        for (field, value) in [
+            ("cwd", Value::Null), ("command", Value::Null), ("kind", json!("stdin")),
+            ("networkApprovalContext", json!({})), ("additionalPermissions", json!({"network":true})),
+        ] {
+            let mut other = params.clone();
+            other[field] = value;
+            assert!(command_scope(method, &other, &approval).is_none());
+        }
+        let mut plain = params.clone();
+        plain["proposedExecpolicyAmendment"] = Value::Null;
+        assert!(command_scope(method, &plain, &approval).unwrap().argv.is_none());
+        assert!(command_scope("item/fileChange/requestApproval", &params, &approval).is_none());
+        let native = Approval::Decision {
+            choices: vec![ApprovalChoice::Allow, ApprovalChoice::AllowForSession], cancel: "cancel",
+        };
+        assert!(command_scope(method, &params, &native).is_none());
     }
 
     #[test]

@@ -282,6 +282,11 @@ impl Manifest {
             }
         }
         manifest.declarations.validate()?;
+        for task in manifest.declarations.slash_commands.iter().filter_map(|command| command.session.as_ref()) {
+            if !servers.contains_key(&task.server) || manifest.skills.as_ref().is_none_or(Vec::is_empty) {
+                return Err("插件会话必须使用本插件声明的技能和 MCP 服务".into());
+            }
+        }
         Ok(manifest)
     }
 }
@@ -337,6 +342,9 @@ fn validate_generic(contributions: &Contributions, servers: &BTreeMap<String, Tr
                 || spec.destructive_when.iter().any(|(key, value)| !valid_id(key) || !text(value, 64))
                 || (category == ToolCategory::External) != spec.target.is_some()
                 || spec.target.as_ref().is_some_and(|target| !valid_id(&target.argument) || !valid_id(&target.url)
+                    || target.subdirectory.as_deref().is_some_and(|dir| !extensions::valid_id(dir))
+                    || target.plugin_data.as_deref().is_some_and(|dir| !extensions::valid_id(dir))
+                    || target.file.contains('\\') || target.file.contains(':')
                     || target.file.len() > 128 || target.file.starts_with('/') || target.file.contains("..")
                     || !target.file.ends_with(".json") || target.file.chars().any(char::is_control))
                 || spec.approval.as_ref().and_then(|a| a.title.as_ref()).is_some_and(|title| match title {

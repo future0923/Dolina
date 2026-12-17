@@ -39,7 +39,8 @@ impl Session {
         let last = index + 1 == self.items.len();
         if !last && !matches!(self.items.get(index + 1)?.kind, ItemKind::User { .. }) { return None; }
         let user = self.items[..=index].iter().rposition(|item| matches!(item.kind, ItemKind::User { .. }))?;
-        if last && self.status() != super::Status::Idle {
+        // While a new message waits for its agent, its own row carries the wait.
+        if last && self.status() != super::Status::Idle && !self.launch_row() {
             let key = self.wait_key();
             return self.live_label().map(|label| TurnTail::Live {
                 elapsed: self.wait_since.as_ref().filter(|(since, _)| Some(since) == key.as_ref()).map(|(_, at)| at.elapsed()),

@@ -98,11 +98,26 @@ fn file_digest(path: &Path, meta: &fs::Metadata) -> io::Result<[u8; 32]> {
         return Ok(*digest);
     }
     let mut file = File::open(path)?.take(meta.len() + 1);
-    let mut hash = Sha256::new();
-    if io::copy(&mut file, &mut hash)? != meta.len() {
+    // Use ring's CPU-accelerated SHA-256 even in unoptimized plugin hosts.
+    // Keep the exact receipt format and the extra-byte check for a growing file.
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = [0; 16 * 1024];
+    let mut read = 0;
+    loop {
+        let n = match file.read(&mut buffer) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+        read += n as u64;
+    }
+    if read != meta.len() {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let digest = hash.finalize().into();
+    let digest = hash.finish().as_ref().try_into().expect("SHA-256 length");
     #[cfg(unix)]
     if meta.len() > 1024 * 1024
         && identity(&file.get_ref().metadata()?) == identity(meta)
@@ -114,6 +129,21 @@ fn file_digest(path: &Path, meta: &fs::Metadata) -> io::Result<[u8; 32]> {
         items.push((identity(meta), digest));
     }
     Ok(digest)
+}
+
+#[test]
+fn runtime_file_matches_existing_receipts_and_rejects_size_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("node");
+    let bytes = vec![0x5a; 64 * 1024 + 3];
+    fs::write(&path, &bytes).unwrap();
+    let meta = path.metadata().unwrap();
+    let expected: [u8; 32] = Sha256::digest(&bytes).into();
+    assert_eq!(file_digest(&path, &meta).unwrap(), expected);
+    for n in [bytes.len() + 1, bytes.len() - 1] {
+        fs::write(&path, vec![0x5a; n]).unwrap();
+        assert_eq!(file_digest(&path, &meta).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
 }
 
 // The SHA-256 of the *download* is always checked against built-in pins by

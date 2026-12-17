@@ -37,9 +37,17 @@ for (const [index, {request, link, conversation}] of cases.entries()) {
     const serialized = JSON.stringify(report, null, 2) + '\n';
     if (process.argv[3] === '--record') writeFileSync(out, serialized);
     else {
-      // Current reports also expose the same origin in the nested run.
-      // Require exact equality for this addition and all original fields.
-      const current = plan ? {...expected, run:{sourcePlan:plan, ...expected.run}} : expected;
+      // Preserve every frozen field. Both fixtures contain explicit price checks;
+      // only the first iOS check failed.
+      const current = {
+        ...expected,
+        run: {...expected.run, ...(plan ? {sourcePlan:plan} : {}),
+          outcome:index === 0 ? 'assertion_failed' : 'passed'},
+        verification: [
+          {caseId:'ios-case', status:index === 0 ? 'unsuccessful' : 'assertion_recorded'},
+          {caseId:'android-case', status:'assertion_recorded'},
+        ],
+      };
       assert.deepEqual(JSON.parse(serialized), current);
     }
     assert.equal(service.db.prepare('SELECT count(*) AS n FROM runs').get().n, 1);

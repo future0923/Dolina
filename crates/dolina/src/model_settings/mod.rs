@@ -1231,10 +1231,14 @@ impl Render for ModelsPage {
                 if runtime.binary.is_none() {
                     continue;
                 }
-                let ready = runtime.status == AgentStatus::Ready;
+                let label = match runtime.status {
+                    AgentStatus::Ready => "已登录",
+                    AgentStatus::NeedsLogin => "未登录",
+                    other => runtime.probe_issue.unwrap_or_else(|| other.label()),
+                };
                 accounts.push(h_flex().px(px(17.)).py(px(14.)).gap(px(12.)).child(agents::mark(k.setup(),23.))
                     .child(div().flex_1().child(format!("{} · {}",k.setup().name,if k==AgentKind::Codex{"ChatGPT"}else{"原生登录"})))
-                    .child(subtitle(if ready{"已登录"}else{"未登录"})).when(!ready,|r|r.child(link(("login",k.index()),"登录说明").on_click(cx.listener(move|v,_,w,cx|v.panel(Panel::Info("使用原生账号".into(),format!("在 {} 中完成登录，再回到「智能体」页面重新检测。登录信息由智能体保管。",k.setup().name)),w,cx))))).into_any_element())
+                    .child(subtitle(label)).when(runtime.status == AgentStatus::NeedsLogin,|r|r.child(link(("login",k.index()),"登录说明").on_click(cx.listener(move|v,_,w,cx|v.panel(Panel::Info("使用原生账号".into(),format!("在 {} 中完成登录，再回到「智能体」页面重新检测。登录信息由智能体保管。",k.setup().name)),w,cx))))).into_any_element())
             }
         }
         let mut cards = self

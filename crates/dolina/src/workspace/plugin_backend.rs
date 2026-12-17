@@ -183,13 +183,17 @@ impl Tools for Backend {
     }
 
     fn read(&self, tool: &str, args: &Value) -> Result<Value> {
+        extensions::read_recovery::bounded(|| self.read_once(tool, args))
+    }
+
+    fn read_once(&self, tool: &str, args: &Value)
+        -> std::result::Result<Value, dolina_gpui::read_recovery::ReadFailure>
+    {
         let library = Library::load(&self.root)?;
         let (plugin, server) = self.authorize(&library)?;
         self.check_read(plugin, server, tool)?;
-        ReadMcp::open(&self.root, &self.project, server.clone())?.call(
-            &self.binding.service,
-            tool,
-            args,
+        ReadMcp::open(&self.root, &self.project, server.clone())?.call_once(
+            &self.binding.service, tool, args,
         )
     }
 

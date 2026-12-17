@@ -43,9 +43,9 @@ static DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     label: "Gemini CLI",
     cli: "gemini",
     modes: &[
-        ModeEntry { mode: PermissionMode::Ask, label: "默认询问", description: "按 Gemini CLI 默认策略，需要权限时询问" },
+        ModeEntry { mode: PermissionMode::Ask, label: "请求审批", description: "按 Gemini CLI 默认策略，需要权限时询问" },
         ModeEntry { mode: PermissionMode::AcceptEdits, label: "自动接受编辑", description: "自动批准编辑工具，其他操作仍按 Gemini CLI 策略" },
-        ModeEntry { mode: PermissionMode::Bypass, label: "YOLO", description: "自动批准工具操作" },
+        ModeEntry { mode: PermissionMode::Bypass, label: "完全访问", description: "自动批准工具操作" },
     ],
     default_mode: PermissionMode::Ask,
     read_only_mode: None,

@@ -77,7 +77,7 @@ fn stage_with_hooks(root: &Path, plugin: &Plugin) -> Option<Value> {
     let stage_dir = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     assert!(
-        claude_plugin::stage(plugin, stage_dir.path(), root, project.path(), false)
+        claude_plugin::stage(plugin, stage_dir.path(), root, project.path(), false, super::work_context::MEMBER)
             .unwrap()
             .is_none(),
         "a hook-only package must not be staged before approval"
@@ -89,7 +89,7 @@ fn stage_with_hooks(root: &Path, plugin: &Plugin) -> Option<Value> {
         .into_iter()
         .find(|item| item.id == plugin.id)
         .unwrap();
-    claude_plugin::stage(&approved, stage_dir.path(), root, project.path(), false)
+    claude_plugin::stage(&approved, stage_dir.path(), root, project.path(), false, super::work_context::MEMBER)
         .unwrap()
         .map(|path| {
             serde_json::from_str(
@@ -163,7 +163,7 @@ fn pr_review_toolkit() {
     assert_ignored(&draft, "allowed-tools");
     let plugin = install(root.path(), draft);
     assert_eq!(plugin.claude.agents.len(), 6);
-    let staged = claude_plugin::stage(&plugin, root.path(), root.path(), dir.path(), true)
+    let staged = claude_plugin::stage(&plugin, root.path(), root.path(), dir.path(), true, super::work_context::MEMBER)
         .unwrap()
         .unwrap();
     let text = fs::read_to_string(staged.join("agents/code-reviewer.md")).unwrap();
@@ -207,7 +207,7 @@ fn feature_dev() {
         "settings",
     )
     .unwrap();
-    let agents = claude_plugin::opencode(&plugin, root.path(), dir.path()).unwrap();
+    let agents = claude_plugin::opencode(&plugin, root.path(), dir.path(), super::work_context::MEMBER).unwrap();
     assert!(text.contains("code-explorer"));
     assert_eq!(agents[0].0, "feature-dev-code-explorer");
     assert_eq!(agents[0].1["mode"], "subagent");
@@ -469,7 +469,7 @@ fn official_packages() {
                 assert!(!command(&plugin, "commit").inline.is_empty());
             }
             "feature-dev" => {
-                let configs = claude_plugin::opencode(&plugin, root.path(), &source).unwrap();
+                let configs = claude_plugin::opencode(&plugin, root.path(), &source, super::work_context::MEMBER).unwrap();
                 assert!(
                     configs
                         .iter()

@@ -10,18 +10,24 @@ use gpui_kit::{
 
 use crate::{attachments, mention, theme::{self, alpha, color}};
 
-pub fn body(text: &str, cwd: &Path, indexed: &[mention::File], queued: bool, commands: &[agent_core::AgentCommand], mono: gpui_kit::SharedString) -> AnyElement {
+pub fn body(text: &str, task: Option<&crate::extensions::plugin_task::Binding>, cwd: &Path, indexed: &[mention::File], queued: bool, commands: &[agent_core::AgentCommand], mono: gpui_kit::SharedString) -> AnyElement {
     let text = if queued { text.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim() } else { text };
+    let reference = task.and_then(|task| crate::extensions::plugin_task::reference(&task.owner, &task.alias))
+        .filter(|(_, name, _)| text.strip_prefix(name).is_some_and(|rest| rest.starts_with(' ')));
     let command = crate::slash::leading(text, commands);
     let rest = command.map_or(text, |(_, end)| text[end..].trim_start_matches([' ', '\t']));
-    let text = rest;
+    let text = reference.as_ref().map_or(rest, |(_, name, _)| &rest[name.len()+1..]);
     let refs = mention::references(text, cwd, indexed);
-    if refs.is_empty() && command.is_none() {
+    if refs.is_empty() && command.is_none() && reference.is_none() {
         let label = div().min_w_0().child(text.to_owned());
         return if queued { label.truncate() } else { label }.into_any_element();
     }
     let mut lines = Vec::new();
     let mut line = Vec::new();
+    if let Some((_, label, icon)) = reference {
+        line.push(crate::slash::plugin_label(label, icon.as_deref(), false, false)
+            .max_w_full().into_any_element());
+    }
     if let Some((command, _)) = command {
         line.push(crate::slash::chip(&command.name, mono, false, !queued, false, false)
             .mr(px(4.)).max_w_full().id("message-command-chip").test_support().into_any_element());

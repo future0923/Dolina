@@ -7,7 +7,19 @@ use std::{
 };
 
 use crate::model_config::UnifiedConfig;
+#[cfg(not(test))]
 pub use agent_core::data_dir;
+
+// A fixture can commit a real conversation even without a stage log. Never
+// let a default unit-test run fall through to the desktop profile.
+#[cfg(test)]
+pub fn data_dir() -> PathBuf {
+    thread_local! {
+        static PROFILE: tempfile::TempDir = tempfile::tempdir().expect("create isolated test profile");
+    }
+    std::env::var_os("DOLINA_DATA_DIR").map(PathBuf::from)
+        .unwrap_or_else(|| PROFILE.with(|dir| dir.path().to_owned()))
+}
 use agent_core::{AgentCommand, Effort, ModelInfo, StageLog};
 use gpui_kit::Global;
 use serde::{Deserialize, Serialize};
@@ -20,6 +32,7 @@ pub enum AgentStatus {
     Checking,
     Ready,
     NeedsLogin,
+    NativeUnavailable,
     Outdated,
     NeedsCheck,
     Missing,
@@ -30,8 +43,9 @@ impl AgentStatus {
             Self::Checking => "正在检测",
             Self::Ready => "已就绪",
             Self::NeedsLogin => "需登录",
+            Self::NativeUnavailable => "原生账号不可用",
             Self::Outdated => "版本过旧",
-            Self::NeedsCheck => "需检查",
+            Self::NeedsCheck => "检测失败",
             Self::Missing => "未安装",
         }
     }
@@ -45,6 +59,8 @@ pub struct AgentRuntime {
     pub default_model: Option<ModelInfo>,
     pub default_effort: Option<Effort>,
     pub status: AgentStatus,
+    /// Short UI diagnostic. Raw CLI errors may include local paths or credentials.
+    pub probe_issue: Option<&'static str>,
     pub error: Option<String>,
 }
 
@@ -66,6 +82,7 @@ impl AgentRuntime {
             Ok(version) => runtime.version = Some(version),
             Err(_) if agent.is_plugin() => {}
             Err(error) => {
+                runtime.probe_issue = Some("无法读取本机版本");
                 runtime.error = Some(error);
                 return runtime;
             }
@@ -82,15 +99,26 @@ impl AgentRuntime {
             runtime.status = AgentStatus::Outdated;
             return runtime;
         }
-        match (adapter.catalog(&binary), adapter.signed_in(&binary)) {
+        runtime.with_native_probe(agent, adapter.catalog(&binary), adapter.signed_in(&binary))
+    }
+
+    /// Native discovery supplies optional models and commands. It cannot invalidate
+    /// a verified built-in CLI when Dolina supplies the provider independently.
+    fn with_native_probe(
+        mut self,
+        agent: AgentKind,
+        catalog: Result<agent_core::Catalog, String>,
+        account: Result<Option<bool>, String>,
+    ) -> Self {
+        match (catalog, account) {
             (Ok(catalog), Ok(account)) => {
-                runtime.models = catalog.models;
+                self.models = catalog.models;
                 // A provider configured in another client is not a subscription.
                 // Only offer native OAuth accounts here. Import is explicit.
                 let paths = crate::model_config::Paths::detect();
                 if matches!(agent, AgentKind::Pi | AgentKind::OpenCode | AgentKind::Codex) {
                     let accounts = paths.native_accounts(agent);
-                    runtime.models.retain(|m| {
+                    self.models.retain(|m| {
                         let id = if agent == AgentKind::OpenCode {
                             m.id.split('/').next().unwrap_or_default()
                         } else {
@@ -99,27 +127,31 @@ impl AgentRuntime {
                         accounts.contains(id)
                     });
                 }
-                runtime.commands = catalog.commands;
-                runtime.default_model = catalog
+                self.commands = catalog.commands;
+                self.default_model = catalog
                     .default_model
-                    .filter(|m| runtime.models.iter().any(|x| x.provider == m.provider && x.id == m.id));
-                runtime.default_effort = catalog.default_effort;
-                runtime.status = if account == Some(false) || runtime.models.is_empty() {
+                    .filter(|m| self.models.iter().any(|x| x.provider == m.provider && x.id == m.id));
+                self.default_effort = catalog.default_effort;
+                self.status = if account == Some(false) || self.models.is_empty() {
                     AgentStatus::NeedsLogin
                 } else {
                     AgentStatus::Ready
                 };
             }
-            (_, Ok(Some(false))) => runtime.status = AgentStatus::NeedsLogin,
-            // A broken native profile must not block the independently
-            // configured Gemini CLI process after its version was verified.
-            (Err(error), _) if agent == AgentKind::Gemini => {
-                runtime.error = Some(error);
-                runtime.status = AgentStatus::NeedsLogin;
+            (_, Ok(Some(false))) => self.status = AgentStatus::NeedsLogin,
+            (catalog, account) => {
+                if AgentKind::BUILTIN.contains(&agent) {
+                    self.status = AgentStatus::NativeUnavailable;
+                }
+                self.probe_issue = Some(if catalog.is_err() { "无法读取本机模型列表" } else { "无法读取账号状态" });
+                self.error = catalog.err().or_else(|| account.err());
             }
-            (Err(error), _) | (_, Err(error)) => runtime.error = Some(error),
         }
-        runtime
+        self
+    }
+
+    pub fn requires_unified_model(&self) -> bool {
+        matches!(self.status, AgentStatus::NeedsLogin | AgentStatus::NativeUnavailable)
     }
 }
 
@@ -321,11 +353,11 @@ impl AgentHost {
     /// Login belongs to the native account. A process that accepts a
     /// Dolina provider can still be selected without that account.
     pub fn status(&self, agent: AgentKind) -> AgentStatus {
-        match (agent, self.get(agent).status) {
-            (AgentKind::Pi | AgentKind::Codex | AgentKind::OpenCode | AgentKind::Claude | AgentKind::Gemini, AgentStatus::NeedsLogin) => {
-                AgentStatus::Ready
-            }
-            (_, status) => status,
+        let runtime = self.get(agent);
+        if AgentKind::BUILTIN.contains(&agent) && runtime.requires_unified_model() {
+            AgentStatus::Ready
+        } else {
+            runtime.status
         }
     }
 
@@ -464,6 +496,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_probe_errors_do_not_disable_unified_routes_or_authorize_native_fallback() {
+        let mut host = AgentHost::with_preferences(Preferences::default(), None);
+        for agent in AgentKind::BUILTIN {
+            for (catalog, account) in [
+                (Err("catalog offline".to_owned()), Ok(None)),
+                (Ok(agent_core::Catalog::default()), Err("account offline".to_owned())),
+            ] {
+                let runtime = AgentRuntime {
+                    status: AgentStatus::NeedsCheck,
+                    version: Some("3.0.0".into()),
+                    ..Default::default()
+                }.with_native_probe(agent, catalog, account);
+                assert_eq!(runtime.status, AgentStatus::NativeUnavailable);
+                assert!(runtime.requires_unified_model());
+                assert!(runtime.models.is_empty());
+                assert!(AgentFix::for_runtime(agent, &runtime).is_none());
+                host.replace(agent, runtime);
+                assert!(host.usable(agent));
+            }
+            for status in [AgentStatus::NeedsCheck, AgentStatus::Outdated, AgentStatus::Missing] {
+                host.replace(agent, AgentRuntime { status, ..Default::default() });
+                assert!(!host.usable(agent));
+            }
+        }
+    }
+
+    #[test]
     fn defaults_only_to_a_ready_and_enabled_agent() {
         let mut host = AgentHost {
             catalog: Default::default(),
@@ -540,5 +599,15 @@ mod tests {
         }
         .normalized();
         assert_eq!((four.total, four.per_agent), (4, 4));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn unit_tests_do_not_default_to_the_desktop_profile() {
+    if std::env::var_os("DOLINA_DATA_DIR").is_none() {
+        assert_ne!(data_dir(), agent_core::data_dir());
+        assert_eq!(data_dir(), crate::extensions::root());
+        assert_eq!(crate::store::chats_root(), data_dir().join("chats"));
     }
 }

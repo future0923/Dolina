@@ -1,0 +1,153 @@
+//! A task reference is an explicit selection, never a permission grant.
+//! Persist identifiers only. Re-resolve the owner and filtered capabilities on launch.
+use super::{Library, Mcp, Overrides, Result, Skill};
+use crate::{session::Session, slash};
+use gpui_kit::App;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Scope {
+    Plugin,
+    Tests,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Spec {
+    pub server: String,
+    pub skill: String,
+    pub scope: Scope,
+    pub placeholder: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct Binding {
+    pub owner: String,
+    pub alias: String,
+    pub spec: Spec,
+}
+
+const TEST_RULES: &str = "本对话为 UI 和接口自动化测试。可组合使用已授权的原生命令、技能和其他服务，自主检查工程、日志、环境及依赖，在独立临时副本中验证构建方案。写用例前用 project_inspect 核实 tests。只有该测试工程允许写入测试用例及配套文件。业务代码、客户端、构建配置和原工程测试只读，不得补 Java/JUnit 等原生单测，不得用 shell 或委派绕过限制。测试失败或构建受阻不构成修改授权。只有用户明确要求修改具体业务文件或原生测试时，主智能体才能在指定范围内申请单次例外。";
+
+impl Binding {
+    pub fn tests(&self) -> bool {
+        self.spec.scope == Scope::Tests
+    }
+
+    pub fn member_rules(&self) -> String {
+        let scope = if self.tests() { TEST_RULES } else { "" };
+        format!(
+            "本次任务来自插件 {}，采用 {} 技能和 {} 服务。插件范围优先于自动并行开发规则，续聊、子任务及合并均须遵守。不要自行扩大用户授权范围。{scope}",
+            self.owner, self.spec.skill, self.spec.server
+        )
+    }
+
+    pub(super) fn instructions(
+        &self,
+        library: &Library,
+        project: &Path,
+        overrides: &Overrides,
+        skills: &[&Skill],
+        services: &[Mcp],
+    ) -> Result<String> {
+        let valid = library.plugins.iter().any(|p| {
+            p.id == self.owner
+                && p.active(project, &overrides.plugin_on)
+                && p.declarations.slash_commands.iter().any(|c| {
+                    c.name == self.alias
+                        && c.session.as_ref().is_some_and(|spec| {
+                            spec.skill == self.spec.skill
+                                && spec.server == self.spec.server
+                                && spec.scope == self.spec.scope
+                        })
+                })
+        });
+        let skill = skills
+            .iter()
+            .find(|s| s.name == self.spec.skill && s.owner.as_ref() == Some(&self.owner));
+        let service = services
+            .iter()
+            .any(|s| s.owner.as_ref() == Some(&self.owner) && s.name == self.spec.server);
+        let Some(skill) = skill.filter(|_| valid && service) else {
+            return Err(format!(
+                "插件 {} 的会话配置、技能或服务不可用，请检查项目和对话扩展设置",
+                self.owner
+            ));
+        };
+        let path = serde_json::to_string(&skill.dir.join("SKILL.md")).map_err(super::err)?;
+        let strategy = if self.tests() {
+            "围绕用户的测试目标选择工具。插件提供经验、设备和运行证据。遇到阻塞时继续独立诊断和安全验证，确认需要外部条件或新的授权时再询问用户。"
+        } else {
+            "先核对插件能力和项目范围。工具不足时围绕原目标组合已授权的检索、终端和其他服务，独立验证替代方案。不得绕过插件权限、登录、审批或用户指定的操作方式。"
+        };
+        Ok(format!(
+            "{}\n开始前读取用户指定的技能文件 {path}。{strategy}",
+            self.member_rules()
+        ))
+    }
+}
+
+pub(crate) fn reference(owner: &str, alias: &str) -> Option<(Binding, String, Option<String>)> {
+    super::plugin_services()
+        .iter()
+        .filter(|s| s.owner == owner)
+        .find_map(|s| {
+            let spec = s
+                .declarations
+                .slash_commands
+                .iter()
+                .find(|c| c.name == alias)?
+                .session
+                .as_ref()?;
+            if spec.server != s.server {
+                return None;
+            }
+            Some((
+                Binding {
+                    owner: owner.into(),
+                    alias: alias.into(),
+                    spec: spec.clone(),
+                },
+                s.name.clone(),
+                s.declarations.icon.clone(),
+            ))
+        })
+}
+
+pub(crate) fn selection(session: &Session, text: &str, cx: &App) -> Result<Option<Binding>> {
+    let Some(alias) = text
+        .strip_prefix('/')
+        .and_then(|s| s.split(char::is_whitespace).next())
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    let Some(owner) = slash::plugin_owner(session, alias, cx) else {
+        return Ok(None);
+    };
+    let Some((task, _, _)) = reference(&owner, alias) else {
+        return Ok(None);
+    };
+    if session.extension_overrides.task.as_ref() == Some(&task) {
+        return Ok(None);
+    }
+    if session.has_history() || session.is_running() || session.extension_overrides.task.is_some() {
+        return Err("请在新对话中开始插件任务，当前草稿已保留".into());
+    }
+    let mut choices = session.extension_overrides.clone();
+    choices.task = Some(task.clone());
+    super::resolve_for(
+        &super::root(),
+        session.project(),
+        session.descriptor().id,
+        false,
+        false,
+        &choices,
+        "",
+        &[],
+        super::Resolution::Preview,
+    )?;
+    Ok(Some(task))
+}

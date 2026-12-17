@@ -332,8 +332,8 @@ fn installed_row(agent: AgentKind, page: &AgentPage, width: f32, cx: &mut Contex
             info = info.child(fix_action(&fix));
         }
     }
-    if runtime.status == AgentStatus::NeedsCheck {
-        info = info.child(note("需检查").text_color(color(theme::ACCENT_TEXT)));
+    if runtime.status == AgentStatus::NeedsCheck && !host.checking && !page.checking && !page.queue.contains(&agent) {
+        info = info.child(note(runtime.probe_issue.unwrap_or("智能体检测异常退出")).text_color(color(theme::ACCENT_TEXT)));
     }
     if !enabled {
         info = info.child(note("已停用"));

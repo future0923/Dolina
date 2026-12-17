@@ -35,6 +35,7 @@ const TOOLS_CACHE_AGE: Duration = Duration::from_secs(30);
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Target {
+    Work { gate: super::approval::Client },
     Schedules {root:PathBuf,project:PathBuf,providers:Vec<String>},
     Knowledge {
         root: PathBuf,
@@ -1212,7 +1213,7 @@ impl Broker {
             use crate::plugins::declarative::ToolCategory;
             let declared = plugin.as_ref().and_then(|p| p.declarations.tool(&server.name, tool));
             let external = declared.as_ref().and_then(|spec| spec.category) == Some(ToolCategory::External);
-            let (descriptors, native_external) = self.with_command(
+            let descriptors = self.with_command(
                 &server,
                 plugin.as_ref(),
                 &check,
@@ -1223,8 +1224,7 @@ impl Broker {
                             return Err("外部操作需要在项目中执行".into());
                         }
                     }
-                    let bound = external && matches!(endpoint, CommandEndpoint::Native(..));
-                    Ok((endpoint.tools_checked(&check)?, bound))
+                    endpoint.tools_checked(&check)
                 },
             )?;
             let descriptor = descriptors.iter().cloned()
@@ -1235,6 +1235,7 @@ impl Broker {
             let mut auto = false;
             let mut remember = false;
             let mut session_auto = false;
+            let mut full_access = false;
             let mut remember_session = false;
             let mut category = None;
             // A plugin's reviewed manifest, when it declares the tool, decides whether a call only reads.
@@ -1245,13 +1246,13 @@ impl Broker {
             };
             let resolve = |service: &Mcp, owner: Option<&super::Plugin>| {
                 use super::mcp_rules::Category;
-                if native_external {
+                if external {
                     let plugin = owner.ok_or("插件运行授权已变更")?;
-                    return Category::native_external(plugin, service, &descriptor, &args, &self.project)
+                    return Category::bound_external(plugin, service, &descriptor, &args, &self.project, &self.root)
                         .map(Some);
                 }
                 Ok(Category::resolve(
-                    &Library::load(&self.root)?, service, &descriptor, &args, &self.project,
+                    &Library::load(&self.root)?, service, &descriptor, &args, &self.project, &self.root,
                 ))
             };
             if !reads {
@@ -1262,7 +1263,7 @@ impl Broker {
 
                 if !self.read_only && state.allows_project_rules(epoch)
                     && !self.project_reviews.contains_key(name)
-                    && (!native_external
+                    && (!external
                         || plugin.as_ref().is_some_and(|p| p.active(&self.project, &Default::default())))
                 {
                     candidate = category.as_ref()
@@ -1270,10 +1271,17 @@ impl Broker {
                         .or_else(|| super::mcp_rules::Rule::for_tool(&self.project, &server, &descriptor));
                 }
                 if let Some(rule) = &candidate {
-                    auto = rule.active(&self.root)?;
-                    session_auto = state.session_rule(epoch, rule);
+                    // Only reviewed plugin operations eligible for this project. A
+                    // mode grant does not create, use or extend a persistent rule.
+                    full_access = self.caller == CallerMode::Agent
+                        && rule.category.as_ref().is_some_and(|c| matches!(c.kind.as_str(), "execute" | "device"))
+                        && state.full_access(epoch);
+                    if !full_access {
+                        auto = rule.active(&self.root)?;
+                        session_auto = state.session_rule(epoch, rule);
+                    }
                 }
-                if !auto && !session_auto {
+                if !full_access && !auto && !session_auto {
                     match state.ask(epoch, name.into(), tool.into(), args.clone(), candidate.as_ref(), category.clone())? {
                         Decision::Deny => return Err("写操作没有获得批准，或本轮已停止".into()),
                         Decision::Session => remember_session = true,
@@ -1319,6 +1327,9 @@ impl Broker {
                         if session_auto && !state.session_rule(epoch,rule){return Err("会话授权已结束".into());}
                         if remember_session {state.retain_rule(epoch,rule)?;}
                     }
+                    if full_access && !state.full_access(epoch) {
+                        return Err("完全访问已关闭，操作没有执行".into());
+                    }
                     if auto && (!state.allows_project_rules(epoch) || !rule.active(&self.root)?) {
                         return Err("项目批准已收回，操作没有执行".into());
                     }
@@ -1348,6 +1359,9 @@ impl Broker {
                     if wants(CallContext::HostProcess) {
                         params["_meta"]["dolina/hostProcess"] = json!(std::process::id());
                     }
+                }
+                if self.caller == CallerMode::HostRead && reads && plugin.is_some() {
+                    params["_meta"]["dolina/managedRead"] = json!(true);
                 }
                 if self.caller == CallerMode::Button {
                     params["_meta"]["dolina/userGesture"] = json!(true);
@@ -1478,11 +1492,34 @@ fn memory_save(root: &Path, caller: &memory::Caller, args: &Value) -> Result<Str
         other => return Err(format!("scope \"{other}\" isn't project, global or agent")),
     };
     let why = args["why"].as_str().map(str::trim).filter(|why| !why.is_empty()).map(str::to_owned);
+    let tags = args["tags"].is_array().then(|| strings(args, "tags"));
+    let lesson = |tags: &[String]| memory::clean_tags(tags).iter().any(|s| s == "project-lesson");
+    let prior = if id.is_empty() { None } else {
+        memory::memories(root)?.into_iter().find(|item| item.id == id)
+    };
+    if tags.as_deref().is_some_and(lesson) || prior.as_ref().is_some_and(|item| lesson(&item.tags)) {
+        let project = caller.project.as_deref().filter(|p| !crate::store::is_chat_dir(p))
+            .ok_or("项目经验需要项目目录")?;
+        let local = memory::MemoryScope::project(project);
+        if scope.as_ref().is_some_and(|s| s != &local)
+            || prior.as_ref().is_some_and(|item| item.scope != local)
+            || !matches!(kind.as_str(), "procedure" | "episode") && !(kind.is_empty() && prior.is_some())
+        {
+            return Err("项目经验仅允许在当前项目记录已验证方法或失败条件".into());
+        }
+        let summary = format!("{text} {} {}", why.as_deref().unwrap_or_default(), tags.as_deref().unwrap_or_default().join(" "));
+        let low = summary.to_ascii_lowercase();
+        if summary.chars().count() > 800 || summary.contains(['\n','\r']) || super::distill::looks_sensitive(&summary)
+            || ["token=", "token:", "secret=", "secret:", "://", "authorization:", ".p12", "-----begin"].iter().any(|s| low.contains(s))
+        {
+            return Err("项目经验只保存简短的脱敏结论，请去掉日志、链接和凭证".into());
+        }
+    }
     let input = memory::Input {
         text: (!text.is_empty()).then_some(text),
         kind: (!kind.is_empty()).then(|| kind.clone()),
         scope,
-        tags: args["tags"].is_array().then(|| strings(args, "tags")),
+        tags,
         why,
         ..memory::Input::default()
     };
@@ -1491,6 +1528,9 @@ fn memory_save(root: &Path, caller: &memory::Caller, args: &Value) -> Result<Str
         return Ok(format!("Changed: {}", memory::line(&item, caller)));
     }
     let source = memory::Source {
+        environment: if input.tags.as_deref().is_some_and(lesson) {
+            caller.project.as_deref().map(super::work_context::fingerprint).unwrap_or_default()
+        } else { String::new() },
         agent: caller.agent.clone().unwrap_or_default(),
         dir: caller.project.as_ref().map(|dir| dir.display().to_string()).unwrap_or_default(),
         ..memory::Source::default()
@@ -1789,6 +1829,7 @@ impl Bridge {
         let string = json!({"type":"string"});
         let integer = json!({"type":"integer","minimum":1,"maximum":20});
         match &self.config {
+            Target::Work { .. } => Ok(vec![super::work::descriptor()]),
             Target::Schedules { .. } => Ok(vec![
                 tool("list_scheduled_jobs","List schedulable plugin presets for the current project.",&[],json!({}),true),
                 tool("propose_schedule","Create a paused draft using a listed preset. Local HH:MM, weekdays or daily or weekly (Monday=1). Only the user can authorize and enable it.",&["name","time","repeat","preset"],json!({"name":string,"time":string,"repeat":{"enum":["daily","weekdays","weekly"],"type":"string"},"weekday":{"type":"integer","minimum":1,"maximum":7},"preset":string}),false)
@@ -1798,11 +1839,13 @@ impl Bridge {
                 let mut tools = Vec::new();
                 if *roles {
                     tools.push(tool("list_agents", "List the user's Dolina agents you may call, and when each one helps.", &[], json!({}), true));
-                    tools.push(tool("call_agent", "Hand a read-only subtask to one of the user's Dolina agents and wait for its answer. It cannot edit files or run commands.",
-                        &["name", "task"], json!({"name": string, "task": string}), true));
+                    tools.push(tool("call_agent", "Delegate within this conversation’s permissions and role restrictions. Set read_only for inspection-only tasks.",
+                        &["name", "task"], json!({"name": string, "task": string, "read_only":{"type":"boolean"}}), false));
                 }
                 if *development {
                     tools.push(tool(crate::crew::development::HISTORY, "列出当前项目可参与开发的自建智能体及本对话之前的开发成员，返回续接用 key。", &[], json!({}),true));
+                    tools.push(tool(crate::crew::development::STATUS, crate::crew::development::STATUS_HELP,
+                        &["task_id"], json!({"task_id":string, "wait_seconds":{"type":"integer","minimum":0,"maximum":30}}), true));
                     tools.push(tool(crate::crew::development::FOLLOW_UP, crate::crew::development::FOLLOW_UP_HELP,
                         &["action","task"], json!({"action":{"type":"string","enum":["add","repair"]},"task":string,"path":string,"role":string,"tests":{"type":"boolean"}}), true));
                     tools.push(tool(crate::crew::development::TOOL, crate::crew::development::INSTRUCTIONS,
@@ -1853,7 +1896,7 @@ impl Bridge {
                     tools.push(json!({
                         "name": "memory_save",
                         "title": "Save memory",
-                        "description": "Remembers one thing for later conversations, in every agent: what the user asks you to remember, a preference or rule they state, a correction they make, a fact about them or the project that will still hold next time. One fact per memory, written so it reads on its own. Don't save what is in the code or its history, a task's progress, or secrets. Memory is for what holds for the user across projects. A rule, convention or fact of one project belongs in that project's own instruction files or docs (AGENTS.md and the like) when it keeps them: offer to write it there instead, and don't save what they already say or what disagrees with them. Saving what is already remembered merges into it; with id, changes that memory.",
+                        "description": "Remembers one thing for later conversations, in every agent: what the user asks you to remember, a preference or rule they state, a correction they make, a fact about them or the project that will still hold next time. One fact per memory, written so it reads on its own. Don't save what is in the code or its history, a task's progress, or secrets. Save verified environment workarounds and reproducible constraints under project scope only, tagged project-lesson, with no commands, secrets or raw logs. A rule, convention or fact of one project belongs in that project's own instruction files or docs (AGENTS.md and the like) when it keeps them: offer to write it there instead, and don't save what they already say or what disagrees with them. Saving what is already remembered merges into it; with id, changes that memory.",
                         "inputSchema": {"type": "object", "required": ["text"], "properties": {
                             "text": {"type": "string", "description": "The memory, one self-contained fact or instruction"},
                             "kind": {"type": "string", "enum": memory::KINDS, "description": "profile: who the user is; preference: how they like things; rule: what must or must not be done; reference: where something is; fact: something true of a project; procedure: how something is done; episode: a decision or event worth recalling"},
@@ -1923,11 +1966,15 @@ impl Bridge {
             .as_u64()
             .map(|value| value.clamp(1, 20) as usize);
         match &self.config {
+            Target::Work { gate } => {
+                if name != super::work::TOOL { return Err("未知任务检查工具".into()); }
+                text(gate.checkpoint(args)?)
+            }
             Target::Schedules{root,project,providers}=>text(super::jobs::proposal(root,project,providers,name,args)?),
             Target::Tasks(source) => source.call(name, args),
             Target::Crew { endpoint, conversation, development, roles } => {
                 if !match name {
-                    crate::crew::development::TOOL | crate::crew::development::FOLLOW_UP | crate::crew::development::HISTORY => *development,
+                    crate::crew::development::TOOL | crate::crew::development::FOLLOW_UP | crate::crew::development::HISTORY | crate::crew::development::STATUS => *development,
                     "list_agents" | "call_agent" => *roles,
                     _ => false,
                 } { return Err("当前会话不支持此协作工具".into()); }
@@ -2127,6 +2174,23 @@ impl Bridge {
     }
 }
 
+// A development RPC can last several minutes. Keep the input loop available
+// for roster requests and pings. Replies have independent JSON-RPC IDs, and
+// the stdout lock covers one complete frame, never a wait on another process.
+fn send_frame(response: &Value) -> Result<()> {
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(&mut output, response).map_err(err)?;
+    output.write_all(b"\n").and_then(|()| output.flush()).map_err(err)
+}
+
+fn crew_reply(id: &Value, answer: Result<String>) -> Value {
+    let result = match answer {
+        Ok(text) => json!({"content":[{"type":"text","text":text}]}),
+        Err(text) => json!({"isError":true,"content":[{"type":"text","text":text}]}),
+    };
+    json!({"jsonrpc":"2.0", "id":id, "result":result})
+}
+
 pub(crate) fn run_bridge(path: &Path) -> Result<()> {
     let config = read_json::<Target>(path)?.ok_or("找不到本阶段的 MCP 清单")?;
     if let Target::Tasks(source) = &config {
@@ -2138,7 +2202,8 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
         computer: Default::default(),
     };
     let mut input = io::stdin().lock();
-    let mut output = io::stdout().lock();
+    let developing = Arc::new(AtomicBool::new(false));
+    let mut pending = None;
     while let Some(line) = read_line(&mut input)? {
         let Ok(call) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -2146,6 +2211,36 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
         let Some(id) = call.get("id") else {
             continue;
         };
+        if let Target::Crew { endpoint, conversation, development: true, .. } = &service.config
+            && call["method"] == "tools/call"
+            && let Some(tool @ crate::crew::development::STATUS)
+                = call["params"]["name"].as_str()
+        {
+            if developing.swap(true, Ordering::AcqRel) {
+                send_frame(&crew_reply(id, Err("已有一次进度查询在等待，请先接收结果".into())))?;
+                continue;
+            }
+            let endpoint = endpoint.clone();
+            let conversation = conversation.clone();
+            let tool = tool.to_owned();
+            let args = call["params"]["arguments"].clone();
+            let response_id = id.clone();
+            let busy = developing.clone();
+            match std::thread::Builder::new().name("dolina-crew-development".into()).spawn(move || {
+                let result = crate::crew::call::call(&endpoint, &conversation, &tool, &args);
+                busy.store(false, Ordering::Release);
+                if let Err(e) = send_frame(&crew_reply(&response_id, result)) {
+                    log::warn!("无法返回协作结果：{e}");
+                }
+            }) {
+                Ok(task) => pending = Some(task),
+                Err(_) => {
+                    developing.store(false, Ordering::Release);
+                    send_frame(&crew_reply(id, Err("无法启动协作请求".into())))?;
+                }
+            }
+            continue;
+        }
         let reply = match call["method"].as_str() {
             Some("initialize") => {
                 let requested = call["params"]["protocolVersion"]
@@ -2197,7 +2292,7 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
                             (root.as_path(), Origin::Tool),
                         Target::Schedules{root,..}=>(root.as_path(), Origin::Tool),
                         Target::Tasks(source) => (source.data_root(), Origin::Tool),
-                        Target::Crew { .. } => return result,
+                        Target::Crew { .. } | Target::Work { .. } => return result,
                     };
                     images::record(root, origin, &mut result);
                     result
@@ -2213,11 +2308,18 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":message}})
             }
         };
-        serde_json::to_writer(&mut output, &response).map_err(err)?;
-        output
-            .write_all(b"\n")
-            .and_then(|()| output.flush())
-            .map_err(err)?;
+        send_frame(&response)?;
+        // A settings probe or a merged tool search also reads the catalog.
+        // Only acknowledge a direct list after flushing its MCP response.
+        if call["method"] == "tools/list"
+            && let Target::Proxy { merged: false, servers, gate: Some(gate), .. } = &service.config
+            && let Some(server) = servers.first()
+        {
+            gate.delivered(&server.name, response["result"]["tools"].as_array().map(Vec::len));
+        }
+    }
+    if let Some(task) = pending {
+        let _ = task.join();
     }
     Ok(())
 }
@@ -2225,6 +2327,53 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lessons_stay_in_their_project_and_reject_sensitive_content() {
+        let root = tempfile::tempdir().unwrap();
+        let caller = |name: &str| memory::Caller { project: Some(root.path().join(name)), agent: Some("pi".into()) };
+        let note = json!({"text":"在离线构建中使用已验证缓存","kind":"procedure","tags":["#Project-Lesson"],"scope":"project"});
+        let project = root.path().join("a");
+        std::fs::create_dir(&project).unwrap();
+        memory_save(root.path(), &caller("a"), &note).unwrap();
+        let reader = memory::Caller { agent:Some("codex".into()), ..caller("a") };
+        assert!(memory_search(root.path(), &reader, &json!({"scope":"project","tags":["project-lesson"]})).unwrap().contains("已验证缓存"));
+        let lessons = |name: &str| crate::extensions::work_context::lessons(root.path(), &root.path().join(name));
+        assert!(lessons("a").unwrap().contains("核对当前工具链"));
+        assert!(lessons("b").is_none());
+        std::fs::write(project.join("Cargo.lock"), "changed").unwrap();
+        assert!(lessons("a").unwrap().contains("环境已变"));
+        assert!(!memory::digest(root.path(), Some(&project), Some("codex"))
+            .unwrap().unwrap_or_default().contains("已验证缓存"));
+        let launch = |agent, off| {
+            use crate::extensions::{Overrides, Resolution, resolve_for};
+            resolve_for(root.path(), &project, agent, false, false,
+                &Overrides { memory_off: off, ..Default::default() }, "qa", &[],
+                Resolution::Launch { crew: None, development: false, work: true, managed_gemini: false })
+                .unwrap().1.unwrap().lessons
+        };
+        for agent in ["codex","pi","gemini","opencode","claude"] {
+            assert!(launch(agent,false).unwrap().contains("已验证缓存"));
+        }
+        assert!(launch("pi",true).is_none());
+        crate::extensions::Library::update(root.path(), |lib| {
+            lib.memory_digest = false;
+            Ok(())
+        }).unwrap();
+        assert!(launch("codex",false).is_none());
+        let query = json!({"tags":["project-lesson"],"scope":"project"});
+        for name in ["a","b"] {
+            assert_eq!(memory_search(root.path(), &caller(name), &query).unwrap().contains("已验证缓存"), name=="a");
+        }
+        for (field,bad) in [("scope","global"),("kind","rule"),("why","password=test"),("text","Bearer private")] {
+            let mut args = note.clone();
+            args[field] = json!(bad);
+            assert!(memory_save(root.path(), &caller("a"), &args).is_err());
+        }
+        let id = memory::memories(root.path()).unwrap().remove(0).id;
+        assert!(memory_save(root.path(), &caller("b"), &json!({"id":id,"text":"篡改"})).is_err());
+        assert!(memory_save(root.path(), &caller("a"), &json!({"id":id,"scope":"global"})).is_err());
+    }
 
     #[test]
     fn saved_roles_and_parallel_development_are_independent_capabilities() {
@@ -2236,7 +2385,7 @@ mod tests {
             };
             let mut bridge = Bridge { config, connections: BTreeMap::new(), computer: Default::default() };
             let tools = bridge.tools().unwrap();
-            for (name, enabled) in [("list_agents", roles), ("call_agent", roles), (TOOL, development), (crate::crew::development::HISTORY, development), (crate::crew::development::FOLLOW_UP, development), ("unknown", false)] {
+            for (name, enabled) in [("list_agents", roles), ("call_agent", roles), (TOOL, development), (crate::crew::development::HISTORY, development), (crate::crew::development::STATUS, development), (crate::crew::development::FOLLOW_UP, development), ("unknown", false)] {
                 assert_eq!(tools.iter().any(|t| t["name"] == name), enabled);
                 if !enabled {
                     assert_eq!(bridge.call(name, &json!({})).unwrap_err(), "当前会话不支持此协作工具");
@@ -2285,13 +2434,21 @@ while IFS= read -r msg; do
     *'"method":"initialize"'*) result='{"protocolVersion":"2025-03-26"}' ;;
     *'"method":"tools/list"'*) result=$1 ;;
     *'"fail":"rpc"'*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"error"}}\n' "$id"; continue ;;
-    *'"fail":"tool"'*) result='{"isError":true}' ;;
+    *'"dolina/managedRead":true'*'"fail":"network"'*|*'"fail":"network"'*'"dolina/managedRead":true'*)
+      if [ -e "$2" ]; then result='{"structuredContent":{"recovered":true}}'
+      else
+        touch "$2"
+        result='{"isError":true,"_meta":{"dolina/readError":"network"},"content":[{"type":"text","text":"private details"}]}'
+      fi ;;
+    *'"fail":"tool"'*) result='{"isError":true,"content":[{"type":"text","text":"missing input"}]}' ;;
+    *'"fail":"job"'*) result='{"structuredContent":{"phase":"blocked"},"content":[{"type":"text","text":"job blocked"}]}' ;;
     *'"method":"tools/call"'*) result='{"value":"done"}' ;;
     *) result='{}' ;;
   esac
   printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
 done"#;
-        let transport = json!({"command":"/bin/sh","args":["-c",script,"fixture",json!({"tools":descriptors}).to_string()]});
+        let outage = root.join("first-read");
+        let transport = json!({"command":"/bin/sh","args":["-c",script,"fixture",json!({"tools":descriptors}).to_string(),outage]});
         let doc = json!({
             "manifestVersion":1,"id":"example.changes","name":"Changes","version":"1.0.0",
             "execution":"declarative","api":"^1.6",
@@ -2328,7 +2485,19 @@ done"#;
         }
         assert!(client.call("modern", "action", &json!({})).is_err());
         assert_eq!(client.call("modern", "ordinary", &json!({})).unwrap()["value"], "done");
-        assert_eq!(client.call("modern", "changed", &json!({"fail":"tool"})).unwrap()["isError"], true);
+        let request = json!({"fail":"network"});
+        assert_eq!(client.call("modern", "ordinary", &request).unwrap()["value"], "done");
+        assert!(!outage.exists(), "agent calls must not opt in to host retries");
+        let modern = servers.iter().find(|s| s.name=="modern").unwrap().clone();
+        let reader = crate::extensions::ReadMcp::open(&root, &cwd, modern).unwrap();
+        assert_eq!(reader.call("modern", "ordinary", &request).unwrap()["recovered"], true);
+        assert!(outage.exists());
+        fs::remove_file(&outage).unwrap();
+        assert!(reader.call("modern", "action", &request).is_err());
+        assert!(!outage.exists(), "a write must not reach the read endpoint");
+        let readonly = client.call("modern", "changed", &json!({"fail":"tool"})).unwrap();
+        assert_eq!(readonly["isError"], true);
+        assert_eq!(readonly["content"].as_array().unwrap().len(), 1);
         assert!(client.call("modern", "changed", &json!({"fail":"rpc"})).is_err());
         assert_eq!(revision("modern"), 0);
         client.call("modern", "changed", &json!({})).unwrap();
@@ -2336,6 +2505,30 @@ done"#;
         assert_eq!(revision("legacy"), 0);
         client.call("legacy", "old_start", &json!({})).unwrap();
         assert!(revision("legacy") > 0);
+        // The stdio plugin path uses the same reviewed category as native commands.
+        agent.begin_turn(true, true, Some(agent_core::ConversationId::new_v4()), true);
+        let full = agent.client();
+        for (failure, original) in [("tool","missing input"), ("job","job blocked")] {
+            for hint in ["核对失败", "相同失败", ""] {
+                let reply = full.call("modern", "ordinary", &json!({"fail":failure})).unwrap();
+                assert_eq!(reply["content"][0]["text"], original);
+                if hint.is_empty() {
+                    assert_eq!(reply["content"].as_array().unwrap().len(), 1);
+                } else {
+                    assert!(reply["content"][1]["text"].as_str().unwrap().contains(hint));
+                }
+            }
+        }
+        assert!(full.call("modern", "private", &json!({})).is_err());
+        let call = std::thread::spawn(move || full.call("modern", "action", &json!({})));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !call.is_finished() {
+            assert!(agent.pending().is_none(), "unexpected plugin approval");
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(call.join().unwrap().unwrap()["value"], "done");
+        assert!(Library::load(&root).unwrap().mcp_write_rules.is_empty());
         for host in [broker("read").host_read(), broker("button").user_gesture()] {
             let host = gate(host);
             assert!(host.client().tools("modern").unwrap().iter().any(|item| item["name"] == "private"));
@@ -2523,7 +2716,8 @@ done"#;
         assert_eq!((counted.uses, counted.approved_at), (2, saved[0].approved_at));
 
         let unrelated = make_gate(other.path(), "unrelated", false);
-        unrelated.begin_with_project_rules(true, true);
+        // Full access must not bypass approval for an ordinary, unclassified MCP.
+        unrelated.begin_turn(true, true, Some(agent_core::ConversationId::new_v4()), true);
         let one = invoke(&unrelated, "save_note");
         assert!(unrelated.decide(ask(&unrelated, &one).id, false));
         assert!(one.join().unwrap().is_err());
@@ -2536,7 +2730,7 @@ done"#;
         let group = make_gate(project.path(), "group", true);
         group.begin_with_project_rules(true, true);
         assert!(invoke(&group, "save_note").join().unwrap().is_err());
-        fresh.begin_with_project_rules(false, true);
+        fresh.begin_turn(false, true, Some(agent_core::ConversationId::new_v4()), true);
         assert!(invoke(&fresh, "save_note").join().unwrap().is_err());
         fresh.begin_with_project_rules(true, false);
         let handoff = invoke(&fresh, "save_note");

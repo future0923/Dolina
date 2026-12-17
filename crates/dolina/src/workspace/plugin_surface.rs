@@ -20,6 +20,8 @@ mod backend;
 pub(crate) use backend::accepts_surface;
 #[path = "linked_surface.rs"]
 mod linked;
+#[path = "plugin_sidebar.rs"]
+mod sidebar;
 pub(crate) use linked::{card_display, conversation_card, install_surfaces, page_reviews, settings_panels, status_indicator};
 
 const PAGE_LIMIT: usize = 3;
@@ -141,6 +143,7 @@ impl OpenPage {
 pub(super) struct Surface {
     views: Vec<View>,
     focus: FocusHandle,
+    last_project: Option<PathBuf>,
     folded: bool,
     expanded: bool,
     generation: u64,
@@ -158,6 +161,7 @@ impl Surface {
                 vec![]
             },
             focus: cx.focus_handle(),
+            last_project: None,
             folded: false,
             expanded: false,
             generation: 0,
@@ -213,7 +217,10 @@ impl Workspace {
     }
 
     fn open_plugin_page(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
-        let project = self.plugin_project(cx);
+        self.open_page_in(entry, self.plugin_project(cx), window, cx);
+    }
+
+    fn open_page_in(&mut self, entry: Entry, project: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.plugin_surface.active(&entry)
             || matches!(&entry,Entry::Service(target) if Some(&target.project)!=project.as_ref())
             || matches!(&entry, Entry::Linked(target) if Some(&target.project) != project.as_ref())
@@ -287,6 +294,8 @@ impl Workspace {
         let origin_project = self.plugin_project(cx);
         let active = self.plugin_surface.active(&entry) && match &entry {
             Entry::Linked(t) => Some(&t.project) == project.as_ref() && self.project_dirs().contains(&t.project),
+            Entry::Installed(t) => t.belongs_to(project.as_deref()) && project.as_ref().is_none_or(|p| self.project_dirs().contains(p)),
+            Entry::Service(t) => Some(&t.project) == project.as_ref() && self.project_dirs().contains(&t.project),
             _ => project == origin_project,
         };
         self.plugin_surface.generation += 1;
@@ -462,12 +471,17 @@ impl Workspace {
     }
 
     pub(super) fn recheck_plugin_page(&mut self, cx: &mut Context<Self>) {
+        if let Some(project) = self.plugin_project(cx) {
+            self.plugin_surface.last_project = Some(project);
+        } else if self.plugin_surface.last_project.as_ref().is_some_and(|p| !self.project_dirs().contains(p)) {
+            self.plugin_surface.last_project = None;
+        }
         if self.plugin_surface.open.as_ref().is_some_and(|page| {
             !matches!(page.status, Status::Revoked)
                 && (!self.plugin_surface.active(&page.entry)
                     || page.origin_project != self.plugin_project(cx)
                     || matches!(&page.status, Status::Native(_, old, scope) if !scope.is_current() || old.current() != self.native_project(page.project.as_deref()).as_ref())
-                    || matches!(&page.entry, Entry::Linked(t) if page.project != page.origin_project && !self.project_dirs().contains(&t.project)))
+                    || (page.project != page.origin_project && page.project.as_ref().is_some_and(|p| !self.project_dirs().contains(p))))
         }) {
             self.revoke_plugin_page(cx);
         }
@@ -576,32 +590,13 @@ impl Workspace {
             .as_ref()
             .and_then(|page| (!matches!(page.status, Status::Revoked)).then_some(&page.entry));
         let open = !surface.folded;
-        let project = self.plugin_project(cx);
-        let linked_pages = linked::available(project.as_deref());
-        let services = crate::extensions::service_ui::available(&crate::extensions::root(), project.as_deref());
-        let available = surface
-            .views
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| !surface.revoked.contains(index))
-            .map(|(index, view)| Entry::Preview(index, view.clone()))
-            .chain(crate::plugins::native::available().map(Entry::Native))
-            .chain(
-                pages::available(&crate::extensions::root(), project.as_deref())
-                    .into_iter()
-                    .map(Entry::Installed),
-            )
-            .chain(services.into_iter().filter(|service| !linked_pages.iter().any(|page|
-                page.plugin == service.plugin && page.server == service.server && page.view.id == service.view.id
-            )).map(Entry::Service))
-            .chain(linked_pages.iter().cloned().map(Entry::Linked))
-            .collect::<Vec<_>>();
+        let available = sidebar::rows(surface);
         let total = available.len();
         if total == 0 {
             return None;
         }
         let active =
-            selected.and_then(|selected| available.iter().position(|entry| entry == selected));
+            selected.and_then(|selected| available.iter().position(|entry| entry.matches(selected)));
         let mut visible = visible_pages(total, surface.expanded, active)
             .into_iter()
             .collect::<Vec<_>>();
@@ -665,24 +660,13 @@ impl Workspace {
                 .children(visible.into_iter().map(|index| {
                     let entry = available[index].clone();
                     let keyboard = entry.clone();
-                    let view = entry.view();
-                    let selected = selected == Some(&entry);
-                    let id = match &entry {
-                        Entry::Native(target) => ElementId::from(format!("native-sidebar:{}:{}", target.plugin, view.id)),
-                        Entry::Linked(target) => ElementId::from(format!("plugin-sidebar:{}:{}", target.plugin, view.id)),
-                        Entry::Service(target)=>ElementId::from(format!("plugin-sidebar:{}:{}",target.plugin,view.id)),
-                        Entry::Installed(target) => {
-                            ElementId::from(format!("plugin-sidebar:{}:{}", target.plugin, view.id))
-                        }
-                        Entry::Preview(index, _) => {
-                            ElementId::from(("plugin-sidebar-page", *index))
-                        }
-                    };
+                    let selected = selected.is_some_and(|page| entry.matches(page));
+                    let id = entry.element_id();
                     h_flex()
                         .id(id)
                         .test_support()
                         .role(Role::Button)
-                        .aria_label(view.title.clone())
+                        .aria_label(entry.title.clone())
                         .aria_selected(selected)
                         .tab_index(0)
                         .h(px(34.))
@@ -698,23 +682,16 @@ impl Workspace {
                         })
                         .hover(|row| row.bg(color(theme::HOVER)))
                         .focus_visible(|row| row.bg(color(theme::HOVER)))
-                        .child(
-                            Icon::new(match &entry {
-                                Entry::Native(target) => target.icon,
-                                Entry::Linked(target) => target.icon,
-                                _ if view.surface == dolina_plugin_api::ui::Surface::TaskSource => Lucide::Target,
-                                _ => Lucide::Grid2x2,
-                            }).size(px(15.)),
-                        )
-                        .child(div().truncate().child(view.title.clone()))
+                        .child(Icon::new(entry.icon).size(px(15.)))
+                        .child(div().truncate().child(entry.title.clone()))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_plugin_page(entry.clone(), window, cx)
+                            this.open_sidebar_row(&entry, window, cx)
                         }))
                         .on_key_down(cx.listener(
                             move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
                                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                                     cx.stop_propagation();
-                                    this.open_plugin_page(keyboard.clone(), window, cx);
+                                    this.open_sidebar_row(&keyboard, window, cx);
                                 }
                             },
                         ))

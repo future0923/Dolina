@@ -144,7 +144,9 @@
 - `category` 取 `read`、`device`、`execute`、`external`、`destructive`。工具描述里的 `destructiveHint` 仍然直接判为破坏。`destructiveWhen` 里的参数全部相等时也判为破坏。
 - 审批标题为「允许 {插件名}{title}？」。`title` 可以是字符串，也可以按 `default`、`destructive` 分别写。外部类工具的默认标题为「允许 {插件名}访问 {环境}？」。
 - `preview.parts` 里每段按 `{参数路径}` 取值。段里任何一个值缺失，整段省略。`{名=默认值}` 在缺参数时用默认值。数组用「、」连接。`values` 把参数值换成显示名。`{@target}` 是宿主从 `target` 读出的地址。参数里出现 `allow` 之外的字段，或者取到的值不是字符串、数字或字符串数组，就不用摘要，改为显示完整的脱敏参数。
-- `target` 让宿主自己从项目目录读出目标地址并绑定摘要。宿主按 `file` 在对话项目根目录读文件，按 `argument` 的值找到条目，取 `url` 字段，只接受 http 和 https、无账号、无查询串的地址。摘要随调用放进 `_meta["dolina/environmentDigest"]`，插件据此拒绝被改过的环境。没有有效目标时不执行，提示「请配置有效的项目环境后重试」。
+- `target` 让宿主自己从项目目录读出目标地址并绑定摘要。宿主默认按 `file` 在对话项目根目录读文件，按 `argument` 的值找到条目，取 `url` 字段，只接受 http 和 https、无账号、无查询串的地址。摘要随调用放进 `_meta["dolina/environmentDigest"]`，插件据此拒绝被改过的环境。没有有效目标时不执行，提示「请配置有效的项目环境后重试」。
+- 兼容独立工程和子目录时，清单可以在 `target.subdirectory` 声明一个目录名（1 到 64 个英文字母、数字、下划线或连字符）。此时 MCP 的 `tools/list` 必须在该工具的 `_meta["dolina/environmentRoot"]` 返回 `project` 或 `subdirectory`，分别选择项目根或已声明的子目录。工具参数不能提供路径。选择缺失、目录不受支持、文件无效时拒绝请求，不尝试其他位置。审批后重新检查工具描述和文件摘要。插件发请求前还须核对实际文件的内容摘要。未声明 `subdirectory` 的工具仍只使用项目根。
+- 工具需要从插件自己的私有数据目录读取环境时，清单可以在 `target.pluginData` 声明一个数据目录名（规则同 `subdirectory`）。此时 `tools/list` 在该工具的 `_meta` 返回 `dolina/environmentRoot: "plugin-data"` 和 `dolina/environmentDirectory`，后者是相对于宿主配置目录的路径，首段必须等于清单声明的数据目录名，后续各段只能是 1–128 位英文字母、数字、下划线或连字符。宿主不接受参数提供的路径、绝对路径、`..`、空段或符号链接，也不能用项目内的同名文件代替。文件仍只接受常规文件、64 KiB 以内、合法的 HTTP 或 HTTPS 地址，并同样把内容摘要绑定到审批。声明 `pluginData` 后，宿主只在上述声明和返回都匹配时读取私有副本，不改变项目根或 `subdirectory` 的原有选择规则。
 - 声明了 `tools` 的服务在安装时开启写入审批，可用工具设为声明的全部工具。项目内授权按类别保存，规则不变。
 
 ### 3.3 调用上下文 `context`

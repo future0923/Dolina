@@ -205,6 +205,7 @@ impl Workspace {
             }) else {
                 return;
             };
+            member.update(cx, |s,cx| s.load_member_history(cx));
             if !self.dock.members.contains(&tab) {
                 self.dock.members.push(tab);
             }
@@ -759,14 +760,10 @@ impl Workspace {
                             ));
                         }
                     } else if *streaming && structured {
-                        rows.step(
-                            h_flex()
-                                .gap(px(8.))
-                                .text_color(color(theme::MUTED))
-                                .child(running_mark(13.))
-                                .child("正在整理修改")
-                                .into_any_element(),
-                        );
+                        rows.step(timeline::live_status(
+                            ("agent-proposal-pending", item.id),
+                            "正在整理修改",
+                        ));
                     } else if !recipients.is_empty() && !*streaming {
                         rows.step(detail(
                             item.id,
@@ -1020,7 +1017,7 @@ fn report_folds_are_independent_and_survive_tab_switches(cx: &mut gpui_kit::Test
         "edits": [{"path":"page.py","before":"size-1","after":"size"}]
     })
     .to_string();
-    let records = [
+    let streaming = [
         Record::Out {
             at: 1,
             frame: json!({"type":"prompt","message":"system protocol"}),
@@ -1030,29 +1027,33 @@ fn report_folds_are_independent_and_survive_tab_switches(cx: &mut gpui_kit::Test
             json!({"type":"message_start","message":{"role":"user","content":"system protocol"}}),
         ),
         incoming(json!({"type":"message_start","message":{"role":"assistant","content":[]}})),
+        incoming(json!({"type":"message_update","assistantMessageEvent":{
+            "type":"text_delta","contentIndex":0,"delta":"{\"edits\":["
+        }})),
+    ];
+    let completed = [
         incoming(
             json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":answer}],"stopReason":"stop"}}),
         ),
         incoming(json!({"type":"agent_end","messages":[]})),
         incoming(json!({"type":"agent_settled","aborted":false})),
     ];
-    let (entity, id) = window.update(|window, cx| {
+    let (member, id) = window.update(|window, cx| {
         let session = workspace.read(cx).focused_session(cx).unwrap();
         let member = cx.new(|cx| Session::member(cwd.path().into(), AgentKind::Pi, None, cx));
-        member.update(cx, |s, cx| s.apply_records_for_test(&records, false, cx));
+        member.update(cx, |s, cx| s.apply_records_for_test(&streaming, false, cx));
         let id = member
             .read(cx)
             .items
             .iter()
-            .find(|i| matches!(&i.kind,ItemKind::Assistant{text,..} if text==&answer))
+            .find(|i| matches!(&i.kind, ItemKind::Assistant { streaming: true, .. }))
             .unwrap()
             .id;
-        let entity = member.entity_id().as_u64();
         session.update(cx, |s, cx| {
             s.development_log.insert(
                 42,
                 Team {
-                    members: vec![member],
+                    members: vec![member.clone()],
                     progress: Rc::new(Progress {
                         tasks: vec!["分页".into()],
                         initial_count: 1,
@@ -1072,7 +1073,16 @@ fn report_folds_are_independent_and_survive_tab_switches(cx: &mut gpui_kit::Test
             w.sync_agent_tabs(cx);
             w.show_dock_tab(ReviewTab::Member(42, 0), window, cx);
         });
-        (entity, id)
+        (member, id)
+    });
+    let entity = member.entity_id().as_u64();
+    let pending = ("agent-proposal-pending", id);
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(pending).bounds().size.height, px(22.));
+        assert!(window.try_find(("agent-proposal", id)).is_none());
+        member.update(cx, |s, cx| s.apply_records_for_test(&completed, false, cx));
     });
     let report = SharedString::from(format!("agent-relay-{entity}-{id}-0"));
     let detail = SharedString::from(format!("{report}-detail"));
@@ -1080,6 +1090,7 @@ fn report_folds_are_independent_and_survive_tab_switches(cx: &mut gpui_kit::Test
     window.run_until_parked();
     window.update(|window, cx| {
         window.render_frame(cx);
+        assert!(window.try_find(pending).is_none());
         assert!(window.find(report.clone()).visible());
         assert!(window.try_find(detail.clone()).is_none());
         window.click(report.clone(), cx);

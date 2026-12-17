@@ -1,5 +1,5 @@
 //! OpenCode over ACP. Its permission modes are its primary agents: Dolina
-//! adds its own three for one process through `OPENCODE_CONFIG_CONTENT`,
+//! adds its own four for one process through `OPENCODE_CONFIG_CONTENT`,
 //! merged over the user's configuration, which stays as it is.
 
 use std::io;
@@ -18,6 +18,7 @@ use crate::driver::{AcpDriver, available_commands, config_options, effort, model
 use crate::probe::Probe;
 
 pub const READ_ONLY_AGENT: &str = "dolina-readonly";
+pub const ASK_AGENT: &str = "dolina-ask";
 pub const AUTO_AGENT: &str = "dolina-auto";
 pub const BYPASS_AGENT: &str = "dolina-bypass";
 /// OpenCode 2 reads agents and permission rules in the shape `opencode_config` writes.
@@ -33,6 +34,7 @@ pub static OPENCODE_DIALECT: AcpDialect = AcpDialect {
     name: "OpenCode",
     modes: &[
         (PermissionMode::ReadOnly, READ_ONLY_AGENT),
+        (PermissionMode::Ask, ASK_AGENT),
         (PermissionMode::AcceptEdits, AUTO_AGENT),
         (PermissionMode::Bypass, BYPASS_AGENT),
     ],
@@ -50,10 +52,11 @@ static DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     cli: "opencode",
     modes: &[
         ModeEntry { mode: PermissionMode::ReadOnly, label: "只读", description: "只读文件和搜索，不改文件；运行命令前问你" },
-        ModeEntry { mode: PermissionMode::AcceptEdits, label: "自动", description: "改文件直接进行，运行命令前问你" },
-        ModeEntry { mode: PermissionMode::Bypass, label: "全部放行", description: "不再询问" },
+        ModeEntry { mode: PermissionMode::Ask, label: "请求审批", description: "改文件和运行命令前问你" },
+        ModeEntry { mode: PermissionMode::AcceptEdits, label: "自动接受编辑", description: "自动接受编辑，运行命令前问你" },
+        ModeEntry { mode: PermissionMode::Bypass, label: "完全访问", description: "不再询问" },
     ],
-    default_mode: PermissionMode::AcceptEdits,
+    default_mode: PermissionMode::Ask,
     read_only_mode: Some(PermissionMode::ReadOnly),
     capabilities: Capabilities {
         steer: false,
@@ -183,6 +186,11 @@ pub fn opencode_config(base: Option<&str>, disabled_mcp: &[String]) -> String {
         "description":"Read-only: reads and searches, edits nothing; asks before commands (Dolina)",
         "mode":"primary",
         "permissions":[rule("edit","deny"), rule("shell","ask"), rule("external_directory","ask"), rule("subagent","deny")]
+    });
+    agents[ASK_AGENT] = json!({
+        "description":"Ask before edits, commands and external access (Dolina)",
+        "mode":"primary",
+        "permissions":[rule("edit","ask"), rule("shell","ask"), rule("external_directory","ask"), rule("subagent","ask")]
     });
     agents[AUTO_AGENT] = json!({
         "description":"Automatic: edits files directly; asks before commands (Dolina)",
@@ -342,6 +350,9 @@ impl AgentAdapter for OpenCodeAdapter {
 
     fn command(&self, program: &Path, launch: &Launch) -> Spawn {
         let mut spawn = spawn_without(program, launch.cwd.clone(), &launch.extensions.disabled_mcp);
+        if launch.resume.is_none() && launch.extensions.persistence == agent_core::SessionPersistence::Ephemeral {
+            spawn.env.push(("OPENCODE_DB".into(), ":memory:".into()));
+        }
         let has_agents = !launch.extensions.opencode_agents.is_empty();
         let has_models = launch.extensions.model_injection.is_some();
         if (has_agents || has_models)
@@ -546,6 +557,8 @@ mod tests {
         assert_eq!(config["agents"][BYPASS_AGENT]["permissions"][0]["effect"], "allow");
         let plain: Value = serde_json::from_str(&opencode_config(Some("not json"), &[])).unwrap();
         assert!(plain["agents"][AUTO_AGENT].is_object());
+        assert_eq!(plain["agents"][ASK_AGENT]["permissions"][0]["effect"], "ask");
+        assert_eq!(OPENCODE_DIALECT.mode_of(ASK_AGENT), Some(PermissionMode::Ask));
         assert!(plain.get("mcp").is_none());
     }
 

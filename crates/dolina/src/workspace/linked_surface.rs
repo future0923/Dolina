@@ -394,7 +394,10 @@ fn navigate(provider: &Provider, action: Navigation, window: &mut Window, cx: &m
                     cx,
                 );
             }
-            Navigation::Settings => ws.show_settings(SettingsTab::Plugins, window, cx),
+            Navigation::Settings => {
+                ws.plugin_pages_expanded.insert(format!("details:{}", provider.plugin));
+                ws.show_settings(SettingsTab::Plugins, window, cx);
+            }
             Navigation::Conversation(id) => {
                 if let Some(origin) = source_session(&provider, id) {
                     ws.open_stored(&origin, window, cx);
@@ -427,7 +430,15 @@ fn navigate(provider: &Provider, action: Navigation, window: &mut Window, cx: &m
                         for file in files {
                             pane.attach_to_draft(file, cx);
                         }
-                        pane.restore_draft(&text, window, cx);
+                        // A page can reference only its own session command. Keep normal drafts as text.
+                        if let Some(alias) = text.trim().strip_prefix('/')
+                            && let Some((task, _, _)) = extensions::plugin_task::reference(&provider.plugin, alias)
+                            && task.spec.server == provider.server
+                        {
+                            pane.insert_plugin_command(alias, &provider.plugin, window, cx);
+                        } else {
+                            pane.restore_draft(&text, window, cx);
+                        }
                     });
                 }
             }

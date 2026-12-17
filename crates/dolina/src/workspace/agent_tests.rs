@@ -72,7 +72,7 @@ fn settings_return_and_agent_menu_preserve_the_draft_without_implicit_selection(
         assert!(view.settings.is_none());
         let s = view.focused_session(cx).unwrap();
         assert_eq!(s.read(cx).agent, AgentKind::Pi);
-        assert_eq!(s.read(cx).mode(), PermissionMode::AcceptEdits);
+        assert_eq!(s.read(cx).mode(), PermissionMode::Ask);
 
         window.click("agent-picker", cx);
         window.press("enter", cx);
@@ -82,7 +82,7 @@ fn settings_return_and_agent_menu_preserve_the_draft_without_implicit_selection(
         window.press("enter", cx);
         assert_eq!(s.read(cx).agent, AgentKind::Codex);
         assert_eq!(s.read(cx).model(cx).unwrap().id, "codex-model");
-        assert_eq!(s.read(cx).mode(), PermissionMode::AcceptEdits);
+        assert_eq!(s.read(cx).mode(), PermissionMode::Ask);
         assert!(!s.read(cx).has_history());
         assert_eq!(
             workspace.read(cx).panes[0].read(cx).draft_text_for_test(cx),
@@ -247,6 +247,7 @@ fn codex_native_fork_and_recovered_queue_are_independent(cx: &mut TestAppContext
         let row = state.items.iter().find(|item| matches!(&item.kind, ItemKind::User { text } if crate::attachments::split(text).0 == cutoff)).unwrap().id;
         assert!(state.has_forkable_row(row));
         let original = state.fork_source().unwrap();
+        assert!(agent_codex::is_managed(&original));
         workspace.update(cx, |workspace, cx| workspace.fork_at(source.clone(), row, window, cx));
         original
     });
@@ -258,6 +259,7 @@ fn codex_native_fork_and_recovered_queue_are_independent(cx: &mut TestAppContext
         let branch = workspace.read(cx).focused_session(cx).unwrap();
         let state = branch.read(cx);
         assert_ne!(state.fork_source(), Some(original.clone()));
+        assert!(agent_codex::is_managed(&state.fork_source().unwrap()));
         assert!(state.items.iter().any(|item| matches!(&item.kind, ItemKind::User { text } if text == initial)));
         assert!(!state.items.iter().any(|item| matches!(&item.kind, ItemKind::User { text } if crate::attachments::split(text).0 == cutoff)));
         let pane = workspace.read(cx).panes[workspace.read(cx).focused].clone();
@@ -445,6 +447,23 @@ fn wait_for(window: &mut VisualTestContext, name: &str, limit: Duration, mut rea
     }
 }
 
+pub(crate) fn loopback_runtime(agent: AgentKind) -> AgentRuntime {
+    // These isolated loopback providers have no native subscription.
+    // Verify the actual CLI catalog before using the fixture in the UI.
+    let adapter = agent.adapter();
+    let binary = adapter.locate().expect("missing fixture CLI");
+    let catalog = adapter.catalog(&binary).unwrap();
+    let expected = if agent == AgentKind::Pi { "mock" } else { "dolina-mock" };
+    assert_eq!(catalog.default_model.as_ref().map(|m| m.id.as_str()), Some(expected));
+    AgentRuntime {
+        binary: Some(binary),
+        status: AgentStatus::Ready,
+        models: catalog.models,
+        default_model: catalog.default_model,
+        ..Default::default()
+    }
+}
+
 #[gpui_kit::test]
 #[ignore = "requires isolated Pi and Codex CLI homes with local mock model providers"]
 fn native_handoff_delivers_previous_turns_after_reopening(cx: &mut TestAppContext) {
@@ -459,8 +478,7 @@ fn native_handoff_delivers_previous_turns_after_reopening(cx: &mut TestAppContex
     assert!(index.list().unwrap().conversations.is_empty());
     palette_host(cx);
     cx.update(|cx| for agent in [AgentKind::Pi, AgentKind::Codex] {
-        let runtime = AgentRuntime::probe(agent);
-        assert_eq!(runtime.status, AgentStatus::Ready, "{}: {:?}", agent.setup().name, runtime.error);
+        let runtime = loopback_runtime(agent);
         cx.global_mut::<AgentHost>().replace(agent, runtime);
     });
     let (mut window, workspace) = fixture_window(cx, &cwd);
@@ -736,6 +754,89 @@ fn shift_enter_keeps_the_composer_multiline_without_submitting(cx: &mut TestAppC
     });
 }
 
+#[cfg(unix)]
+fn slow_codex(dir: &std::path::Path, on_thread_start: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let script = dir.join("codex");
+    std::fs::write(&script, format!(r#"#!/bin/sh
+while IFS= read -r line; do
+  req=$(printf '%s\n' "$line" | sed -n 's/^{{"id":\([^,]*\),"method":"\([^"]*\)".*/\1 \2/p')
+  [ -z "$req" ] && continue
+  id=${{req%% *}}
+  case "${{req#* }}" in
+    thread/start) {on_thread_start}
+      printf '{{"id":%s,"result":{{"thread":{{"id":"0193b5a2-7c1e-7a51-9c3f-1d2e3f4a5b6c","path":"/tmp/dolina-fixture.jsonl"}},"model":"fixture"}}}}\n' "$id" ;;
+    config/read) printf '{{"id":%s,"result":{{"config":{{}}}}}}\n' "$id" ;;
+    *) printf '{{"id":%s,"result":{{}}}}\n' "$id" ;;
+  esac
+done
+"#)).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+#[cfg(unix)]
+fn send_to_slow_codex(cx: &mut TestAppContext, on_thread_start: &str)
+    -> (tempfile::TempDir, VisualTestContext, Entity<Session>, Entity<Workspace>) {
+    let cwd = tempfile::tempdir().unwrap();
+    let binary = slow_codex(cwd.path(), on_thread_start);
+    palette_host(cx);
+    cx.executor().allow_parking();
+    cx.update(|cx| cx.global_mut::<AgentHost>().replace(AgentKind::Codex, AgentRuntime {
+        status: AgentStatus::Ready, binary: Some(binary), ..Default::default()
+    }));
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    let session = window.update(|window, cx| {
+        window.render_frame(cx);
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        session.update(cx, |state, cx| state.pick_agent(AgentKind::Codex, cx)).unwrap();
+        assert!(session.update(cx, |state, cx| state.submit("启动较慢时发出的消息".into(),
+            crate::session::Submission::Send, cwd.path().into(), false, cx)));
+        let state = session.read(cx);
+        assert!(state.launch_row(), "the message shows while the agent starts");
+        let (text, _, since, label) = state.launch_preview().unwrap();
+        assert_eq!(text, "启动较慢时发出的消息");
+        assert!(since.is_some());
+        assert_eq!(label, "正在启动 Codex");
+        assert!(!state.items.iter().any(|item| matches!(item.kind, ItemKind::User { .. })));
+        session
+    });
+    (cwd, window, session, workspace)
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_message_shows_at_once_while_its_agent_starts(cx: &mut TestAppContext) {
+    let (_cwd, mut window, session, _workspace) = send_to_slow_codex(cx, "sleep 1;");
+    let since = window.update(|_, cx| session.read(cx).launch_preview().unwrap().2);
+    wait_for(&mut window, "Codex accepting the message", Duration::from_secs(20), |window| window.update(|window, cx| {
+        window.render_frame(cx);
+        let state = session.read(cx);
+        let Some(user) = state.items.iter().find(|item| matches!(item.kind, ItemKind::User { .. })) else {
+            assert!(state.launch_row(), "the message stays while Codex creates its thread");
+            return false;
+        };
+        assert_eq!(user.born, since, "the shown message turns into the agent's row without entering again");
+        assert!(!state.launch_row());
+        true
+    }));
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_message_whose_agent_fails_to_start_returns_to_the_composer(cx: &mut TestAppContext) {
+    let (_cwd, mut window, session, workspace) = send_to_slow_codex(cx, "exit 3;");
+    wait_for(&mut window, "the failed launch ending", Duration::from_secs(20),
+        |window| window.update(|_, cx| !session.read(cx).launch_row()));
+    window.update(|_, cx| {
+        let state = session.read(cx);
+        assert!(state.launch_preview().is_none());
+        assert!(!state.items.iter().any(|item| matches!(item.kind, ItemKind::User { .. })));
+        let w = workspace.read(cx);
+        assert_eq!(w.panes[w.focused].read(cx).draft_text_for_test(cx), "启动较慢时发出的消息");
+    });
+}
+
 #[gpui_kit::test]
 fn approvals_keep_the_global_slot_and_a_failed_queued_launch_retains_its_message(cx: &mut TestAppContext) {
     use agent_core::Record;
@@ -984,7 +1085,7 @@ fn handoff_does_not_grant_codex_automatic_commands_from_pi_prompt_mode(cx: &mut 
         session.update(cx, |state, cx| {
             assert_eq!(state.agent, AgentKind::Pi);
             state.set_approval(PermissionMode::AcceptEdits, cx);
-            assert_eq!(state.handoff_mode(AgentKind::Codex), Some(PermissionMode::ReadOnly));
+            assert_eq!(state.handoff_mode(AgentKind::Codex), Some(PermissionMode::Ask));
         });
     });
 }
@@ -1409,6 +1510,45 @@ fn closing_other_tabs_in_one_split_keeps_the_other_split_intact(cx: &mut TestApp
         assert_eq!(left.read(cx).tabs, previous);
         assert_eq!(right.read(cx).tabs, [first_tab_on_right]);
         assert_eq!(workspace.read(cx).panes.len(), 2);
+    });
+}
+
+#[gpui_kit::test]
+fn memory_filter_survives_tool_replay_and_fold(cx: &mut TestAppContext) {
+    use agent_core::Record;
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    let (session, row) = window.update(|w,cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        let name = "mcp__dolina_memory__memory_search";
+        session.update(cx, |s,cx| s.apply_records_for_test(&[
+            Record::In { at: 1, frame: serde_json::json!({"type":"tool_execution_start","toolCallId":"recall",
+                "toolName":name,"args":{"tags":["lesson"],"scope":"project"}}) },
+            Record::In { at: 2, frame: serde_json::json!({"type":"tool_execution_end","toolCallId":"recall",
+                "toolName":name,"isError":false,"result":{"content":[{"type":"text","text":"Nothing is remembered here yet. (looked in: project /tmp/demo)"}]}}) },
+        ], false, cx));
+        let item = session.read(cx).items.iter().find(|item| matches!(item.kind, ItemKind::Tool(_))).unwrap();
+        let ItemKind::Tool(tool) = &item.kind else { unreachable!() };
+        assert_eq!(crate::timeline::mcp_title(tool).unwrap().1, "按标签查看项目记忆");
+        let row = item.id;
+        w.render_frame(cx);
+        w.click(("step",row),cx);
+        (session,row)
+    });
+    window.run_until_parked();
+    window.simulate_resize(gpui_kit::size(px(900.), px(630.)));
+    window.update(|w,cx| {
+        let s=session.read(cx);
+        assert!(s.items[s.index_of(row).unwrap()].expanded);
+        w.render_frame(cx);
+        assert!(w.find(("step",row)).visible());
+        w.click(("step",row),cx);
+    });
+    window.run_until_parked();
+    window.update(|_,cx| {
+        let s=session.read(cx);
+        assert!(!s.items[s.index_of(row).unwrap()].expanded);
     });
 }
 
@@ -4177,14 +4317,7 @@ fn both_approval_docks_wait_for_an_explicit_decision(cx: &mut TestAppContext) {
         cx.bind_keys(crate::pane::key_bindings());
         let mut host = AgentHost::fixture();
         for agent in [AgentKind::Pi, AgentKind::Codex] {
-            let runtime = AgentRuntime::probe(agent);
-            assert_eq!(
-                runtime.status,
-                AgentStatus::Ready,
-                "{}: {:?}",
-                agent.setup().name,
-                runtime.error
-            );
+            let runtime = loopback_runtime(agent);
             host.replace(agent, runtime);
         }
         cx.set_global(host);
@@ -5329,4 +5462,75 @@ fn notification_page_keeps_individual_controls_and_never_selects_actions_on_entr
         window.press("escape",cx);
         assert!(workspace.read(cx).settings.is_none());
     });
+}
+
+#[test]
+fn permission_menus_and_cross_engine_bounds() {
+    use PermissionMode::*;
+    for agent in [AgentKind::Codex, AgentKind::Claude, AgentKind::Pi, AgentKind::OpenCode, AgentKind::Gemini] {
+        let descriptor = agent.descriptor();
+        assert_eq!(descriptor.default_mode, Ask);
+        let modes = descriptor.conversation_modes().map(|entry| entry.mode).collect::<Vec<_>>();
+        if matches!(agent, AgentKind::Codex | AgentKind::Claude) {
+            assert_eq!(modes, [Ask, AcceptEdits, Auto, Bypass]);
+        } else {
+            assert_eq!(modes, [Ask, AcceptEdits, Bypass]);
+            assert_eq!(descriptor.inherited_mode(AgentKind::Codex.descriptor(), Auto), Some(AcceptEdits));
+        }
+        assert_eq!(descriptor.inherited_mode(AgentKind::Pi.descriptor(), Ask), Some(Ask));
+        assert!(matches!(descriptor.inherited_mode(AgentKind::Codex.descriptor(), ReadOnly), None | Some(ReadOnly | Plan)));
+    }
+    assert_eq!(AgentKind::Codex.descriptor().inherited_mode(AgentKind::Pi.descriptor(), AcceptEdits), Some(Ask));
+}
+
+#[gpui_kit::test]
+fn concurrent_delegates_keep_separate_approval_targets(cx: &mut TestAppContext) {
+    use agent_core::Record;
+    use serde_json::json;
+    ui_tests::palette_host(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let (mut window, workspace) = ui_tests::fixture_window(cx, dir.path());
+    let (parent, children) = window.update(|_, cx| {
+        let parent = workspace.read(cx).focused_session(cx).unwrap();
+        let children = ["one", "two"].map(|name| {
+            let child = cx.new(|cx| Session::delegate(dir.path().into(), AgentKind::Pi, Some(uuid::Uuid::new_v4()), cx));
+            child.update(cx, |s, cx| {
+                s.inherit_permissions(&parent, cx);
+                assert_eq!(s.mode(), PermissionMode::Ask);
+                s.apply_records_for_test(&[
+                    Record::In {at:1,frame:json!({"type":"tool_execution_start","toolCallId":"cmd","toolName":"bash","args":{"command":name}})},
+                    Record::In {at:2,frame:json!({"type":"extension_ui_request","id":"same","method":"select","title":"dolina-approval:cmd","options":["allow","allow-session","deny"]})}
+                ], false, cx);
+            });
+            parent.update(cx, |s,cx| s.relay_request(&child, name, true, cx));
+            child
+        });
+        (parent, children)
+    });
+    window.run_until_parked();
+    for (i, child) in [&children[0], &children[1], &children[0]].into_iter().enumerate() {
+        window.update(|w, cx| {
+            w.render_frame(cx);
+            assert_eq!(parent.read(cx).status(), Status::NeedsApproval);
+            assert_eq!(parent.read(cx).request_owner().unwrap().1, *child);
+            assert!(w.find(("dock-option", 0usize)).visible());
+            w.press("enter", cx);
+            assert!(child.read(cx).has_request());
+            if i == 0 {
+                w.press("down", cx);
+                // Cancellation and the next request arrive in the same frame.
+                child.update(cx, |s, cx| s.apply_records_for_test(&[
+                    Record::Out { at: 3, frame: json!({"type":"extension_ui_response","id":"same","cancelled":true}) },
+                    Record::In { at: 4, frame: json!({"type":"tool_execution_start","toolCallId":"next","toolName":"bash","args":{"command":"next"}}) },
+                    Record::In { at: 5, frame: json!({"type":"extension_ui_request","id":"second","method":"select","title":"dolina-approval:next","options":["allow","allow-session","deny"]}) },
+                ], false, cx));
+                assert!(child.read(cx).has_request());
+                parent.update(cx, |s, cx| s.relay_request(child, "one", true, cx));
+            } else {
+                parent.update(cx, |s, cx| s.relay_request(child, "", false, cx));
+            }
+        });
+        window.run_until_parked();
+    }
+    window.update(|_, cx| assert!(parent.read(cx).request_owner().is_none()));
 }

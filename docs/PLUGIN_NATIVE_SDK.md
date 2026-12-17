@@ -112,6 +112,14 @@ impl Render for Notes {
 
 接口可参照 [Reader 离线测试](../crates/dolina/src/workspace/linked_surface.rs)。旧式 [Test Lab 组合入口](../../dolina-testlab/desktop/src/main.rs)使用 `dolina::run_with_surfaces(&[], &[my_ui::SURFACE])` 静态登记，第一组为普通原生插件，第二组为服务视图。独立插件包由宿主加载模块，无需向客户端入口添加业务依赖。
 
+#### 只读请求断线恢复
+
+宿主对已授权的插件只读调用发送 `params._meta["dolina/managedRead"] = true`。服务收到后只尝试一次。遇到可恢复的故障时返回 `isError: true`，并在结果的 `_meta["dolina/readError"]` 填写 `network`（网络连接中断）、`team_database`（团队数据库连接中断）或 `busy`（服务繁忙）。不要把原始异常、地址、SQL 或凭据放入元数据。权限、登录、证书、参数错误和写入操作都不应标为可重试。
+
+- `Provider.backend.read` 在后台执行，第一次失败后等待 1 秒，第二次失败后等待 2 秒，最多尝试三次。
+- 需要持续恢复的页面用 `dolina_gpui::read_recovery::read_while_open`。它通过 `read_once` 每次只发出一个请求，等待时间从 1 秒起逐次翻倍，最长 30 秒。回调在发生临时故障和再次请求前检查页面生命周期与请求编号，若页面关闭、切换项目或用户手动刷新，返回 `false` 取消旧请求。应用结果前仍须检查请求编号。
+- 未声明故障类别时，宿主不会根据错误文案推测重试条件。按钮、任务提交和模型调用不参与此重试机制。
+
 ### 1.2 普通服务的任务按钮与进度
 
 在插件自己的本地 stdio 服务上使用既有 `contributes.tools` 和 `contributes.jobs`，无需声明报告页面。下面是文档预览插件的贡献片段。服务名为 `docs`，任务仅供交互运行。

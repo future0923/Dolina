@@ -15,6 +15,11 @@ pub struct Conversation {
 pub trait Tools: Send + Sync {
     fn active(&self) -> bool;
     fn read(&self, tool: &str, args: &Value) -> Result<Value, String>;
+    /// A page that owns its retry timer can observe a typed failure immediately.
+    /// Backends without typed errors keep their normal, non-retryable behavior.
+    fn read_once(&self, tool: &str, args: &Value) -> Result<Value, crate::read_recovery::ReadFailure> {
+        self.read(tool, args).map_err(Into::into)
+    }
     fn call(&self, tool: &str, args: Value) -> Result<Value, String>;
     fn revision(&self, notify: bool) -> u64;
     fn progress(&self, task: &str, tool: &str, id: &str) -> Result<Option<Value>, String>;

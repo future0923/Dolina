@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Result, err, mcp_rules::Rule};
+use crate::crew::development::scratch::MemberTest;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(600);
@@ -24,6 +25,8 @@ pub(crate) struct Prompt {
     pub server: String,
     pub tool: String,
     pub preview: String,
+    /// Only the local isolated runner can supply these, never an MCP caller.
+    pub member_tests: Option<Vec<MemberTest>>,
     pub category: Option<super::mcp_rules::Category>,
     pub project_rule: Option<String>,
     /// Set when the agent wants to operate an app on this Mac; the answer
@@ -53,11 +56,16 @@ struct Envelope {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Action {
     Epoch,
+    Checkpoint { epoch: u64, args: Value },
     Check {
         epoch: u64,
     },
     Tools {
         server: String,
+    },
+    Delivered {
+        server: String,
+        count: Option<usize>,
     },
     Call {
         epoch: u64,
@@ -116,11 +124,16 @@ pub(crate) struct Event {
 
 #[derive(Default)]
 struct Runtime {
+    progress: super::work::Progress,
+    work_enabled: bool,
+    // Owned by this process's gate, never shared with another chat or saved.
+    delivery: BTreeMap<String, Delivery>,
     closed: bool,
     sequence: u64,
     epoch: Option<u64>,
     allow_writes: bool,
     project_rules: bool,
+    full_access: bool,
     source_conversation: Option<agent_core::ConversationId>,
     pending: BTreeMap<u64, Request>,
     events: Vec<Event>,
@@ -144,6 +157,13 @@ pub(super) struct Shared {
 pub(crate) struct Gate {
     shared: Arc<Shared>,
     client: Client,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    Listed(usize),
+    Called,
+    Failed,
 }
 
 pub(super) fn token() -> Result<String> {
@@ -297,6 +317,10 @@ fn send(mut stream: &TcpStream, message: &impl Serialize) -> Result<()> {
 }
 
 impl Gate {
+    pub(crate) fn delivery(&self, server: &str) -> Option<Delivery> {
+        self.shared.state.lock().ok()?.delivery.get(server).copied()
+    }
+
     #[cfg(test)]
     pub(crate) fn listen() -> Result<Self> {
         Self::with_broker(None)
@@ -349,6 +373,11 @@ impl Gate {
         Ok(Self { shared, client })
     }
 
+    #[cfg(test)]
+    pub(super) fn reported(&self) -> bool {
+        self.shared.state.lock().unwrap().progress.reported
+    }
+
     pub(super) fn client(&self) -> Client {
         self.client.clone()
     }
@@ -359,16 +388,25 @@ impl Gate {
     }
 
     pub(crate) fn begin_with_project_rules(&self, allow_writes: bool, project_rules: bool) {
-        self.begin_turn(allow_writes, project_rules, None);
+        self.begin_turn(allow_writes, project_rules, None, false);
     }
 
-    pub(crate) fn begin_turn(&self, allow_writes: bool, project_rules: bool, source: Option<agent_core::ConversationId>) {
+    pub(crate) fn begin_turn(
+        &self,
+        allow_writes: bool,
+        project_rules: bool,
+        source: Option<agent_core::ConversationId>,
+        full_access: bool,
+    ) {
         if let Ok(mut state) = self.shared.state.lock() {
             state.sequence += 1;
             state.epoch = Some(state.sequence);
+            state.progress = Default::default();
             state.source_conversation = source;
             state.allow_writes = allow_writes;
             state.project_rules = allow_writes && project_rules;
+            state.work_enabled = state.project_rules;
+            state.full_access = state.project_rules && source.is_some() && full_access;
             state.pending.clear();
             state.events.clear();
             state.operating = None;
@@ -378,9 +416,50 @@ impl Gate {
         }
     }
 
+    // A handoff can use its own checkpoint without inheriting
+    // the previous agent's project approvals or bypass mode.
+    pub(crate) fn enable_work(&self) {
+        if let Ok(mut state)=self.shared.state.lock() {
+            state.work_enabled = state.epoch.is_some() && state.allow_writes && state.source_conversation.is_some();
+        }
+    }
+
+    pub(crate) fn track_work(&self, dir: std::path::PathBuf, profile: &super::work_plan::Profile) -> Option<String> {
+        let mut state = self.shared.state.lock().ok()?;
+        if !state.work_enabled || state.epoch.is_none() { return None; }
+        let session = state.source_conversation?.to_string();
+        let plan = super::work_plan::Plan::load(&dir);
+        let hint = plan.as_ref().map(|p| p.note());
+        state.progress.journal = Some(super::work_plan::Journal {
+            dir, plan, profile:profile.clone(), session,
+        });
+        hint
+    }
+
+    // Mode changes apply to subsequent calls. Never answer an outstanding prompt.
+    pub(crate) fn set_full_access(&self, enabled: bool) {
+        if let Ok(mut state) = self.shared.state.lock() {
+            state.full_access = enabled && state.project_rules
+                && state.epoch.is_some() && state.source_conversation.is_some();
+        }
+    }
+
+    // Only an explicit stop pauses the task. A normal turn end or an engine
+    // handoff closes the gate without rewriting the journal.
+    pub(crate) fn pause_work(&self) {
+        if let Ok(mut state) = self.shared.state.lock() {
+            state.work_enabled = false;
+            if let Some(journal) = &mut state.progress.journal
+                && journal.pause().is_err() {
+                log::warn!("could not persist task pause");
+            }
+        }
+    }
+
     pub(crate) fn stop(&self) {
         if let Ok(mut state) = self.shared.state.lock() {
             state.epoch = None;
+            state.progress = Default::default();
             state.pending.clear();
             state.operating = None;
             state.operating_window = None;
@@ -434,8 +513,9 @@ impl Gate {
         let shared = self.shared.clone();
         let epoch = shared.state.lock().ok()?.epoch?;
         Some(Box::new(move |commands| {
+            if commands.is_empty() { return false; }
             matches!(shared.ask_about(epoch, crate::crew::call::SERVER.into(), "子智能体独立测试".into(),
-                serde_json::json!({"隔离目录内分别执行":commands}),None,None,None), Ok(Decision::Once))
+                Value::Null, None, None, None, Some(commands)), Ok(Decision::Once))
         }))
     }
 
@@ -445,7 +525,7 @@ impl Gate {
         let shared = self.shared.clone();
         let epoch = shared.state.lock().ok().and_then(|state| state.epoch).expect("begin the gate first");
         let (server, tool) = (server.to_owned(), tool.to_owned());
-        std::thread::spawn(move || match shared.ask_about(epoch, server, tool, serde_json::json!({"text":"本次验收记录"}), project, None,None) {
+        std::thread::spawn(move || match shared.ask_about(epoch, server, tool, serde_json::json!({"text":"本次验收记录"}), project, None, None, None) {
             Ok(Decision::Once) => Outcome::Once,
             Ok(Decision::Project) => Outcome::Project,
             _ => Outcome::Denied,
@@ -526,6 +606,27 @@ fn handle(
     let mut result = None;
     let allowed = match envelope.action {
         Action::Epoch => epoch.is_some(),
+        Action::Checkpoint { epoch: expected, args } => {
+            let mut state = shared.state.lock().map_err(err)?;
+            result = Some(if state.epoch == Some(expected) && state.work_enabled && state.source_conversation.is_some() {
+                let assessed = state.progress.assess(args);
+                // Project fingerprinting and memory locking must not stall the
+                // approval channel. Revalidate the turn inside the memory transaction.
+                drop(state);
+                assessed.map(|(mut reply, save)| {
+                    if let Some(save) = save {
+                        let status = save.remember(|| shared.state.lock().is_ok_and(|s|
+                            s.epoch == Some(expected) && s.work_enabled
+                        )).unwrap_or("未保存，请核查权限及脱敏要求");
+                        reply["lesson"] = serde_json::json!(status);
+                    }
+                    reply
+                })
+            } else {
+                Err("本轮无法使用任务检查".into())
+            });
+            true
+        }
         Action::Check { epoch: expected } => epoch == Some(expected),
         Action::Approve {
             epoch: expected,
@@ -544,6 +645,11 @@ fn handle(
             let allowed = answer.is_ok();
             result = Some(answer.map(Value::Bool));
             allowed
+        }
+        Action::Delivered { server, count } => {
+            let mut state = shared.state.lock().map_err(err)?;
+            state.delivery.insert(server, count.map_or(Delivery::Failed, Delivery::Listed));
+            true
         }
         Action::Tools { server } => {
             result = Some(
@@ -565,6 +671,19 @@ fn handle(
                     .ok_or("没有 MCP 运行时")?
                     .call(shared, epoch, &server, &tool, args),
             );
+            if let Some(Ok(value)) = &mut result
+                && let Ok(mut state) = shared.state.lock()
+                && state.epoch == Some(epoch) && state.work_enabled && state.source_conversation.is_some()
+            {
+                state.progress.observe(&server, &tool, value);
+            }
+            // A merged MCP exposes search, not the individual server's list.
+            // Only a successful invocation confirms use of that service.
+            if matches!(&result, Some(Ok(value)) if value["isError"] != true)
+                && let Ok(mut state) = shared.state.lock()
+            {
+                state.delivery.insert(server, Delivery::Called);
+            }
             true
         }
     };
@@ -623,7 +742,7 @@ impl Shared {
         }
         let name = app.name.clone();
         let bundle = app.bundle_id.clone();
-        let decision = self.ask_about(expected, super::computer::SERVER.into(), tool, Value::Null, None, Some(app),None)?;
+        let decision = self.ask_about(expected, super::computer::SERVER.into(), tool, Value::Null, None, Some(app), None, None)?;
         let mut state = self.state.lock().map_err(err)?;
         match decision {
             _ if state.computer_stopped || state.epoch != Some(expected) => Err("用户已停止电脑控制".into()),
@@ -640,6 +759,10 @@ impl Shared {
                 Ok(true)
             }
         }
+    }
+
+    pub(super) fn full_access(&self, epoch: u64) -> bool {
+        self.state.lock().is_ok_and(|s| s.epoch == Some(epoch) && s.full_access)
     }
 
     pub(super) fn allows_project_rules(&self, epoch: u64) -> bool {
@@ -674,7 +797,7 @@ impl Shared {
         candidate: Option<&Rule>,
         category:Option<super::mcp_rules::Category>,
     ) -> Result<Decision> {
-        self.ask_about(expected, server, tool, args, candidate.map(|candidate| candidate.project.to_string_lossy().into_owned()), None,category)
+        self.ask_about(expected, server, tool, args, candidate.map(|candidate| candidate.project.to_string_lossy().into_owned()), None, category, None)
     }
 
     fn ask_about(
@@ -686,6 +809,7 @@ impl Shared {
         project: Option<String>,
         app: Option<super::computer::App>,
         category:Option<super::mcp_rules::Category>,
+        member_tests: Option<Vec<MemberTest>>,
     ) -> Result<Decision> {
         let mut state = self.state.lock().map_err(err)?;
         if state.epoch != Some(expected) || !state.allow_writes || state.pending.len() >= 8 {
@@ -697,7 +821,12 @@ impl Shared {
         let detail = if let Some(summary) = summary {
             summary
         } else if args.is_null() { String::new() } else { serde_json::to_string_pretty(&args).map_err(err)? };
-        let preview = std::iter::FromIterator::from_iter(detail.chars().take(3500));
+        let (title, preview) = if let Some(tests) = &member_tests {
+            let lines = tests.iter().map(|test| format!("成员 {} · {}", test.member, test.label)).collect::<Vec<_>>();
+            (Some("允许子智能体在隔离目录里运行测试？".into()), lines.join("\n"))
+        } else {
+            (title, detail.chars().take(3500).collect())
+        };
         let id = NEXT_PROMPT.fetch_add(1, Ordering::Relaxed);
         state.pending.insert(
             id,
@@ -707,6 +836,7 @@ impl Shared {
                     server,
                     tool,
                     preview,
+                    member_tests,
                     project_rule,
                     category,
                     app,
@@ -732,6 +862,7 @@ impl Shared {
         let decision = request.as_ref().and_then(|item| item.decided);
         let current = state.epoch == Some(expected) && Instant::now() < until;
         if let (true, Some(decision), Some(request)) = (current, decision, request)
+            && request.prompt.member_tests.is_none()
             && state.events.len() < 64
         {
             state.events.push(Event {
@@ -774,6 +905,10 @@ impl Client {
         self.pooled
     }
 
+    pub(super) fn delivered(&self, server: &str, count: Option<usize>) {
+        let _ = self.request(Action::Delivered { server:server.into(), count }, IO_TIMEOUT);
+    }
+
     pub(super) fn tools(&self, server: &str) -> Result<Vec<Value>> {
         let reply = self.request(
             Action::Tools {
@@ -800,6 +935,13 @@ impl Client {
         reply
             .result
             .ok_or_else(|| "MCP 运行时未返回调用结果".to_owned())?
+    }
+
+    pub(super) fn checkpoint(&self, args: &Value) -> Result<Value> {
+        self.request(Action::Checkpoint {
+            epoch: self.epoch()?,
+            args: args.clone(),
+        }, IO_TIMEOUT)?.result.ok_or("未返回任务检查结果")?
     }
 
     pub(super) fn epoch(&self) -> Result<u64> {
@@ -846,6 +988,28 @@ impl Client {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn delivery_is_scoped_to_one_agent_process_and_tracks_reloads() {
+        let first = Gate::listen().unwrap();
+        let other = Gate::listen().unwrap();
+        let client = first.client();
+        assert!(client.tools("db").is_err());
+        assert_eq!(first.delivery("db"), None);
+        client.delivered("db", Some(3));
+        assert_eq!(first.delivery("db"), Some(Delivery::Listed(3)));
+        assert_eq!(other.delivery("db"), None);
+        assert_eq!(first.delivery("docs"), None);
+        first.begin(false);
+        first.stop();
+        assert_eq!(first.delivery("db"), Some(Delivery::Listed(3)));
+        client.delivered("db", Some(0));
+        assert_eq!(first.delivery("db"), Some(Delivery::Listed(0)));
+        client.delivered("db", None);
+        assert_eq!(first.delivery("db"), Some(Delivery::Failed));
+        drop(first);
+        assert_eq!(Gate::listen().unwrap().delivery("db"), None);
+    }
 
     #[test]
     fn declared_preview_keeps_known_arguments_and_falls_back_for_unknown_fields() {

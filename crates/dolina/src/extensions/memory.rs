@@ -144,6 +144,8 @@ pub(crate) fn agent_name(id: &str) -> String {
 #[serde(default)]
 pub(crate) struct Source {
     #[serde(skip_serializing_if = "String::is_empty")]
+    pub environment: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub agent: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub session: String,
@@ -310,10 +312,13 @@ impl Store {
     /// proposed again.
     fn dismiss(&mut self, index: usize) {
         let item = &self.items[index];
-        if item.origin != FROM_INFERRED {
+        let text = if item.origin == FROM_INFERRED {
+            norm(&item.text)
+        } else if item.tags.iter().any(|tag| tag == "project-lesson") {
+            lesson_key(item)
+        } else {
             return;
-        }
-        let text = norm(&item.text);
+        };
         if !self.meta.dismissed.contains(&text) {
             self.meta.dismissed.push(text);
             let excess = self.meta.dismissed.len().saturating_sub(MAX_DISMISSED);
@@ -481,6 +486,19 @@ pub(crate) enum Saved {
 /// scope, not archived, is not added again. One distilled from a conversation
 /// is in use once CONFIRMS conversations proposed it.
 pub(crate) fn save(root: &Path, input: Input, origin: &str, source: Option<Source>) -> Result<Saved> {
+    save_guarded(root, input, origin, source, || true)
+}
+
+fn lesson_key(item: &Memory) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(serde_json::to_vec(&item.scope).unwrap_or_default());
+    hash.update([0]);
+    hash.update(norm(&item.text));
+    format!("lesson:{:x}", hash.finalize())
+}
+
+pub(super) fn save_guarded(root: &Path, input: Input, origin: &str, source: Option<Source>, active: impl FnOnce() -> bool) -> Result<Saved> {
     let at = now();
     let mut new = Memory {
         id: String::new(),
@@ -515,9 +533,12 @@ pub(crate) fn save(root: &Path, input: Input, origin: &str, source: Option<Sourc
         new.sources.push(source);
     }
     change(root, |store, at| {
+        if !active() { return Err("本轮任务已结束".into()); }
         let text = norm(&new.text);
-        if origin == FROM_INFERRED
-            && (store.meta.dismissed.contains(&text)
+        let lesson = new.tags.iter().any(|t| t == "project-lesson");
+        if (origin == FROM_INFERRED || lesson)
+            && ((origin == FROM_INFERRED && store.meta.dismissed.contains(&text))
+                || (lesson && store.meta.dismissed.contains(&lesson_key(&new)))
                 || store.items.iter().any(|item| {
                     item.scope == new.scope
                         && matches!(item.status, MemoryStatus::Archived | MemoryStatus::Superseded)
@@ -1242,6 +1263,9 @@ pub(crate) fn digest(root: &Path, project: Option<&Path>, agent: Option<&str>) -
     let pool = ranked(memories(root)?, now())
         .into_iter()
         .filter(|item| item.scope.reaches(project, agent))
+        // Work history is delivered as untrusted project context with a
+        // freshness check, never as an unconditional system instruction.
+        .filter(|item| !item.tags.iter().any(|tag| tag=="project-lesson"))
         .collect::<Vec<_>>();
     let scopes = pool.iter().map(|item| &item.scope).collect::<BTreeSet<_>>();
     let budget = scopes

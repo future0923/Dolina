@@ -33,7 +33,8 @@ http.createServer(async (req, res) => {
   };
   emit("response.created", { response });
   let item;
-  if (process.env.DOLINA_SMOKE_SLOW === "1" || request.input?.some((i) => i.type === "function_call_output")) {
+  if (process.env.DOLINA_SMOKE_TEXT === "1" || process.env.DOLINA_SMOKE_SLOW === "1" ||
+      request.input?.some((i) => i.type === "function_call_output")) {
     item = { id: "msg_" + id, type: "message", role: "assistant", status: "in_progress", content: [] };
     emit("response.output_item.added", { output_index: 0, item });
     const part = { type: "output_text", text: "", annotations: [] };

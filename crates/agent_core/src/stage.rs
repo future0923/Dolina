@@ -3,6 +3,10 @@
 //! step, and an outgoing frame before it is written, so the log always
 //! rebuilds what the window showed.
 
+mod packed;
+mod context;
+pub use context::REFERENCE_HEADER;
+
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -60,7 +64,11 @@ impl StageLog {
         let mut records = Vec::new();
         let mut line = Vec::new();
         while reader.read_until(b'\n', &mut line)? > 0 {
-            if let Ok(record) = serde_json::from_slice(&line) {
+            if line.starts_with(b"{\"Deltas\":") || line.starts_with(b"{\"Images\":") {
+                if let Err(error) = packed::decode(path, &line, &mut records) {
+                    log::warn!("cannot recover packed stage entry: {error}");
+                }
+            } else if let Ok(record) = serde_json::from_slice(&line) {
                 records.push(record);
             }
             line.clear();
@@ -104,7 +112,9 @@ impl StageLog {
         logs.sort_by(|a, b| b.0.cmp(&a.0));
         for (index, (modified, path)) in logs.iter().enumerate() {
             if index >= keep || now.duration_since(*modified).unwrap_or_default() > max_age {
-                let _ = std::fs::remove_file(&path);
+                if std::fs::remove_file(&path).is_ok() {
+                    let _ = std::fs::remove_dir_all(path.with_extension("images"));
+                }
             }
         }
     }
@@ -267,16 +277,25 @@ impl StageRunner {
     }
 
     pub fn send_recorded(&mut self, message: &UserMessage, dir: PathBuf) -> Result<(), Rejection> {
+        self.send_recorded_with_context(message, dir, None).map(|_| ())
+    }
+
+    /// Scope the note to the outgoing user prompt. No synthetic turn or
+    /// additional user log entry, including on rejected or queued sends.
+    /// Returns whether a note was actually attached to a submitted prompt.
+    pub fn send_recorded_with_context(
+        &mut self, message: &UserMessage, dir: PathBuf, note: Option<&str>,
+    ) -> Result<bool, Rejection> {
         if self.driver.queues(message) {
             if self.process.is_none() {
                 return Err(Rejection("智能体未运行".into()));
             }
             self.use_log_directory(dir);
             self.queue(message);
-            return Ok(());
+            return Ok(false);
         }
         let frames = self.driver.send(message)?;
-        self.write_with_log(frames, Some(dir))
+        self.write_with_log(frames, Some(dir), note)
     }
 
     fn queue(&mut self, message: &UserMessage) {
@@ -341,24 +360,29 @@ impl StageRunner {
     }
 
     fn write(&mut self, frames: Vec<Value>) -> Result<(), Rejection> {
-        self.write_with_log(frames, None)
+        self.write_with_log(frames, None, None).map(|_| ())
     }
 
-    fn write_with_log(&mut self, frames: Vec<Value>, mut dir: Option<PathBuf>) -> Result<(), Rejection> {
+    fn write_with_log(&mut self, frames: Vec<Value>, mut dir: Option<PathBuf>, mut note: Option<&str>) -> Result<bool, Rejection> {
+        let mut attached = false;
         for frame in frames {
             let Some(process) = self.process.clone() else {
                 return Err(Rejection("智能体未运行".into()));
             };
             // On a broken pipe the driver must not pretend the prompt started.
             let at = now_ms();
-            let wire = self.driver.wire_frame(&frame);
+            let mut wire = self.driver.wire_frame(&frame);
+            if let Some(text) = note && context::append(wire.get_or_insert_with(|| frame.clone()), text) {
+                attached = true;
+                note = None;
+            }
             process.write(wire.as_ref().unwrap_or(&frame)).map_err(|error| Rejection(error.to_string()))?;
             if let Some(dir) = dir.take() {
                 self.use_log_directory(dir);
             }
             self.record(Record::Out { at, frame });
         }
-        Ok(())
+        Ok(attached)
     }
 
     fn record(&mut self, record: Record) {
@@ -385,7 +409,10 @@ impl StageRunner {
     }
 
     fn close_log(&mut self) {
-        self.log = None;
+        if let Some(log) = self.log.take() {
+            drop(log.file);
+            packed::schedule(log.path);
+        }
         self.log_attempted = false;
     }
 }

@@ -16,6 +16,11 @@ struct Item {
     #[serde(rename = "fixIcon")]
     fix_icon: Option<String>,
 }
+impl Item {
+    fn needs_attention(&self) -> bool {
+        !matches!(self.state.as_str(), "ok" | "optional")
+    }
+}
 #[derive(Deserialize)]
 struct Repair {
     id: String,
@@ -37,6 +42,7 @@ pub(super) struct Environment {
     checked: Option<String>,
     pending: Option<(String, String)>,
     busy: bool,
+    expanded: bool,
     error: Option<String>,
 }
 impl Environment {
@@ -51,7 +57,7 @@ impl Environment {
         if self.checked.is_none() {
             return ("正在检查环境".into(), State::Off);
         }
-        let count = self.snapshot.items.iter().filter(|i| i.state != "ok").count();
+        let count = self.snapshot.items.iter().filter(|i| i.needs_attention()).count();
         if count > 0 { (format!("{count} 项环境要处理"), State::Warn) }
         else { ("服务运行中".into(), State::Ok) }
     }
@@ -176,6 +182,7 @@ pub(super) fn panel(
             checked: None,
             pending: None,
             busy: false,
+            expanded: false,
             error: None,
         };
         p.refresh(None, cx);
@@ -193,7 +200,7 @@ impl Render for Environment {
                 .snapshot
                 .items
                 .iter()
-                .filter(|i| i.state != "ok")
+                .filter(|i| i.needs_attention())
                 .count();
             format!(
                 "{t} 检查 · {}",
@@ -217,7 +224,16 @@ impl Render for Environment {
                 h_flex()
                     .flex_wrap()
                     .gap(px(8.))
-                    .child(meta("环境检查"))
+                    .child(
+                        div().text_size(px(11.5)).text_color(color(theme::FAINT))
+                            .child(super::plugin_page::disclosure(
+                                "tl-health-toggle", "环境检查", "环境检查", self.expanded, cx,
+                                |panel, cx| {
+                                    panel.expanded = !panel.expanded;
+                                    cx.notify();
+                                },
+                            )),
+                    )
                     .child(meta(status))
                     .child(div().flex_1())
                     .child(
@@ -236,11 +252,13 @@ impl Render for Environment {
             .border_1()
             .border_color(color(theme::LINE))
             .overflow_hidden();
-        for (index, item) in self.snapshot.items.iter().enumerate() {
+        let visible = if self.expanded { self.snapshot.items.as_slice() } else { &[] };
+        for (index, item) in visible.iter().enumerate() {
             let active = running.filter(|j| j.id == item.id);
             let tone = match item.state.as_str() {
                 _ if active.is_some() => theme::ACCENT,
                 "ok" => theme::GREEN,
+                "optional" => theme::MUTED,
                 "warning" => theme::ACCENT_TEXT,
                 _ => theme::RED,
             };
@@ -249,6 +267,7 @@ impl Render for Environment {
             } else {
                 Icon::new(match item.state.as_str() {
                     "ok" => IconName::Check,
+                    "optional" => IconName::Minus,
                     "warning" => IconName::TriangleAlert,
                     _ => IconName::X,
                 })
@@ -323,7 +342,7 @@ impl Render for Environment {
             }
             rows = rows.child(row);
         }
-        panel.child(rows).when_some(
+        panel.when(!visible.is_empty(), |panel| panel.child(rows)).when_some(
             self.snapshot.background.zip(self.plugin.declarations.environment().and_then(|e| e.background)),
             |panel, (on, explanation)| {
                 let action = if on { "off" } else { "on" };

@@ -22,6 +22,8 @@ pub enum PermissionMode {
     Ask,
     /// Edit files freely, ask before running commands.
     AcceptEdits,
+    /// Native model review of escalation requests, never a bypass fallback.
+    Auto,
     /// Never ask.
     Bypass,
 }
@@ -61,6 +63,25 @@ pub struct AgentDescriptor {
 }
 
 impl AgentDescriptor {
+    pub fn conversation_modes(&self) -> impl Iterator<Item = &'static ModeEntry> {
+        self.modes.iter().filter(|entry| !matches!(entry.mode, PermissionMode::ReadOnly | PermissionMode::Plan))
+    }
+
+    /// Fall back only towards stricter modes. Codex workspace writes also
+    /// allow commands, which would broaden an edits-only grant.
+    pub fn inherited_mode(&self, parent: &AgentDescriptor, mode: PermissionMode) -> Option<PermissionMode> {
+        use PermissionMode::*;
+        let candidates: &[PermissionMode] = match mode {
+            ReadOnly | Plan => &[ReadOnly, Plan],
+            Ask => &[Ask],
+            AcceptEdits if self.id == "codex" && parent.id != "codex" => &[Ask],
+            AcceptEdits => &[AcceptEdits, Ask],
+            Auto => &[Auto, AcceptEdits, Ask],
+            Bypass => &[Bypass, Auto, AcceptEdits, Ask],
+        };
+        candidates.iter().copied().find(|m| self.mode(*m).is_some())
+    }
+
     pub fn mode(&self, mode: PermissionMode) -> Option<&'static ModeEntry> {
         self.modes.iter().find(|entry| entry.mode == mode)
     }
@@ -77,8 +98,21 @@ pub struct Launch {
     pub extensions: ExtensionSet,
 }
 
+/// Native history policy for a single process launch. Dolina's own stage
+/// logs are independent of the provider's persistence.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SessionPersistence {
+    #[default]
+    Native,
+    Ephemeral,
+    /// A private directory for providers that require a file to resume.
+    Managed(PathBuf),
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtensionSet {
+    #[serde(skip)]
+    pub persistence: SessionPersistence,
     pub mcp: Vec<McpLaunch>,
     pub skills: Vec<PathBuf>,
     pub skill_root: Option<PathBuf>,
@@ -98,6 +132,9 @@ pub struct ExtensionSet {
     pub user_preferences: Option<String>,
     #[serde(skip)]
     pub runtime_search: bool,
+    /// Test task selected by the user. Never inferred from arbitrary prompt text.
+    #[serde(skip)]
+    pub test_service: Option<String>,
     pub skill_instructions: Option<String>,
     /// MCP servers in `mcp` whose permissions Dolina enforces, including
     /// its bounded read-only tools. The agent need not ask a second time.

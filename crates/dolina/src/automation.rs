@@ -442,6 +442,7 @@ pub async fn execute(run: Execution, executor: gpui_kit::BackgroundExecutor) -> 
     let mode = PermissionMode::ReadOnly;
     let adapter = run.agent.adapter();
     let mut launch = Launch { cwd: run.plan.project, mode, extra_dirs: vec![], resume: None, extensions: Default::default() };
+    launch.extensions.persistence = agent_core::SessionPersistence::Ephemeral;
     let injected = run.model.as_ref().is_some_and(|m| m.provider.starts_with("pg-"));
     if let Some(m) = run.model.as_ref().filter(|_| injected) {
         let paths = crate::model_config::Paths::detect();

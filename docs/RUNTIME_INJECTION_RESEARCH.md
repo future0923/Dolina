@@ -87,7 +87,7 @@
 - [Session](../crates/dolina/src/session.rs) 在发送前安排后台准备。冷缓存读取最多等待约 55 毫秒，发送流程为这项后台工作预留 80 毫秒。没有可用值时按引擎省略提示或使用 unknown。时间上限只针对准备工作，不代表整轮耗时。
 - [OpenCode](../crates/agent_acp/src/opencode.rs) 在 2.4.5 及以上的 2.x 使用当前进程的临时插件。提交前原子发布快照，工具结束后异步更新。[插件](../crates/agent_acp/src/opencode_stream.mjs) 在每次主会话请求时读取有效数据，只追加过滤后的固定字段和说明。单次等待读取最多 60 毫秒，文件缺失、过期、会话不符或插件不可用就跳过。发送前等待解决了恢复时请求和文件写入顺序不确定的问题。工具后的异步刷新依然可能赶不上紧接着的请求。
 - [Claude Code](../crates/agent_claude/src/driver.rs) 在 UserPromptSubmit、PostToolUse 和 PostToolUseFailure 检查变化，过滤子代理、未知回调、不同会话和中断。符合条件的 Bash 126/127 诊断只触发重新检查。回调不修改审批结果。原生会话可保留附件及请求记录。
-- [Codex](../crates/agent_codex/src/driver.rs) 仅在空闲且有待提交的用户输入时，通过稳定接口发送 developer 项。未变化不重复发送。明确返回错误后本进程退回静态指令，2 秒内没收到确认则中止本次提交并恢复草稿，不自动重发。原生记录一旦追加不能撤回。执行中和 steer 不追加，主线程命令返回 126/127 时刷新本地缓存，待下轮再发送。两种保留历史的引擎在恢复进程或压缩后会重新提供状态。
+- [Codex](../crates/agent_codex/src/driver.rs) 仅在空闲且有待提交的用户输入时，通过稳定接口发送 developer 项。未变化不重复发送。明确返回错误后本进程退回静态指令。Codex 要等新线程初始化完成才确认这项更新，首轮可能需要几秒，所以等待确认算作智能体启动的一部分，与启动共用连接时限（Codex 为 15 秒）。超时后提示「智能体连接超时」，中止本次提交并恢复草稿，不自动重发。原生记录一旦追加不能撤回。执行中和 steer 不追加，主线程命令返回 126/127 时刷新本地缓存，待下轮再发送。两种保留历史的引擎在恢复进程或压缩后会重新提供状态。
 - [StageRunner](../crates/agent_core/src/stage.rs) 将内部确认、钩子载荷和回复与宿主会话日志分开。提示不拼入用户正文或设置页的稳定快照。模型仍可能在自己的输出里复述收到的内容。
 
 **应用级验收**　使用 [real_search_environment](../crates/dolina/src/workspace/command_tests.rs) 通过 Dolina 的 Session、StageRunner 和真实 CLI 运行。每个样本使用单独的临时 HOME、配置副本、项目、会话和 PATH。使用 magpie 网关配置的 qoder/dfmodel，Claude Code 在应用内回报的模型名为 default，测试配置和进程环境均指定 qoder/dfmodel。只检查模型是否能读到当前事实，测试不允许模型调用工具。

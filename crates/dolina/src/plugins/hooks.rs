@@ -99,7 +99,7 @@ pub(crate) fn attach_notes(mut text: String, notes: &[String]) -> String {
 
 /// What the user typed, without the notes hooks added for the agent.
 pub(crate) fn strip_notes(text: &str) -> &str {
-    text.rsplit_once(NOTE_MARKER)
+    text.split_once(NOTE_MARKER)
         .map_or(text, |(typed, _)| typed)
 }
 

@@ -139,7 +139,20 @@ pub(crate) fn mcp_title(tool: &Tool) -> Option<(String, String)> {
         "find_task" if task_tool => format!("按编号查 {}", text("id")),
         "list_my_tasks" if task_tool => "读取我的待办".to_owned(),
         "propose_writeback" if task_tool => format!("提议写回 {} {}", kind(&text("kind")), text("id")),
-        "memory_search" => format!("搜索「{}」", text("query")),
+        "memory_search" if text("query").trim().is_empty() => {
+            let scope = memory_scope(args);
+            let tags = args["tags"].as_array().is_some_and(|items| items.iter()
+                .any(|v| v.as_str().is_some_and(|t| !t.trim().is_empty())));
+            let kind = !text("kind").trim().is_empty();
+            let action = match (tags, kind) {
+                (true, true) => "按标签和类型查看",
+                (true, false) => "按标签查看",
+                (false, true) => "按类型查看",
+                _ => "查看",
+            };
+            format!("{action}{scope}记忆")
+        }
+        "memory_search" => format!("搜索「{}」", text("query").trim()),
         "knowledge_search" => format!("搜索「{}」", text("query")),
         "view_image" if image_server(server) => "查看图像".to_owned(),
         "run_script" if computer_server(server) => {
@@ -158,6 +171,34 @@ pub(crate) fn mcp_title(tool: &Tool) -> Option<(String, String)> {
         _ => name.to_owned(),
     };
     Some((source, action))
+}
+
+fn memory_scope(args: &Value) -> &'static str {
+    match args["scope"].as_str().unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+        "project" => "项目",
+        "global" => "全局",
+        _ => "",
+    }
+}
+
+// Translate only the built-in empty result for display, including old sessions.
+// Preserve tool output for model history, references and external providers.
+fn memory_empty_result(tool: &Tool) -> Option<String> {
+    let ("dolina-memory" | "dolina_memory", "memory_search", args) = mcp_identity(tool)? else {
+        return None;
+    };
+    let output = tool.output.trim();
+    if tool.status != ToolStatus::Done || output.contains('\n') || !output.ends_with(')') {
+        return None;
+    }
+    let scope = memory_scope(args);
+    if output.starts_with("Nothing is remembered here yet. (looked in: ") {
+        let filtered = args["tags"].as_array().is_some_and(|v| !v.is_empty())
+            || args["kind"].as_str().is_some_and(|t| !t.trim().is_empty());
+        return Some(if filtered { format!("没有符合条件的{scope}记忆。") } else { format!("暂无{scope}记忆。") });
+    }
+    (output.starts_with("Nothing remembered matches ") && output.contains(". (looked in: "))
+        .then(|| format!("没有符合条件的{scope}记忆。"))
 }
 
 fn computer_server(server: &str) -> bool {
@@ -394,6 +435,27 @@ pub(crate) fn compaction_progress_row() -> AnyElement {
         .child(notice("正在压缩上下文…".into(), Level::Info)).into_any_element()
 }
 
+/// The message just sent, shown while its agent starts and before the agent records it.
+pub(crate) fn launch_row(session: &Entity<Session>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let (preview, first) = {
+        let state = session.read(cx);
+        (state.launch_preview(), state.items.is_empty())
+    };
+    let Some((text, files, since, label)) = preview else { return div().into_any_element(); };
+    let shown = entrance(since, ITEM_ENTRANCE, window, cx);
+    let tail = turn_tail(session, crate::session::TurnTail::Live { label, elapsed: since.map(|at| at.elapsed()) }, cx);
+    div()
+        .relative()
+        .top(px((1. - shown) * 8.))
+        .opacity(shown)
+        .w_full()
+        .when(!first, |row| row.pt(px(14.)))
+        .pb(px(LAST_ROW_PADDING))
+        .child(user_message(crate::session::LAUNCH_ROW_ID, text.into(), files, session, false, window, cx))
+        .child(div().mt(px(10.)).child(tail))
+        .into_any_element()
+}
+
 /// One row of the virtual list.
 pub fn render_row(session: &Entity<Session>, index: usize, narrow: bool, window: &mut Window, cx: &mut App) -> AnyElement {
     let (hidden, display, fork_note, note_first) = {
@@ -423,7 +485,7 @@ pub fn render_row(session: &Entity<Session>, index: usize, narrow: bool, window:
                 || text.starts_with("压缩没有完成：")));
         // Compaction feedback updates in place, instead of entering as a new message.
         let born = item.filter(|_| !replacing_progress).and_then(|item| item.born);
-        (index + 1 == state.items.len() && !state.gate && !state.context_progress(), born,
+        (index + 1 == state.items.len() && !state.gate && !state.context_progress() && !state.launch_row(), born,
             index > 0 && item.is_some_and(|item| matches!(item.kind, ItemKind::User { .. })), leaving)
     };
     let highlight = session.read(cx).search_hit.filter(|(id, _)| session.read(cx).items.get(index).is_some_and(|item| item.id == *id))
@@ -551,7 +613,9 @@ fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, na
             };
             tool_row(session, id, tool, expand, kind, &members, fold, window, cx)
         }
-        ItemKind::Notice { text, level } => notice(text.clone().into(), *level),
+        ItemKind::Notice { text, level } => session_grant_line(session, id, cx)
+            .or_else(|| member_approval_line(session_ref, id, cx))
+            .unwrap_or_else(|| notice(text.clone().into(), *level)),
         ItemKind::Question(question) => dialog_line(question.title.clone(), question.kind, question.answer.as_ref()),
         ItemKind::Todos(todos) => plan_summary(session, item, todos, motion, session_ref.plan_stopped(id)),
     }
@@ -717,8 +781,6 @@ fn wrapped_rows(window: &Window, style: &gpui_kit::TextStyle, text: &SharedStrin
 struct Fold { height: f32, alpha: f32, angle: f32 }
 
 impl Fold {
-    const OPEN: Self = Self { height: 1., alpha: 1., angle: 1. };
-
     fn new(open: bool, changed: Option<Instant>, reduced: bool) -> Self {
         let amount = |duration: Duration, curve| {
             let t = changed.filter(|_| !reduced).map_or(1., |time| (time.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.));
@@ -838,7 +900,7 @@ pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attach
         text
     };
     let copied = text.clone();
-    let message = crate::message_refs::body(&text, &session.cwd, &[], false,
+    let message = crate::message_refs::body(&text, session.extension_overrides.task.as_ref(), &session.cwd, &[], false,
         crate::slash::commands(session, cx), cx.theme().mono_font_family.clone());
     let tiles = files.iter().enumerate().map(|(index, file)| {
         let preview = files.clone();
@@ -855,11 +917,12 @@ pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attach
     if let Some(edit) = session.message_edit.as_ref().filter(|edit| edit.row == id) {
         return message_editor(source, edit, tiles, window, cx);
     }
-    let can_edit = session.can_edit_message(id, cx);
+    let launching = id == crate::session::LAUNCH_ROW_ID;
+    let can_edit = !launching && session.can_edit_message(id, cx);
     let timestamp = session.index_of(id).and_then(|index| session.items[index].sent_at).and_then(message_time);
     let edit_source = source.clone();
     let edit_focus = focus.clone();
-    let plugin_menu = !crate::plugins::declarative::menu_rows(session, crate::plugins::declarative::MenuLocation::Message, cx).is_empty()
+    let plugin_menu = !launching && (!crate::plugins::declarative::menu_rows(session, crate::plugins::declarative::MenuLocation::Message, cx).is_empty()
         || task_visibility.is_some_and(|cached| {
             // Checking the current task connection reads the library and credentials metadata.
             // Cache visibility during hover animations; menu actions still recheck the live target.
@@ -872,7 +935,7 @@ pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attach
                 cached.read(cx).set(Some((stamp,visible)));
                 visible
             }
-        });
+        }));
     let session_id = source.entity_id();
     let controls = h_flex().id(("message-actions", id)).relative().gap(px(2.)).opacity(opacity)
         .when(group, |bar| bar.left(px((1. - opacity) * 4.)))
@@ -1073,7 +1136,7 @@ fn tool_row(
         }
         _ => {}
     }
-    let approval_line = match &tool.approval {
+    let approval_line = session_grant_line(session, id, cx).or_else(|| match &tool.approval {
         Some(ApprovalOutcome::Allowed { edited: Some(_), .. }) => {
             Some(resolved_line(Lucide::ShieldCheck, color(theme::GREEN), "已允许你修改后的命令".into(), Some(target), None, cx))
         }
@@ -1087,7 +1150,7 @@ fn tool_row(
             cx,
         )),
         _ => None,
-    };
+    });
     let approval_line = approval_line.or(match mcp {
         Some(McpLine::Resolved(line)) => Some(line),
         _ => None,
@@ -1102,6 +1165,44 @@ fn tool_row(
         Some(line) => v_flex().w_full().gap(px(10.)).child(line).child(step).into_any_element(),
         None => step,
     }
+}
+
+fn member_approval_line(session: &Session, id: u64, cx: &App) -> Option<AnyElement> {
+    use crate::session::approval::MemberDecision;
+    let target = Some("dolina-crew · 子智能体独立测试".to_owned());
+    Some(match session.member_decision(id)? {
+        MemberDecision::Waiting => waiting_line(Lucide::ShieldCheck, "等你批准", target, "在下方处理", cx),
+        MemberDecision::Once => resolved_line(Lucide::ShieldCheck, color(theme::GREEN), "已允许这一次".into(), target, None, cx),
+        MemberDecision::Denied => resolved_line(Lucide::ShieldX, color(theme::RED), "已拒绝".into(), target, None, cx),
+        MemberDecision::Cancelled => resolved_line(Lucide::ShieldCheck, color(theme::FAINT), "审批已取消".into(), target, None, cx),
+    })
+}
+
+fn session_grant_line(session: &Entity<Session>, id: u64, cx: &App) -> Option<AnyElement> {
+    let (summary, active, reused) = session.read(cx).grant_line(id)?;
+    let label = match (active, reused) {
+        (true, false) => "本次对话已允许",
+        (true, true) => "已按本次对话授权允许",
+        (false, false) => "已撤回本次对话授权",
+        (false, true) => "已允许",
+    };
+    let click = session.clone();
+    let keyboard = session.clone();
+    Some(h_flex().w_full().gap(px(9.)).text_size(px(14.)).text_color(color(theme::MUTED))
+        .child(icon(Lucide::ShieldCheck).size(px(16.)).text_color(color(if active { theme::GREEN } else { theme::FAINT })))
+        .child(div().flex_none().child(label))
+        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
+            .font_family(mono(cx)).text_size(px(13.)).text_color(color(theme::TEXT_2)).child(summary.to_owned()))
+        .when(active, |row| row.child(div().id(("revoke-session", id)).test_support().role(Role::Button)
+            .aria_label("撤回授权").tab_index(0).flex_none().ml(px(6.)).rounded(px(3.)).underline().cursor_pointer()
+            .hover(|style| style.text_color(color(theme::TEXT_2)))
+            .border_1().border_color(gpui_kit::transparent_black()).focus_visible(|style| style.border_color(color(theme::ACCENT)))
+            .on_click(move |_, _, cx| click.update(cx, |s, cx| s.revoke_grant(id, cx)))
+            .on_key_down(move |event, _, cx| if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                keyboard.update(cx, |s, cx| s.revoke_grant(id, cx));
+            }).child("撤回授权")))
+        .into_any_element())
 }
 
 enum McpLine {
@@ -1357,8 +1458,6 @@ fn run_step(
 ) -> AnyElement {
     let running = tool.status == ToolStatus::Running;
     let watch = session.read(cx).watch(id);
-    let open = expanded || (running && watch.is_none());
-    let fold = if running && watch.is_none() { Fold::OPEN } else { fold };
     let command = command_of(tool);
     let font = mono(cx);
     let label = if let Some(watch) = watch { watch.label() } else if running { "正在运行" } else if tool.status == ToolStatus::Pending { "等待运行" } else { "运行了" };
@@ -1370,8 +1469,13 @@ fn run_step(
                 .font_family(font.clone()).text_size(px(13.))
                 .text_color(step_tint(lit, theme::TEXT_2)).child(command.clone()),
         );
+    let keyboard = session.clone();
+    let header = step_head(("step", id)).aria_expanded(expanded).on_click(toggle(session, id))
+        .on_key_down(move |event, _, cx| if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+            cx.stop_propagation();
+            keyboard.update(cx, |s, cx| s.toggle_expanded(id, cx));
+        });
     let head = if let Some(watch) = watch {
-        let keyboard = session.clone();
         let gap = px(if narrow { 6. } else { 8. });
         let row = if running {
             h_flex().min_w_0().child(running_line(("tool-sweep", id), move |lit| {
@@ -1380,20 +1484,12 @@ fn run_step(
         } else {
             contents(false)
         };
-        step_head(("step", id)).aria_expanded(open).on_click(toggle(session, id))
-            .on_key_down(move |event, _, cx| if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                cx.stop_propagation();
-                keyboard.update(cx, |s, cx| s.toggle_expanded(id, cx));
-            })
-            .child(row.w_full().gap(gap).child(watch.timing(narrow)).child(chevron(true, fold.angle)))
-            .into_any_element()
+        header.child(row.w_full().gap(gap).child(watch.timing(narrow)).child(chevron(true, fold.angle)))
     } else if running {
-        tool_header(id, true, open, session, move |lit| contents(lit)
-            .child(chevron(true, fold.angle).text_color(step_tint(lit, theme::FAINT))).into_any_element())
+        header.child(running_line(("tool-sweep", id), move |lit| contents(lit)
+            .child(chevron(true, fold.angle).text_color(step_tint(lit, theme::FAINT))).into_any_element()))
     } else {
-        step_head(("step", id)).aria_expanded(open).on_click(toggle(session, id))
-            .child(contents(false).children(step_meta(tool)).child(chevron(true, fold.angle)))
-            .into_any_element()
+        header.child(contents(false).children(step_meta(tool)).child(chevron(true, fold.angle)))
     };
     let body = (fold.height > 0. && (watch.is_some() || !tool.output.trim().is_empty())).then(|| {
         let lines: Vec<&str> = tool.output.lines().collect();
@@ -1447,7 +1543,7 @@ fn other_step(session: &Entity<Session>, id: u64, tool: &Tool, expanded: bool, f
             .into_any_element()
     };
     let body = (fold.height > 0. && !tool.output.trim().is_empty()).then(|| {
-        let mut text = tool.output.clone();
+        let mut text = memory_empty_result(tool).unwrap_or_else(|| tool.output.clone());
         if let Some((server, "run_script", args)) = mcp_identity(tool)
             && computer_server(server)
             && let Some(code) = args["code"].as_str()
@@ -1799,6 +1895,14 @@ fn seconds(duration: Duration) -> String {
     if ms < 10_000 { format!("{:.1} 秒", ms as f64 / 1000.) } else { format_ms(ms) }
 }
 
+pub(crate) fn live_status(id: impl Into<ElementId>, text: impl Into<SharedString>) -> AnyElement {
+    h_flex().id(id).test_support()
+        .h(px(22.)).gap(px(9.)).text_size(px(14.)).text_color(color(theme::FAINT))
+        .child(icon(Lucide::Clock).size(px(14.)))
+        .child(running_label("status-sweep", text))
+        .into_any_element()
+}
+
 fn turn_tail(session: &Entity<Session>, tail: crate::session::TurnTail, cx: &App) -> AnyElement {
     let detail = match tail {
         crate::session::TurnTail::Live { label, elapsed } => {
@@ -1806,10 +1910,7 @@ fn turn_tail(session: &Entity<Session>, tail: crate::session::TurnTail, cx: &App
                 Some(elapsed) if elapsed >= Duration::from_secs(1) => format!("{label} · {}", format_ms(elapsed.as_millis() as u64)),
                 _ => label,
             };
-            return h_flex().h(px(22.)).gap(px(9.)).text_size(px(14.)).text_color(color(theme::FAINT))
-                .child(icon(Lucide::Clock).size(px(14.)))
-                .child(running_label("turn-wait-sweep", text))
-                .into_any_element();
+            return live_status("turn-wait", text);
         }
         crate::session::TurnTail::Done(detail) => detail,
     };
@@ -2004,6 +2105,33 @@ mod reasoning_tests {
         assert_eq!((server, call.method), ("next", "lookup"));
         assert_eq!(call.args, &json!({"id":2}));
         assert_eq!(call.state, super::CallState::Failed);
+    }
+
+    #[test]
+    fn memory_calls_describe_filters_and_keep_the_original_payload() {
+        use serde_json::json;
+        let mut tool = agent_core::Tool {
+            call_id: String::new(), name: "mcp__dolina_memory__memory_search".into(),
+            input: json!({"scope":"project","tags":["project-lesson"]}),
+            output: "Nothing is remembered here yet. (looked in: project /tmp/fixture)".into(),
+            status: agent_core::ToolStatus::Done, duration_ms: None, kind: None, locations: vec![], diffs: vec![],
+            approval_request: None, approval_prompt: None, approval: None,
+        };
+        assert_eq!(super::mcp_title(&tool).unwrap().1, "按标签查看项目记忆");
+        assert_eq!(super::memory_empty_result(&tool).unwrap(), "没有符合条件的项目记忆。");
+        assert!(tool.output.contains("/tmp/fixture"));
+        for (args, title) in [
+            (json!({"scope":"global","query":"   "}), "查看全局记忆"),
+            (json!({"scope":"project","kind":"rule"}), "按类型查看项目记忆"),
+            (json!({"query":" 签名 ","tags":["dev"]}), "搜索「签名」"),
+            (json!({}), "查看记忆"),
+        ] {
+            tool.name = "mcpToolCall".into();
+            tool.input = json!({"server":"dolina-memory","tool":"memory_search","arguments":args});
+            assert_eq!(super::mcp_title(&tool).unwrap().1, title);
+        }
+        tool.output = "[m1] some real memory".into();
+        assert!(super::memory_empty_result(&tool).is_none());
     }
 
     #[test]

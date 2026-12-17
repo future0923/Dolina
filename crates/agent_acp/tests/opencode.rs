@@ -300,7 +300,9 @@ fn options_belong_to_opencode() {
     assert!(stage.driver.set_option(&ChatOption::Model(pi_model)).is_err());
     let unknown = agent_core::ModelInfo { id: "nope/nope".into(), provider: "opencode".into(), ..Default::default() };
     assert!(stage.driver.set_option(&ChatOption::Model(unknown)).is_err());
-    assert!(stage.driver.set_option(&ChatOption::Mode(PermissionMode::Ask)).is_err());
+    assert!(stage.driver.set_option(&ChatOption::Mode(PermissionMode::Auto)).is_err());
+    let ask = stage.driver.set_option(&ChatOption::Mode(PermissionMode::Ask)).unwrap();
+    assert_eq!(ask[0]["params"]["value"], "dolina-ask");
     let frames = stage.driver.set_option(&ChatOption::Mode(PermissionMode::ReadOnly)).unwrap();
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0]["method"], "session/set_config_option");

@@ -1,5 +1,5 @@
 //! 主 Agent 自动调用: the `dolina-crew` MCP server lets the agent of a
-//! conversation hand a read-only subtask to one of the user's agents.
+//! conversation hand a scoped subtask to one of the user's agents.
 //!
 //! The bridge process forwards each call over a local socket to the window,
 //! which runs the member and answers with its reply. Only the window knows the
@@ -19,6 +19,14 @@ use super::Role;
 pub const SERVER: &str = "dolina-crew";
 /// How long one call may run; MCP clients give up after 660 seconds.
 pub const LIMIT: Duration = Duration::from_secs(590);
+fn limit(tool: &str) -> Duration {
+    match tool {
+        super::development::TOOL | super::development::FOLLOW_UP => Duration::from_secs(30),
+        super::development::STATUS => Duration::from_secs(40),
+        _ => LIMIT,
+    }
+}
+
 const MESSAGE_MAX: u64 = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,8 +96,9 @@ fn answer(stream: TcpStream, ticket: &str, sender: &async_channel::Sender<Reques
     if envelope.ticket != ticket { return Err("wrong ticket".into()); }
     let (reply, answered) = mpsc::channel();
     let request = Request { conversation: envelope.conversation, tool: envelope.tool, args: envelope.args, reply };
+    let timeout = limit(&request.tool);
     let result = match sender.send_blocking(request) {
-        Ok(()) => answered.recv_timeout(LIMIT).unwrap_or_else(|_| Err("智能体没有在 10 分钟内完成，已放弃这次调用。".into())),
+        Ok(()) => answered.recv_timeout(timeout).unwrap_or_else(|_| Err("智能体调用超时，已停止等待。".into())),
         Err(_) => Err("Dolina 窗口已关闭".into()),
     };
     let mut frame = serde_json::to_vec(&Reply { result }).map_err(|error| error.to_string())?;
@@ -100,7 +109,7 @@ fn answer(stream: TcpStream, ticket: &str, sender: &async_channel::Sender<Reques
 /// The bridge side: sends one call and waits for the window's answer.
 pub fn call(endpoint: &Endpoint, conversation: &str, tool: &str, args: &Value) -> Result<String, String> {
     let stream = TcpStream::connect_timeout(&endpoint.address, Duration::from_secs(3)).map_err(|_| "Dolina 窗口没有响应".to_owned())?;
-    stream.set_read_timeout(Some(LIMIT + Duration::from_secs(15))).map_err(|error| error.to_string())?;
+    stream.set_read_timeout(Some(limit(tool) + Duration::from_secs(15))).map_err(|error| error.to_string())?;
     let envelope = Envelope { ticket: endpoint.ticket.clone(), conversation: conversation.to_owned(), tool: tool.to_owned(), args: args.clone() };
     let mut frame = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
     frame.push(b'\n');
@@ -117,19 +126,19 @@ pub fn callable<'a>(roles: impl IntoIterator<Item = &'a Role>, project: &std::pa
 }
 
 pub fn developer(role: &Role) -> bool {
-    role.auto && !role.temp && role.access==super::Access::Snapshot && role.tools!=super::Tools::None
+    role.auto && !role.temp && role.access!=super::Access::Input && role.tools!=super::Tools::None
         && crate::agents::AgentKind::from_id(&role.engine).is_some_and(super::development::supported)
 }
 
 /// The agent list as the main agent reads it.
 pub fn roster(roles: &[&Role]) -> String {
-    roles.iter().map(|role| format!("- {}：{}", role.name, role.desc.trim())).collect::<Vec<_>>().join("\n")
+    roles.iter().map(|role| format!("- {}（{}）：{}", role.name, role.access.label(), role.desc.trim())).collect::<Vec<_>>().join("\n")
 }
 
 /// What the main agent is told about the server.
 pub fn instructions(roles: &[&Role]) -> String {
-    format!("## Dolina 智能体\n用户配置了可以帮你做只读检查的智能体。任务里遇到它们擅长的部分时，用 {SERVER} 的 call_agent 工具把子任务交给它，\
-        task 里写清楚要检查什么和所需的上下文。它只读、不改文件，回答会作为工具结果返回。改完后可以再调用同一位复查。\n{}", roster(roles))
+    format!("## Dolina 智能体\n用户配置了可以帮你完成子任务的智能体。任务里遇到它们擅长的部分时，用 {SERVER} 的 call_agent 工具把子任务交给它，\
+        task 里写清楚要检查什么和所需的上下文。遵守角色范围，审批回到主会话。只需检查时传 read_only=true。回答会作为工具结果返回。改完后可以再调用同一位复查。\n{}", roster(roles))
 }
 
 /// What the timeline shows under a call: 名称 · vN · 引擎 · 模型.
@@ -176,6 +185,31 @@ mod tests {
     }
 
     #[test]
+    fn every_builtin_can_develop_without_relaxing_role_limits() {
+        use crate::crew::{Access, Tools};
+        for agent in crate::agents::AgentKind::BUILTIN {
+            let mut role = Role {
+                engine: agent.descriptor().id.into(),
+                access: Access::Inherit,
+                tools: Tools::Search,
+                auto: true,
+                ..Default::default()
+            };
+            assert!(developer(&role), "{}", role.engine);
+            role.access = Access::Snapshot;
+            assert!(developer(&role));
+            role.tools = Tools::None;
+            assert!(!developer(&role));
+            role.tools = Tools::Read;
+            role.access = Access::Input;
+            assert!(!developer(&role));
+            role.access = Access::Inherit;
+            role.auto = false;
+            assert!(!developer(&role));
+        }
+    }
+
+    #[test]
     fn only_auto_roles_in_scope_are_callable() {
         let project = std::path::Path::new("/p");
         let mut a = Role { name: "甲".into(), desc: "看 UI".into(), auto: true, ..Default::default() };
@@ -186,6 +220,6 @@ mod tests {
         let roles = [a, b, c];
         let found = callable(&roles, project);
         assert_eq!(found.iter().map(|role| role.name.as_str()).collect::<Vec<_>>(), ["甲"]);
-        assert!(instructions(&found).contains("- 甲：看 UI"));
+        assert!(instructions(&found).contains("- 甲（指定输入）：看 UI"));
     }
 }

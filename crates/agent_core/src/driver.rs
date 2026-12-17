@@ -153,6 +153,22 @@ impl std::fmt::Display for Rejection {
 
 impl std::error::Error for Rejection {}
 
+/// What a conversation-local command rule compares. `context` covers the
+/// native thread, directory and execution environment and never the command.
+/// `argv` is the agent's own argument vector when it supplied one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandScope {
+    pub context: String,
+    pub command: String,
+    pub argv: Option<Vec<String>>,
+}
+
+/// The editable submission and, only when different, the exact provider echo.
+pub struct ForkPrompt {
+    pub text: String,
+    pub native: Option<String>,
+}
+
 pub trait ChatDriver: Send {
     fn apply(&mut self, record: &Record);
     fn configure_extensions(&mut self, _extensions: &crate::ExtensionSet) {}
@@ -171,6 +187,8 @@ pub trait ChatDriver: Send {
     fn startup_needs_login(&self) -> bool { false }
     fn plan_stopped(&self, _id: u64) -> bool { false }
     fn items(&self) -> &[ChatItem];
+    /// Exact provider text when validating a native branch against the displayed rows.
+    fn native_fork_prompt(&self, _id: ItemId) -> Option<&str> { None }
     fn native_fork_boundary(&self, _id: ItemId) -> Option<&str> { None }
     fn state(&self) -> &ChatState;
     fn activity(&self) -> Activity;
@@ -187,6 +205,8 @@ pub trait ChatDriver: Send {
     }
     fn cancelable_follow_ups(&self) -> Vec<u64> { Vec::new() }
     fn respond(&self, request_id: &str, answer: &Answer) -> Result<Vec<Value>, Rejection>;
+    /// A live command approval that a conversation-local rule may answer.
+    fn command_approval_scope(&self, _request_id: &str) -> Option<&CommandScope> { None }
     /// Stop the turn, cancelling what waits for the user.
     fn interrupt(&self) -> Vec<Value>;
 

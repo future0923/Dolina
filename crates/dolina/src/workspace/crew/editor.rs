@@ -163,7 +163,7 @@ pub(super) struct RoleEditor {
     engines: Vec<(AgentKind, Vec<agent_core::ModelInfo>)>,
     engine: usize,
     model: usize,
-    slots: [Slot; 3],
+    slots: [Slot; 2],
     /// 更多设置 is expanded.
     more: bool,
     error: Option<SharedString>,
@@ -284,14 +284,9 @@ impl Render for RoleEditor {
         let pick = set.clone();
         let model = grouped_select("crew-role-model", groups, (self.engine, self.model), &self.slots[0],
             move |(engine, model), _, cx| pick(Box::new(move |editor| { editor.engine = engine; editor.model = model; }), cx));
-        let sight = data::Sight::of(&self.role);
-        let pick = set.clone();
-        let see = select("crew-role-see", data::Sight::ALL.iter().map(|sight| sight.label().into()).collect(),
-            data::Sight::ALL.iter().position(|item| *item == sight).unwrap_or(0), false, &self.slots[1],
-            move |index, _, cx| pick(Box::new(move |editor| data::Sight::ALL[index].apply(&mut editor.role)), cx));
         let pick = set.clone();
         let scope = select("crew-role-scope", Scope::ALL.iter().map(|scope| scope.label().into()).collect(),
-            Scope::ALL.iter().position(|scope| *scope == self.role.scope).unwrap_or(0), false, &self.slots[2],
+            Scope::ALL.iter().position(|scope| *scope == self.role.scope).unwrap_or(0), false, &self.slots[1],
             move |index, _, cx| pick(Box::new(move |editor| editor.role.scope = Scope::ALL[index]), cx));
         let auto = self.role.auto;
         let flip = set.clone();
@@ -322,8 +317,7 @@ impl Render for RoleEditor {
         let body = v_flex()
             .child(field("名称", line_input(&self.name, "名称", window, cx)))
             .child(field("负责什么", area_input(&self.task, "负责什么", "例如：对照验收条件检查代码，指出不一致的地方，并写明证据位置", 5., window, cx)))
-            .child(duo(field("模型", model), field("能看什么", see), window))
-            .child(small(format!("{} · 不写文件、不运行命令、不继续委派", sight.hint())).mt(px(-8.)))
+            .child(field("模型", model))
             .child(v_flex().gap(px(8.))
                 .child(check("crew-role-auto", auto, "主 Agent 干活时可以自动调用它",
                     move |_, cx| flip(Box::new(|editor| editor.role.auto = !editor.role.auto), cx)))
@@ -353,7 +347,7 @@ impl Workspace {
         let Some(library) = &self.crew.library else { return; };
         let role = match &id {
             Some(id) => match library.newest_role(id) { Some(role) => role.clone(), None => return },
-            None => data::Role { id: data::new_id(), engine: "pi".into(), auto: true, ..Default::default() },
+            None => data::Role { id: data::new_id(), engine: cx.global::<AgentHost>().draft_agent().descriptor().id.into(), auto: true, access: data::Access::Inherit, tools: data::Tools::Search, ..Default::default() },
         };
         self.open_role(role, Origin::Plain, window, cx);
     }
@@ -363,6 +357,9 @@ impl Workspace {
         if self.crew.library.is_none() { return; }
         if origin != Origin::Plain { role.id = data::new_id(); role.version = 0; }
         let owner = cx.entity().downgrade();
+        if origin == Origin::Draft {
+            role.engine = cx.global::<AgentHost>().draft_agent().descriptor().id.into();
+        }
         let fresh = role.name.is_empty();
         let derived = role.version == 0 || role.desc == role.task.chars().take(48).collect::<String>();
         let view = cx.new(|cx| {

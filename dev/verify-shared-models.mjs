@@ -7,14 +7,20 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { fixedReply } from "./search-protocols.mjs";
 import { connect } from "../plugins/magpie-dolina/agent.js";
 
 const live = process.argv.includes("--live");
+// PG_TEST_SECOND=<model> node dev/verify-shared-models.mjs --live --development [engine ...]
+const development = process.argv.includes("--development");
+if (development && (!live || process.platform !== "darwin")) throw Error("--development requires --live and macOS");
 const all = ["pi", "codex", "claude", "opencode", "gemini"];
-const engines = process.argv.slice(2).filter(x => x !== "--live");
+const engines = process.argv.slice(2).filter(x => x !== "--live" && x !== "--development");
 if (!engines.length) engines.push(...all);
 if (!engines.every(k => all.includes(k))) throw Error("Unknown CLI");
+const repo = fileURLToPath(new URL("../", import.meta.url));
+if (development) execFileSync("cargo", ["build","-p","dolina","--target-dir","target"], {cwd:repo,stdio:"inherit"});
 const build = execFileSync("cargo", ["test", "-p", "dolina", "--lib", "--features", "ui-test",
   "--no-run", "--message-format=json-render-diagnostics"], {
   cwd: new URL("../", import.meta.url), encoding: "utf8", maxBuffer: 32 << 20, stdio: ["ignore", "pipe", "inherit"],
@@ -28,13 +34,16 @@ const gateway = "http://127.0.0.1:3425";
 let secret;
 if (live) {
   const configured = JSON.parse(readFileSync(join(homedir(), ".pi/agent/models.json"))).providers.magpie;
-  if (configured.baseUrl !== gateway + "/v1" || !first || !second || first === second ||
-      ![first,second].every(id => configured.models.some(m => m.id === id))) throw Error("Set PG_TEST_FIRST and PG_TEST_SECOND to two configured Magpie models");
+  const required = development ? [second] : [first,second];
+  if (configured.baseUrl !== gateway + "/v1" || (!development && first === second) ||
+      !required.every(id => id && configured.models.some(m => m.id === id))) {
+    throw Error(development ? "Set PG_TEST_SECOND to a configured Magpie model" : "Set PG_TEST_FIRST and PG_TEST_SECOND to two configured Magpie models");
+  }
   secret = configured.apiKey;
 }
 
 for (const engine of engines) {
-  const root = mkdtempSync(join(tmpdir(), "dolina-shared-"));
+  const root = mkdtempSync(join(development ? "/private/tmp" : tmpdir(), "dolina-shared-"));
   const dir = name => { const path = join(root, name); mkdirSync(path); return path; };
   const token = randomBytes(24).toString("hex");
   const expected = live ? randomBytes(5).toString("hex") : "OK";
@@ -43,7 +52,7 @@ for (const engine of engines) {
   const server = createServer(async (req, res) => {
     try {
       const path = req.url.split("?")[0];
-      const direct = path === "/direct/v1/chat/completions";
+      const direct = !development && path === "/direct/v1/chat/completions";
       const authorized = req.headers.authorization === "Bearer " + token || req.headers["x-goog-api-key"] === token;
       if (req.method !== "POST" || (!direct && !authorized)) return res.writeHead(403).end();
       const chunks = [];
@@ -60,7 +69,7 @@ for (const engine of engines) {
         if (direct) return res.writeHead(400).end();
         resumed = true;
       }
-      if (++hits[index] > 6) return res.writeHead(400).end();
+      if (++hits[index] > (development ? 55 : 6)) return res.writeHead(400).end();
       if (!live && !direct && engine === "gemini") {
         const data = {candidates:[{content:{role:"model",parts:[{text:"OK"}]},index:0,finishReason:"STOP"}]};
         return res.writeHead(200, {"Content-Type":"text/event-stream"}).end("data: "+JSON.stringify(data)+"\n\n");
@@ -87,15 +96,27 @@ for (const engine of engines) {
     await once(server,"listening");
     const url = "http://127.0.0.1:" + server.address().port;
     const home = dir("home"),data = dir("data"),cwd = dir("project");
-    writeFileSync(join(cwd,"probe.txt"),expected);
-    const direct = {id:"direct",name:"Direct",base_url:url+"/direct/v1",api:"Completions",
-      key:"None",managed:false,models:[{id:first,name:first,context_window:128000,max_tokens:8192}]};
-    writeFileSync(join(data,"models.json"),JSON.stringify({providers:[direct],default_model:["pg-direct",first]}));
+    const extra = {};
+    if (development) {
+      execFileSync("git", ["init","-q"], {cwd});
+      extra.DOLINA_PLUGIN_TEST_BINARY = join(repo,"target/debug/dolina");
+      extra.TMPDIR = dir("tmp");
+      extra.GEMINI_CLI_TRUSTED_FOLDERS_PATH = join(home,"trust.json");
+      writeFileSync(extra.GEMINI_CLI_TRUSTED_FOLDERS_PATH, JSON.stringify({[root]:"TRUST_FOLDER"}));
+    } else {
+      writeFileSync(join(cwd,"probe.txt"),expected);
+      const direct = {id:"direct",name:"Direct",base_url:url+"/direct/v1",api:"Completions",
+        key:"None",managed:false,models:[{id:first,name:first,context_window:128000,max_tokens:8192}]};
+      writeFileSync(join(data,"models.json"),JSON.stringify({providers:[direct],default_model:["pg-direct",first]}));
+    }
     const bridge = connect({gateway:{url,v1:url+"/v1",key:token},models:[{id:second,name:second,context:128000,output:8192}]});
     writeFileSync(join(data,"magpie.json"),JSON.stringify({...bridge,selected:second}),{mode:0o600});
-    const child = spawn(binary,["workspace::ui_tests::shared_models_across_sessions","--exact","--ignored","--nocapture"],{
-      cwd,stdio:"inherit",timeout:live?240000:60000,
+    const test = development ? "workspace::crew::calls::development::tests::live::real_builtin_development"
+      : "workspace::ui_tests::shared_models_across_sessions";
+    const child = spawn(binary,[test,"--exact","--ignored","--nocapture"],{
+      cwd,stdio:"inherit",timeout:development?450000:live?240000:60000,
       env:{
+        ...extra,
         PATH:process.env.PATH, USER:process.env.USER, LANG:"en_US.UTF-8", HOME:home, CFFIXED_USER_HOME:home,
         DOLINA_MODEL_QA:root,DOLINA_QA_AGENT:engine,DOLINA_NO_KEYCHAIN:"1",DOLINA_DATA_DIR:data,
         ...(live?{DOLINA_MODELS_LIVE:"1"}:{}),
@@ -105,7 +126,9 @@ for (const engine of engines) {
       },
     });
     const [code] = await once(child,"close");
-    if(code!==0 || !resumed || !hits[0] || !hits[1] || (live && !streams.every(n=>n>0))) {
+    const verified = development ? hits[1] >= 3 && streams[1] > 0
+      : resumed && hits.every(n=>n>0) && (!live || streams.every(n=>n>0));
+    if(code!==0 || !verified) {
       console.error(engine,"failed",hits,streams);process.exitCode=1;
     }else console.log(engine,"passed",hits,streams);
   } finally {

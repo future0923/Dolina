@@ -1,6 +1,9 @@
 pub(crate) mod approval;
 pub(crate) mod base_prompt;
 mod bridge;
+mod work;
+pub(crate) mod work_plan;
+pub(crate) mod work_context;
 pub(crate) mod jobs;
 pub(crate) mod native_commands;
 #[cfg(test)]
@@ -22,6 +25,7 @@ pub(crate) mod memory;
 mod memory_stats;
 mod oauth;
 pub(crate) mod overrides;
+pub(crate) mod plugin_task;
 mod plugin_cards;
 mod plugin_runtime;
 pub(crate) mod project_sources;
@@ -55,7 +59,8 @@ fn headless_program() -> Result<PathBuf> {
 }
 
 const VERSION: u32 = 1;
-const RESERVE: [&str; 4] = [
+const RESERVE: [&str; 5] = [
+    work::SERVER,
     "dolina",
     "dolina-knowledge",
     "dolina-memory",
@@ -68,6 +73,8 @@ pub(crate) type Result<T> = std::result::Result<T, String>;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Overrides {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<plugin_task::Binding>,
     pub plugin_on: PluginGrants,
     pub group_mcp_on: BTreeMap<String, Transport>,
     pub mcp_off: BTreeSet<String>,
@@ -216,6 +223,8 @@ pub(crate) struct Mcp {
     pub idle_minutes: u16,
 }
 
+pub(crate) mod read_recovery;
+
 pub(crate) struct ReadMcp(approval::Gate);
 
 impl ReadMcp {
@@ -231,19 +240,15 @@ impl ReadMcp {
     }
 
     pub(crate) fn call(&self, server: &str, tool: &str, args: &serde_json::Value) -> Result<serde_json::Value> {
+        read_recovery::bounded(|| self.call_once(server, tool, args))
+    }
+
+    pub(crate) fn call_once(&self, server: &str, tool: &str, args: &serde_json::Value)
+        -> std::result::Result<serde_json::Value, dolina_gpui::read_recovery::ReadFailure>
+    {
         let result = self.0.client().call(server, tool, args)
-            .map_err(|_| "MCP 只读工具不可用，请检查服务、范围和工具权限".to_owned())?;
-        if result["isError"] == true { return Err("MCP 没有返回有效的只读结果".into()); }
-        if let Some(value) = result.get("structuredContent").filter(|value| value.is_object()) {
-            return Ok(value.clone());
-        }
-        if let Some(content) = result.get("content") {
-            let text = content.as_array().filter(|items| items.len() == 1)
-                .and_then(|items| items.first()).filter(|item| item["type"] == "text")
-                .and_then(|item| item["text"].as_str()).ok_or("MCP 没有返回 JSON 数据")?;
-            return serde_json::from_str(text).map_err(|_| "MCP 返回的 JSON 无效".into());
-        }
-        Ok(result)
+            .map_err(|_| "MCP 只读工具不可用，请检查服务、范围和工具权限")?;
+        read_recovery::decode(result)
     }
 }
 
@@ -656,6 +661,7 @@ pub(crate) fn library_change() -> u64 {
 /// An MCP service installed by a plugin, as seen by conversation views.
 #[derive(Clone)]
 pub(crate) struct PluginService {
+    pub owner: String,
     pub server: String,
     pub name: String,
     pub declarations: crate::plugins::declarative::Contributions,
@@ -671,7 +677,7 @@ pub(crate) fn plugin_services() -> std::sync::Arc<Vec<PluginService>> {
     }
     let services: Vec<PluginService> = Library::load(&root()).map(|library| library.mcp.iter().filter_map(|server| {
         let plugin = library.plugins.iter().find(|p| server.owner.as_ref() == Some(&p.id))?;
-        Some(PluginService { server: server.name.clone(), name: plugin.name.clone(),
+        Some(PluginService { owner: plugin.id.clone(), server: server.name.clone(), name: plugin.name.clone(),
             declarations: plugin.declarations.clone() })
     }).collect()).unwrap_or_default();
     let services = std::sync::Arc::new(services);
@@ -684,7 +690,7 @@ pub(crate) fn plugin_service(server: &str) -> Option<PluginService> {
 }
 
 pub(crate) fn root() -> PathBuf {
-    agent_core::data_dir()
+    crate::host::data_dir()
 }
 
 pub(crate) fn err(error: impl std::fmt::Display) -> String {
@@ -711,6 +717,34 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     temp.as_file().sync_all().map_err(err)?;
     temp.persist(path).map_err(err)?;
     Ok(())
+}
+
+#[cfg(unix)]
+fn open_scoped(project: &Path, path: &Path) -> Result<fs::File> {
+    use std::path::Component;
+    use rustix::fs::{Mode, OFlags, open, openat};
+    let relative = path.strip_prefix(project).map_err(err)?;
+    if relative.as_os_str().is_empty() || !relative.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err("路径必须在项目内".into());
+    }
+    let mut components = relative.components().peekable();
+    let mut current = open(project, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).map_err(err)?;
+    while let Some(Component::Normal(part)) = components.next() {
+        let mut flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        if components.peek().is_some() { flags |= OFlags::DIRECTORY; } else { flags |= OFlags::NONBLOCK; }
+        current = openat(&current, part, flags, Mode::empty())
+            .map_err(|_| "不读取符号链接或项目外的路径")?;
+    }
+    Ok(fs::File::from(current))
+}
+
+#[cfg(not(unix))]
+fn open_scoped(project: &Path, path: &Path) -> Result<fs::File> {
+    let resolved = path.canonicalize().map_err(err)?;
+    if resolved != path || !resolved.starts_with(project) {
+        return Err("不读取符号链接或项目外的路径".into());
+    }
+    fs::File::open(resolved).map_err(err)
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -748,6 +782,11 @@ pub(crate) fn canonical(path: &Path) -> PathBuf {
 }
 
 pub(crate) struct Stage {
+    pub(crate) execution: bool,
+    pub(crate) restore_work: bool,
+    pub(crate) lessons: Option<String>,
+    pub(crate) profile: Option<work_plan::Profile>,
+    pub(crate) preflight: Option<String>,
     _files: tempfile::TempDir,
     pub(crate) gate: Option<approval::Gate>,
 }
@@ -761,7 +800,7 @@ impl Stage {
     }
     #[cfg(test)]
     pub(crate) fn for_test(gate: approval::Gate) -> Self {
-        Self { _files: tempfile::tempdir().unwrap(), gate: Some(gate) }
+        Self { _files: tempfile::tempdir().unwrap(), gate: Some(gate), execution:false, restore_work:false, lessons:None, profile:None, preflight:None }
     }
 }
 
@@ -829,7 +868,7 @@ pub(crate) fn memory_provider(
 /// launches must not inherit another workspace's listener or instructions.
 pub(crate) enum Resolution {
     Preview,
-    Launch { crew: Option<crate::crew::call::Endpoint>, development: bool, managed_gemini: bool },
+    Launch { crew: Option<crate::crew::call::Endpoint>, development: bool, work: bool, managed_gemini: bool },
 }
 
 #[cfg(test)]
@@ -844,7 +883,7 @@ pub(crate) fn resolve(
     extra_dirs: &[PathBuf],
 ) -> Result<(ExtensionSet, Option<Stage>)> {
     resolve_for(root, project, agent, read_only, group, overrides, conversation, extra_dirs,
-        Resolution::Launch { crew: None, development: false, managed_gemini: false })
+        Resolution::Launch { crew: None, development: false, work: false, managed_gemini: false })
 }
 
 pub(crate) fn preview_instructions(root: &Path, project: &Path, agent: &str, read_only: bool) -> Result<ExtensionSet> {
@@ -868,12 +907,12 @@ pub(crate) fn resolve_for(
     let project = canonical(project);
     let (project_mcp, project_skills) = if group { Default::default() }
         else { project_sources::sources(root, &library, &project) };
-    let owned = if library.skills.is_empty() && library.mcp.is_empty() && project_mcp.is_empty() && project_skills.is_empty() {
+    let owned = if overrides.mcp_off.is_empty() && library.skills.is_empty() && library.mcp.is_empty() && project_mcp.is_empty() && project_skills.is_empty() {
         Default::default()
     } else {
         catalog::agent_owned()
     };
-    let mut skills = library
+    let skills = library
         .skills
         .iter().chain(project_skills.iter())
         .filter(|item| {
@@ -890,7 +929,7 @@ pub(crate) fn resolve_for(
         })
         .scan(BTreeSet::new(), |seen, skill| Some(seen.insert(skill.name.clone()).then_some(skill)))
         .flatten()
-        .peekable();
+        .collect::<Vec<_>>();
     let mut services = library
         .mcp
         .iter()
@@ -935,9 +974,9 @@ pub(crate) fn resolve_for(
         external_memory,
     });
     let disabled_mcp = if overrides.mcp_off.is_empty() { Vec::new() } else {
-        catalog::agent_owned().mcp.into_iter()
+        owned.mcp.iter()
             .filter(|entry| entry.agent == Some(agent) && overrides.mcp_off.contains(&entry.name) && valid_id(&entry.name))
-            .map(|entry| entry.name).collect()
+            .map(|entry| entry.name.clone()).collect()
     };
     let mut set = ExtensionSet {
         instructions: (!contributed.instructions.is_empty())
@@ -955,6 +994,14 @@ pub(crate) fn resolve_for(
         }))?;
         set.gemini_home = Some(home);
     }
+    if let Some(task) = &overrides.task {
+        let instructions = task.instructions(&library, &project, overrides, &skills, &services)?;
+        set.instructions.get_or_insert_with(String::new).push_str(&format!("\n\n{instructions}"));
+        if task.tests() {
+            set.test_service = Some(if library.merge_mcp { format!("dolina__{}", task.spec.server) } else { task.spec.server.clone() });
+        }
+    }
+    let mut skills = skills.into_iter().peekable();
     // Preview must not create a stage, start approval services or copy skill trees.
     if matches!(resolution, Resolution::Preview) {
         let lines = skills.map(skill_line).collect::<Vec<_>>();
@@ -978,7 +1025,31 @@ pub(crate) fn resolve_for(
     }
     let member_tests = !group && !read_only && !overrides.mcp_off.contains(crate::crew::call::SERVER)
         && matches!(&resolution, Resolution::Launch { crew:Some(_),development:true,.. });
-    let gate = if !member_tests && services.is_empty() && !contributed.servers.iter().any(|server| server.gated) {
+    let execution = !group && !read_only && matches!(&resolution, Resolution::Launch { work: true, .. });
+    let has_memory = execution && !crate::store::is_chat_dir(&project)
+        && contributed.servers.iter().any(|s| s.name == "dolina-memory");
+    let mut lessons = None;
+    if execution {
+        let mut add = |note: &str| {
+            let instructions = set.instructions.get_or_insert_with(String::new);
+            if !instructions.is_empty() { instructions.push_str("\n\n"); }
+            instructions.push_str(note);
+        };
+        // ACP engines deliver extension context on the first prompt. Engines with
+        // system instruction snapshots already include these rules in BASE.
+        if !base_prompt::supported(agent) { add(base_prompt::EXECUTION); }
+        if has_memory {
+            add(work::PROJECT_LESSONS);
+            if library.memory_digest {
+                lessons = work_context::workspace_lessons(root,&project,extra_dirs);
+            }
+        }
+    }
+    let checkpoint = execution && !overrides.mcp_off.iter().any(|s| same_server(s, work::SERVER))
+        && !services.iter().any(|s| same_server(&s.name, work::SERVER))
+        && !contributed.servers.iter().any(|s| same_server(&s.name, work::SERVER))
+        && !owned.mcp.iter().any(|s| s.agent == Some(agent) && same_server(&s.name, work::SERVER));
+    let gate = if !checkpoint && !member_tests && services.is_empty() && !contributed.servers.iter().any(|server| server.gated) {
         None
     } else {
         Some(approval::Gate::with_broker((!services.is_empty()).then(|| {
@@ -1007,6 +1078,12 @@ pub(crate) fn resolve_for(
     if !group {
         expose(images::SERVER.into(), bridge::Target::Images { root: root.to_owned(), project: project.clone() })?;
         approved.push(images::SERVER.into());
+    }
+    if checkpoint {
+        expose(work::SERVER.into(), bridge::Target::Work {
+            gate: gate.as_ref().ok_or("任务检查服务不可用")?.client(),
+        })?;
+        approved.push(work::SERVER.into());
     }
     if !group && let Resolution::Launch { crew: Some(endpoint), development, .. } = resolution {
         let crew = crate::crew::Library::load(&crate::host::data_dir()).unwrap_or_default();
@@ -1129,13 +1206,14 @@ pub(crate) fn resolve_for(
             set.claude_plugin = Some(directory.to_owned());
         }
     }
+    let member_rules = work_context::member_rules(overrides.task.as_ref());
     for plugin in library.plugins.iter().filter(|plugin| !group && plugin.active(&project, &overrides.plugin_on)) {
         if agent == "claude" {
-            if let Some(path) = claude_plugin::stage(plugin, directory, root, &project, read_only)? {
+            if let Some(path) = claude_plugin::stage(plugin, directory, root, &project, read_only, &member_rules)? {
                 set.claude_plugins.push(path);
             }
         } else if agent == "opencode" && !read_only {
-            for (name, config) in claude_plugin::opencode(plugin, root, &project)? {
+            for (name, config) in claude_plugin::opencode(plugin, root, &project, &member_rules)? {
                 set.opencode_agents.entry(name).or_insert(config);
             }
         }
@@ -1146,7 +1224,7 @@ pub(crate) fn resolve_for(
                 "codex" | "gemini" if agent == "codex" || !read_only => {
                     let name = format!("{}-{}", plugin.id.replace('.', "-"), child.name);
                     if set.subagent_display.contains_key(&name)
-                        || !claude_plugin::stage_role(agent, &name, child, plugin, directory, root, &project, read_only, &mut set)?
+                        || !claude_plugin::stage_role(agent, &name, child, plugin, directory, root, &project, read_only, &member_rules, &mut set)?
                     {
                         continue;
                     }
@@ -1166,6 +1244,10 @@ pub(crate) fn resolve_for(
     Ok((
         set,
         Some(Stage {
+            execution, restore_work:execution, lessons,
+            profile: checkpoint.then(|| work_plan::Profile { root:root.into(), project:project.clone(), agent:agent.into(),
+                memory:has_memory, extra:extra_dirs.to_vec() }),
+            preflight: (execution && !crate::store::is_chat_dir(&project)).then(||work_context::preflight(&project, extra_dirs)).flatten(),
             _files: stage,
             gate,
         }),

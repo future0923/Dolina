@@ -40,15 +40,17 @@ enum Request {
     Approval(u64),
     Question(u64),
     Plugin(u64),
+    Delegate(gpui_kit::EntityId),
 }
 impl Request {
     fn current(s: &Session) -> Option<Self> {
-        if s.loading || s.status() != Status::NeedsApproval {
+        if s.loading || s.archived() || s.status() != Status::NeedsApproval {
             return None;
         }
         if let Some(p) = s.extension_prompt() {
             return Some(Self::Plugin(p.id));
         }
+        if let Some((_, member)) = s.request_owner() { return Some(Self::Delegate(member.entity_id())); }
         match s.pending()? {
             Pending::Approval { item_id, .. } => Some(Self::Approval(item_id)),
             Pending::Dialog { item_id, .. } => Some(Self::Question(item_id)),
@@ -75,6 +77,8 @@ pub(crate) struct Alerts {
     pub changed: Option<(Key, Instant)>,
     driver: Option<async_channel::Sender<Command>>,
     requests: HashMap<EntityId, Request>,
+    #[cfg(target_os = "macos")]
+    badge: usize,
     results: HashMap<EntityId, (usize, Option<u64>)>,
     storage: Option<PathBuf>,
     delivered: Deliveries,
@@ -92,6 +96,8 @@ impl Alerts {
             changed: None,
             driver: None,
             requests: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            badge: 0,
             results: HashMap::new(),
             storage: None,
             delivered: VecDeque::new(),
@@ -143,6 +149,30 @@ impl Alerts {
     fn send(&self, cmd: Command) {
         if let Some(driver) = &self.driver {
             let _ = driver.try_send(cmd);
+        }
+    }
+    fn sync_badge(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            // Count conversations, including foreground ones. Opening a banner
+            // removes its delivery record but does not resolve the request.
+            let count = if self.prefs.enabled && self.access.can_send() {
+                self.requests
+                    .values()
+                    .filter(|req| {
+                        self.prefs.get(match req {
+                            Request::Question(_) => Key::Question,
+                            Request::Approval(_) | Request::Plugin(_) | Request::Delegate(_) => Key::Approval,
+                        })
+                    })
+                    .count()
+            } else {
+                0
+            };
+            if count != self.badge {
+                self.badge = count;
+                self.send(Command::Badge(count));
+            }
         }
     }
     pub(crate) fn check(&mut self, request: bool) {
@@ -198,6 +228,7 @@ impl Alerts {
         if key == Key::Enabled {
             self.check(true)
         }
+        self.sync_badge();
         cx.notify();
     }
     pub(crate) fn test(&self) {
@@ -213,10 +244,13 @@ impl Alerts {
     pub(super) fn track(&mut self, session: &Entity<Session>, cx: &App) {
         if let Some(req) = Request::current(session.read(cx)) {
             self.requests.insert(session.entity_id(), req);
+            self.sync_badge();
         }
     }
     pub(super) fn forget(&mut self, session: &Entity<Session>) {
-        self.requests.remove(&session.entity_id());
+        if self.requests.remove(&session.entity_id()).is_some() {
+            self.sync_badge();
+        }
         self.results.remove(&session.entity_id());
     }
 }
@@ -355,10 +389,11 @@ impl Workspace {
             let (key, row) = match req {
                 Request::Question(id) => (Key::Question, Some(id)),
                 Request::Approval(id) => (Key::Approval, Some(id)),
-                Request::Plugin(_) => (Key::Approval, None),
+                Request::Plugin(_) | Request::Delegate(_) => (Key::Approval, None),
             };
             self.chat_alert(key, session, row, window, cx);
         }
+        self.alerts.sync_badge();
     }
 
     pub(super) fn chat_alert(
@@ -441,6 +476,7 @@ impl Workspace {
         match event {
             Event::Access(access) => {
                 self.alerts.access = access;
+                self.alerts.sync_badge();
                 cx.notify();
             }
             #[cfg(target_os = "linux")]
@@ -608,6 +644,8 @@ mod tests {
             };
             assert!(!sound);
             assert_eq!(body, "需要审批");
+            #[cfg(target_os = "macos")]
+            assert!(matches!(rx.try_recv(), Ok(Command::Badge(1))));
             assert!(rx.is_empty());
             // Exercise both settings pages while the original tab is still active.
             // Keep the OS entry around to exercise withdrawal below.
@@ -640,9 +678,16 @@ mod tests {
                 ws.on_session_event(&session, &SessionEvent::Finished, w, cx)
             });
             let mut removed = false;
+            #[cfg(target_os = "macos")]
+            let mut cleared = false;
             let mut completion = None;
             while let Ok(cmd) = rx.try_recv() {
                 match cmd {
+                    #[cfg(target_os = "macos")]
+                    Command::Badge(0) => {
+                        assert!(!cleared);
+                        cleared = true;
+                    }
                     Command::Remove(t) => {
                         assert_eq!(t, tag);
                         removed = true;
@@ -655,6 +700,8 @@ mod tests {
                 }
             }
             assert!(removed);
+            #[cfg(target_os = "macos")]
+            assert!(cleared);
             assert!(session.read(cx).unread);
             ws.update(cx, |ws, cx| ws.native_event(Event::Open(tag), w, cx));
             assert!(!ws.read(cx).overview.is_open());
@@ -668,6 +715,48 @@ mod tests {
                 ws.native_event(Event::Open("unknown".into()), w, cx)
             });
             assert!(ws.read(cx).overview.is_open());
+        });
+    }
+
+    #[cfg(all(feature = "ui-test", target_os = "macos"))]
+    #[gpui_kit::test]
+    fn notification_badge_follows_live_sessions_and_settings(cx: &mut gpui_kit::TestAppContext) {
+        let cwd = tempfile::tempdir().unwrap();
+        ui_tests::palette_host(cx);
+        let (mut window, ws) = ui_tests::fixture_window(cx, cwd.path());
+        let (tx, rx) = async_channel::unbounded();
+        window.update(|w, cx| {
+            let first = ws.read(cx).focused_session(cx).unwrap();
+            let second = cx.new(|cx| Session::new(cwd.path().into(), cx));
+            ws.update(cx, |ws, cx| {
+                let alerts = &mut ws.alerts;
+                alerts.driver = Some(tx);
+                alerts.prefs.enabled = true;
+                alerts.requests.insert(first.entity_id(), Request::Plugin(1));
+                alerts.requests.insert(second.entity_id(), Request::Question(1));
+                alerts.sync_badge();
+                alerts.requests.insert(first.entity_id(), Request::Approval(2));
+                alerts.sync_badge();
+                assert!(matches!(rx.try_recv(), Ok(Command::Badge(2))));
+                assert!(rx.is_empty());
+                alerts.toggle(Key::Approval, w, cx);
+                assert!(matches!(rx.try_recv(), Ok(Command::Badge(1))));
+                alerts.toggle(Key::Question, w, cx);
+                assert!(matches!(rx.try_recv(), Ok(Command::Badge(0))));
+                alerts.toggle(Key::Approval, w, cx);
+                assert!(matches!(rx.try_recv(), Ok(Command::Badge(1))));
+                ws.native_event(Event::Access(Access::Blocked), w, cx);
+                assert!(matches!(rx.try_recv(), Ok(Command::Badge(0))));
+                ws.native_event(Event::Access(Access::Ready), w, cx);
+                assert!(matches!(rx.try_recv(), Ok(Command::Badge(1))));
+                ws.alerts.forget(&first);
+                assert!(matches!(rx.try_recv(), Ok(Command::Badge(0))));
+                ws.alerts.toggle(Key::Question, w, cx);
+                assert!(matches!(rx.try_recv(), Ok(Command::Badge(1))));
+                ws.alerts.toggle(Key::Enabled, w, cx);
+                assert!(matches!(rx.try_recv(), Ok(Command::Badge(0))));
+                assert!(rx.is_empty());
+            })
         });
     }
 
@@ -857,6 +946,8 @@ mod tests {
                     assert!(ws.settings.is_none() && !ws.overview.is_open());
                     assert_eq!(ws.focused_session(cx).as_ref(), Some(&session));
                     assert_eq!(ws.panes[0].read(cx).tabs.len(), 1);
+                    #[cfg(target_os = "macos")]
+                    assert_eq!(ws.alerts.badge, 1);
                     w.press("enter", cx);
                     assert!(matches!(
                         session.read(cx).pending(),

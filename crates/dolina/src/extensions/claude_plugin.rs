@@ -216,8 +216,12 @@ pub(crate) fn set_hooks(root: &Path, reviewed: &Plugin, on: bool) -> Result<()> 
     })
 }
 
+fn role_body(body: &str, plugin: &Plugin, project: &Path, root: &Path, rules: &str) -> String {
+    format!("{}\n\n{rules}", expand_paths(body, plugin, project, root))
+}
+
 pub(super) fn stage(
-    plugin: &Plugin, directory: &Path, data_root: &Path, project: &Path, read_only: bool,
+    plugin: &Plugin, directory: &Path, data_root: &Path, project: &Path, read_only: bool, rules: &str,
 ) -> Result<Option<PathBuf>> {
     let native_hooks = plugin.claude.hooks.iter().filter(|hook| plugin.claude.hooks_on && !hook.host_runs());
     if plugin.claude.agents.is_empty() && native_hooks.clone().next().is_none() { return Ok(None); }
@@ -232,7 +236,7 @@ pub(super) fn stage(
         }
         let yaml = serde_yaml_ng::to_string(&head).map_err(err)?;
         super::write_private(&target.join("agents").join(format!("{}.md", agent.name)),
-            format!("---\n{yaml}---\n{}", expand_paths(&body, plugin, project, data_root)).as_bytes())?;
+            format!("---\n{yaml}---\n{}", role_body(&body, plugin, project, data_root, rules)).as_bytes())?;
     }
     let mut hooks = serde_json::Map::new();
     for hook in native_hooks {
@@ -260,10 +264,10 @@ fn expand_paths(text: &str, plugin: &Plugin, project: &Path, root: &Path) -> Str
 /// Materialize a role from the same reviewed snapshot as the Claude adapter.
 pub(super) fn stage_role(
     provider: &str, name: &str, child: &Subagent, plugin: &Plugin, directory: &Path,
-    root: &Path, project: &Path, read_only: bool, set: &mut agent_core::ExtensionSet,
+    root: &Path, project: &Path, read_only: bool, rules: &str, set: &mut agent_core::ExtensionSet,
 ) -> Result<bool> {
     let (head, body) = agent_document(&plugin.dir.canonicalize().map_err(err)?, &child.file)?;
-    let body = expand_paths(&body, plugin, project, root);
+    let body = role_body(&body, plugin, project, root, rules);
     let tools = |key: &str| -> Vec<&str> {
         let value = &head[key];
         value.as_str().into_iter().chain(value.as_array().into_iter().flatten().filter_map(Value::as_str))
@@ -340,7 +344,7 @@ fn gemini_overlay(_: &Path, _: &Path) -> Result<()> {
     Err("当前平台尚不支持 Gemini 子 Agent 的隔离目录".into())
 }
 
-pub(super) fn opencode(plugin: &Plugin, root: &Path, project: &Path) -> Result<Vec<(String, Value)>> {
+pub(super) fn opencode(plugin: &Plugin, root: &Path, project: &Path, rules: &str) -> Result<Vec<(String, Value)>> {
     let snapshot = plugin.dir.canonicalize().map_err(err)?;
     plugin.claude.agents.iter().map(|agent| {
         let (head, body) = agent_document(&snapshot, &agent.file)?;
@@ -351,7 +355,7 @@ pub(super) fn opencode(plugin: &Plugin, root: &Path, project: &Path) -> Result<V
         permissions.push(permission("edit", if allowed(&["edit","write","multiedit","notebookedit"]) { "allow" } else { "deny" }));
         permissions.push(permission("shell", if allowed(&["bash"]) { "ask" } else { "deny" }));
         Ok((format!("{}-{}", plugin.id.replace('.', "-"), agent.name), json!({
-            "description":agent.description, "mode":"subagent", "system":expand_paths(&body, plugin, project, root), "permissions":permissions,
+            "description":agent.description, "mode":"subagent", "system":role_body(&body, plugin, project, root, rules), "permissions":permissions,
         })))
     }).collect()
 }
@@ -554,23 +558,36 @@ mod tests {
 
     #[test]
     fn stages_only_reviewed_contributions_and_turns_off_changed_hooks() {
+        let rules = super::super::work_context::MEMBER;
         let root = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         let staged = tempfile::tempdir().unwrap();
         let data = root.path();
         let plugin = package(data, "printf first");
         assert!(!plugin.claude.hooks_on);
-        let destination = stage(&plugin, staged.path(), data, project.path(), true).unwrap().unwrap();
-        let (head, _) = agent_document(&destination.canonicalize().unwrap(), Path::new("agents/check.md")).unwrap();
+        let destination = stage(&plugin, staged.path(), data, project.path(), true, rules).unwrap().unwrap();
+        let (head, body) = agent_document(&destination.canonicalize().unwrap(), Path::new("agents/check.md")).unwrap();
         assert_eq!(head["tools"], "Read, Glob, Grep");
+        assert!(body.contains(rules));
+        let mut set = agent_core::ExtensionSet::default();
+        set.gemini_home = Some(staged.path().join("gemini-home"));
+        for provider in ["codex", "gemini"] {
+            assert!(stage_role(provider, "check", &plugin.claude.agents[0], &plugin,
+                staged.path(), data, project.path(), true, rules, &mut set).unwrap());
+        }
+        let profile = fs::read_to_string(staged.path().join("codex-agents/check.toml")).unwrap();
+        assert!(profile.contains(rules) && profile.contains("read-only"));
+        let role = fs::read_to_string(staged.path().join("gemini-home/.gemini/agents/check.md")).unwrap();
+        assert!(role.contains(rules) && !role.contains("run_shell_command"));
         let manifest = || serde_json::from_str::<Value>(&fs::read_to_string(destination.join(".claude-plugin/plugin.json")).unwrap()).unwrap();
         assert!(manifest()["hooks"].is_null());
         set_hooks(data, &plugin, true).unwrap();
         let plugin = Library::load(data).unwrap().plugins.remove(0);
-        stage(&plugin, staged.path(), data, project.path(), false).unwrap();
+        stage(&plugin, staged.path(), data, project.path(), false, rules).unwrap();
         assert!(manifest()["hooks"]["PreToolUse"].is_array());
         assert!(manifest()["hooks"]["UserPromptSubmit"].is_null());
-        let configs = opencode(&plugin, data, project.path()).unwrap();
+        let configs = opencode(&plugin, data, project.path(), rules).unwrap();
+        assert!(configs[0].1["system"].as_str().unwrap().contains(rules));
         assert_eq!(configs[0].0, "team-review-check");
         assert_eq!(configs[0].1["permissions"][2]["effect"], "deny");
         assert_eq!(configs[0].1["permissions"][3]["effect"], "deny");

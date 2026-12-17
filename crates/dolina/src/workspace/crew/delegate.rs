@@ -168,7 +168,9 @@ impl Render for Review {
             .child(pic(flow_icon(plan.mode), VIOLET, false))
             .child(details(plan.name.clone(), format!("{} · 最多 {} 项并行 · {} 分钟", plan.mode.label(), plan.limit, plan.timeout)))
             .children(plan.version().map(version));
-        let about = if plan.mode == Mode::Auto { "主 Agent 可从候选人里挑选，也可以独立作答。" } else { "每位成员只收到任务和下列材料，结果返回当前对话。" };
+        let follows = !self.trial && plan.seats().any(|seat| seat.role.access == data::Access::Inherit);
+        let about = if follows { "跟随主会话的成员可在当前权限内执行任务，审批由你处理。" }
+            else if plan.mode == Mode::Auto { "主 Agent 可从候选人里挑选，也可以独立作答。" } else { "每位成员只收到任务和下列材料，结果返回当前对话。" };
         let rows = seats.iter().map(|(index, seat, share)| {
             let index = *index;
             let open = self.open.contains(&index);
@@ -208,7 +210,7 @@ impl Render for Review {
                 .when(*share, |detail| detail.child(note("额外接收前一步的结论。", true, Lucide::Shield))));
             v_flex().w_full().when(index > 0, |row| row.border_t_1().border_color(color(theme::LINE_SOFT))).child(summary).children(detail)
         }).collect::<Vec<_>>();
-        let tightened = plan.seats().any(|seat| seat.role.memory || seat.role.access != data::Access::Input);
+        let tightened = !follows && plan.seats().any(|seat| seat.role.memory || seat.role.access != data::Access::Input);
         let body = v_flex()
             .child(head)
             .child(note(about, false, Lucide::Shield))
@@ -237,9 +239,10 @@ impl Review {
                 let picks = self.picks.get(index).cloned().unwrap_or_default();
                 seat.files = !self.files.is_empty();
                 seat.sources = Some(picks.iter().enumerate().filter(|(_, on)| **on).map(|(file, _)| file).collect());
-                // Delegated members read only what was confirmed here.
-                seat.role.access = data::Access::Input;
-                seat.role.memory = false;
+                if self.trial || seat.role.access != data::Access::Inherit {
+                    seat.role.access = data::Access::Input;
+                    seat.role.memory = false;
+                }
                 index += 1;
             }
         }
@@ -289,7 +292,9 @@ impl Workspace {
                     .find(|model| model.id == role.model && (role.provider.is_empty() || model.provider == role.provider)) {
                     session.set_model(model, cx);
                 }
-                session.set_approval(crate::group::member_mode(agent), cx);
+                if role.access != data::Access::Inherit {
+                    session.set_approval(crate::group::member_mode(agent), cx);
+                }
             });
         }
         self.crew.runs.drafts.insert(session.entity_id(), draft);

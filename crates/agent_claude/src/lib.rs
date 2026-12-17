@@ -70,17 +70,22 @@ static DESCRIPTOR: AgentDescriptor = AgentDescriptor {
         },
         ModeEntry {
             mode: PermissionMode::Ask,
-            label: "逐项确认",
+            label: "请求审批",
             description: "改文件和运行命令前都问你",
         },
         ModeEntry {
             mode: PermissionMode::AcceptEdits,
             label: "自动接受编辑",
-            description: "改文件直接进行，运行命令前问你",
+            description: "自动接受编辑，运行命令前问你",
+        },
+        ModeEntry {
+            mode: PermissionMode::Auto,
+            label: "自动审批",
+            description: "由 Claude 审核操作风险，需要时问你",
         },
         ModeEntry {
             mode: PermissionMode::Bypass,
-            label: "全部放行",
+            label: "完全访问",
             description: "不再询问",
         },
     ],
@@ -101,6 +106,7 @@ fn mode_name(mode: PermissionMode) -> Option<&'static str> {
         PermissionMode::Plan => "plan",
         PermissionMode::Ask => "default",
         PermissionMode::AcceptEdits => "acceptEdits",
+        PermissionMode::Auto => "auto",
         PermissionMode::Bypass => "bypassPermissions",
         PermissionMode::ReadOnly => return None,
     })
@@ -108,6 +114,7 @@ fn mode_name(mode: PermissionMode) -> Option<&'static str> {
 
 fn mode_from_native(value: &Value) -> Option<PermissionMode> {
     let native = value.as_str()?;
+    if native == "manual" { return Some(PermissionMode::Ask); }
     DESCRIPTOR
         .modes
         .iter()
@@ -336,6 +343,8 @@ impl AgentAdapter for ClaudeAdapter {
             .push("--allow-dangerously-skip-permissions".into());
         if let Some(id) = &launch.resume {
             spec.args.extend(["--resume".into(), id.clone()]);
+        } else if launch.extensions.persistence == agent_core::SessionPersistence::Ephemeral {
+            spec.args.push("--no-session-persistence".into());
         }
         for dir in &launch.extra_dirs {
             spec.args

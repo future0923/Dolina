@@ -68,5 +68,6 @@ pub mod menu;
 pub mod running_feedback;
 pub mod plugin_progress;
 pub mod surface;
+pub mod read_recovery;
 
 pub mod task;

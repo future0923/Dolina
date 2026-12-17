@@ -137,6 +137,16 @@ pub fn annotate_owned(content: InputContent, command: &AgentCommand, end: usize,
     content.clone().with_token(0..end, token).unwrap_or(content)
 }
 
+pub fn plugin_label(label: String, icon: Option<&str>, hover: bool, selected: bool) -> Div {
+    use gpui_kit::prelude::FluentBuilder as _;
+    let icon = if hover { Lucide::X } else { crate::assets::plugin_icon_or_default(icon) };
+    h_flex().gap(px(5.)).pr(px(7.)).text_size(px(14.5))
+        .text_color(rgb(if theme::is_dark() { 0x5b9cf5 } else { 0x2f6fdc }))
+        .when(selected, |view| view.bg(alpha(0x5b9cf5, 0.25)))
+        .child(Icon::new(icon).size(px(16.)))
+        .child(div().min_w_0().truncate().child(label))
+}
+
 pub fn chip(name: &str, mono: SharedString, draft: bool, sent: bool, selected: bool, remove: bool) -> Div {
     let style = look(name);
     let height = if draft { 22. } else { 20. };

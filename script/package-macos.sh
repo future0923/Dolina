@@ -8,11 +8,25 @@ executable=dolina
 if [[ "${1:-}" == --acceptance ]]; then
     bundle_id=com.dolina.acceptance
     executable=dolina-acceptance
-    default_output="$root/target/acceptance/Dolina 验收实例.app"
+    # acceptance::enter keeps its HOME, working directory and data beside the
+    # bundle. Keep all of them out of Documents even when the checkout is there.
+    checkout="$(printf '%s' "$root" | shasum -a 256 | cut -c1-16)"
+    default_output="$HOME/Library/Application Support/Dolina Acceptance/$checkout/Dolina 验收实例.app"
     shift
 fi
 binary="${1:-}"
 output="${2:-$default_output}"
+# Keep the acceptance app's signing identity stable across rebuilds when possible.
+# Other packages retain their existing signing policy.
+local_identity=-
+if [[ "$executable" == dolina-acceptance && "${DOLINA_CODESIGN_IDENTITY:--}" == "-" ]]; then
+    local_identity="${DOLINA_LOCAL_CODESIGN_IDENTITY:-}"
+    if [[ -z "$local_identity" ]]; then
+        identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+        local_identity="$(awk '/"Apple Development: /{print $2; exit}' <<< "$identities")"
+        local_identity="${local_identity:--}"
+    fi
+fi
 
 if [[ "$(uname -s)" != Darwin || "$output" != *.app || $# -gt 2 ]]; then
     printf 'Usage on macOS: %s [--acceptance] [path-to-dolina-binary] [output.app]\n' "$0" >&2
@@ -67,7 +81,7 @@ if [[ -n "${DOLINA_DESKTOP_RUNTIME:-}" ]]; then
     for library in libdolina_desktop_sdk.dylib "$stdlib"; do
         install -m 755 "$DOLINA_DESKTOP_RUNTIME/$library" "$frameworks/$library"
         if [[ "${DOLINA_CODESIGN_IDENTITY:--}" == "-" ]]; then
-            codesign --force --sign - "$frameworks/$library"
+            codesign --force --sign "$local_identity" "$frameworks/$library"
         else
             codesign --force --options runtime --timestamp --sign "$DOLINA_CODESIGN_IDENTITY" "$frameworks/$library"
         fi
@@ -141,7 +155,7 @@ else
     printf 'Computer control driver not found at %s; packaging without it.\n' "$driver_app" >&2
 fi
 if [[ "${DOLINA_CODESIGN_IDENTITY:--}" == "-" ]]; then
-    codesign --force --sign - "$bundle"
+    codesign --force --sign "$local_identity" "$bundle"
 else
     codesign --force --options runtime --timestamp --sign "$DOLINA_CODESIGN_IDENTITY" "$bundle"
 fi
