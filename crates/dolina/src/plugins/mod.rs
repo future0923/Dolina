@@ -13,6 +13,7 @@ pub(crate) mod native;
 pub(crate) mod node_runtime;
 pub(crate) mod project_read;
 mod registry;
+pub(crate) mod review;
 pub(crate) mod sandbox;
 pub(crate) mod settings_pages;
 pub(crate) mod worker;

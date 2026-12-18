@@ -11,7 +11,8 @@ use agent_core::{Output, Process};
 use dolina_plugin_api as api;
 use api::{Capability, Hook, RpcError, WorkerManifest};
 use serde_json::{Value, json};
-use serde::{Deserialize, Serialize};
+pub(crate) use super::review::{Review, fingerprint};
+use super::review::read_file;
 use sha2::{Digest, Sha256};
 
 use crate::extensions::{self, Result};
@@ -39,18 +40,6 @@ struct Package {
     manifest_bytes: Vec<u8>,
     directory: PathBuf,
     entry: PathBuf,
-}
-
-fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
-    let metadata = std::fs::symlink_metadata(path).map_err(extensions::err)?;
-    if !metadata.is_file() || metadata.len() > limit as u64 {
-        return Err("必须使用大小受限的普通文件".into());
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path).map_err(extensions::err)?.take(limit as u64 + 1)
-        .read_to_end(&mut bytes).map_err(extensions::err)?;
-    if bytes.len() > limit { return Err("文件超出大小限制".into()); }
-    Ok(bytes)
 }
 
 impl Package {
@@ -146,21 +135,6 @@ fn portable_file(value: &str) -> bool {
         && Path::new(value).components().all(|part| matches!(part, Component::Normal(_)))
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Review {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub market: Option<extensions::catalog::market_worker::Receipt>,
-    pub manifest: WorkerManifest,
-    pub digest: String,
-    pub observe: bool,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub approved_views: BTreeMap<String, api::ui::View>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub view_epochs: BTreeMap<String, u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub storage: Option<String>,
-}
-
 pub(crate) fn inspect(dir: &Path) -> Result<Option<Review>> {
     let path = dir.join(super::manifest::FILE);
     if !path.exists() { return Ok(None); }
@@ -179,41 +153,6 @@ pub(crate) fn local_update_version(plugin: &extensions::Plugin) -> Option<String
     (manifest.id == plugin.id && manifest.execution == "worker" && manifest.version != plugin.version
         && matches!(manifest.api.strip_prefix('^'), Some(api::API | api::ui::API | api::tasks::API | api::composer::API | api::points::API | api::task_spec::API | api::task_spec::EXTENDED_API))
         && semver::Version::parse(&manifest.version).is_ok()).then_some(manifest.version)
-}
-
-pub(crate) fn fingerprint(dir: &Path) -> Result<String> {
-    fn visit(root: &Path, dir: &Path, depth: usize, hash: &mut Sha256, count: &mut usize, size: &mut usize) -> Result<()> {
-        if depth > 16 { return Err("Worker 目录层级超过限制".into()); }
-        let mut files = std::fs::read_dir(dir).map_err(extensions::err)?.collect::<std::io::Result<Vec<_>>>().map_err(extensions::err)?;
-        files.sort_by_key(|entry| entry.file_name());
-        for entry in files {
-            *count += 1;
-            if *count > 5000 { return Err("Worker 文件数量超过限制".into()); }
-            let path = entry.path();
-            let relative = path.strip_prefix(root).map_err(extensions::err)?.to_str().ok_or("Worker 文件名必须为 UTF-8")?;
-            // The signed archive always uses forward slashes, including on Windows.
-            #[cfg(windows)]
-            let relative = relative.replace('\\', "/");
-            let kind = entry.file_type().map_err(extensions::err)?;
-            hash.update((relative.len() as u64).to_le_bytes()); hash.update(relative.as_bytes());
-            if kind.is_dir() {
-                hash.update([0]);
-                visit(root, &path, depth + 1, hash, count, size)?;
-            } else if kind.is_file() {
-                hash.update([1]);
-                let module = relative == super::desktop::MODULE;
-                let bytes = read_file(&path, if module { 64 * 1024 * 1024 } else { api::MAX_FRAME })?;
-                if !module { *size += bytes.len(); }
-                if *size > 32 * 1024 * 1024 { return Err("Worker 快照超过 32 MiB".into()); }
-                hash.update((bytes.len() as u64).to_le_bytes()); hash.update(&bytes);
-            } else { return Err("Worker 快照含符号链接或特殊文件".into()); }
-        }
-        Ok(())
-    }
-    let mut hash = Sha256::new();
-    if !std::fs::symlink_metadata(dir).map_err(extensions::err)?.is_dir() { return Err("Worker 快照不是普通目录".into()); }
-    visit(dir, dir, 0, &mut hash, &mut 0, &mut 0)?;
-    Ok(format!("{:x}", hash.finalize()))
 }
 
 fn label(value: &str, max: usize) -> bool {
@@ -944,7 +883,16 @@ pub(crate) fn dev(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Valu
     let args = args.map(|arg| arg.into_string().map_err(|_| "参数不是 UTF-8".to_owned())).collect::<Result<Vec<_>>>()?;
     if let [action, path] = args.as_slice()
         && action == "validate" {
-        let (manifest, files) = distribution(Path::new(path), &[])?;
+        let source = Path::new(path);
+        // Lint a source declaration before signing. Admission still requires
+        // the signed image or a matching statically registered fingerprint.
+        let bytes = read_file(&source.join(super::manifest::FILE), 256 * 1024)?;
+        let doc: Value = serde_json::from_slice(&bytes).map_err(extensions::err)?;
+        if doc["execution"] == "native" && super::desktop::verify(source)?.is_none() {
+            super::review::native_manifest(&bytes, false)?;
+            return Ok(json!({"valid":true, "sourceOnly":true, "manifest":doc, "files":[super::manifest::FILE]}));
+        }
+        let (manifest, files) = distribution(source, &[])?;
         return Ok(json!({"valid":true,"manifest":manifest,"files":files.0.keys().collect::<Vec<_>>(),"digest":files.digest()}));
     }
     if let [action, path, output, additional @ ..] = args.as_slice()

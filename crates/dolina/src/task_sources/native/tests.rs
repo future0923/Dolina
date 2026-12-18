@@ -1,3 +1,4 @@
+use crate::plugins::worker;
 use super::*;
 use crate::extensions::{Library, catalog};
 use dolina_plugin_api::Capability;

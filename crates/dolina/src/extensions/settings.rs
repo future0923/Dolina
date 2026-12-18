@@ -1538,7 +1538,7 @@ fn open(kind: FormKind, window: &mut Window, cx: &mut App) {
         Workspace::with_global(window, cx, move |workspace, window, cx| mcp_dialog::open(kind, workspace.project_choices(), window, cx));
         return;
     }
-    let preview = matches!(kind, FormKind::MarketPreview(..)) || matches!(&kind, FormKind::UpdatePlugin(plugin) if plugin.worker.is_some() || plugin.desktop.is_some());
+    let preview = matches!(kind, FormKind::MarketPreview(..)) || matches!(&kind, FormKind::UpdatePlugin(plugin) if plugin.review().is_some() || plugin.desktop.is_some());
     let uninstall = matches!(kind, FormKind::UninstallPlugin(_) | FormKind::RevokeRule(_));
     let project = matches!(kind, FormKind::ProjectReview(_));
     let worker = matches!(kind, FormKind::WorkerConfirm(..) | FormKind::WorkerSidebar(..));
@@ -1546,7 +1546,7 @@ fn open(kind: FormKind, window: &mut Window, cx: &mut App) {
         && let Some(project) = Workspace::active_sidebar_project(cx)
         && let Ok(mut draft) = draft.lock()
         && let Some(draft) = draft.as_mut()
-        && draft.plugin.worker.as_ref().is_some_and(|worker| !worker.manifest.contributes.views.is_empty())
+        && draft.plugin.review().is_some_and(|worker| !worker.manifest.contributes.views.is_empty())
     {
         draft.plugin.scope = super::PluginScope::Project { root: project };
     }
@@ -1821,7 +1821,7 @@ fn execute(kind: FormKind, values: &[String], copy: bool, review_ack: bool) -> R
             };
             if plugin.sha.is_some() && plugin.sha == draft.plugin.sha
                 || plugin.desktop.is_some() && plugin.desktop == draft.desktop
-                || matches!((&plugin.worker, &draft.plugin.worker), (Some(a), Some(b)) if a.digest == b.digest) {
+                || matches!((plugin.review(), draft.plugin.review()), (Some(a), Some(b)) if a.digest == b.digest) {
                 Report("插件已是最新版本", vec![plugin.name])
             } else {
                 worker_ui::review(&root, draft)?
@@ -2613,7 +2613,7 @@ mod tests {
             sha: None,
             declarations: Default::default(),
             claude_commands: vec![], claude: Default::default(),
-            worker: None,
+            worker: None, native_tasks: None,
         };
         let (handle, _) = cx.update(|cx| {
             gpui_kit::init(cx);

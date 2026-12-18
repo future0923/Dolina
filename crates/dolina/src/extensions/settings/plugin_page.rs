@@ -539,7 +539,7 @@ fn installed_card(
         ].into_iter().filter(|(_, count, _)| *count > 0).map(|(icon, count, label)| (icon, format!("{count} {label}"), None)))
         .chain(plugin.declarations.agents.iter().map(|agent| (IconName::Bot, format!("Agent · {}", agent.name), None)))
         .chain(plugin.declarations.models.iter().map(|preset| (IconName::Server, format!("服务商预设 · {}", preset.name), None)));
-    let sidebar = plugin.worker.as_ref().filter(|worker| !worker.manifest.contributes.views.is_empty());
+    let sidebar = plugin.review().filter(|worker| !worker.manifest.contributes.views.is_empty());
     let expanded = workspace.plugin_pages_expanded.contains(&plugin.id);
     let composer_key = format!("composer:{}", plugin.id);
     let composer_expanded = workspace.plugin_pages_expanded.contains(&composer_key);
@@ -659,7 +659,7 @@ fn installed_card(
                     .child(Icon::new(IconName::Wrench).size(px(12.))).child(format!("{tool_count} 个工具"))))
                 .children(crate::workspace::plugin_surface::page_reviews(plugin).into_iter().map(|page| h_flex().gap(px(5.)).text_size(px(12.5))
                     .child(Icon::new(page_icon).size(px(12.))).child(format!("侧栏页面 · {}", page.title))))
-                .when(task_source.is_some(), |row| row.children(plugin.worker.iter().flat_map(|review| &review.manifest.contributes.views)
+                .when(task_source.is_some(), |row| row.children(plugin.review().into_iter().flat_map(|review| &review.manifest.contributes.views)
                     .filter(|view| crate::task_sources::shared(view) || view.task_source.is_some())
                     .map(|view| h_flex().gap(px(5.)).px(px(6.)).py(px(3.)).rounded(px(5.))
                         .bg(color(theme::HOVER)).text_size(px(12.))

@@ -995,7 +995,7 @@ pub(crate) fn agent_servers(scope: &crate::plugins::Scope<'_>) -> Vec<crate::plu
     connected_sources(scope.root, scope.project).into_iter()
         .filter(|(name, _, _)| !scope.overrides.mcp_off.contains(name))
         .map(|(name, target, revision)| {
-            let node = if library.as_ref().is_some_and(|state| target.managed_node(state)) {
+            let node = if target.requires_desktop() || library.as_ref().is_some_and(|state| target.skip_node_lookup(state)) {
                 None // The bridge resolves the reviewed requirement against its own profile.
             } else {
                 node.get_or_insert_with(|| crate::plugins::worker::node().ok()).clone()
@@ -1043,7 +1043,7 @@ impl AgentSource {
                 && p.desktop == self.grant.desktop
                 && p.active(&self.project, &Default::default())
         }).ok_or(denied)?;
-        let review = plugin.worker.as_ref().ok_or(denied)?;
+        let review = plugin.review().ok_or(denied)?;
         let view = review.approved_views.get(&self.view).filter(|view| {
             view.id == self.view && view.surface == Surface::TaskSource
                 && review.manifest.contributes.views.contains(view)

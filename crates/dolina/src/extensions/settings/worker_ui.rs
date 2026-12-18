@@ -69,14 +69,13 @@ pub(super) fn initial_consent(kind: &FormKind) -> catalog::WorkerConsent {
         draft.as_ref().is_some_and(|draft| {
             draft
                 .plugin
-                .worker
-                .as_ref()
+                .review()
                 .is_some_and(|worker| !worker.manifest.contributes.hooks.is_empty())
                 && draft
                     .worker_review
                     .as_ref()
                     .and_then(|r| r.previous.as_ref())
-                    .and_then(|p| p.worker.as_ref())
+                    .and_then(|p| p.review())
                     .is_some_and(|r| r.observe)
         })
     });
@@ -86,13 +85,13 @@ pub(super) fn initial_consent(kind: &FormKind) -> catalog::WorkerConsent {
     }
 }
 
-fn preview(kind: &FormKind) -> Option<(crate::plugins::worker::Review, catalog::WorkerReview, bool)> {
+fn preview(kind: &FormKind) -> Option<(crate::plugins::review::Review, catalog::WorkerReview, bool)> {
     let FormKind::WorkerConfirm(draft, _) = kind else {
         return None;
     };
     let draft = draft.lock().ok()?;
     let draft = draft.as_ref()?;
-    Some((draft.plugin.worker.clone()?, draft.worker_review.clone()?, draft.desktop.is_some()))
+    Some((draft.plugin.review()?.clone(), draft.worker_review.clone()?, draft.desktop.is_some()))
 }
 
 fn permission(cap: Capability) -> (IconName, &'static str, &'static str) {
@@ -232,7 +231,7 @@ impl Form {
             let previous = review.previous.as_ref();
             let sidebar = !worker.manifest.contributes.views.is_empty()
                 || previous
-                    .and_then(|plugin| plugin.worker.as_ref())
+                    .and_then(|plugin| plugin.review())
                     .is_some_and(|old| !old.manifest.contributes.views.is_empty());
             let source = if let FormKind::WorkerConfirm(draft, _) = &self.kind
                 && let Ok(locked) = draft.lock()
@@ -319,7 +318,7 @@ impl Form {
                 };
                 permissions.push(row(Some(icon), label, description, tags, controls));
             }
-            if let Some(old) = previous.and_then(|plugin| plugin.worker.as_ref()) {
+            if let Some(old) = previous.and_then(|plugin| plugin.review()) {
                 for cap in old
                     .manifest
                     .capabilities
@@ -370,7 +369,7 @@ impl Form {
                 ));
             }
             if sidebar {
-                let old = previous.and_then(|old| old.worker.as_ref());
+                let old = previous.and_then(|old| old.review());
                 let description = if let Some(old) = previous {
                     sidebar_scope(&old.scope)
                 } else if let FormKind::WorkerConfirm(draft, _) = &self.kind {
@@ -585,8 +584,8 @@ impl Form {
                         Some(view_icon(view)),
                         view.title.clone(),
                         if composer { composer_detail(view).into() } else {
-                            sidebar_status(sidebar_scope(&plugin.scope), plugin.worker.as_ref().map_or(&[], |worker| worker.manifest.contributes.status_bar_items.as_slice()), &view.id)
-                            + &block_permissions(plugin.worker.as_ref().map_or(&[], |worker| worker.manifest.contributes.message_blocks.as_slice()), &view.id)
+                            sidebar_status(sidebar_scope(&plugin.scope), plugin.review().map_or(&[], |worker| worker.manifest.contributes.status_bar_items.as_slice()), &view.id)
+                            + &block_permissions(plugin.review().map_or(&[], |worker| worker.manifest.contributes.message_blocks.as_slice()), &view.id)
                         },
                         vec![],
                         vec![],

@@ -51,7 +51,7 @@ mod tests {
             desktop: None,
             id: "zentao".into(), name: "禅道".into(), description: String::new(), version: "1.0.0".into(),
             dir, scope: PluginScope::Manual, on: true, source: None, sha: None,
-            declarations: Default::default(), claude_commands: vec![], claude: Default::default(), worker: None,
+            declarations: Default::default(), claude_commands: vec![], claude: Default::default(), worker: None, native_tasks: None,
         }
     }
 

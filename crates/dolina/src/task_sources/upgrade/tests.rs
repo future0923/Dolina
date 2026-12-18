@@ -2,6 +2,10 @@ use super::*;
 use crate::extensions::catalog;
 
 fn signed(root: &Path, version: &str, epoch: u64) -> Plugin {
+    signed_package(root, version, epoch, false)
+}
+
+fn signed_package(root: &Path, version: &str, epoch: u64, native: bool) -> Plugin {
     let dir = root.join(version);
     fs::create_dir_all(&dir).unwrap();
     let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/incident-desk");
@@ -10,13 +14,21 @@ fn signed(root: &Path, version: &str, epoch: u64) -> Plugin {
     let mut manifest = read::<Value>(&path, 256 * 1024).unwrap();
     manifest["capabilities"] = json!(["network"]);
     manifest["version"] = json!(version);
+    if native {
+        manifest["execution"] = json!("native");
+        manifest.as_object_mut().unwrap().remove("main");
+        manifest["files"] = json!([]);
+        for file in ["main.mjs", "sdk.mjs"] {
+            fs::remove_file(dir.join(file)).unwrap();
+        }
+    }
     fs::write(path, manifest.to_string()).unwrap();
     desktop::sign_fixture(&dir);
     let draft = catalog::read_plugin(&dir).unwrap();
     let mut plugin = draft.plugin;
     plugin.dir = dir;
     plugin.desktop = draft.desktop;
-    let review = plugin.worker.as_mut().unwrap();
+    let review = plugin.review_mut().unwrap();
     review.storage = Some("isolate".into());
     for view in &review.manifest.contributes.views {
         review.approved_views.insert(view.id.clone(), view.clone());
@@ -27,10 +39,17 @@ fn signed(root: &Path, version: &str, epoch: u64) -> Plugin {
 
 #[test]
 fn signed_upgrade_preserves_only_login_and_never_revives_revoked_grants() {
+    check_login_migration(false);
+    check_login_migration(true);
+}
+
+fn check_login_migration(native_package: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let old = signed(&root, "1.0.0", 2);
-    let new = signed(&root, "1.0.1", 3);
+    let new = signed_package(&root, "1.0.1", 3, native_package);
+    assert_eq!(new.worker.is_none(), native_package);
+    assert_eq!(new.native_tasks.is_some(), native_package);
     let (a, b) = compatible(&old, &new).unwrap();
     let view = &b.approved_views["incidents"];
     let mut live = Library::default();
@@ -70,7 +89,7 @@ fn signed_upgrade_preserves_only_login_and_never_revives_revoked_grants() {
     assert_eq!(current.account, cfg.account);
     assert_eq!(current.url, cfg.url);
     assert!(!current.allow_write && current.write_id.is_empty());
-    let third = signed(&root, "1.1.0", 4);
+    let third = signed_package(&root, "1.1.0", 4, native_package);
     let (second, next) = compatible(&new, &third).unwrap();
     live.revision = 4;
     live.plugins = vec![third.clone()];

@@ -73,8 +73,7 @@ impl TaskFixture {
             .find(|p| p.id == plugin)
             .ok_or("missing plugin")?;
         let v = saved
-            .worker
-            .as_ref()
+            .review()
             .ok_or("missing provider")?
             .manifest
             .contributes

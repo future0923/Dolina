@@ -417,7 +417,9 @@ pub(crate) struct Plugin {
     #[serde(default)]
     pub claude: claude_plugin::Contributions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker: Option<crate::plugins::worker::Review>,
+    pub worker: Option<crate::plugins::review::Review>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_tasks: Option<crate::plugins::review::Review>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -440,6 +442,16 @@ impl PluginScope {
 }
 
 impl Plugin {
+    // Only shared permission/page code sees both. Worker-only dispatch, job
+    // discovery, runtime selection and developer tools keep using `worker`.
+    pub(crate) fn review(&self) -> Option<&crate::plugins::review::Review> {
+        self.native_tasks.as_ref().or(self.worker.as_ref())
+    }
+
+    pub(crate) fn review_mut(&mut self) -> Option<&mut crate::plugins::review::Review> {
+        self.native_tasks.as_mut().or(self.worker.as_mut())
+    }
+
     pub(crate) fn active(&self, project: &Path, grants: &PluginGrants) -> bool {
         self.on && !crate::plugins::desktop::quarantined(self) && match &self.scope {
             PluginScope::All => true,
@@ -583,7 +595,7 @@ impl Library {
     pub(crate) fn update<T>(root: &Path, action: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let _lock = WRITE_LOCK.lock().map_err(err)?;
         let mut state = Self::load(root)?;
-        let page_scopes = state.plugins.iter().filter(|plugin| plugin.worker.as_ref().is_some_and(|worker| !worker.approved_views.is_empty()))
+        let page_scopes = state.plugins.iter().filter(|plugin| plugin.review().is_some_and(|worker| !worker.approved_views.is_empty()))
             .map(|plugin| (plugin.id.clone(), (plugin.dir.clone(), plugin.scope.clone(), plugin.on)))
             .collect::<BTreeMap<_, _>>();
         let bundles: Vec<_> = state.mcp.iter().filter_map(|server| server.options.secret_bundle.clone()).collect();
@@ -596,7 +608,7 @@ impl Library {
         for plugin in &mut state.plugins {
             if let Some((snapshot, scope, enabled)) = page_scopes.get(&plugin.id)
                 && *snapshot == plugin.dir && (*scope != plugin.scope || *enabled != plugin.on)
-                && let Some(worker) = &mut plugin.worker
+                && let Some(worker) = plugin.review_mut()
             {
                 for epoch in worker.view_epochs.values_mut() { *epoch = state.revision; }
             }

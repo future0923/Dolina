@@ -24,7 +24,7 @@
 | 构建描述字段 | Rust 类型 | 配对方式 |
 |---|---|---|
 | `surfaces` | `surface::Contribution` | 同包清单中的本地服务。可提供侧栏页面、对话卡片、底栏、设置和导航。见 [Test Lab](../../dolina-testlab/desktop-module.json) |
-| `tasks` | `task::Contribution` | 同包 Worker 声明的 `taskSource`，提供事项适配器和 GPUI 布局。见[禅道](../../dolina-zentao/desktop-module.json) |
+| `tasks` | `task::Contribution` | 原生清单或兼容 Worker 清单声明的 `taskSource`，提供事项适配器和 GPUI 布局。见[禅道](../../dolina-zentao/desktop-module.json) |
 
 **信任要求。** 原生扩展与应用同进程，拥有应用的完整权限，无法用 Worker 沙箱约束。签名确认发行者和包内容，不能保证模块行为安全。发行方须审核代码、依赖和权限，用户须明确批准原生扩展。适合隔离执行的第三方逻辑可使用[进程页面协议](PLUGIN_UI_ARCHITECTURE.md)。
 
@@ -158,7 +158,11 @@ impl Render for Notes {
 
 ### 1.3 已审核事项来源的适配器与 GPUI 布局
 
-[事项 SDK](../crates/dolina_plugin_sdk/src/tasks.rs)负责请求和会话接口。[GPUI SDK](../crates/dolina_gpui/src/task.rs)的 `task::Contribution` 将 `adapter: Registration` 与 `layout: &'static dyn Layout` 配对。签名模块导出 `tasks`，例如 [`dolina_zentao_ui::LAYOUT`](../../dolina-zentao/ui/src/lib.rs)。模块和 Worker 的插件 ID、来源 ID 必须与清单相符。Worker 指纹包含模块文件，宿主会在验签并复核快照后用实际获批的指纹填充 `Registration.fingerprints`，避免循环计算。无窗口 MCP 辅助进程只为本次绑定的事项来源激活对应的签名模块。
+[事项 SDK](../crates/dolina_plugin_sdk/src/tasks.rs)负责请求和会话接口。[GPUI SDK](../crates/dolina_gpui/src/task.rs)的 `task::Contribution` 将 `adapter: Registration` 与 `layout: &'static dyn Layout` 配对。签名模块导出 `tasks`，例如 [`dolina_zentao_ui::LAYOUT`](../../dolina-zentao/ui/src/lib.rs)。模块的插件 ID、来源 ID 必须与清单相符。快照指纹包含模块文件，宿主会在验签并复核快照后用实际获批的指纹填充 `Registration.fingerprints`，避免循环计算。无窗口 MCP 辅助进程只为本次绑定的事项来源激活对应的签名模块。
+
+**纯 Rust 任务来源。** 参考[禅道清单](../../dolina-plugins/plugins/zentao/plugin/dolina-plugin.json)。使用 `manifestVersion: 1`、`api: "^1.9"`、`execution: "native"`、`capabilities: ["network"]` 和空的 `files`。省略 `main` 与 `runtime`。在 `contributes.views` 中声明至少一个带 `task` 与 `sharedPassword` 的 `taskSource`，可通过 `composerSource.taskSource` 引用同包来源。每个任务来源都须对应一个模块导出项。此模式不接收 Worker 命令、脚本、进程钩子或额外的 MCP 映射。
+
+构建时可用 `--plugin-worker-dev validate` 检查源码声明。`sourceOnly` 仅表示声明校验通过。签发后包内只有 `dolina-plugin.json`、`native/desktop.dylib` 和 `native/desktop.json`。通用客户端要求整个包验签通过，仍需用户确认原生权限、网络和入口。安装记录中的 `native_tasks` 与 `worker` 分开存放，共用快照、授权代次和连接存储标识。原生来源不会准备 Node 或启动 Worker。已有 `execution: "worker"` 包继续使用原入口和协议。
 
 **旧式静态组合示例。** [禅道和 Test Lab 的组合](../../dolina-zentao/tests/combined/src/main.rs)将布局及适配器分别静态登记，须预先提供获批的快照指纹。
 
@@ -172,7 +176,7 @@ fn main() {
 1. 插件发布 `taskSource`，声明连接字段、事项类型、详情字段和操作。宿主先校验已审核、已启用的安装快照及项目范围。签名包更新会切换活动注册项。只有上面的旧式静态注册在进程启动时装入一次。
 2. [宿主选择适配器](../crates/dolina/src/task_sources/native.rs) 时匹配插件、来源和经审阅的快照指纹，注册项另带认证修订。签名原生来源缺少适配器、出现重复、无效或快照不符时拒绝请求，不将凭据转给其他实现。普通 Worker 来源未配对静态适配器时使用 Worker。布局也必须与获准的实现匹配，单独注册布局不能取得连接权限。
 3. `Registration.create` 生成按连接隔离的 `Session`。宿主按调用借出 `Transport`，控制目的站点、登录路径、请求时限和响应上限。受信任的适配器仅在认证时读取凭据，禁止把密码和 Cookie 传回界面、Agent 或日志。变更安装、授权代次或认证实现时不沿用旧连接。同一进程里的原生代码仍需在编译前审查。
-4. 对逐次授权的来源，Worker API `^1.9` 的 `task.writeAuthorization` 填 `perAction`，同时声明非空 `operations`。连接不含写入开关和固定编号。保留老式开关的来源继续按既有范围限制。没有操作的来源只读。
+4. 对逐次授权的来源，事项 API `^1.9` 的 `task.writeAuthorization` 填 `perAction`，同时声明非空 `operations`。连接不含写入开关和固定编号。保留老式开关的来源继续按既有范围限制。没有操作的来源只读。
 5. 通过 [宿主确认流程](../crates/dolina/src/task_sources/writeback.rs) 才能提交。Agent 仅能制作草稿。用户确认后复验当前项目、连接、事项和操作，只有该次写入拿到临时范围。失效、撤权、内容冲突或已消费的确认均不可提交。结果未知时保留待核对状态，不自动重试。
 
 [独立示例与回归命令](../../dolina-zentao/README.md)包含同一个来源在两个实现之间的转换、与另一来源共存以及逐次授权的异常流程。

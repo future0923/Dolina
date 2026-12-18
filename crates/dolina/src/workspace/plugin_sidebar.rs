@@ -124,7 +124,7 @@ fn installed(lib: &Library) -> Vec<Row> {
             title: title.into(),
             icon,
         };
-        if let Some(worker) = &p.worker {
+        if let Some(worker) = p.review() {
             for view in &worker.manifest.contributes.views {
                 if view.surface.composer() || worker.approved_views.get(&view.id) != Some(view) {
                     continue;

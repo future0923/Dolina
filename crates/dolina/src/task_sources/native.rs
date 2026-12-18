@@ -4,7 +4,7 @@ mod http;
 #[cfg(test)]
 mod tests;
 use super::{Config, Target, can_write_item, extensions, shared};
-use crate::plugins::worker;
+use crate::plugins::review;
 use dolina_gpui::task as ui;
 use dolina_plugin_api::ui::Surface;
 use dolina_plugin_sdk::{
@@ -69,6 +69,15 @@ fn select_entry<'a, T>(
         return Err(Error::Invalid);
     }
     Ok(Some(entry))
+}
+
+/// Static builds may admit a data-only declaration pinned into the host binary.
+/// A stock client has no such registrations. Never authorize an unsigned image.
+pub(crate) fn linked(manifest: &dolina_plugin_api::CodeManifest, digest: &str) -> bool {
+    let Some(adapters) = ADAPTERS.get() else { return false };
+    manifest.files.is_empty() && manifest.contributes.views.iter()
+        .filter(|view| view.surface == Surface::TaskSource)
+        .all(|view| matches!(select(adapters, &manifest.id, &view.id, digest), Ok(Some(_))))
 }
 
 fn installed(
@@ -287,7 +296,7 @@ fn invoke(
             && !task["id"]
                 .as_str()
                 .is_some_and(|id| can_write_item(&wire, id))
-        || worker::fingerprint(&target.snapshot).as_deref() != Ok(target.fingerprint())
+        || review::fingerprint(&target.snapshot).as_deref() != Ok(target.fingerprint())
     {
         return Err(Error::Revoked);
     }
@@ -348,7 +357,7 @@ fn invoke(
     } else {
         Error::Service
     }));
-    if !valid() || worker::fingerprint(&target.snapshot).as_deref() != Ok(target.fingerprint()) {
+    if !valid() || review::fingerprint(&target.snapshot).as_deref() != Ok(target.fingerprint()) {
         expire(&lease, None);
         return Err(Error::Revoked);
     }

@@ -21,7 +21,10 @@ pub(crate) struct Target {
 // Never substitute the Worker-only implementation when an approved desktop
 // companion for this installation could not be activated.
 fn desktop_available(plugin: &extensions::Plugin) -> bool {
-    plugin.desktop.is_none() || crate::plugins::desktop::get(&plugin.id, &plugin.dir).is_some()
+    if plugin.desktop.is_some() {
+        return crate::plugins::desktop::get(&plugin.id, &plugin.dir).is_some();
+    }
+    plugin.native_tasks.as_ref().is_none_or(|r| crate::task_sources::native::linked(&r.manifest, &r.digest))
 }
 
 fn in_scope(scope: &extensions::PluginScope, project: Option<&Path>) -> bool {
@@ -37,8 +40,8 @@ impl Target {
         self.installed(&extensions::Library::load(root).ok()?)?.storage.clone()
     }
 
-    pub(crate) fn managed_node(&self, library: &extensions::Library) -> bool {
-        self.installed(library).is_some_and(|review| review.manifest.runtime.is_some())
+    pub(crate) fn skip_node_lookup(&self, library: &extensions::Library) -> bool {
+        self.installed(library).is_some_and(|review| review.manifest.execution == "native" || review.manifest.runtime.is_some())
     }
 
     pub(crate) fn fingerprint(&self) -> &str { &self.digest }
@@ -66,7 +69,7 @@ impl Target {
                 && (in_scope(&plugin.scope, self.project.as_deref())
                     || (self.view.surface.composer() && plugin.scope == extensions::PluginScope::Manual))
         })?;
-        let review = plugin.worker.as_ref()?;
+        let review = plugin.review()?;
         (review.digest == self.digest
             && matches!(review.manifest.api.strip_prefix('^'), Some(api::ui::API | api::tasks::API | api::composer::API | api::points::API | api::task_spec::API | api::task_spec::EXTENDED_API))
             && review.approved_views.get(&self.view.id) == Some(&self.view)
@@ -155,8 +158,7 @@ fn approved_for(library: &extensions::Library, project: Option<&Path>, grants: O
         .filter(|plugin| desktop_available(plugin))
         .flat_map(|plugin| {
             let Some(review) = plugin
-                .worker
-                .as_ref()
+                .review()
                 .filter(|review| matches!(review.manifest.api.strip_prefix('^'), Some(api::ui::API | api::tasks::API | api::composer::API | api::points::API | api::task_spec::API | api::task_spec::EXTENDED_API)))
             else {
                 return vec![];

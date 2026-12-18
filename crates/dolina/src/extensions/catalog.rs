@@ -342,7 +342,7 @@ pub(crate) struct WorkerReview {
 type ViewGrants = std::collections::BTreeMap<String, dolina_plugin_api::ui::View>;
 
 fn reviewed_views_with_status(
-    previous: Option<&crate::plugins::worker::Review>,
+    previous: Option<&crate::plugins::review::Review>,
     next: &[dolina_plugin_api::ui::View],
     status: &[dolina_plugin_api::ui::StatusItem],
     blocks: &[dolina_plugin_api::blocks::Block],
@@ -365,7 +365,7 @@ fn reviewed_views_with_status(
 
 #[cfg(test)]
 fn reviewed_views(
-    previous: Option<&crate::plugins::worker::Review>,
+    previous: Option<&crate::plugins::review::Review>,
     next: &[dolina_plugin_api::ui::View],
     selected: &std::collections::BTreeSet<String>,
 ) -> Result<ViewGrants> {
@@ -373,13 +373,13 @@ fn reviewed_views(
 }
 
 pub(crate) fn prepare_worker_review(root: &Path, draft: &mut PluginDraft) -> Result<()> {
-    let Some(review) = &draft.plugin.worker else { return Ok(()); };
+    let Some(review) = draft.plugin.review() else { return Ok(()); };
     if !draft.reviewed_source() {
         return Err("可信 Worker 目前只接受从本地文件夹安装".into());
     }
     let previous = Library::load(root)?.plugins.into_iter().find(|item| item.id == draft.plugin.id);
     if let Some(old) = &previous {
-        if old.worker.is_none() { return Err("不能用可信 Worker 覆盖其他类型的同 ID 插件".into()); }
+        if old.review().is_none() { return Err("不能用可信 Worker 覆盖其他类型的同 ID 插件".into()); }
         let same_path = matches!((&old.source, &draft.plugin.source),
             (Some(PluginSource::Direct { location: a }), Some(PluginSource::Direct { location: b })) if a == b);
         // A second download may have a versioned filename. A reviewed, signed
@@ -387,11 +387,14 @@ pub(crate) fn prepare_worker_review(root: &Path, draft: &mut PluginDraft) -> Res
         // path pinning for ordinary Workers and for changes of trust model.
         if old.desktop.is_some() && draft.desktop.is_some() {
             crate::plugins::desktop::verify_predecessor(old)?;
+        } else if draft.plugin.native_tasks.is_some() != old.native_tasks.is_some()
+            || (old.native_tasks.is_some() && draft.desktop.is_some() != old.desktop.is_some()) {
+            return Err("纯原生任务来源只能与同一发行方的签名包互相更新".into());
         } else if !same_path {
             return Err("更新必须来自原本安装的文件夹".into());
         }
     }
-    let required = match previous.as_ref().and_then(|item| item.worker.as_ref()) {
+    let required = match previous.as_ref().and_then(|item| item.review()) {
         Some(old) => review.manifest.capabilities.difference(&old.manifest.capabilities).copied().collect(),
         None => review.manifest.capabilities.clone(),
     };
@@ -399,8 +402,8 @@ pub(crate) fn prepare_worker_review(root: &Path, draft: &mut PluginDraft) -> Res
     Ok(())
 }
 
-pub(crate) fn view_change_label(old: Option<&crate::plugins::worker::Review>, view: &dolina_plugin_api::ui::View, status: &[dolina_plugin_api::ui::StatusItem], blocks: &[dolina_plugin_api::blocks::Block]) -> Option<&'static str> {
-    let same_status = |old: &crate::plugins::worker::Review| {
+pub(crate) fn view_change_label(old: Option<&crate::plugins::review::Review>, view: &dolina_plugin_api::ui::View, status: &[dolina_plugin_api::ui::StatusItem], blocks: &[dolina_plugin_api::blocks::Block]) -> Option<&'static str> {
+    let same_status = |old: &crate::plugins::review::Review| {
         old.manifest.contributes.status_bar_items.iter().filter(|item| item.view == view.id)
             .eq(status.iter().filter(|item| item.view == view.id))
     };
@@ -424,15 +427,21 @@ pub(crate) fn read_plugin(source: &Path) -> Result<PluginDraft> {
     }
     let dir = staged.path().canonicalize().map_err(err)?;
     let desktop = crate::plugins::desktop::verify(&dir)?;
-    if let Some(worker) = crate::plugins::worker::inspect(&dir)? {
+    if let Some(review) = crate::plugins::review::inspect(&dir, desktop.is_some())? {
+        let manifest = &review.manifest;
+        let (id, name, description, version) = (manifest.id.clone(), manifest.name.clone(), manifest.description.clone(), manifest.version.clone());
+        let (worker, native_tasks) = if manifest.execution == "native" {
+            (None, Some(review))
+        } else {
+            (Some(review), None)
+        };
         return Ok(PluginDraft {
             distribution: Distribution::Ordinary,
             desktop,
             plugin: Plugin {
                 desktop: None,
-                id: worker.manifest.id.clone(), name: worker.manifest.name.clone(), description: worker.manifest.description.clone(),
-                version: worker.manifest.version.clone(), dir, scope: Default::default(), on: true, source: None, sha: None,
-                declarations: Default::default(), claude_commands: vec![], claude: Default::default(), worker: Some(worker),
+                id, name, description, version, dir, scope: Default::default(), on: true, source: None, sha: None,
+                declarations: Default::default(), claude_commands: vec![], claude: Default::default(), worker, native_tasks,
             },
             skills: vec![], mcp: vec![], knowledge: vec![], knowledge_urls: Default::default(), ignored: vec![], staged, worker_review: None,
         });
@@ -469,7 +478,7 @@ pub(crate) fn read_plugin(source: &Path) -> Result<PluginDraft> {
                 sha: None,
                 declarations: Default::default(),
                 claude_commands: vec![], claude: Default::default(),
-                worker: None,
+                worker: None, native_tasks: None,
             },
             skills: vec![],
             mcp,
@@ -513,7 +522,7 @@ pub(crate) fn read_plugin(source: &Path) -> Result<PluginDraft> {
         sha: None,
         declarations: declared.as_ref().map_or_else(Default::default, |manifest| manifest.declarations.clone()),
         claude_commands: vec![], claude: Default::default(),
-        worker: None,
+        worker: None, native_tasks: None,
     };
     let skills_path = metadata["skills"]
         .as_str()
@@ -714,6 +723,7 @@ pub(crate) fn install_plugin(root: &Path, draft: PluginDraft) -> Result<()> {
 
 pub(super) fn install_reviewed_plugin(root: &Path, mut draft: PluginDraft, desktop_consent: bool) -> Result<()> {
     crate::plugins::native::check_install(&draft.plugin.id)?;
+    if draft.plugin.native_tasks.is_some() { return Err("请先确认原生扩展权限".into()); }
     if draft.plugin.worker.is_some() { return Err("先确认可信 Worker 的权限".into()); }
     if draft.desktop.is_some() && (!desktop_consent
         || !draft.reviewed_source()) {
@@ -722,7 +732,7 @@ pub(super) fn install_reviewed_plugin(root: &Path, mut draft: PluginDraft, deskt
     // Outside the library lock: failed runtime preparation never replaces a live snapshot.
     let _runtime = crate::plugins::node_runtime::prepare(root, &draft.plugin)?;
     let destination = Library::update(root, |state| {
-        if state.plugins.iter().any(|item| item.id == draft.plugin.id && item.worker.is_some()) {
+        if state.plugins.iter().any(|item| item.id == draft.plugin.id && item.review().is_some()) {
             return Err("不能覆盖同 ID 的可信 Worker".into());
         }
         for slash in &draft.plugin.declarations.slash_commands {
@@ -900,7 +910,7 @@ pub(super) fn install_reviewed_plugin(root: &Path, mut draft: PluginDraft, deskt
 
 pub(crate) fn install_reviewed_worker(root: &Path, draft: PluginDraft, consent: WorkerConsent) -> Result<()> {
     if !draft.reviewed_source()
-        || draft.plugin.worker.as_ref().is_some_and(|r| r.market.is_some())
+        || draft.plugin.review().is_some_and(|r| r.market.is_some())
     {
         return Err("本地 Worker 审核不能用于市场安装".into());
     }
@@ -914,7 +924,7 @@ fn commit_worker(root: &Path, mut draft: PluginDraft, consent: WorkerConsent,
         return Err("请从本地插件包安装并确认原生扩展权限".into());
     }
     let review = draft.worker_review.take().ok_or("没有读取可信 Worker 的审核清单")?;
-    let worker = draft.plugin.worker.as_mut().ok_or("不是可信 Worker")?;
+    let worker = draft.plugin.review_mut().ok_or("不是可信 Worker")?;
     if consent.checked != review.required {
         return Err("请逐项确认所需权限".into());
     }
@@ -924,7 +934,7 @@ fn commit_worker(root: &Path, mut draft: PluginDraft, consent: WorkerConsent,
     worker.observe = consent.observe;
     let rollback = market.as_ref().is_some_and(|change| change.rollback());
     worker.approved_views = reviewed_views_with_status(
-        review.previous.as_ref().filter(|_| !rollback).and_then(|plugin| plugin.worker.as_ref()),
+        review.previous.as_ref().filter(|_| !rollback).and_then(|plugin| plugin.review()),
         &worker.manifest.contributes.views,
         &worker.manifest.contributes.status_bar_items,
         &worker.manifest.contributes.message_blocks,
@@ -941,8 +951,8 @@ fn commit_worker(root: &Path, mut draft: PluginDraft, consent: WorkerConsent,
             return Err("安装状态已改变，请重新核对插件权限".into());
         }
         if let (Some(current), Some(reviewed)) = (previous, review.previous.as_ref())
-            && (current.scope != reviewed.scope || current.worker.as_ref().map(|worker| (&worker.approved_views, &worker.view_epochs))
-                != reviewed.worker.as_ref().map(|worker| (&worker.approved_views, &worker.view_epochs)))
+            && (current.scope != reviewed.scope || current.review().map(|worker| (&worker.approved_views, &worker.view_epochs))
+                != reviewed.review().map(|worker| (&worker.approved_views, &worker.view_epochs)))
         {
             return Err("插件生效范围或页面权限已改变，请重新核对".into());
         }
@@ -959,16 +969,16 @@ fn commit_worker(root: &Path, mut draft: PluginDraft, consent: WorkerConsent,
         let dest = tempfile::Builder::new().prefix("release-").tempdir_in(folder).map_err(err)?;
         copy_tree(draft.staged.path(), dest.path())?;
         draft.bind_desktop(dest.path())?;
-        if crate::plugins::worker::fingerprint(dest.path())? != digest {
+        if crate::plugins::review::fingerprint(dest.path())? != digest {
             return Err("插件文件在审核后发生变化，未安装".into());
         }
         let new_identity = dest.path().file_name().and_then(|part| part.to_str()).ok_or("Worker 数据标识无效")?;
-        let storage = previous.and_then(|p| p.worker.as_ref()).and_then(|r| r.storage.clone()).unwrap_or_else(|| {
+        let storage = previous.and_then(|p| p.review()).and_then(|r| r.storage.clone()).unwrap_or_else(|| {
             // Temporary directory names may use uppercase letters. Use a
             // lower-hex encoding rather than collapsing those letters.
             new_identity.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
         });
-        let installed = draft.plugin.worker.as_mut().ok_or("Worker 审核清单丢失")?;
+        let installed = draft.plugin.review_mut().ok_or("Worker 审核清单丢失")?;
         let epoch = state.revision.checked_add(1).ok_or("扩展库版本溢出")?;
         installed.view_epochs = installed.approved_views.keys().map(|id| (id.clone(), epoch)).collect();
         installed.storage = Some(storage);
@@ -1002,10 +1012,11 @@ pub(crate) fn set_worker_page(
 ) -> Result<()> {
     Library::update(root, |state| {
         let epoch = state.revision.checked_add(1).ok_or("扩展库版本溢出")?;
-        let previous = expected.worker.as_ref().ok_or("插件无页面权限")?;
+        let previous = expected.review().ok_or("插件无页面权限")?;
         let plugin = state.plugins.iter_mut().find(|plugin| plugin.id == expected.id && plugin.dir == expected.dir && plugin.scope == expected.scope)
             .ok_or("插件版本或生效范围已变化，请重新核对")?;
-        let worker = plugin.worker.as_mut().filter(|worker| worker.digest == previous.digest && worker.manifest.contributes.views.contains(view))
+        let dir = plugin.dir.clone();
+        let worker = plugin.review_mut().filter(|worker| worker.digest == previous.digest && worker.manifest.contributes.views.contains(view))
             .ok_or("页面清单已变化，请重新核对")?;
         if previous.view_epochs.get(&view.id) != worker.view_epochs.get(&view.id)
             || previous.approved_views.get(&view.id) != worker.approved_views.get(&view.id)
@@ -1013,8 +1024,8 @@ pub(crate) fn set_worker_page(
             return Err("页面权限已变化，请重新打开插件卡片".into());
         }
         if show {
-            if crate::plugins::worker::fingerprint(&plugin.dir).ok().as_ref() != Some(&worker.digest) {
-                return Err("已审核的 Worker 文件已改变，请从原安装来源重新确认".into());
+            if crate::plugins::review::fingerprint(&dir).ok().as_ref() != Some(&worker.digest) {
+                return Err("已审核的插件文件已改变，请从原安装来源重新确认".into());
             }
             worker.approved_views.insert(view.id.clone(), view.clone());
             worker.view_epochs.insert(view.id.clone(), epoch);
@@ -1261,7 +1272,7 @@ fn rollback_source_at(root: &Path, plugin: &Plugin) -> Result<PluginDraft> {
     let mut draft = read_plugin(&old.dir)?;
     if draft.plugin.id != plugin.id || draft.plugin.version != old.version
         || draft.desktop != old.desktop
-        || draft.plugin.worker.as_ref().map(|w| &w.digest) != old.worker.as_ref().map(|w| &w.digest)
+        || draft.plugin.review().map(|w| &w.digest) != old.review().map(|w| &w.digest)
     {
         return Err("旧版本清单与已安装插件不匹配".into());
     }
@@ -1575,7 +1586,7 @@ impl MarketCatalog {
                 return Err("Dolina 市场条目必须包含 dolina-plugin.json".into());
             }
             let draft = read_plugin(&folder)?;
-            if self.native && draft.plugin.worker.is_some() {
+            if self.native && draft.plugin.review().is_some() {
                 return Err("本地代码插件暂不能从市场安装，请从本地文件夹审核安装".into());
             }
             return Ok(finish(draft, &repo));
@@ -2344,7 +2355,7 @@ mod tests {
             "version": "0.1.0", "api": "^1.4", "execution": "worker", "main": "main.mjs",
         })).unwrap();
         manifest.contributes.views = vec![board.clone()];
-        let mut previous = crate::plugins::worker::Review {
+        let mut previous = crate::plugins::review::Review {
             market: None, manifest, digest: "previous".into(), observe: false, storage: None,
             view_epochs: Default::default(),
             approved_views: super::reviewed_views(None, std::slice::from_ref(&board), &["board".into()].into()).unwrap(),

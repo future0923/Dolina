@@ -15,7 +15,7 @@ use std::{
 };
 
 pub(super) const MODULE: &str = "native/desktop.dylib";
-const PROOF: &str = "native/desktop.json";
+pub(super) const PROOF: &str = "native/desktop.json";
 const LIMIT: u64 = 100 * 1024 * 1024;
 const DOMAIN: &[u8] = b"dolina.desktop.v1\0";
 const INCOMPATIBLE: &str = "此原生插件与当前客户端的桌面运行库不匹配";
@@ -33,6 +33,7 @@ struct Checked {
     id: String,
     version: String,
     module: Vec<u8>,
+    manifest: Vec<u8>,
 }
 
 fn decode<const N: usize>(s: &str) -> Result<[u8; N]> {
@@ -149,6 +150,7 @@ fn check(root: &Path, required_sdk: Option<&str>, publisher: &str) -> Result<Che
         id: doc["id"].as_str().ok_or(INVALID)?.to_owned(),
         version: doc["version"].as_str().ok_or(INVALID)?.to_owned(),
         module,
+        manifest,
     })
 }
 
@@ -192,7 +194,7 @@ pub(crate) fn verify(root: &Path) -> Result<Option<String>> {
 struct Loaded {
     id: String,
     version: String,
-    worker: Option<String>,
+    snapshot_digest: Option<String>,
     exports: &'static Exports,
 }
 
@@ -218,13 +220,25 @@ fn validate(plugin: &Plugin, exports: &Exports) -> Result<()> {
             return Err("原生页面与已审核的插件服务不符".into());
         }
     }
+    if let Some(native) = &plugin.native_tasks {
+        let declared = native
+            .manifest
+            .contributes
+            .views
+            .iter()
+            .filter(|v| v.surface == dolina_plugin_api::ui::Surface::TaskSource)
+            .count();
+        if declared == 0 || declared != exports.tasks.len() || !exports.surfaces.is_empty() {
+            return Err(INVALID.into());
+        }
+    }
     for t in exports.tasks {
         let a = &t.adapter;
-        let worker = plugin.worker.as_ref().ok_or(INVALID)?;
+        let review = plugin.review().ok_or(INVALID)?;
         if a.plugin != plugin.id
             || !extensions::valid_id(a.revision)
             || !pages.insert(a.source)
-            || !worker.manifest.contributes.views.iter().any(|v| {
+            || !review.manifest.contributes.views.iter().any(|v| {
                 v.id == a.source && v.surface == dolina_plugin_api::ui::Surface::TaskSource
             })
         {
@@ -244,8 +258,19 @@ fn checked_snapshot(plugin: &Plugin, receipt: &str) -> Result<Checked> {
     if checked.digest != receipt || checked.id != plugin.id || checked.version != plugin.version {
         return Err(INVALID.into());
     }
-    if let Some(worker) = &plugin.worker
-        && super::worker::fingerprint(&plugin.dir)? != worker.digest
+    if let Some(native) = &plugin.native_tasks {
+        let manifest = super::review::native_manifest(&checked.manifest, true)?;
+        if plugin.worker.is_some()
+            || native.market.is_some()
+            || native.observe
+            || serde_json::to_value(&manifest).map_err(err)?
+                != serde_json::to_value(&native.manifest).map_err(err)?
+        {
+            return Err(INVALID.into());
+        }
+    }
+    if let Some(review) = plugin.review()
+        && super::review::fingerprint(&plugin.dir)? != review.digest
     {
         return Err(INVALID.into());
     }
@@ -265,12 +290,12 @@ pub(crate) fn verify_snapshot(plugin: &Plugin) -> Result<()> {
 
 fn activate(plugin: &Plugin, receipt: &str) -> Result<&'static Exports> {
     let checked = checked_snapshot(plugin, receipt)?;
-    let worker = plugin.worker.as_ref().map(|w| w.digest.clone());
+    let snapshot_digest = plugin.review().map(|w| w.digest.clone());
     let mut images = IMAGES.lock().map_err(err)?;
     if let Some(existing) = images.get(receipt) {
         if existing.id != plugin.id
             || existing.version != plugin.version
-            || existing.worker != worker
+            || existing.snapshot_digest != snapshot_digest
         {
             return Err(INVALID.into());
         }
@@ -291,14 +316,13 @@ fn activate(plugin: &Plugin, receipt: &str) -> Result<&'static Exports> {
     // runtime. Every successfully opened image is permanently retained.
     let library = unsafe { open(&path) }.map_err(|e| format!("无法载入原生扩展：{e}"))?;
     let library = Box::leak(Box::new(library));
-    let entry =
-        unsafe { library.get::<dolina_gpui::desktop::Entry>(dolina_gpui::desktop::SYMBOL) }
-            .map_err(|_| "原生扩展入口缺失")?;
+    let entry = unsafe { library.get::<dolina_gpui::desktop::Entry>(dolina_gpui::desktop::SYMBOL) }
+        .map_err(|_| "原生扩展入口缺失")?;
     let raw = unsafe { entry(dolina_gpui::desktop::runtime()).as_ref() }.ok_or(INCOMPATIBLE)?;
     validate(plugin, raw)?;
-    // The Worker fingerprint includes the module itself. Bind it here, after
+    // The snapshot fingerprint includes the module itself. Bind it here, after
     // checking the outer signature, instead of embedding a circular digest.
-    let exports = if let Some(hash) = &worker {
+    let exports = if let Some(hash) = &snapshot_digest {
         let hash: &'static str = Box::leak(hash.clone().into_boxed_str());
         let fingerprints: &'static [&'static str] = Box::leak(Box::new([hash]));
         let tasks: Vec<_> = raw
@@ -324,7 +348,7 @@ fn activate(plugin: &Plugin, receipt: &str) -> Result<&'static Exports> {
         Loaded {
             id: plugin.id.clone(),
             version: plugin.version.clone(),
-            worker,
+            snapshot_digest,
             exports,
         },
     );
@@ -380,7 +404,7 @@ pub(crate) fn activate_task(plugin: &Plugin) -> Result<()> {
     let Some(receipt) = &plugin.desktop else {
         return Ok(());
     };
-    if !plugin.on || plugin.worker.is_none() {
+    if !plugin.on || plugin.review().is_none() {
         return Err(INVALID.into());
     }
     if get(&plugin.id, &plugin.dir).is_some_and(|e| !e.tasks.is_empty()) {

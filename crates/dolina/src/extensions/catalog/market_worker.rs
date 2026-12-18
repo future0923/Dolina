@@ -96,14 +96,14 @@ pub(in crate::extensions) fn apply_policy(root: &Path, state: &mut Library) {
     for i in 0..state.plugins.len() {
         let plugin = &state.plugins[i];
         if plugin.on
-            && plugin.worker.as_ref().is_some_and(|review| {
+            && plugin.review().is_some_and(|review| {
                 review.market.is_some()
                     || matches!(plugin.source, Some(PluginSource::Market { .. }))
             })
             // Signed desktop packages have a publisher receipt covering the
             // entire snapshot, including the worker. Other markets require
             // their own channel receipt and revocation checks.
-            && if plugin.desktop.is_some() && plugin.worker.as_ref().is_some_and(|w| w.market.is_none()) {
+            && if plugin.desktop.is_some() && plugin.review().is_some_and(|w| w.market.is_none()) {
                 crate::plugins::desktop::verify_snapshot(plugin).is_err()
             } else {
                 verify_saved(root, state, plugin).is_err()

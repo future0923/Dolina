@@ -68,7 +68,7 @@ impl Capability {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WorkerManifest {
+pub struct CodeManifest {
     pub manifest_version: u32,
     pub id: String,
     pub name: String,
@@ -88,6 +88,9 @@ pub struct WorkerManifest {
     #[serde(default)]
     pub contributes: Contributions,
 }
+
+/// Existing Worker wire format, including its mandatory JavaScript entry.
+pub use CodeManifest as WorkerManifest;
 
 fn unique_capabilities<'de, D: serde::Deserializer<'de>>(
     deserializer: D,

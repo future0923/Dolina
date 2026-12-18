@@ -2,7 +2,7 @@
 //! Executable leases, MCP grants and writes still require the new snapshot.
 use super::*;
 use crate::extensions::{Library, Plugin, PluginScope};
-use crate::plugins::{desktop, worker};
+use crate::plugins::{desktop, review};
 use dolina_plugin_api::ui::View;
 use semver::Version;
 
@@ -15,7 +15,7 @@ pub(crate) fn restore(root: &Path) {
     };
     let candidates = current.plugins.iter().filter(|p| {
         p.on && p.desktop.is_some()
-            && p.worker.as_ref().is_some_and(|w| {
+            && p.review().is_some_and(|w| {
                 w.approved_views.values().any(|v| {
                     v.surface == Surface::TaskSource
                         && w.view_epochs.get(&v.id) == Some(&current.revision)
@@ -84,8 +84,8 @@ pub(crate) fn restore(root: &Path) {
 fn compatible<'a>(
     old: &'a Plugin,
     new: &'a Plugin,
-) -> Option<(&'a worker::Review, &'a worker::Review)> {
-    let (a, b) = (old.worker.as_ref()?, new.worker.as_ref()?);
+) -> Option<(&'a review::Review, &'a review::Review)> {
+    let (a, b) = (old.review()?, new.review()?);
     if old.id != new.id
         || !old.on
         || !new.on
@@ -118,7 +118,7 @@ fn compatible<'a>(
     desktop::verify_predecessor(old).ok()?;
     desktop::verify_snapshot(new).ok()?;
     for (plugin, review) in [(old, a), (new, b)] {
-        let inspected = worker::inspect(&plugin.dir).ok()??;
+        let inspected = review::inspect(&plugin.dir, true).ok()??;
         if inspected.digest != review.digest
             || serde_json::to_value(&inspected.manifest).ok()?
                 != serde_json::to_value(&review.manifest).ok()?
@@ -132,8 +132,8 @@ fn compatible<'a>(
 fn migrate(
     root: &Path,
     plugin: &Plugin,
-    old: &worker::Review,
-    new: &worker::Review,
+    old: &review::Review,
+    new: &review::Review,
     view: &View,
     epoch: u64,
     revision: &str,
