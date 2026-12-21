@@ -227,7 +227,7 @@ impl CommitDialog {
                             .child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child(detail.clone()))));
                 if let Some(model) = model.clone() {
                     let dialog = dialog.clone();
-                    menu = menu.item(item(Lucide::Sparkles, model.clone(), "当前对话的模型，只读改动".into()).accessibility_label(model).checked(via.is_none())
+                    menu = menu.item(item(Lucide::Sparkles, model.clone(), "当前对话的模型，只看改动".into()).accessibility_label(model).checked(via.is_none())
                         .on_click(move |_, _, cx| { dialog.update(cx, |this, cx| { this.via = None; this.status.clear(); this.failed = false; cx.notify(); }).ok(); }));
                 }
                 for (index, offer) in plugins.iter().enumerate() {
@@ -358,10 +358,10 @@ impl Render for CommitDialog {
         let status = if !self.status.is_empty() {
             self.status.clone()
         } else if let Some(offer) = via {
-            format!("插件「{}」只读这次要提交的改动，按它的规范生成", offer.plugin_name)
+            format!("插件「{}」只看这次要提交的改动，按它的规范生成", offer.plugin_name)
         } else if let Some(generator) = &self.generator {
             format!(
-                "AI 只读这次要提交的改动，用 {} 生成",
+                "AI 只看这次要提交的改动，用 {} 生成",
                 if generator.model.name.is_empty() {
                     &generator.model.id
                 } else {
@@ -569,7 +569,7 @@ async fn generate(
     let mode = if generator.agent == AgentKind::Claude {
         PermissionMode::Plan
     } else {
-        adapter.descriptor().read_only_mode.ok_or("当前智能体不支持只读生成")?
+        adapter.descriptor().read_only_mode.ok_or("当前智能体不支持生成提交信息")?
     };
     let isolated = tempfile::tempdir().map_err(|error| error.to_string())?;
     let launch = Launch {

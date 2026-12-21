@@ -193,6 +193,7 @@ impl AgentContext for Memory {
             gated: false,
             target: Box::new(move |_| {
                 Ok(BridgeTarget::Memory {
+                    extra: Vec::new(),
                     root,
                     project,
                     agent,
@@ -279,6 +280,10 @@ mod tests {
         assert!(instructions.is_some(), "the built-in memory is in the conversation");
 
         add_memory_service(root.path());
+        let (names, instructions) = servers(root.path(), project.path());
+        assert!(has(&names, "dolina") && !has(&names, "dolina-memory"), "the merged server carries the service");
+        assert_eq!(instructions, None, "the built-in digest steps aside when merged");
+        crate::extensions::Library::update(root.path(), |library| { library.merge_mcp = false; Ok(()) }).unwrap();
         let (names, instructions) = servers(root.path(), project.path());
         assert!(has(&names, "memory"), "the service is what the agent gets");
         assert!(!has(&names, "dolina-memory"), "the built-in server steps aside");
@@ -377,6 +382,9 @@ mod tests {
         let example = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples/plugins/memory-service");
         catalog::install_plugin(root.path(), catalog::read_plugin(&example).unwrap()).unwrap();
+        let (names, _) = servers(root.path(), project.path());
+        assert!(has(&names, "dolina") && !has(&names, "dolina-memory"), "the merged server carries the plugin's service");
+        crate::extensions::Library::update(root.path(), |library| { library.merge_mcp = false; Ok(()) }).unwrap();
         let (names, instructions) = servers(root.path(), project.path());
         assert!(has(&names, "memory"), "the plugin's declared service is in the conversation");
         assert!(!has(&names, "dolina-memory"), "the built-in server steps aside");

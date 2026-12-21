@@ -9,7 +9,7 @@ pub(super) fn decode(result: Value) -> Result<Value, ReadFailure> {
             Some("network") => ReadFailure::Network,
             Some("team_database") => ReadFailure::Database,
             Some("busy") => ReadFailure::Busy,
-            _ => "MCP 没有返回有效的只读结果".into(),
+            _ => "MCP 没有返回有效结果".into(),
         });
     }
     if let Some(value) = result.get("structuredContent").filter(|v| v.is_object()) {

@@ -548,7 +548,7 @@ impl Workspace {
                 .child(primary_button("auto-new", "").gap(px(0.)).child(Icon::new(Lucide::Plus).size(px(14.)).mr(px(6.))).child("新建自动化")
                     .test_support().role(Role::Button).tab_index(0)
                     .aria_label("新建自动化").on_click(cx.listener(|this, _, window, cx| this.edit_automation(None, window, cx)))))
-            .child(policy("在本机按时运行", "Agent 计划只读运行。插件任务按计划授权直接执行。电脑休眠时错过的运行不补跑。").mt(px(24.)));
+            .child(policy("在本机按时运行", "Agent 计划只查看项目，不改文件。插件任务按计划授权直接执行。电脑休眠时错过的运行不补跑。").mt(px(24.)));
         if let Some(journal) = &self.automation.journal {
             let filters = [(Filter::All, "全部"), (Filter::Enabled, "已启用"), (Filter::Paused, "已暂停")];
             let tabs = h_flex().mt(px(26.)).mb(px(10.)).gap(px(6.)).children(filters.into_iter().enumerate().map(|(index, (filter, label))| {
@@ -611,7 +611,7 @@ impl Workspace {
             .child(h_flex().flex_wrap().gap(px(6.)).text_color(color(theme::MUTED)).text_size(px(12.))
                 .child(Icon::new(Lucide::Folder).size(px(12.)).text_color(color(theme::FAINT))).child(self.project_title(&plan.project))
                 .child("·").children(agent.map(|agent| agents::mark(agent.setup(), 16.)))
-                .child(plan.job.as_ref().map_or_else(||format!("{} · 只读", agent.map_or("不可用", |agent|agent.descriptor().label)),|job|job.label.clone()))));
+                .child(plan.job.as_ref().map_or_else(||format!("{} · 不改文件", agent.map_or("不可用", |agent|agent.descriptor().label)),|job|job.label.clone()))));
         let times = v_flex().gap(px(4.)).text_size(px(13.)).text_color(color(theme::TEXT_2)).child(schedule(&plan))
             .child(div().text_size(px(12.)).text_color(color(if plan.enabled && !running { theme::MUTED } else { theme::FAINT }))
                 .child(if running { crate::widgets::running_label(("automation-sweep", id), "正在运行…") }
@@ -826,7 +826,7 @@ impl Workspace {
             let selections = form.selection.clone();
             let project = controls(0, "项目", project_names.clone(), selections.project.get(), Rc::new(move |index| {selections.project.set(Some(index));selections.choice.set(None);selections.approved.set(0);}));
             let selections = form.selection.clone();
-            let agent = controls(1, "执行方式", vec!["pi · 只读".into(), "Codex · 只读".into(),"插件任务".into()], Some(selections.agent.get()), Rc::new(move |index| {selections.agent.set(index);selections.approved.set(0);}));
+            let agent = controls(1, "执行方式", vec!["pi · 不改文件".into(), "Codex · 不改文件".into(),"插件任务".into()], Some(selections.agent.get()), Rc::new(move |index| {selections.agent.set(index);selections.approved.set(0);}));
             let selections=form.selection.clone();
             let preset=controls(6,"插件任务与运行配置",options.iter().map(|item|item.label.clone()).collect(),selections.choice.get(),Rc::new(move |index|{selections.choice.set(Some(index));selections.approved.set(0);}));
             let selections=form.selection.clone();
@@ -836,7 +836,7 @@ impl Workspace {
             let approval=controls(7,"此计划的执行权限",grants,Some(selections.approved.get()),Rc::new(move |index|selections.approved.set(index)));
             let selections=form.selection.clone();
             if selections.approved.get()==3 {selections.diagnosis.set(0);}
-            let diagnosis=controls(8,"失败诊断 · 只发送分组计数",vec!["关闭，不调用模型".into(),"pi · 只读诊断".into(),"Codex · 只读诊断".into()],Some(selections.diagnosis.get()),Rc::new(move |index|{selections.diagnosis.set(index);selections.approved.set(0);}));
+            let diagnosis=controls(8,"失败诊断 · 只发送分组计数",vec!["关闭，不调用模型".into(),"pi 诊断".into(),"Codex 诊断".into()],Some(selections.diagnosis.get()),Rc::new(move |index|{selections.diagnosis.set(index);selections.approved.set(0);}));
             let selections = form.selection.clone();
             let repeats = REPEATS.iter().take(if triggers.is_empty() && !by_plugin { 3 } else { 4 });
             let first_trigger = triggers.first().map(|offer| offer.point.clone());
@@ -923,7 +923,7 @@ impl Workspace {
                         .border_color(color(if prompt_focused { theme::BORDER_HOVER } else { theme::LINE }))
                         .bg(color(theme::DIALOG_FIELD))))))
                 .when_some(after_field, |body, field| body.child(field.flex_none()))
-                .child(policy("", if plugin_mode {"插件可运行本地代码及构建脚本。保存后暂停，启用后到点直接运行，无需模型。"}else{"仅以只读权限运行。需要额外权限时，本次运行停止并留下原因，不会自动授权。"}).flex_none().mt(px(15.)))
+                .child(policy("", if plugin_mode {"插件可运行本地代码及构建脚本。保存后暂停，启用后到点直接运行，无需模型。"}else{"运行时不改文件。需要额外权限时，本次运行停止并留下原因，不会自动授权。"}).flex_none().mt(px(15.)))
                 .child(dialog_footer().flex_none().child(close_button("取消", &cancel_focus))
                     .child(div().id("automation-save-target").test_support()
                         .child(dialog_button("save-automation").primary().track_focus(&save_focus).disabled(!can_save)

@@ -10,12 +10,15 @@ use uuid::Uuid;
 #[path = "instruction_tests.rs"]
 mod tests;
 
+pub(crate) const INTERACTION: &str = include_str!("prompts/interaction.md");
 pub(crate) const EXECUTION: &str = concat!(
+    include_str!("prompts/interaction.md"),
     include_str!("prompts/execution.md"),
     include_str!("prompts/diagnosis.md")
 );
 pub(crate) const BASE: &str = concat!(
     include_str!("prompts/base.md"),
+    include_str!("prompts/interaction.md"),
     include_str!("prompts/execution.md"),
     include_str!("prompts/diagnosis.md")
 );

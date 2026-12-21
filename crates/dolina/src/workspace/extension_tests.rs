@@ -298,8 +298,8 @@ fn extensions_pages_fit_and_dialog_enter_does_not_confirm(cx: &mut TestAppContex
         visual.simulate_resize(gpui_kit::size(px(width), px(620.)));
         for (tab, button) in [
             (SettingsTab::Plugins, "add-plugin"),
-            (SettingsTab::Mcp, "add-mcp"),
-            (SettingsTab::Skills, "add-skill"),
+            (SettingsTab::Mcp, "hub-add-mcp"),
+            (SettingsTab::Skills, "hub-add-skill"),
             (SettingsTab::Knowledge, "add-knowledge"),
             (SettingsTab::Memory, "km-new"),
         ] {
@@ -321,6 +321,19 @@ fn extensions_pages_fit_and_dialog_enter_does_not_confirm(cx: &mut TestAppContex
                 window.click(button, cx);
             });
             visual.run_until_parked();
+            if matches!(tab, SettingsTab::Mcp | SettingsTab::Skills) {
+                // The add button opens a menu of sources. Nothing is chosen until clicked.
+                visual.update(|window, cx| {
+                    window.render_frame(cx);
+                    assert!(window.find(("session-menu-item", 0usize)).visible());
+                    window.press("enter", cx);
+                    window.render_frame(cx);
+                    assert!(window.try_find(if tab == SettingsTab::Mcp { "mcp-auth-dialog" } else { "extensions-form" }).is_none(),
+                        "a bare Enter does not pick a source");
+                    window.click(("session-menu-item", if tab == SettingsTab::Mcp { 0usize } else { 2 }), cx);
+                });
+                visual.run_until_parked();
+            }
             visual.update(|window, cx| {
                 window.render_frame(cx);
                 let form = match tab {
@@ -685,10 +698,10 @@ fn plugin_task_inline_reference_is_atomic_and_scope_survives_reopen(cx: &mut Tes
             window.press("backspace",cx);
             assert_eq!(pane.read(cx).draft_text_for_test(cx),"");
             assert!(plugin_task::selection(session.read(cx),"testlab",cx).unwrap().is_none());
-            let task = plugin_task::selection(session.read(cx),"/release-check 帮我测试通勤地址",cx).unwrap().unwrap();
+            let task = plugin_task::selection(session.read(cx),"/release-check 帮我测试列表筛选",cx).unwrap().unwrap();
             assert!(task.member_rules().contains("业务代码"));
-            let expanded = crate::slash::expand_managed("/release-check 帮我测试通勤地址",project.path(),session.read(cx),cx).unwrap();
-            assert_eq!(crate::plugins::strip_notes(&expanded), "Test Lab 帮我测试通勤地址");
+            let expanded = crate::slash::expand_managed("/release-check 帮我测试列表筛选",project.path(),session.read(cx),cx).unwrap();
+            assert_eq!(crate::plugins::strip_notes(&expanded), "Test Lab 帮我测试列表筛选");
             let id = uuid::Uuid::new_v4();
             extensions::overrides::save(id,&extensions::Overrides { task:Some(task), ..Default::default() }).unwrap();
             let mut choices = extensions::overrides::load(id);
@@ -698,6 +711,70 @@ fn plugin_task_inline_reference_is_atomic_and_scope_survives_reopen(cx: &mut Tes
             assert!(set.test_service.unwrap().ends_with("lab"));
             choices.mcp_off.insert("lab".into());
             assert!(resolve(&choices).is_err());
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn skill_hub_rows_open_menus_and_a_drawer_that_keeps_focus(cx: &mut TestAppContext) {
+    use crate::extensions::{Library, Scope, catalog, root};
+    let data = root();
+    let skill = tempfile::tempdir().unwrap();
+    std::fs::write(skill.path().join("SKILL.md"), "---\nname: hub-probe\ndescription: 用来检查技能页\n---\n\n先读这一段。\n").unwrap();
+    catalog::add_skill(&data, skill.path(), true, Scope::All).unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let (handle, workspace) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply_test(cx);
+        cx.bind_keys(key_bindings());
+        cx.set_global(AgentHost::fixture());
+        gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Workspace::new_with(window, cx, Some(project.path().into()), Some(Vec::new())))
+        })
+        .unwrap()
+    });
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    visual.run_until_parked();
+    let mut generation = 0usize;
+    for width in [1440., 640.] {
+        visual.simulate_resize(gpui_kit::size(px(width), px(760.)));
+        visual.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| workspace.show_settings(SettingsTab::Skills, window, cx));
+            window.render_frame(cx);
+            let more = window.find(("hub-more", 0usize));
+            assert!(more.visible() && more.bounds().right() <= px(width), "the row menu button fits at {width}px");
+            window.right_click(("hub-main", 0usize), cx);
+            window.render_frame(cx);
+            assert!(workspace.read(cx).session_menu.is_some(), "right-click opens the row menu");
+            window.press("escape", cx);
+            assert!(workspace.read(cx).session_menu.is_none());
+            window.click(("hub-main", 0usize), cx);
+        });
+        generation += 1;
+        visual.run_until_parked();
+        visual.executor().advance_clock(std::time::Duration::from_millis(260));
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            let drawer = window.find(("hub-drawer-trap", generation));
+            assert_eq!(drawer.focused(), Some(true), "the drawer itself takes focus");
+            assert!(drawer.bounds().right() <= px(width) + px(1.));
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("hub-drawer-trap", generation)).is_some(), "a bare Enter triggers nothing");
+            assert!(Library::load(&data).unwrap().skills[0].on);
+            for _ in 0..12 {
+                window.press("tab", cx);
+            }
+            window.render_frame(cx);
+            assert_eq!(window.find(("hub-drawer-trap", generation)).focused(), Some(true), "Tab stays inside the drawer");
+            window.press("escape", cx);
+        });
+        visual.run_until_parked();
+        visual.executor().advance_clock(std::time::Duration::from_millis(200));
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("hub-drawer-trap", generation)).is_none(), "Esc closes the drawer");
         });
     }
 }

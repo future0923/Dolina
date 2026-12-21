@@ -12,6 +12,10 @@ pub enum MenuPlace {
     Dropdown(Bounds<Pixels>),
     /// Two-line items with the right edge fixed to a toolbar trigger.
     DropdownEnd(Bounds<Pixels>),
+    /// Roomy one-line items at the pointer, for a list row's right click.
+    Panel(Point<Pixels>),
+    /// Roomy one-line items with the right edge fixed to a row's "…" button.
+    PanelEnd(Bounds<Pixels>),
 }
 
 #[derive(Default)]
@@ -40,6 +44,8 @@ pub struct MenuEntry<A> {
     pub note: Option<SharedString>,
     pub shortcut: Option<&'static str>,
     pub enabled: bool,
+    /// Removes or deletes something, drawn in red.
+    pub danger: bool,
     pub run: A,
 }
 
@@ -55,6 +61,7 @@ impl<T: 'static> Entry<T> {
             note: None,
             shortcut: None,
             enabled: true,
+            danger: false,
             run: Rc::new(run),
         }
     }
@@ -71,6 +78,11 @@ impl<T: 'static> Entry<T> {
 
     pub fn shortcut(mut self, shortcut: Option<&'static str>) -> Self {
         self.shortcut = shortcut;
+        self
+    }
+
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
         self
     }
 }
@@ -91,6 +103,7 @@ impl<A> MenuLine<A> {
                 note: item.note,
                 shortcut: item.shortcut,
                 enabled: item.enabled,
+                danger: item.danger,
                 run: bind(item.run),
             }),
             Self::Rule => MenuLine::Rule,

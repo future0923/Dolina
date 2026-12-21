@@ -110,7 +110,7 @@ Gemini 通过 ACP 恢复原生会话。历史工具受 Gemini 的项目目录信
 | Pi → Codex → Claude → OpenCode → Gemini → Pi | 第 4 阶段 | 通过 |
 | OpenCode → Claude → Codex → Pi → Gemini → OpenCode | 第 2 阶段 | 通过 |
 
-首次在未受信任的临时项目里测试，Gemini 直接从首轮文本中答对了代号，但没有调用回查工具，该次未计入通过结果。复测只信任本次创建的空项目，测试程序对指定的只读回查批准一次，并检查工具调用成功。临时信任记录与会话随测试目录清理。
+首次在未受信任的临时项目里测试，Gemini 直接从首轮文本中答对了代号，但没有调用回查工具，该次未计入通过结果。复测只信任本次创建的空项目，测试程序对指定的历史回查批准一次，并检查工具调用成功。临时信任记录与会话随测试目录清理。
 
 第三组初测时 OpenCode 的日志只显示通用的 `execute`，无法核实读过历史，该次也未计入。复测明确指定调用内置工具，ACP 日志显示 `dolina_handoff.dolina_thread_read` 已完成，后续交接和重开检查均通过。
 
@@ -121,6 +121,19 @@ HANDOFF_ROUTE=codex,gemini,claude,pi,opencode,codex,gemini HANDOFF_READ_AT=2 nod
 HANDOFF_ROUTE=claude,gemini,codex,opencode,pi,claude HANDOFF_READ_AT=3 node dev/verify-handoff.mjs --live
 HANDOFF_ROUTE=pi,codex,claude,opencode,gemini,pi HANDOFF_READ_AT=4 node dev/verify-handoff.mjs --live
 HANDOFF_ROUTE=opencode,claude,codex,pi,gemini,opencode HANDOFF_READ_AT=2 node dev/verify-handoff.mjs --live
+```
+
+### 交接后的完全访问验收
+
+2026-12-21 用真实模型跑了两组，每组五棒，覆盖五个内置引擎。会话设为完全访问，项目是新建的临时目录，没有保存过任何写入规则。每一棒用日常说法让 Agent 在一个普通 MCP 写服务里登记一条记录，不提工具名和权限。测试核对服务收到调用、回复带回本棒的回执编号、过程中没有出现审批，结束时也没有生成项目写入规则。Codex 和 Pi 使用 `codex/gpt-6.3-astra`，Claude 和 OpenCode 使用 `auto/claude-opus-5-5`，Gemini 使用 `gemini-2/gemini-4-neon`。当天 `gemini-4-carbon` 在路由里返回 model_not_found，所以 Gemini 换了模型。
+
+| 真实 CLI 顺序 | 结果 |
+|---|---|
+| Codex → Claude → Gemini → Pi → OpenCode | 通过 |
+| OpenCode → Pi → Gemini → Claude → Codex | 通过 |
+
+```sh
+HANDOFF_ROUTE=codex,claude,gemini,pi,opencode node dev/verify-handoff.mjs --live --full-access
 ```
 
 ## 后续回归清单

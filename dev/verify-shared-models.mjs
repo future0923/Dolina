@@ -13,10 +13,18 @@ import { connect } from "../plugins/magpie-dolina/agent.js";
 
 const live = process.argv.includes("--live");
 // PG_TEST_SECOND=<model> node dev/verify-shared-models.mjs --live --development [engine ...]
-const development = process.argv.includes("--development");
-if (development && (!live || process.platform !== "darwin")) throw Error("--development requires --live and macOS");
+// --delegation exercises temporary members in a non-Git plugin project.
+const delegation = process.argv.includes("--delegation");
+const roles = process.argv.includes("--roles");
+// --review asks a tests-scoped plugin for a new automation and declines
+// its design. The isolated project must be unchanged before and after.
+const accept = process.argv.includes("--review-accept");
+const review = accept || process.argv.includes("--review");
+if (review && !process.env.TESTLAB_QA_PACKAGE) throw Error("Provide TESTLAB_QA_PACKAGE (staged plugin)");
+const development = review || roles || delegation || process.argv.includes("--development");
+if (development && (!live || process.platform !== "darwin")) throw Error("Crew verification requires --live and macOS");
 const all = ["pi", "codex", "claude", "opencode", "gemini"];
-const engines = process.argv.slice(2).filter(x => x !== "--live" && x !== "--development");
+const engines = process.argv.slice(2).filter(x => x !== "--live" && x !== "--development" && x !== "--delegation" && x !== "--roles" && x !== "--review" && x !== "--review-accept");
 if (!engines.length) engines.push(...all);
 if (!engines.every(k => all.includes(k))) throw Error("Unknown CLI");
 const repo = fileURLToPath(new URL("../", import.meta.url));
@@ -98,7 +106,11 @@ for (const engine of engines) {
     const home = dir("home"),data = dir("data"),cwd = dir("project");
     const extra = {};
     if (development) {
-      execFileSync("git", ["init","-q"], {cwd});
+      if (accept) extra.DOLINA_QA_ACCEPT = "1";
+      if (review) extra.DOLINA_QA_REVIEW = process.env.TESTLAB_QA_PACKAGE;
+      else if (roles) extra.DOLINA_QA_ROLES = "1";
+      else if (delegation) extra.DOLINA_QA_DELEGATION = "1";
+      else execFileSync("git", ["init","-q"], {cwd});
       extra.DOLINA_PLUGIN_TEST_BINARY = join(repo,"target/debug/dolina");
       extra.TMPDIR = dir("tmp");
       extra.GEMINI_CLI_TRUSTED_FOLDERS_PATH = join(home,"trust.json");

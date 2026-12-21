@@ -592,7 +592,7 @@ pub fn split_risk(reply: &str) -> (String, Option<bool>) {
 pub fn prompt(run: &Run, index: usize) -> String {
     let job = &run.jobs[index];
     let role = &job.seat.role;
-    let scope = if role.access == Access::Inherit { "任务" } else { "只读任务" };
+    let scope = if role.access == Access::Inherit { "任务" } else { "查看任务" };
     let mut out = format!("{}\n你是「{}」。Dolina 把一项{scope}委派给你，你的回答会返回给发起任务的对话。\n\n## 角色指令\n{}\n",
         crate::extensions::work_context::MEMBER, role.name, role.task.trim());
     let task = job.seat.task.trim();
@@ -615,8 +615,8 @@ pub fn prompt(run: &Run, index: usize) -> String {
         return out;
     }
     let scope = match role.access {
-        Access::Input => "只依据上面的任务和列出的材料作答，可以只读打开这些材料，不要浏览其他文件。",
-        Access::Snapshot | Access::Inherit => "可以只读查看当前项目，不要修改任何东西。",
+        Access::Input => "只依据上面的任务和列出的材料作答，可以打开这些材料查看，不要浏览其他文件。",
+        Access::Snapshot | Access::Inherit => "可以查看当前项目，不要修改任何东西。",
     };
     out.push_str(&format!("\n## 要求\n- {scope}\n- 不写入文件，不运行会改变状态的命令，不再委派给其他智能体。\n- 给出结论、证据位置和仍需核实的事项。\n- 最后单独一行写「{RISK_YES}」或「{RISK_NO}」，表示是否发现需要处理的风险。\n"));
     out
@@ -630,9 +630,9 @@ pub fn call_prompt(role: &Role, task: &str) -> String {
     }
     let scope = match role.access {
         Access::Input => "只依据下面的任务作答，不要浏览任务里没有提到的文件。",
-        Access::Snapshot | Access::Inherit => "可以只读查看当前项目，不要修改任何东西。",
+        Access::Snapshot | Access::Inherit => "可以查看当前项目，不要修改任何东西。",
     };
-    format!("{}\n你是「{}」。主 Agent 正在工作，它把一项只读子任务交给你，你的回答会原样交还给它。\n\n## 角色指令\n{}\n\n## 主 Agent 的任务\n{}\n\n\
+    format!("{}\n你是「{}」。主 Agent 正在工作，它把一项查看类子任务交给你，你的回答会原样交还给它。\n\n## 角色指令\n{}\n\n## 主 Agent 的任务\n{}\n\n\
         ## 要求\n- {scope}\n- 不写入文件，不运行会改变状态的命令，不再委派给其他智能体。\n- 直接给出结论、证据位置和仍需核实的事项，简洁回答。\n",
         crate::extensions::work_context::MEMBER, role.name, role.task.trim(), task.trim())
 }
@@ -906,7 +906,7 @@ mod tests {
         let member = role("甲", "pi");
         let run = run(Plan::roles(vec![member.clone()], false));
         for text in [prompt(&run, 0), call_prompt(&member, &run.text)] {
-            assert!(text.contains(&run.text) && text.contains("只读"));
+            assert!(text.contains(&run.text) && text.contains("不写入文件"));
             assert!(text.contains(crate::extensions::work_context::MEMBER));
         }
     }

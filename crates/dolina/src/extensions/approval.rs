@@ -13,6 +13,9 @@ use serde_json::Value;
 use super::{Result, err, mcp_rules::Rule};
 use crate::crew::development::scratch::MemberTest;
 
+pub(super) mod questions;
+pub(crate) use questions::Dialog;
+
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_MESSAGE: u64 = 1024 * 1024;
@@ -56,6 +59,7 @@ struct Envelope {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Action {
     Epoch,
+    AskUser { epoch: u64, args: Value },
     Checkpoint { epoch: u64, args: Value },
     Check {
         epoch: u64,
@@ -135,6 +139,9 @@ struct Runtime {
     project_rules: bool,
     full_access: bool,
     source_conversation: Option<agent_core::ConversationId>,
+    questions_enabled: bool,
+    handled: BTreeMap<(String, String), BTreeSet<String>>,
+    dialog: Option<Dialog>,
     pending: BTreeMap<u64, Request>,
     events: Vec<Event>,
     /// Apps the user allowed 「仅本次」 in this conversation.
@@ -406,7 +413,12 @@ impl Gate {
             state.allow_writes = allow_writes;
             state.project_rules = allow_writes && project_rules;
             state.work_enabled = state.project_rules;
-            state.full_access = state.project_rules && source.is_some() && full_access;
+            // Full access follows the conversation mode. Saved project rules
+            // stay limited to ordinary chats, but handoffs keep full access.
+            state.full_access = allow_writes && source.is_some() && full_access;
+            state.questions_enabled = false;
+            state.handled.clear();
+            state.dialog = None;
             state.pending.clear();
             state.events.clear();
             state.operating = None;
@@ -424,12 +436,12 @@ impl Gate {
         }
     }
 
-    pub(crate) fn track_work(&self, dir: std::path::PathBuf, profile: &super::work_plan::Profile) -> Option<String> {
+    pub(crate) fn track_work(&self, dir: std::path::PathBuf, profile: &super::work_plan::Profile, restore: bool) -> Option<String> {
         let mut state = self.shared.state.lock().ok()?;
         if !state.work_enabled || state.epoch.is_none() { return None; }
         let session = state.source_conversation?.to_string();
         let plan = super::work_plan::Plan::load(&dir);
-        let hint = plan.as_ref().map(|p| p.note());
+        let hint = plan.as_ref().map(|p| p.note(restore));
         state.progress.journal = Some(super::work_plan::Journal {
             dir, plan, profile:profile.clone(), session,
         });
@@ -439,7 +451,7 @@ impl Gate {
     // Mode changes apply to subsequent calls. Never answer an outstanding prompt.
     pub(crate) fn set_full_access(&self, enabled: bool) {
         if let Ok(mut state) = self.shared.state.lock() {
-            state.full_access = enabled && state.project_rules
+            state.full_access = enabled && state.allow_writes
                 && state.epoch.is_some() && state.source_conversation.is_some();
         }
     }
@@ -448,7 +460,10 @@ impl Gate {
     // handoff closes the gate without rewriting the journal.
     pub(crate) fn pause_work(&self) {
         if let Ok(mut state) = self.shared.state.lock() {
+            state.questions_enabled = false;
             state.work_enabled = false;
+            state.dialog = None;
+            self.shared.wake.notify_all();
             if let Some(journal) = &mut state.progress.journal
                 && journal.pause().is_err() {
                 log::warn!("could not persist task pause");
@@ -460,6 +475,9 @@ impl Gate {
         if let Ok(mut state) = self.shared.state.lock() {
             state.epoch = None;
             state.progress = Default::default();
+            state.questions_enabled = false;
+            state.handled.clear();
+            state.dialog = None;
             state.pending.clear();
             state.operating = None;
             state.operating_window = None;
@@ -606,6 +624,10 @@ fn handle(
     let mut result = None;
     let allowed = match envelope.action {
         Action::Epoch => epoch.is_some(),
+        Action::AskUser { epoch, args } => {
+            result = Some(shared.ask_user(epoch, &stream, args));
+            true
+        }
         Action::Checkpoint { epoch: expected, args } => {
             let mut state = shared.state.lock().map_err(err)?;
             result = Some(if state.epoch == Some(expected) && state.work_enabled && state.source_conversation.is_some() {
@@ -669,13 +691,13 @@ fn handle(
             result = Some(
                 broker
                     .ok_or("没有 MCP 运行时")?
-                    .call(shared, epoch, &server, &tool, args),
+                    .call(shared, epoch, &server, &tool, &args, &stream),
             );
             if let Some(Ok(value)) = &mut result
                 && let Ok(mut state) = shared.state.lock()
                 && state.epoch == Some(epoch) && state.work_enabled && state.source_conversation.is_some()
             {
-                state.progress.observe(&server, &tool, value);
+                state.progress.observe(&server, &tool, &args, value);
             }
             // A merged MCP exposes search, not the individual server's list.
             // Only a successful invocation confirms use of that service.

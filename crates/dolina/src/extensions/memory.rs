@@ -30,7 +30,7 @@ pub(crate) const SERVICE: &str = "memory";
 pub(crate) const GLOBAL_KINDS: [&str; 3] = ["profile", "preference", "rule"];
 
 /// What the dolina-memory server tells an agent when it connects.
-pub(crate) const INSTRUCTIONS: &str = "Memory shared by every agent the user works with. Search it when starting a task, and before asking the user something they may have said before; save what they ask to be remembered, and preferences, rules and corrections they state; forget what they say no longer holds.";
+pub(crate) const INSTRUCTIONS: &str = "Memory shared by every agent the user works with. Answer general capability questions without searching history. Search when relevant to a concrete task or before asking for information the user may have provided. Save what they ask to be remembered, and preferences, rules and corrections they state; forget what they say no longer holds.";
 
 pub(crate) const FROM_USER: &str = "user";
 pub(crate) const FROM_AGENT: &str = "agent";
@@ -1099,10 +1099,13 @@ pub(crate) fn search(root: &Path, query: &Query) -> Result<Vec<Hit>> {
         return Ok(vec![]);
     }
     let tags = clean_tags(&query.tags);
+    // Listing regular memories must not implicitly recall project history.
+    let include_lessons = !query.text.trim().is_empty() || tags.iter().any(|t| t == "project-lesson");
     let pool = memories(root)?
         .into_iter()
         .filter(|item| {
             item.status == MemoryStatus::Active
+                && (include_lessons || !item.tags.iter().any(|t| t == "project-lesson"))
                 && (query.scopes.is_empty() || query.scopes.contains(&item.scope))
                 && query.kind.as_ref().is_none_or(|kind| *kind == item.kind)
                 && tags.iter().all(|tag| item.tags.contains(tag))
@@ -1211,7 +1214,7 @@ const GLOBAL_BUDGET: usize = 4000;
 const PROJECT_BUDGET: usize = 1500;
 const AGENT_BUDGET: usize = 1000;
 
-const DIGEST_HEAD: &str = "## Memory\n\nWhat is known from earlier conversations with the user. Follow it unless the user says otherwise now. The project's own instruction files (AGENTS.md and the like) and docs come first: where a memory disagrees with them, follow the project's files and tell the user which memory is out of date. A rule or fact of one project belongs in that project's files; memory keeps what holds for the user across projects. This is a summary: more is remembered than it holds. When a memory_search tool is at hand (it may be listed only through your tool search), search it when you start a task, and before asking the user something they may have said before; save what they ask to be remembered with memory_save.\n\n";
+const DIGEST_HEAD: &str = "## Memory\n\nWhat is known from earlier conversations with the user. Follow it unless the user says otherwise now. The project's own instruction files (AGENTS.md and the like) and docs come first: where a memory disagrees with them, follow the project's files and tell the user which memory is out of date. A rule or fact of one project belongs in that project's files; memory keeps what holds for the user across projects. This is a summary: more is remembered than it holds. When a memory_search tool is at hand (it may be listed only through your tool search), use it for relevant context on a concrete task or before asking for information already provided. Skip history for general capability questions. Save what they ask to be remembered with memory_save.\n\n";
 
 /// The memories in use, the most worth a place in a digest first: pinned,
 /// then by kind, then the most strongly held, then the latest changed.

@@ -440,11 +440,11 @@ pub(crate) fn crew_mark(mark: &CrewMark) -> AnyElement {
     }
 }
 
-/// A 临时找 role: the message itself is the task, read-only, never saved.
-fn temp_role(agent: AgentKind) -> data::Role {
-    let task = "按这条消息完成一次只读检查。".to_owned();
+/// A 临时找 role follows the parent without creating a library entry.
+pub(super) fn temp_role(agent: AgentKind) -> data::Role {
+    let task = "按本次任务要求执行。".to_owned();
     data::Role { id: data::new_id(), name: format!("临时 · {}", agent.setup().name), desc: task.clone(), task, hue: data::Hue::Slate,
-        engine: agent.descriptor().id.to_owned(), temp: true, ..Default::default() }
+        engine: agent.descriptor().id.to_owned(), temp: true, ..data::Role::following() }
 }
 
 impl Workspace {

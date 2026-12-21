@@ -641,6 +641,37 @@ impl CodexDriver {
                     self.signals.push(Signal::FilesChanged);
                 }
             }
+            // Codex's built-in view_image. Consecutive views fold into one
+            // "已查看 N 张图像" row, like the Codex app.
+            "imageView" => {
+                let Some(path) = item["path"].as_str() else { return };
+                if let Some(&row) = self.rows.get(id) {
+                    if done && let Some(ItemKind::Tool(tool)) = self.items.get(row).map(|item| item.kind.clone()) {
+                        let mut tool = tool;
+                        tool.status = ToolStatus::Done;
+                        self.items[row].kind = ItemKind::Tool(tool);
+                        self.touch(row);
+                    }
+                    return;
+                }
+                let last = self.items.len().checked_sub(1);
+                let folded = last.filter(|&row| self.tool(row).is_some_and(|tool| tool.name == "view_image" && tool.input["paths"].is_array()));
+                if let Some(row) = folded {
+                    let ItemKind::Tool(mut tool) = self.items[row].kind.clone() else { return };
+                    if let Some(paths) = tool.input["paths"].as_array_mut() && paths.len() < 12 {
+                        paths.push(json!(path));
+                    }
+                    if !done { tool.status = ToolStatus::Running; }
+                    self.items[row].kind = ItemKind::Tool(tool);
+                    self.touch(row);
+                    self.rows.insert(id.to_owned(), row);
+                } else {
+                    let mut tool = Self::blank_tool(id, "view_image");
+                    tool.input = json!({"paths":[path]});
+                    if done { tool.status = ToolStatus::Done; }
+                    self.upsert(id, ItemKind::Tool(tool));
+                }
+            }
             _ => {}
         }
     }
@@ -2085,6 +2116,22 @@ mod tests {
                 "error":{"message":"input_required did not complete within 10 MRTR rounds"}}),true,1);
             assert_eq!(d.take_signals().iter().any(|s| matches!(s, Signal::Notify(_))),warn,"{id}");
         }
+    }
+
+    #[test]
+    fn consecutive_native_image_views_fold_into_one_row() {
+        let mut d = driver(None);
+        for (id, path) in [("v1", "/tmp/a.png"), ("v2", "/tmp/b.png")] {
+            CodexDriver::item(&mut d, &json!({"type":"imageView","id":id,"path":path}), false, 1);
+            CodexDriver::item(&mut d, &json!({"type":"imageView","id":id,"path":path}), true, 1);
+        }
+        CodexDriver::item(&mut d, &json!({"type":"commandExecution","id":"c","command":"ls","status":"completed"}), true, 1);
+        CodexDriver::item(&mut d, &json!({"type":"imageView","id":"v3","path":"/tmp/c.png"}), true, 1);
+        let views: Vec<_> = d.items.iter().filter_map(|item| match &item.kind {
+            ItemKind::Tool(tool) if tool.name == "view_image" => Some((tool.input["paths"].clone(), tool.status)),
+            _ => None,
+        }).collect();
+        assert_eq!(views, vec![(json!(["/tmp/a.png","/tmp/b.png"]), ToolStatus::Done), (json!(["/tmp/c.png"]), ToolStatus::Done)]);
     }
 
     fn driver(resume: Option<&str>) -> CodexDriver {

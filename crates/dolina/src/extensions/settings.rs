@@ -33,6 +33,8 @@ mod skill_update;
 mod mcp_dialog;
 mod sharing_ui;
 mod mcp_card;
+mod hub;
+pub(crate) use hub::key_bindings as hub_keys;
 pub(crate) use mcp_card::McpChecks;
 mod embedding_ui;
 mod memory_ui;
@@ -41,8 +43,6 @@ mod worker_ui;
 mod worker_dev_ui;
 pub(super) mod navigation;
 pub(crate) use navigation::Jump;
-
-type Mutation = fn(&mut Library);
 
 pub(crate) fn action(
     id: impl Into<ElementId>,
@@ -381,41 +381,6 @@ fn switch_control(
         }))
 }
 
-fn flag(
-    key: &'static str,
-    title: &'static str,
-    detail: &'static str,
-    value: bool,
-    change: Mutation,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    row(
-        None,
-        title,
-        detail,
-        vec![],
-        vec![switch(key.into(), title.into(), value, change, cx)],
-    )
-}
-
-fn owned_rows(entries: Vec<catalog::OwnedEntry>, icon: IconName) -> Vec<AnyElement> {
-    if entries.is_empty() {
-        return vec![empty("没有扫描到 Agent 自己配置的项目。")];
-    }
-    entries
-        .into_iter()
-        .map(|entry| {
-            row(
-                Some(icon),
-                entry.name,
-                entry.path.display().to_string(),
-                vec![entry.agent.unwrap_or("多个 Agent").into(), "只读".into()],
-                vec![],
-            )
-        })
-        .collect()
-}
-
 // Rendering a menu can happen on every pointer move. Only display data
 // uses this snapshot. Launch, sharing and approval always re-read the source.
 struct DisplayCatalog(Option<(std::time::Instant, std::rc::Rc<catalog::Owned>)>);
@@ -427,25 +392,13 @@ fn display_catalog(cx: &mut App) -> std::rc::Rc<catalog::Owned> {
     {
         return owned.clone();
     }
-    let owned = std::rc::Rc::new(catalog::agent_owned());
+    let mut owned = catalog::agent_owned();
+    for entry in &mut owned.mcp {
+        entry.description = super::sharing::Candidate::read(entry.clone()).endpoint.map(|transport| transport.label()).unwrap_or_default();
+    }
+    let owned = std::rc::Rc::new(owned);
     cx.set_global(DisplayCatalog(Some((std::time::Instant::now(), owned.clone()))));
     owned
-}
-
-fn rescan(cx: &mut Context<Workspace>) -> AnyElement {
-    action(
-        "extensions-rescan",
-        Some(IconName::RefreshCw),
-        "重新扫描",
-        false,
-    )
-    .on_click(cx.listener(|_, _, window, cx| {
-        project_ui::invalidate(cx);
-        cx.set_global(DisplayCatalog(None));
-        cx.notify();
-        window.push_notification("正在重新读取项目来源和 Agent 自带配置", cx);
-    }))
-    .into_any_element()
 }
 
 pub(crate) fn load_error(error: &str) -> AnyElement {
@@ -458,73 +411,24 @@ pub(crate) fn plugins_page(view: crate::plugins::settings_pages::View<'_, '_>) -
 }
 
 pub(crate) fn mcp_page(view: crate::plugins::settings_pages::View<'_, '_>) -> AnyElement {
-    let crate::plugins::settings_pages::View { state, workspace, window, cx, .. } = view;
-    let owned = display_catalog(cx);
-    let cards = state
-        .mcp
-        .iter()
-        .map(|server| {
-            let card = mcp_card::render(state, server, workspace, window, cx);
-            navigation::target(workspace, SettingsTab::Mcp, &server.name, card, window, cx)
-        })
-        .collect::<Vec<_>>();
+    let rules = (!view.state.mcp_write_rules.is_empty()).then(|| view.state.mcp_write_rules.clone());
+    let crate::plugins::settings_pages::View { state, data, viewport, workspace, window, cx } = view;
     workspace.mcp_checks.clear();
+    let page = hub::render(crate::plugins::settings_pages::View { state, data, viewport, workspace, window, cx }, true);
+    let Some(rules) = rules else { return page };
+    let heading = section(
+        "项目里总是允许的写操作",
+        Some(rules.len()),
+        "只在对应项目的普通单聊里生效；工具有变化会重新询问",
+    )
+    .id("mcp-project-rules-heading")
+    .test_support()
+    .into_any_element();
     v_flex()
-        .child(heading(
-            "MCP 服务",
-            "把已有服务共享给其他 Agent，或添加新服务。Dolina 保留各 Agent 的原配置。",
-            vec![
-                rescan(cx),
-                command(
-                    "add-mcp",
-                    IconName::Plus,
-                    "手动添加",
-                    false,
-                    FormKind::Mcp {
-                        name: String::new(),
-                        transport: String::new(),
-                    },
-                    cx,
-                ),
-                command("mcp-registry", IconName::Search, "从 MCP 注册表找", true, FormKind::Registry, cx),
-            ],
-        ))
-        .child(section("交给 Agent 的方式", None, ""))
-        .child(list([flag(
-            "merge-mcp",
-            "合并成一个入口",
-            if state.merge_mcp {
-                "Agent 开场只看到一个查找工具的入口，用到时再查具体工具。"
-            } else {
-                "每个服务单独交给 Agent。"
-            },
-            state.merge_mcp,
-            |state| state.merge_mcp = !state.merge_mcp,
-            cx,
-        )]))
-        .when(!state.mcp_write_rules.is_empty(), |page| {
-            let heading = section(
-                "项目里总是允许的写操作",
-                Some(state.mcp_write_rules.len()),
-                "只在对应项目的普通单聊里生效；工具有变化会重新询问",
-            )
-            .id("mcp-project-rules-heading")
-            .test_support()
-            .into_any_element();
-            page.child(navigation::target(workspace, SettingsTab::Mcp, PROJECT_RULES, heading, window, cx))
-                .child(list(state.mcp_write_rules.iter().enumerate().map(|(index, rule)| rule_row(index, rule, cx))))
-        })
-        .child(section(
-            "Dolina 管理",
-            Some(cards.len()),
-            "点开看工具和最近调用，开关决定 Agent 能不能用",
-        ))
-        .when(cards.is_empty(), |page| {
-            page.child(list([empty("还没有添加 MCP 服务。")]))
-        })
-        .children(cards)
-        .child(project_ui::render(workspace, state, true, cx))
-        .child(sharing_ui::discovered(state, &owned, workspace, window, cx)).into_any_element()
+        .child(page)
+        .child(navigation::target(workspace, SettingsTab::Mcp, PROJECT_RULES, heading, window, cx))
+        .child(list(rules.iter().enumerate().map(|(index, rule)| rule_row(index, rule, cx))))
+        .into_any_element()
 }
 
 const PROJECT_RULES: &str = "mcp-project-rules";
@@ -630,135 +534,7 @@ fn rule_tag(project: String) -> AnyElement {
 }
 
 pub(crate) fn skills_page(view: crate::plugins::settings_pages::View<'_, '_>) -> AnyElement {
-    let crate::plugins::settings_pages::View { state, data, workspace, window, cx, .. } = view;
-    let owned = display_catalog(cx);
-    let heading_focus = window.use_keyed_state("skill-page-heading", cx, |_, cx| cx.focus_handle())
-        .read(cx).clone();
-    let rows = state
-        .skills
-        .iter()
-        .map(|skill| {
-            let id = skill.id.clone();
-            let mut meta = vec![skill.scope.label()];
-            if skill.slash_only {
-                meta.push("仅手动调用".into());
-            }
-            let focus = window.use_keyed_state(
-                SharedString::from(format!("skill-toggle-focus-{id}")), cx, |_, cx| cx.focus_handle(),
-            ).read(cx).clone();
-            let mut controls = Vec::new();
-            if skill.source.as_ref().is_some_and(|source| source.update.is_some()) {
-                controls.push(skill_update::entry(skill, &focus, &heading_focus, data, window, cx));
-            }
-            let only = skill.agents.as_ref().filter(|agents| !agents.is_empty()).map(|agents| {
-                let names = agents.iter().map(|agent| super::memory::agent_name(agent)).collect::<Vec<_>>().join("、");
-                let tip = SharedString::from(format!("只交给 {names}，其他 Agent 的对话里没有这个技能"));
-                h_flex()
-                    .id(SharedString::from(format!("skill-agents-{id}")))
-                    .h(px(19.))
-                    .px(px(6.))
-                    .gap(px(4.))
-                    .rounded(px(6.))
-                    .bg(color(theme::RAISED))
-                    .text_color(color(theme::MUTED))
-                    .text_size(px(11.))
-                    .children(agents.iter().filter_map(|agent| crate::agents::AgentKind::from_id(agent)).map(|agent| {
-                        crate::agents::mark(agent.setup(), 12.).rounded(px(4.)).text_size(px(8.5))
-                    }))
-                    .child(format!("只给 {names}"))
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    .into_any_element()
-            });
-            let source = navigation::source(state, skill.owner.as_deref()).or_else(|| {
-                skill.source.as_ref().map(|source| h_flex().gap(px(7.))
-                    .child(badge("Dolina"))
-                    .when(source.update.as_ref().is_some_and(|update| update.removed), |row| row.child(skill_update::removed_badge()))
-                    .into_any_element())
-            });
-            let source = match (source, only) {
-                (Some(source), Some(only)) => Some(h_flex().gap(px(7.)).child(source).child(only).into_any_element()),
-                (source, only) => source.or(only),
-            };
-            controls.push(switch_control(
-                format!("skill-{id}"),
-                format!("启用技能 {}", skill.name),
-                skill.on,
-                move |state| {
-                    if let Some(item) = state.skills.iter_mut().find(|item| item.id == id) {
-                        item.on = !item.on;
-                    }
-                },
-                cx,
-            ).track_focus(&focus.tab_stop(true)).into_any_element());
-            let card = row_with_detail(
-                Some(IconName::WandSparkles),
-                skill.name.clone(),
-                skill.description.clone(),
-                meta,
-                controls,
-                source,
-                skill.source.as_ref().map(|source| skill_update::metadata(source, cx)),
-            );
-            navigation::target(workspace, SettingsTab::Skills, &skill.id, card, window, cx)
-        })
-        .collect::<Vec<_>>();
-    v_flex()
-        .child(heading(
-            "技能",
-            "给 Agent 的操作指南。Agent 按描述选用，也可以在输入框里用 / 调用。",
-            vec![
-                rescan(cx),
-                command(
-                    "add-skill",
-                    IconName::Folder,
-                    "手动添加",
-                    false,
-                    FormKind::Skill,
-                    cx,
-                ),
-                command(
-                    "skill-market",
-                    IconName::Search,
-                    "从 skills.sh 找",
-                    true,
-                    FormKind::SkillMarket,
-                    cx,
-                ),
-            ],
-        ).track_focus(&heading_focus))
-        .child(section("交给 Agent 的方式", None, ""))
-        .child(list([flag(
-            "skill-index",
-            "技能目录",
-            if state.skill_index {
-                "开场只交给 Agent 一份技能目录（名称和描述），用到哪个再读全文。"
-            } else {
-                "分别交给 Agent；没有技能接口的 ACP 适配器继续使用索引。"
-            },
-            state.skill_index,
-            |state| state.skill_index = !state.skill_index,
-            cx,
-        )]))
-        .child(sharing_ui::dependency(state, &owned,
-            workspace.focused_session(cx).map(|s| s.read(cx).agent)
-                .unwrap_or_else(|| cx.global::<crate::host::AgentHost>().draft_agent()).descriptor().id, cx))
-        .child(section(
-            "Dolina 管理",
-            Some(rows.len()),
-            "同名时以 Agent 自带的为准",
-        ))
-        .child(list(if rows.is_empty() {
-            vec![empty("还没有添加技能。")]
-        } else {
-            rows
-        }))
-        .child(project_ui::render(workspace, state, false, cx))
-        .child(section(
-            "Agent 自己加载的",
-            Some(owned.skills.len()),
-            "不重复注入",
-        ))
-        .child(list(owned_rows(owned.skills.clone(), IconName::WandSparkles))).into_any_element()
+    hub::render(view, false)
 }
 
 pub(crate) fn knowledge_page(view: crate::plugins::settings_pages::View<'_, '_>) -> AnyElement {
@@ -1238,7 +1014,7 @@ pub(crate) fn group_session_menu(session: &Entity<crate::session::Session>, show
             let services = library.mcp.iter().filter(|service| group_mcp_available(&library, &project, service));
             if services.clone().next().is_some() {
                 rows += 1;
-                body = body.child(section("手动开启只读 MCP")).children(services.map(|service| {
+                body = body.child(section("手动开启 MCP")).children(services.map(|service| {
                     let focus = stop(window, cx, Some(rows));
                     rows += 1;
                     let name = service.name.clone();
@@ -1246,7 +1022,7 @@ pub(crate) fn group_session_menu(session: &Entity<crate::session::Session>, show
                     let binding = binding.clone();
                     group_extension_row(
                         format!("group-extension-mcp-{name}"), &focus, IconName::Server, name.clone(),
-                        "只开放已启用的只读工具", mcp_on.get(&name) == Some(&transport),
+                        "只开放已启用的读取类工具", mcp_on.get(&name) == Some(&transport),
                         move |cx| binding.update(cx, |state, cx| {
                             if state.group.is_none() { return; }
                             let project = super::canonical(state.project());
@@ -1339,7 +1115,7 @@ pub(crate) fn group_session_menu(session: &Entity<crate::session::Session>, show
                     .border_b_1().border_color(color(theme::MENU_BORDER))
                     .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child("这次对话可用的扩展"))
                     .child(div().text_size(px(12.)).text_color(color(theme::FAINT))
-                        .child("群聊成员只读 · 授权不带到群聊、自动化和交接")))
+                        .child("群聊成员只能查看 · 授权不带到群聊、自动化和交接")))
                 .child(body)
                 .child(h_flex().px(px(14.)).py(px(9.)).gap(px(8.))
                     .border_t_1().border_color(color(theme::MENU_BORDER))
@@ -1385,10 +1161,12 @@ enum FormKind {
         transport: String,
     },
     McpClient(super::Mcp),
+    // Reached from the MCP dialog's own login options.
+    #[allow(dead_code)]
     McpEdit(super::Mcp),
+    #[allow(dead_code)]
     McpAuto(super::Mcp),
     Probe(super::Mcp),
-    McpWrite(super::Mcp),
     McpTools(super::Mcp, Vec<bridge::ToolSummary>),
     Registry,
     RegistryRows(Vec<(String, String, Transport)>),
@@ -1426,7 +1204,6 @@ impl FormKind {
             Self::Mcp { .. } => "添加 MCP 服务",
             Self::McpEdit(_) => "编辑 MCP 服务",
             Self::Probe(_) => "查看 MCP 工具",
-            Self::McpWrite(_) => "MCP 写操作权限",
             Self::McpTools(..) => "MCP 工具和最近调用",
             Self::Registry | Self::RegistryRows(_) => "MCP 官方注册表",
             Self::Skill | Self::GitSkillConfirm(_) => "添加技能",
@@ -1487,8 +1264,6 @@ impl FormKind {
             Self::WorkerSidebar(..) => "允许显示",
             Self::NewMarket => "添加市场",
             Self::Probe(_) => "测试并读取工具",
-            Self::McpWrite(server) if server.ask_writes => "关闭写操作",
-            Self::McpWrite(_) => "允许逐次申请",
             Self::Registry | Self::SkillMarket | Self::SearchKnowledge => "搜索",
             Self::Skill => "添加技能",
             Self::SkillConfirm(_) | Self::GitSkillConfirm(_) => "复制并安装",
@@ -1521,7 +1296,6 @@ struct Form {
     worker_consent: catalog::WorkerConsent,
     claude_ack: bool,
     review_stops: [FocusHandle;3],
-    review_scroll: ScrollHandle,
 }
 
 impl Drop for Form {
@@ -1571,7 +1345,6 @@ fn open(kind: FormKind, window: &mut Window, cx: &mut App) {
         worker_consent: worker_ui::initial_consent(&kind),
         claude_ack: false,
         review_stops: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-        review_scroll: ScrollHandle::new(),
         kind,
         focus: cx.focus_handle(),
         busy: false,
@@ -1743,7 +1516,10 @@ impl McpTest {
             let entry = match self {
                 Self::Add { transport, scope, secrets, oauth_client, edit, .. } => {
                     if canceled.load(Ordering::Acquire) { return Err("操作已取消".into()); }
+                    let new = edit.is_none();
                     let entry = mcp_dialog::upsert(state, &name, transport, edit.as_deref())?;
+                    // No separate switch for writes. Each write is still asked in the conversation.
+                    if new { entry.ask_writes = true; }
                     entry.scope = scope;
                     if let Some((options,blocked)) = selection {
                         entry.options.agents = options.agents;
@@ -1849,10 +1625,11 @@ fn execute(kind: FormKind, values: &[String], copy: bool, review_ack: bool) -> R
             return Ok(Outcome::Done);
         }
         PluginConfirm(draft) => {
+            // Install from a copy so the review stays on screen while busy.
             let mut draft = draft
                 .lock()
                 .map_err(err)?
-                .take()
+                .clone()
                 .ok_or("安装清单已用过，请重新预览")?;
             let library=Library::load(&root)?;
             if !library.plugins.iter().any(|old|old.id==draft.plugin.id) {
@@ -1881,18 +1658,6 @@ fn execute(kind: FormKind, values: &[String], copy: bool, review_ack: bool) -> R
         }
         Mcp { .. } | McpEdit(_) | McpClient(_) | McpAuto(_) => return Err("请重新打开 MCP 设置".into()),
         Probe(server) => return McpTest::Existing(server).run(&root),
-        McpWrite(server) => {
-            Library::update(&root, |state| {
-                let entry = state
-                    .mcp
-                    .iter_mut()
-                    .find(|item| item.name == server.name && item.transport == server.transport)
-                    .ok_or("服务配置已变化")?;
-                entry.ask_writes = !server.ask_writes;
-                Ok(())
-            })?;
-            return Ok(Outcome::Done);
-        }
         Registry => {
             if value(0).is_empty() {
                 return Err("请先输入关键词".into());
@@ -2197,7 +1962,7 @@ impl Form {
                     block("项目与来源", format!("{} · {}", item.project, item.receipt.name), item.path()),
                     block(if item.command { "会启动的命令" } else if item.mcp { "会访问的网址" } else { "技能说明" },
                         item.detail.clone(), if item.command { "工作目录：项目根目录".into() }
-                        else if item.mcp { "使用只读工具，不从项目配置读取密钥。".into() }
+                        else if item.mcp { "写操作每次调用前确认，不从项目配置读取密钥。".into() }
                         else { format!("带 {} 个脚本 · 查看过来源后再交给 Agent", item.scripts) }),
                     paragraph(if item.mcp {
                         "确认后这个项目的对话可以连接该 MCP。审核不启动命令；来源变更会暂停，须重新审核。"
@@ -2222,11 +1987,6 @@ impl Form {
                 vec![paragraph(format!("以后在 {project} 里调用 {} · {} 会重新问你。已经执行过的调用不受影响。", rule.server, rule.tool))
                     .text_size(px(13.)).into_any_element()]
             }
-            FormKind::McpWrite(server) => vec![note(if server.ask_writes {
-                format!("关闭 {} 的写操作。等待中的申请即使确认也不会转发。", server.name)
-            } else {
-                format!("允许 {} 在单聊里申请写操作。默认逐次批准；只读模式、群聊和自动化不会因此获权。已添加过的服务请先重新读取完整工具清单。", server.name)
-            })],
             FormKind::McpTools(checked, tools) => {
                 let name = &checked.name;
                 let library = Library::load(&root()).ok();
@@ -2243,7 +2003,7 @@ impl Form {
                         let enabled = !service.blocked.contains(tool);
                         let mut controls = rules.iter().filter(|rule| rule.tool == *tool)
                             .map(|rule| rule_tag(crate::store::project_name(&rule.project))).collect::<Vec<_>>();
-                        rows.push(row(None, tool.clone(), if *readonly { "只读" } else { "写操作 · 需要逐次批准" },
+                        rows.push(row(None, tool.clone(), if *readonly { "读取" } else { "写操作 · 需要逐次批准" },
                             vec![], { controls.push(action(("mcp-tool-toggle", index), None, if enabled { "停用" } else { "启用" }, false)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let result = Library::update(&root(), |state| {
@@ -2500,7 +2260,9 @@ mod tests {
                 }
             }"#,
         ).unwrap();
-        let draft = catalog::read_plugin(fixture.path()).unwrap();
+        let mut draft = catalog::read_plugin(fixture.path()).unwrap();
+        // More rows than even the large window can show.
+        draft.ignored.extend((0..48).map(|i| format!("optional item {i}")));
         assert!(draft.plugin.declarations.needs_service_review());
         let (handle, _) = cx.update(|cx| {
             gpui_kit::init(cx);
@@ -2515,6 +2277,21 @@ mod tests {
         });
         let mut visual = VisualTestContext::from_window(handle, cx);
         visual.run_until_parked();
+        for (width, height) in [(1440., 900.), (480., 460.)] {
+            visual.simulate_resize(gpui_kit::size(px(width), px(height)));
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.render_frame(cx);
+                let body = window.find("claude-review-body").bounds();
+                let ack = window.find("service-install-ack").bounds();
+                let action = window.find("claude-review-confirm").bounds();
+                assert!(body.size.height > px(50.));
+                assert!(body.bottom() <= ack.origin.y && ack.bottom() <= action.origin.y);
+                assert!(ack.origin.x >= px(0.) && ack.right() <= px(width));
+                assert!(action.bottom() <= px(height));
+                assert_eq!(window.find("service-install-ack").checked(), Some(false));
+            });
+        }
         visual.update(|window, cx| {
             window.render_frame(cx);
             assert_ne!(window.find("claude-review-confirm").focused(), Some(true));

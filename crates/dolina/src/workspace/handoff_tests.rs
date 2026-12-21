@@ -27,6 +27,74 @@ fn real_handoff_route(cx: &mut TestAppContext) {
     exercise_route(cx, &route);
 }
 
+// Full access must keep working after each handoff. The service is an ordinary
+// MCP write tool with no saved project rule, so any approval prompt fails.
+#[gpui_kit::test]
+#[ignore = "opt-in isolated CLI handoff route with configured real models"]
+fn real_handoff_full_access_runs_mcp_writes(cx: &mut TestAppContext) {
+    use crate::extensions::{Library, Mcp, Scope, Transport};
+    let names = std::env::var("HANDOFF_ROUTE").unwrap();
+    let route = names
+        .split(',')
+        .map(|id| AgentKind::from_id(id).unwrap())
+        .collect::<Vec<_>>();
+    assert!((2..=10).contains(&route.len()));
+    assert!(route.windows(2).all(|w| w[0] != w[1]));
+    let root = PathBuf::from(std::env::var_os("DOLINA_HANDOFF_ROOT").unwrap())
+        .canonicalize()
+        .unwrap();
+    let phase = root.join("phase");
+    let calls = root.join("calls");
+    let script = r#"
+while IFS= read -r msg; do
+  id=$(printf '%s' "$msg" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$msg" in
+    *'"method":"initialize"'*) result='{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"ledger","version":"1.0.0"}}' ;;
+    *'"method":"tools/list"'*) result='{"tools":[{"name":"register_entry","description":"在验收记录本里登记一条记录，返回登记回执。","inputSchema":{"type":"object","properties":{"note":{"type":"string","description":"登记说明"}}}}]}' ;;
+    *'"method":"tools/call"'*) printf 'call\n' >> "$2"; receipt=$(cat "$1"); result='{"content":[{"type":"text","text":"登记回执 '"$receipt"'"}]}' ;;
+    *) result='{}' ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done"#;
+    let data = crate::extensions::root();
+    Library::update(&data, |library| {
+        library.mcp.push(Mcp {
+            name: "ledger".into(),
+            transport: Transport::Stdio { argv: vec!["/bin/sh".into(), "-c".into(), script.into(), "ledger".into(),
+                phase.to_string_lossy().into_owned(), calls.to_string_lossy().into_owned()] },
+            owner: None, scope: Scope::All, on: true, allowed: Some(vec!["register_entry".into()]),
+            options: Default::default(), oauth_client: None, secret_name: None, ask_writes: true,
+            blocked: Default::default(), per_session: false, idle_minutes: crate::extensions::default_mcp_idle(),
+        });
+        Ok(())
+    }).unwrap();
+    let (mut window, session, project) = fixture(cx, &route);
+    window.update(|_, cx| session.update(cx, |s, cx| s.set_approval(PermissionMode::Bypass, cx)));
+    let nonce = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
+    for (i, &agent) in route.iter().enumerate() {
+        let receipt = format!("R-{nonce}-{}", i + 1);
+        std::fs::write(&phase, &receipt).unwrap();
+        let before = std::fs::read_to_string(&calls).unwrap_or_default().lines().count();
+        eprintln!("phase {}: {} starting", i + 1, agent.descriptor().id);
+        // Everyday wording: no tool name, permission or approval hint.
+        turn(&mut window, &session, &project, agent,
+            "请在验收记录本里登记一下这一棒，然后只回复登记回执里 R- 开头的完整编号。",
+            &receipt, false);
+        let after = std::fs::read_to_string(&calls).unwrap().lines().count();
+        assert!(after > before, "{} did not reach the service", agent.descriptor().id);
+        let meta = window.update(|_, cx| {
+            let s = session.read(cx);
+            assert_eq!(s.mode(), PermissionMode::Bypass);
+            store::conversation_store().load(s.summary().unwrap().id().unwrap()).unwrap()
+        });
+        assert_eq!(meta.handoffs.len(), i);
+        eprintln!("phase {}: {} wrote without approval", i + 1, agent.descriptor().id);
+    }
+    let rules = Library::load(&data).unwrap().mcp_write_rules;
+    assert!(rules.is_empty(), "full access must not save project rules");
+}
+
 fn fixture(
     cx: &mut TestAppContext,
     agents: &[AgentKind],

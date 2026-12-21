@@ -10,8 +10,10 @@ const args = process.argv.slice(2);
 const route = process.env.HANDOFF_ROUTE;
 const readAt = process.env.HANDOFF_READ_AT;
 const long = args.includes("--hundred");
-if (!["--live", "--live --hundred"].includes(args.join(" ")) || (route && long)) {
-  throw Error("Use --live (5 turns or HANDOFF_ROUTE) or --live --hundred (104 turns)");
+const fullAccess = args.includes("--full-access");
+if (!["--live", "--live --hundred", "--live --full-access"].includes(args.join(" ")) ||
+    (route && long) || (fullAccess && !route)) {
+  throw Error("Use --live (5 turns or HANDOFF_ROUTE), --live --hundred (104 turns), or --live --full-access with HANDOFF_ROUTE");
 }
 const agents = route ? route.split(",") : ["codex", "claude"];
 if (agents.length < 2 || agents.length > 10 || agents.some((a,i) =>
@@ -26,7 +28,7 @@ for (const agent of agents) {
   if (!process.env[key]) throw Error("Set " + key + " to a configured model ID");
   models[key] = process.env[key];
 }
-const scenario = route ? "real_handoff_route" : long ? "real_hundred_turn_handoff" : "real_codex_claude_roundtrip";
+const scenario = fullAccess ? "real_handoff_full_access_runs_mcp_writes" : route ? "real_handoff_route" : long ? "real_hundred_turn_handoff" : "real_codex_claude_roundtrip";
 const test = "workspace::ui_tests::handoff_tests::" + scenario;
 const config = JSON.parse(readFileSync(join(homedir(), ".dolina/magpie.json"), "utf8"));
 if (!config.key) throw Error("Missing configured Magpie route");
@@ -57,7 +59,7 @@ try {
     writeFileSync(trust, JSON.stringify({ [join(root, "project")]: "TRUST_FOLDER" }), { mode: 0o600 });
   }
   const result = spawnSync(binary, [test, "--exact", "--ignored", "--nocapture"], {
-    cwd: root, encoding: "utf8", timeout: long ? 1800000 : 300000,
+    cwd: root, encoding: "utf8", timeout: long ? 1800000 : route ? 900000 : 300000,
     env: {
       PATH: process.env.PATH, USER: process.env.USER, LANG: "en_US.UTF-8",
       HOME: home, CFFIXED_USER_HOME: home, TMPDIR: dir("tmp"),

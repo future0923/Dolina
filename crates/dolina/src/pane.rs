@@ -47,6 +47,54 @@ mod plugin_status;
 pub(crate) mod composer_plugins;
 
 const PANE_CONTEXT: &str = "Pane";
+// Start at the top left tangent and trace clockwise. Interpolate on the
+// current edge, never along the radius of the following corner.
+fn trace_countdown(w: f32, h: f32, fraction: f32, mut line: impl FnMut(f32, f32)) {
+    let r = 21_f32.min(w * 0.5).min(h * 0.5);
+    if r <= 0. || fraction <= 0. { return; }
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let mut left = fraction.min(1.) * (2. * (w + h - 4. * r) + 4. * quarter * r);
+    let mut from = (r, 0.);
+    line(from.0, from.1);
+    for (i, (end, center)) in [
+        ((w - r, 0.), (w - r, r)),
+        ((w, h - r), (w - r, h - r)),
+        ((r, h), (r, h - r)),
+        ((0., r), (r, r)),
+    ].into_iter().enumerate() {
+        let dx = end.0 - from.0;
+        let dy = end.1 - from.1;
+        let length = dx.hypot(dy);
+        if left <= length && length > 0. {
+            line(from.0 + dx * (left / length), from.1 + dy * (left / length));
+            return;
+        }
+        line(end.0, end.1);
+        left -= length;
+        let sweep = (left / r).min(quarter);
+        let segments = (sweep * 10.).ceil() as usize;
+        for j in 1..=segments {
+            let angle = (i as f32 - 1.) * quarter + sweep * j as f32 / segments as f32;
+            from = (center.0 + r * angle.cos(), center.1 + r * angle.sin());
+            line(from.0, from.1);
+        }
+        left -= quarter * r;
+        if left <= 0. { return; }
+    }
+}
+
+fn dock_countdown(fraction: f32) -> impl IntoElement {
+    canvas(|_, _, _| (), move |bounds, _, window, _| {
+        let mut path = PathBuilder::stroke(px(2.));
+        let mut first = true;
+        trace_countdown(bounds.size.width.into(), bounds.size.height.into(), fraction, |x, y| {
+            let point = bounds.origin + point(px(x), px(y));
+            if first { path.move_to(point); first = false; } else { path.line_to(point); }
+        });
+        if !first && let Ok(path) = path.build() { window.paint_path(path, color(theme::ACCENT)); }
+    }).absolute().inset_0()
+}
+
 const DOCK_CONTEXT: &str = "DolinaDock";
 const MENTION_CONTEXT: &str = "DolinaMention > Input";
 pub const TAB_BAR_HEIGHT: f32 = 52.;
@@ -375,10 +423,10 @@ impl Pane {
                     this.dock_confirm(window, cx);
                 }
             }),
-            cx.subscribe_in(&dock_field, window, |this, _, event, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.dock_confirm(window, cx);
-                }
+            cx.subscribe_in(&dock_field, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.dock_submit_text(window, cx),
+                InputEvent::Focus => { this.dock.selected = None; cx.notify(); }
+                InputEvent::Blur | InputEvent::Change => cx.notify(),
             }),
             cx.subscribe_in(&compact_input, window, |this, _, event, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
@@ -1581,7 +1629,15 @@ impl Pane {
                 self.dock.original_command = command.clone();
                 self.dock_command.update(cx, |input, cx| input.set_value(command, window, cx));
                 self.dock_reason.update(cx, |input, cx| input.set_value("", window, cx));
-                self.dock_field.update(cx, |input, cx| input.set_value(prefill.unwrap_or_default(), window, cx));
+                let placeholder = match session.read(cx).pending() {
+                    Some(Pending::Dialog { item_id, question, .. }) if question.kind == QuestionKind::Select
+                        && session.read(cx).host_dialog(item_id) => "其他回答…",
+                    _ => "",
+                };
+                self.dock_field.update(cx, |input, cx| {
+                    input.set_placeholder(placeholder, window, cx);
+                    input.set_value(prefill.unwrap_or_default(), window, cx);
+                });
                 if self.focused {
                     window.focus(&self.dock_focus, cx);
                 }
@@ -1694,6 +1750,21 @@ impl Pane {
         Workspace::with_global(window, cx, move |workspace, window, cx| workspace.open_handoff(source, window, cx));
     }
 
+    fn dock_submit_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dock_field.read(cx).is_composing() { return; }
+        if let Some(session) = self.dock_session(cx)
+            && let Some(Pending::Dialog { item_id, question, .. }) = session.read(cx).pending()
+            && question.kind == QuestionKind::Select && session.read(cx).host_dialog(item_id)
+        {
+            let input = self.dock_field.read(cx).value();
+            if self.dock.item_id != Some(item_id) || input.trim().is_empty() || input.len() > 16384 { return; }
+            let answer = QuestionAnswer::Entered(input.trim().to_owned());
+            self.leave_dock(session, cx, move |s,cx| s.answer_dialog(item_id, answer, cx));
+            return;
+        }
+        self.dock_confirm(window, cx);
+    }
+
     fn dock_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.dock_session(cx) else {
             return;
@@ -1759,6 +1830,11 @@ impl Pane {
             return;
         };
         let answer = match kind {
+            QuestionKind::Input if session.read(cx).host_dialog(item_id) => {
+                let text = self.dock_field.read(cx).value();
+                if text.trim().is_empty() || text.len() > 16384 { return; }
+                QuestionAnswer::Entered(text.trim().to_owned())
+            }
             QuestionKind::Select => {
                 let Some(option) = selected.and_then(|index| options.get(index)).cloned() else {
                     return;
@@ -1810,6 +1886,13 @@ impl Pane {
     }
 
     fn on_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dock_field.read(cx).focus_handle(cx).is_focused(window)
+            && self.dock_session(cx).is_some_and(|s| matches!(s.read(cx).pending(),
+                Some(Pending::Dialog { item_id, question, .. }) if question.kind == QuestionKind::Select && s.read(cx).host_dialog(item_id)))
+        {
+            if !self.dock_field.read(cx).is_composing() { window.focus(&self.dock_focus, cx); }
+            return;
+        }
         if self.dock.leaving.is_some() { return; }
         if self.composer_picker.is_some() {
             self.close_composer_picker(window, cx);
@@ -2201,7 +2284,7 @@ impl Pane {
                 .text_size(px(13.5))
                 .child(project_button)
                 .child(div().text_color(color(theme::FAINT))
-                    .child(if group { "成员只读，在独立的空目录里运行，不读写你的项目" } else { "在独立的空目录里运行，不读写你的项目" }))
+                    .child(if group { "成员只讨论，在独立的空目录里运行，不读写你的项目" } else { "在独立的空目录里运行，不读写你的项目" }))
         } else if can_choose {
             let owner = cx.entity().downgrade();
             let target = session.clone();
@@ -2250,7 +2333,7 @@ impl Pane {
                 .child(h_flex().gap(px(8.)).child(if worktree { "从" } else { "在" }).child(project_button).child("的"))
                 .child(choice)
         } else {
-            let verb = if group { "讨论 · 成员只读" } else { "工作" };
+            let verb = if group { "讨论 · 成员只讨论" } else { "工作" };
             h_flex()
                 .gap(px(if compact { 5. } else { 8. }))
                 .when(compact, |row| row.w_full().flex_wrap().justify_center())
@@ -3167,7 +3250,7 @@ impl Pane {
                         .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(color(theme::FAINT))
                             .child(who.name.clone()))
                 })))
-            .when(!menu.crew.is_empty(), |body| body.child(header("交给智能体 · 只读，结果回到这里".into()))
+            .when(!menu.crew.is_empty(), |body| body.child(header("交给智能体 · 结果回到这里".into()))
                 .children(menu.crew.iter().enumerate().map(|(index, hit)| {
                     let index = index + people;
                     h_flex().id(("mention-crew", index)).role(Role::Button).aria_label(format!("交给 {}", hit.name))
@@ -3556,6 +3639,10 @@ impl Pane {
             })
             .collect();
 
+        let inline = method == Some(QuestionKind::Select)
+            && self.dock.item_id.is_some_and(|id| state.host_dialog(id));
+        let field = self.dock_field.read(cx);
+        let editing = inline && field.focus_handle(cx).is_focused(window);
         let mut keys: Vec<&str> = Vec::new();
         if !options.is_empty() {
             keys.push(if saying { "⏎ 拒绝并发送" } else { "↑↓ 选择" });
@@ -3568,6 +3655,7 @@ impl Pane {
             keys.push("Esc 停止");
         }
 
+        if editing { keys = vec!["⏎ 发送", "Esc 退出输入"]; }
         let timer = deadline.map(|deadline| {
             let left = deadline.saturating_duration_since(Instant::now()).as_secs() + 1;
             let suffix = if method == Some(QuestionKind::Confirm) { "秒后按「否」继续" } else { "秒后自动跳过" };
@@ -3598,16 +3686,19 @@ impl Pane {
                 .on_click(cx.listener(|this, _, _, cx| this.dock_skip(cx)))
                 .on_action(cx.listener(|this, _: &DockConfirm, _, cx| this.dock_skip(cx)))
         });
-        let submit = matches!(method, Some(QuestionKind::Input | QuestionKind::Editor)).then(|| {
-            primary_button("dock-submit", "提交").role(Role::Button).tab_index(0).h(px(30.))
-                .focus_visible(|style| style.border_color(color(theme::TEXT)))
-                .on_click(cx.listener(|this, _, window, cx| this.dock_confirm(window, cx)))
-                .on_action(cx.listener(|this, _: &DockConfirm, window, cx| this.dock_confirm(window, cx)))
+        let submit = (inline || matches!(method, Some(QuestionKind::Input | QuestionKind::Editor))).then(|| {
+            let disabled = inline && (field.value().trim().is_empty() || field.value().len() > 16384);
+            primary_button("dock-submit", if inline { "发送" } else { "提交" }).test_support().role(Role::Button).h(px(30.))
+                .when(disabled, |button| button.opacity(0.45).cursor_default())
+                .when(!disabled, |button| button.tab_index(0)
+                    .focus_visible(|style| style.border_color(color(theme::TEXT)))
+                    .on_click(cx.listener(|this, _, window, cx| this.dock_submit_text(window, cx)))
+                    .on_action(cx.listener(|this, _: &DockConfirm, window, cx| this.dock_submit_text(window, cx))))
         });
 
         Some(
             v_flex()
-                .id("dock").key_context(DOCK_CONTEXT).track_focus(&self.dock_focus).tab_group().tab_stop(false)
+                .id("dock").key_context(if editing { "DolinaReply" } else { DOCK_CONTEXT }).track_focus(&self.dock_focus).tab_group().tab_stop(false)
                 .on_action(cx.listener(|this, _: &DockUp, _, cx| this.dock_move(-1, cx)))
                 .on_action(cx.listener(|this, _: &DockDown, _, cx| this.dock_move(1, cx)))
                 .on_action(cx.listener(|this, _: &DockConfirm, window, cx| this.dock_confirm(window, cx)))
@@ -3624,7 +3715,8 @@ impl Pane {
                 .w_full()
                 .max_w(px(CHAT_WIDTH))
                 .mx_auto()
-                .overflow_hidden()
+                // Let the 2px countdown cover the border, including straight edges.
+                .when(deadline.is_none(), |this| this.overflow_hidden())
                 .rounded(px(22.))
                 .bg(color(theme::RAISED))
                 .border_1()
@@ -3640,10 +3732,9 @@ impl Pane {
                     Some(Pending::Dialog { question, .. }) => question.timeout_ms,
                     _ => None,
                 }), |this, (deadline, timeout)| {
-                    // The bar drains every frame. The 1-second ticker only redraws the countdown text.
                     if !cx.reduce_motion() { window.request_animation_frame(); }
-                    let fraction = deadline.saturating_duration_since(Instant::now()).as_millis() as f32 / timeout.max(1) as f32;
-                    this.child(div().absolute().top_0().left_0().h(px(2.)).w(relative(fraction.clamp(0., 1.))).bg(color(theme::ACCENT)).opacity(0.7))
+                    let fraction = deadline.saturating_duration_since(Instant::now()).as_secs_f32() * 1000. / timeout.max(1) as f32;
+                    this.child(dock_countdown(fraction))
                 })
                 .child(
                     h_flex()
@@ -3661,6 +3752,25 @@ impl Pane {
                             .children(option_rows),
                     )
                 })
+                .when(inline, |this| this.child(
+                    // Mirror the 10px inset, 22px icon column and 12px gap of an option.
+                    // The border and Textarea's built-in padding already occupy part of these.
+                    h_flex().id("dock-other").test_support().mt(px(4.)).min_h(px(42.)).px(px(9.))
+                        .gap(px(12.) - gpui_kit::component::Size::Medium.input_px())
+                        .rounded(px(12.)).border_1().border_color(if editing { color(theme::ACCENT) } else { gpui_kit::transparent_black() })
+                        .cursor_text().text_size(px(14.))
+                        .on_click(cx.listener(|this, _, w, cx| this.dock_field.update(cx, |input, cx| input.focus(w, cx))))
+                        .capture_action(cx.listener(|this, _: &InputEscape, w, cx| {
+                            if this.dock_field.read(cx).is_composing() { cx.propagate(); return; }
+                            cx.stop_propagation();
+                            w.focus(&this.dock_focus, cx);
+                            cx.notify();
+                        }))
+                        .child(h_flex().flex_none().size(px(22.)).justify_center()
+                            .child(Icon::new(Lucide::Pencil).size(px(16.)).text_color(color(theme::FAINT))))
+                        .child(div().flex_1().min_w_0().child(Textarea::new(&self.dock_field)
+                            .with_size(gpui_kit::component::Size::Medium).appearance(false).text_size(px(14.))))
+                ))
                 .when(saying, |this| {
                     this.child(
                         div()
@@ -5432,6 +5542,27 @@ pub fn effort_label(level: Effort) -> &'static str {
 #[cfg(test)]
 mod selection_tests {
     use super::*;
+
+    #[test]
+    fn dock_countdown_follows_every_edge_and_corner_at_any_size() {
+        for (w,h) in [(760_f32,224_f32),(348.,316.),(488.,153.)] {
+            let r = 21.;
+            let perimeter = 2. * (w + h - 4. * r) + std::f32::consts::TAU * r;
+            for i in 0..=1000 {
+                let fraction = i as f32 / 1000.;
+                let mut last = (r,0.);
+                let mut length = 0.;
+                super::trace_countdown(w,h,fraction,|x,y| {
+                    let dx = x - x.clamp(r,w-r);
+                    let dy = y - y.clamp(r,h-r);
+                    assert!((dx.hypot(dy) - r).abs() < 0.01, "{fraction} at {x},{y}");
+                    length += (last.0-x).hypot(last.1-y);
+                    last = (x,y);
+                });
+                assert!((length - fraction * perimeter).abs() < 0.1);
+            }
+        }
+    }
 
     #[test]
     fn explicit_navigation_selects_first_or_last_from_an_unselected_dock() {

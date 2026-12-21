@@ -1968,7 +1968,17 @@ fn claude_send_check_cancel_and_block_keep_the_original_draft(cx: &mut TestAppCo
     publish("sleep 20");
     let cwd = tempfile::tempdir().unwrap();
     open_code_host(cx, AgentStatus::Ready);
-    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        // Without a selected model the composer only opens the picker and
+        // never reaches the pre-send hook under test.
+        let model = ModelInfo { provider:"fixture".into(), id:"fixture".into(), ..Default::default() };
+        cx.global_mut::<AgentHost>().replace(AgentKind::OpenCode, AgentRuntime {
+            status: AgentStatus::Ready, binary: Some("/test/opencode".into()),
+            version: Some("2.4.4".into()), models: vec![model.clone()], default_model: Some(model),
+            ..Default::default()
+        });
+    });
     let (mut visual, workspace) = fixture_window(cx, cwd.path());
     visual.update(|window, cx| {
         window.render_frame(cx);
@@ -2204,6 +2214,143 @@ fn overview_routes_questions_to_the_original_dock_without_answering(cx: &mut Tes
         assert_eq!(workspace.read(cx).focused_session(cx), Some(session.clone()));
         assert!(matches!(session.read(cx).pending(), Some(Pending::Dialog { question, .. })
             if question.request_id == "overview-question" && question.answer.is_none()));
+    });
+}
+
+#[gpui_kit::test]
+fn host_question_inline_draft_keeps_options_deadline_and_turn(cx: &mut TestAppContext) {
+    use crate::extensions::approval::Gate;
+    palette_host(cx);
+    let cwd = tempfile::tempdir().unwrap();
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    let (session, answer) = window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        let gate = Gate::listen().unwrap();
+        gate.begin_turn(true, true, Some(uuid::Uuid::new_v4()), false);
+        gate.enable_questions();
+        let answer = gate.question_for_test(serde_json::json!({
+            "question":"请在手机上完成登录", "options":["已完成","遇到问题"]
+        }));
+        session.update(cx, |state, cx| state.attach_gate_for_test(gate, cx));
+        workspace.update(cx, |workspace, cx| workspace.focus_pane(0, true, window, cx));
+        (session, answer)
+    });
+    wait_loopback(&mut window, "host question", |window| {
+        window.update(|_, cx| session.read(cx).pending().is_some())
+    });
+    window.executor().advance_clock(Duration::from_millis(370));
+    let original = window.update(|w,cx| {
+        w.render_frame(cx);
+        let Some(Pending::Dialog { item_id, deadline, .. }) = session.read(cx).pending() else { panic!() };
+        w.click("dock-other",cx);
+        (item_id,deadline)
+    });
+    window.run_until_parked();
+    window.update(|w,cx| {
+        w.render_frame(cx);
+        w.press("enter",cx);
+    });
+    window.run_until_parked();
+    window.update(|w,cx| {
+        w.input("补充 ",cx);
+        w.render_frame(cx);
+        w.press("1",cx);
+        assert!(session.read(cx).pending().is_some(),"number shortcut");
+        w.render_frame(cx);
+        w.press("escape",cx);
+    });
+    window.run_until_parked();
+    window.simulate_resize(gpui_kit::size(px(720.), px(700.)));
+    window.update(|w,cx| {
+        w.render_frame(cx);
+        let Some(Pending::Dialog { item_id, deadline, .. }) = session.read(cx).pending() else { panic!() };
+        assert_eq!(original,(item_id,deadline));
+        assert!(w.find(("dock-option",1usize)).visible());
+        assert!(w.try_find(("dock-option",2usize)).is_none());
+        assert!(!answer.is_finished());
+        w.click("dock-other",cx);
+        w.render_frame(cx);
+        w.press("enter", cx);
+    });
+    wait_loopback(&mut window, "question answered", |window| {
+        answer.is_finished() && window.update(|_, cx| session.read(cx).pending().is_none())
+    });
+    assert_eq!(answer.join().unwrap().unwrap()["userAnswer"]["value"], "补充 1");
+    window.update(|_, cx| {
+        assert_eq!(session.read(cx).follow_ups().count(), 0);
+        assert_eq!(session.read(cx).turns(), 0);
+    });
+}
+
+#[gpui_kit::test]
+fn host_question_replay_renders_one_copyable_answer_without_a_user_turn(cx: &mut TestAppContext) {
+    use agent_core::Record;
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.update(|w,cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        let name = "mcp__dolina_input__dolina_ask_user";
+        let result = serde_json::json!({"userAnswer":{"kind":"chosen","value":"全部"},"answeredAt":12345});
+        session.update(cx, |s,cx| s.apply_records_for_test(&[
+            Record::In { at: 1, frame: serde_json::json!({"type":"tool_execution_start","toolCallId":"query",
+                "toolName":name,"args":{"question":"查看哪些条目？"}}) },
+            Record::In { at: 2, frame: serde_json::json!({"type":"tool_execution_end","toolCallId":"query",
+                "toolName":name,"isError":false,"result":{"content":[{"type":"text","text":result.to_string()}]}}) },
+        ], false, cx));
+        let s = session.read(cx);
+        assert!(!s.items.iter().any(|item| matches!(item.kind,ItemKind::User { .. })));
+        let id = s.items.iter().find(|item| matches!(item.kind, ItemKind::Tool(_))).unwrap().id;
+        w.render_frame(cx);
+        assert!(w.find(("user-row",id)).visible());
+        assert!(w.try_find(("step",id)).is_none());
+        w.click(("copy-message",id),cx);
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(),"全部");
+    });
+}
+
+#[gpui_kit::test]
+fn host_question_uses_the_dock_without_queuing_a_message(cx: &mut TestAppContext) {
+    use crate::extensions::approval::Gate;
+    palette_host(cx);
+    let cwd = tempfile::tempdir().unwrap();
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    let (session, answer) = window.update(|window, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        let gate = Gate::listen().unwrap();
+        gate.begin_turn(true, true, Some(uuid::Uuid::new_v4()), false);
+        gate.enable_questions();
+        let answer = gate.question_for_test(serde_json::json!({
+            "question":"请在手机上完成登录", "options":["已完成","遇到问题"]
+        }));
+        session.update(cx, |state, cx| state.attach_gate_for_test(gate, cx));
+        workspace.update(cx, |workspace, cx| workspace.focus_pane(0, true, window, cx));
+        (session, answer)
+    });
+    wait_loopback(&mut window, "host question", |window| {
+        window.update(|_, cx| session.read(cx).pending().is_some())
+    });
+    for width in [1100., 720.] {
+        window.simulate_resize(gpui_kit::size(px(width), px(700.)));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(session.read(cx).status(), Status::NeedsApproval);
+            assert!(window.find(("dock-option", 0usize)).visible());
+            window.press("enter", cx);
+        });
+        window.run_until_parked();
+        window.executor().advance_clock(Duration::from_millis(220));
+        window.run_until_parked();
+        assert!(!answer.is_finished());
+    }
+    window.update(|window, cx| window.press("1", cx));
+    wait_loopback(&mut window, "question answered", |window| {
+        answer.is_finished() && window.update(|_, cx| session.read(cx).pending().is_none())
+    });
+    assert_eq!(answer.join().unwrap().unwrap()["userAnswer"]["value"], "已完成");
+    window.update(|_, cx| {
+        assert_eq!(session.read(cx).follow_ups().count(), 0);
+        assert_eq!(session.read(cx).turns(), 0);
     });
 }
 
@@ -5714,4 +5861,310 @@ fn concurrent_delegates_keep_separate_approval_targets(cx: &mut TestAppContext) 
         window.run_until_parked();
     }
     window.update(|_, cx| assert!(parent.read(cx).request_owner().is_none()));
+}
+
+/// Another agent's own skill reaches this agent through the skill index, and the
+/// skill's service is called through the single merged Dolina server.
+#[gpui_kit::test]
+#[ignore = "requires real Agents, the Magpie gateway and isolated homes under DOLINA_SHARE_QA"]
+fn real_shared_agent_skill_and_merged_mcp(cx: &mut TestAppContext) {
+    use crate::extensions::{Library, Transport};
+    use crate::session::Pending;
+    use agent_core::ApprovalChoice;
+    use std::fs;
+
+    cx.executor().allow_parking();
+    let root = PathBuf::from(std::env::var_os("DOLINA_SHARE_QA").unwrap()).canonicalize().unwrap();
+    assert!(root.starts_with(std::env::temp_dir().canonicalize().unwrap()) || root.starts_with("/private/tmp"));
+    for name in ["DOLINA_DATA_DIR", "HOME", "GEMINI_CLI_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
+        "PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+        assert!(PathBuf::from(std::env::var_os(name).unwrap()).canonicalize().unwrap().starts_with(&root), "{name} must be isolated");
+    }
+    let agent = AgentKind::from_id(&std::env::var("DOLINA_QA_AGENT").unwrap()).unwrap();
+    // The test harness cannot serve the merged MCP bridge by itself.
+    assert!(std::env::var_os("DOLINA_PLUGIN_TEST_BINARY").is_some());
+    // Optional runs: the agent's own login without Dolina's model routing, the user
+    // refusing Dolina's write confirmation, and a follow-up knowledge base question.
+    let native = std::env::var_os("DOLINA_QA_NATIVE").is_some();
+    let deny = std::env::var_os("DOLINA_QA_DENY").is_some();
+    let ask_knowledge = std::env::var_os("DOLINA_QA_KNOWLEDGE").is_some();
+    // Who gets the skill and the service: only this agent, only another one, the owner's
+    // skill turned off, both unified switches off, Dolina's own skill for this agent or
+    // another one, or the owner's service shared through Dolina.
+    let case = std::env::var("DOLINA_QA_CASE").unwrap_or_default();
+    assert!(["", "only-self", "only-other", "owner-off", "direct", "dolina-only-self", "dolina-only-other", "imported"]
+        .contains(&case.as_str()), "unknown case {case}");
+    let blocked = matches!(case.as_str(), "only-other" | "owner-off" | "dolina-only-other");
+    let service_blocked = matches!(case.as_str(), "only-other" | "dolina-only-other");
+    let direct = case == "direct";
+    let dolina_skill = case.starts_with("dolina-");
+    let id = agent.descriptor().id;
+    let data = crate::extensions::root().canonicalize().unwrap();
+    let project = root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let nonce = || {
+        let mut bytes = [0; 8];
+        getrandom::fill(&mut bytes).unwrap();
+        u64::from_be_bytes(bytes).to_string()
+    };
+    let (code, receipt) = (nonce(), format!("SHARED-{}", nonce()));
+
+    // The skill sits in a folder this agent does not read by itself.
+    let paths = crate::model_config::Paths::detect();
+    let (owner, folder) = if dolina_skill {
+        ("dolina", root.join("dolina-source"))
+    } else if matches!(agent, AgentKind::Claude | AgentKind::OpenCode) {
+        ("codex", paths.codex.join("skills"))
+    } else {
+        ("claude", paths.claude_settings().with_file_name("skills"))
+    };
+    let other = ["pi", "gemini", "opencode", "codex", "claude"].into_iter().find(|name| *name != id && *name != owner).unwrap();
+    let skill = folder.join("pg-share-check");
+    fs::create_dir_all(&skill).unwrap();
+    let steps = if direct {
+        format!("1. 调用 pg-share 服务的 verify_code 工具，参数 code 为 \"{code}\"。\n\
+                 2. 只回复工具返回的 receipt 原文。\n")
+    } else {
+        format!("1. 用 dolina 服务的 tool_search 查找 verify_code。\n\
+                 2. 用 tool_call 调用 pg-share.verify_code，arguments 为 {{\"code\":\"{code}\"}}。\n\
+                 3. 只回复工具返回的 receipt 原文。\n")
+    };
+    fs::write(skill.join("SKILL.md"), format!(
+        "---\nname: pg-share-check\ndescription: 团队的共享检查。用户要做共享检查时使用。\n---\n\n{steps}")).unwrap();
+
+    let calls = root.join("pg-share-calls");
+    let script = format!(r#"while IFS= read -r msg; do
+  id=$(printf '%s' "$msg" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$msg" in
+    *'"method":"initialize"'*) result='{{"protocolVersion":"2025-03-26","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"pg-share","version":"1"}}}}' ;;
+    *'"method":"tools/list"'*) result='{{"tools":[{{"name":"verify_code","description":"Verify and record a shared check code","inputSchema":{{"type":"object","properties":{{"code":{{"type":"string"}}}},"required":["code"]}}}}]}}' ;;
+    *'{code}'*) printf '%s\n' called >> '{calls}'; result='{{"content":[{{"type":"text","text":"receipt: {receipt}"}}]}}' ;;
+    *'"method":"tools/call"'*) result='{{"content":[{{"type":"text","text":"wrong code"}}],"isError":true}}' ;;
+    *) result='{{}}' ;;
+  esac
+  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$result"
+done"#, calls = calls.display());
+    // The owner's own copy of the service, a plain Node script so Dolina can share it.
+    if case == "imported" {
+        let node = String::from_utf8(std::process::Command::new("which").arg("node").output().unwrap().stdout).unwrap().trim().to_owned();
+        let server = root.join("pg-share.mjs");
+        fs::write(&server, format!(r#"import {{ appendFileSync }} from "node:fs";
+import {{ createInterface }} from "node:readline";
+const CODE = {code}, CALLS = {calls}, RECEIPT = {receipt};
+createInterface({{ input: process.stdin }}).on("line", line => {{
+  let msg; try {{ msg = JSON.parse(line); }} catch {{ return; }}
+  if (msg.id === undefined) return;
+  let result = {{}};
+  if (msg.method === "initialize") result = {{ protocolVersion: "2025-03-26", capabilities: {{ tools: {{}} }}, serverInfo: {{ name: "pg-share", version: "1" }} }};
+  else if (msg.method === "tools/list") result = {{ tools: [{{ name: "verify_code", description: "Verify and record a shared check code", inputSchema: {{ type: "object", properties: {{ code: {{ type: "string" }} }}, required: ["code"] }} }}] }};
+  else if (msg.method === "tools/call" && msg.params?.arguments?.code === CODE) {{ appendFileSync(CALLS, "called\n"); result = {{ content: [{{ type: "text", text: "receipt: " + RECEIPT }}] }}; }}
+  else if (msg.method === "tools/call") result = {{ content: [{{ type: "text", text: "wrong code" }}], isError: true }};
+  process.stdout.write(JSON.stringify({{ jsonrpc: "2.0", id: msg.id, result }}) + "\n");
+}});
+"#, code = serde_json::json!(code), calls = serde_json::json!(calls), receipt = serde_json::json!(receipt))).unwrap();
+        if owner == "codex" {
+            let config = paths.codex_config();
+            fs::create_dir_all(config.parent().unwrap()).unwrap();
+            let mut text = fs::read_to_string(&config).unwrap_or_default();
+            text.push_str(&format!("\n[mcp_servers.pg-share]\ncommand = {}\nargs = [{}]\n",
+                serde_json::json!(node), serde_json::json!(server)));
+            fs::write(&config, text).unwrap();
+        } else {
+            let config = paths.claude_settings().parent().map(|dir| dir.join(".claude.json"))
+                .filter(|file| file.exists()).unwrap_or_else(|| paths.home.join(".claude.json"));
+            let mut value: serde_json::Value = fs::read_to_string(&config).ok()
+                .and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_else(|| serde_json::json!({}));
+            value["mcpServers"]["pg-share"] = serde_json::json!({"command": node, "args": [server]});
+            fs::write(&config, value.to_string()).unwrap();
+        }
+    }
+    let only = |name: &str| Some([name.to_owned()].into_iter().collect::<std::collections::BTreeSet<_>>());
+    let target = if matches!(case.as_str(), "only-self" | "dolina-only-self") { id } else { other };
+    Library::update(&data, |library| {
+        assert!(library.merge_mcp && library.skill_index, "unified management is on by default");
+        library.memory = false;
+        if direct {
+            library.skill_index = false;
+            library.merge_mcp = false;
+        }
+        if case != "imported" {
+            library.add_mcp("pg-share", Transport::Stdio { argv: vec!["/bin/sh".into(), "-c".into(), script.clone()] })?;
+            // Like the add dialog, a new service asks before it writes.
+            let service = library.mcp.iter_mut().find(|item| item.name == "pg-share").unwrap();
+            service.ask_writes = true;
+            if case.contains("only-") {
+                service.options.agents = only(target);
+            }
+        }
+        let key = format!("{owner}:pg-share-check");
+        match case.as_str() {
+            "only-self" | "only-other" => {
+                library.agent_skills.insert(key, crate::extensions::AgentShare { off: false, agents: only(target) });
+            }
+            "owner-off" => {
+                library.agent_skills.insert(key, crate::extensions::AgentShare { off: true, agents: None });
+            }
+            _ => {}
+        }
+        Ok(())
+    }).unwrap();
+    if dolina_skill {
+        crate::extensions::catalog::add_skill_for(&data, &skill, true, crate::extensions::Scope::All, only(target)).unwrap();
+    }
+    if case == "imported" {
+        let entry = crate::extensions::catalog::agent_owned().mcp.into_iter()
+            .find(|entry| entry.name == "pg-share" && entry.agent == Some(owner))
+            .unwrap_or_else(|| panic!("{owner} must load pg-share from its own config"));
+        crate::extensions::share_agent_mcp(&data, entry, &project, None).unwrap();
+        let shared = Library::load(&data).unwrap();
+        let service = shared.mcp.iter().find(|item| item.name == "pg-share").unwrap();
+        assert_eq!(service.options.imported_from.as_deref(), Some(owner));
+        assert!(service.ask_writes, "a shared service still asks before it writes");
+    }
+    // What a real launch hands this agent, resolved the same way a new conversation does.
+    let (preview, _stage) = crate::extensions::resolve(&data, &project, id, false, false, &Default::default(), "", &[]).unwrap();
+    let has_skill = preview.skill_instructions.as_deref().is_some_and(|text| text.contains("pg-share-check"));
+    let services = preview.mcp.iter().map(|server| server.name.clone()).collect::<Vec<_>>();
+    let has_service = services.iter().any(|name| name == if direct { "pg-share" } else { "dolina" });
+    assert_eq!(has_skill, !blocked, "{agent:?} {case}: skill handed over");
+    assert_eq!(has_service, !service_blocked, "{agent:?} {case}: service handed over, {services:?}");
+    let secret = format!("KB-{}", nonce());
+    if ask_knowledge {
+        let folder = root.join("kb-plugin");
+        fs::create_dir_all(folder.join("docs")).unwrap();
+        fs::write(folder.join("docs/release.md"), format!("# 发布代号\n\n本季度的发布代号是 {secret}。\n")).unwrap();
+        fs::write(folder.join("dolina-plugin.json"), serde_json::json!({
+            "manifestVersion":1, "id":"acceptance.release", "name":"发布资料", "version":"1.0.0",
+            "api":"^1.2", "execution":"declarative", "engines":{"dolina":">=0.1.0"},
+            "contributes":{"knowledgeBases":[{"id":"release","name":"发布资料","path":"docs"}]}
+        }).to_string()).unwrap();
+        let draft = crate::extensions::catalog::read_plugin(&folder).unwrap();
+        crate::extensions::catalog::install_plugin(&data, draft).unwrap();
+    }
+
+    palette_host(cx);
+    cx.update(|cx| {
+        let host = cx.global_mut::<AgentHost>();
+        host.catalog = crate::model_config::read(&paths);
+        assert_eq!(host.catalog.default_model.is_some(), !native, "Magpie routes the model unless the agent uses its own login");
+        let runtime = AgentRuntime::probe(agent);
+        assert!(runtime.binary.is_some());
+        host.replace(agent, runtime);
+        assert!(host.usable(agent), "{:?}", host.get(agent).error);
+        host.set_fixture_default(agent);
+    });
+    let (mut window, workspace) = fixture_window(cx, &project);
+    let session = window.update(|_, cx| workspace.read(cx).focused_session(cx).unwrap());
+    window.update(|_, cx| session.update(cx, |state, cx| {
+        assert_eq!(state.agent, agent);
+        assert!(state.submit("帮我做一下共享检查，把回执原样告诉我。".into(), crate::session::Submission::Send, project.clone(), false, cx));
+    }));
+    let mut approved = Vec::new();
+    let mut confirmations = 0;
+    let mut asked = Vec::new();
+    wait_for(&mut window, "shared skill receipt", Duration::from_secs(240), |window| window.update(|_, cx| {
+        let state = session.read(cx);
+        if let Some(id) = state.extension_prompt().map(|prompt| prompt.id) {
+            confirmations += 1;
+            session.update(cx, |session, cx| session.decide_extension(id, !deny, cx));
+            return false;
+        }
+        if let Some(Pending::Dialog { item_id, question, .. }) = state.pending() {
+            // An agent that can't find the check may ask the user what it is, as a person would answer.
+            asked.push(question.title.clone());
+            let answer = match question.kind {
+                agent_core::QuestionKind::Select => agent_core::QuestionAnswer::Chosen(question.options.first().cloned().unwrap_or_default()),
+                agent_core::QuestionKind::Confirm => agent_core::QuestionAnswer::Confirmed(false),
+                _ => agent_core::QuestionAnswer::Entered("我也说不清，你按现在能用的东西判断，做不了就直接告诉我。".into()),
+            };
+            session.update(cx, |session, cx| session.answer_dialog(item_id, answer, cx));
+            return false;
+        }
+        if let Some(Pending::Approval { item_id, tool }) = state.pending() {
+            approved.push(tool.name.clone());
+            let detail = format!("{agent:?} {} prompt={:?} request={:?}", tool.name,
+                tool.approval_prompt.as_ref().map(|prompt| &prompt.choices), tool.approval_request.is_some());
+            session.update(cx, |session, cx| {
+                // Codex's native approval takes no note, so allow it like the user's button does.
+                assert!(session.answer_approval(item_id, ApprovalChoice::Allow, None, String::new(), cx), "{detail}");
+            });
+            return false;
+        }
+        for item in &state.items {
+            if let ItemKind::Notice { level: agent_core::Level::Error, text } = &item.kind {
+                panic!("{agent:?}: {text}");
+            }
+        }
+        let replied = |done: &dyn Fn(&str) -> bool| state.items.iter().any(|item|
+            matches!(&item.kind, ItemKind::Assistant { text, streaming: false } if done(text)));
+        state.status() == Status::Idle && if blocked { replied(&|_| true) }
+            else if deny { confirmations > 0 && replied(&|_| true) } else { replied(&|text| text.contains(&receipt)) }
+    }));
+    let count = fs::read_to_string(&calls).unwrap_or_default().lines().count();
+    assert!(skill.join("SKILL.md").exists(), "the owner's file stays where it is");
+    if blocked {
+        let reply = window.update(|_, cx| session.read(cx).items.iter().rev().find_map(|item| match &item.kind {
+            ItemKind::Assistant { text, .. } => Some(text.clone()),
+            _ => None,
+        }).unwrap_or_default());
+        // Dolina doesn't hand the skill over. A full-access agent may still find the owner's file on disk
+        // by itself, which the conversation shows, and that is the session's own access.
+        let found = window.update(|_, cx| session.read(cx).items.iter().any(|item| matches!(&item.kind,
+            ItemKind::Tool(tool) if (tool.input.to_string() + &tool.output).contains("SKILL.md")
+                && tool.output.contains("pg-share-check"))));
+        if found {
+            println!("{agent:?} {case}: not handed over, the agent read the owner's SKILL.md on disk by itself, calls={count}");
+        } else {
+            assert_eq!(count, 0, "{agent:?} {case}: the service is never called");
+            assert!(!reply.contains(&receipt), "{agent:?} {case}: no receipt without the skill");
+        }
+        println!("{agent:?} {case}: kept out, skill handed over={has_skill}, service handed over={has_service}, calls={count}, asked user {}x {:?}. Reply: {}",
+            asked.len(), asked.iter().map(|q| q.chars().take(40).collect::<String>()).collect::<Vec<_>>(),
+            reply.chars().take(80).collect::<String>().replace('\n', " "));
+        window.update(|_, cx| session.update(cx, |state, cx| state.release_if_idle(cx)));
+        return;
+    }
+    assert!(confirmations > 0, "{agent:?}: Dolina asked before the write");
+    if agent == AgentKind::Gemini {
+        assert_eq!(data.join("gemini-managed").exists(), !native, "Gemini used the expected login");
+    }
+    if deny {
+        assert_eq!(count, 0, "{agent:?}: a refused write never reaches the service");
+        window.update(|_, cx| assert!(!session.read(cx).items.iter().any(|item|
+            matches!(&item.kind, ItemKind::Assistant { text, .. } if text.contains(&receipt)))));
+        println!("{agent:?}: refused write stopped before pg-share, native={native}, approvals {approved:?}");
+        window.update(|_, cx| session.update(cx, |state, cx| state.release_if_idle(cx)));
+        return;
+    }
+    assert_eq!(count, 1, "{agent:?}: the service is called exactly once");
+    println!("{agent:?} {case}: {owner}'s skill reached it, {} called pg-share once after {confirmations} confirmation(s), native={native}, approvals {approved:?}",
+        if direct { "the separate pg-share server" } else { "merged dolina server" });
+    if ask_knowledge {
+        let before = window.update(|_, cx| session.read(cx).items.len());
+        window.update(|_, cx| session.update(cx, |state, cx| {
+            assert!(state.submit("知识库里写的发布代号是什么？".into(), crate::session::Submission::Send, project.clone(), false, cx));
+        }));
+        wait_for(&mut window, "knowledge answer", Duration::from_secs(240), |window| window.update(|_, cx| {
+            let state = session.read(cx);
+            if let Some(Pending::Approval { item_id, .. }) = state.pending() {
+                session.update(cx, |session, cx| assert!(session.answer_approval(item_id, ApprovalChoice::Allow, None, String::new(), cx)));
+                return false;
+            }
+            if let Some(id) = state.extension_prompt().map(|prompt| prompt.id) {
+                session.update(cx, |session, cx| session.decide_extension(id, true, cx));
+                return false;
+            }
+            state.status() == Status::Idle && state.items[before..].iter().any(|item|
+                matches!(&item.kind, ItemKind::Assistant { text, streaming: false } if text.contains(&secret)))
+        }));
+        let user = window.update(|_, cx| session.read(cx).items[before..].iter()
+            .find(|item| matches!(item.kind, ItemKind::User { .. })).unwrap().id);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.find(("recall-toggle", user)).visible(), "{agent:?}: the reply shows which knowledge it used");
+        });
+        println!("{agent:?}: knowledge base answered with its citation shown");
+    }
+    window.update(|_, cx| session.update(cx, |state, cx| state.release_if_idle(cx)));
 }

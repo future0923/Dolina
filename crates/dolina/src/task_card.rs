@@ -248,7 +248,7 @@ pub(crate) fn render(session: &Entity<Session>, workspace: &WeakEntity<Workspace
     let busy = conversation.task_card_busy;
     let caption = if busy { "正在写回…" } else { match decision {
         Decision::Ask if !active => "插件不可用",
-        Decision::Ask if readonly => "当前连接只读",
+        Decision::Ask if readonly => "当前连接不能写回",
         Decision::Ask => "等待确认",
         Decision::Conflict => "记录已变更",
         Decision::Failed => "写回失败",

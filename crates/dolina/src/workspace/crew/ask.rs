@@ -62,7 +62,7 @@ impl Ask {
             });
             if let Some((item_id, approval)) = pending {
                 session.update(cx, |session, cx| if approval {
-                    session.answer_approval(item_id, ApprovalChoice::Deny, None, "这是只读的起草或试跑，不能改动任何东西；请直接回答。".into(), cx);
+                    session.answer_approval(item_id, ApprovalChoice::Deny, None, "这是起草或试跑，不能改动任何东西，请直接回答。".into(), cx);
                 } else {
                     session.answer_dialog(item_id, QuestionAnswer::Cancelled, cx);
                 });

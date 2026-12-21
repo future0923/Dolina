@@ -294,7 +294,7 @@ impl Confirmation {
         }
         if shared(&self.target.view) {
             if !may_propose(&self.target, &cfg, &link.task.id) {
-                return Err("该事项只读".into());
+                return Err("该事项不能写回".into());
             }
         } else if self.approved.operation != Operation::Resolve
             || link.task.resolve.is_none()

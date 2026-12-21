@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <UserNotifications/UserNotifications.h>
 
+static void refreshBadge(void);
 extern void pg_notification_callback(int code, const char *tag);
 @interface PGNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
 @end
@@ -12,6 +13,7 @@ extern void pg_notification_callback(int code, const char *tag);
         pg_notification_callback(0, response.notification.request.identifier.UTF8String);
     }
     done();
+    dispatch_async(dispatch_get_main_queue(), ^{ refreshBadge(); });
 }
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
        willPresentNotification:(UNNotification *)notification
@@ -34,6 +36,10 @@ void pg_notifications_prepare(void) {
         delegate = [PGNotificationDelegate new];
         center = UNUserNotificationCenter.currentNotificationCenter;
         center.delegate = delegate;
+        [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                if (@available(macOS 13.0, *)) [center setBadgeCount:0 withCompletionHandler:nil];
+            }];
     }
 }
 
@@ -42,9 +48,17 @@ void pg_notifications_prepare(void) {
 static size_t pendingCount;
 static bool badgesEnabled;
 
+// AppKit controls the live tile. Also tell Notification Center the current
+// count so delivery/activation cannot replace it with a stale system badge.
+// Never put a snapshot on a banner: it may arrive after the question closed.
 static void refreshBadge(void) {
-    NSApp.dockTile.badgeLabel = badgesEnabled && pendingCount
-        ? [NSString stringWithFormat:@"%zu", pendingCount] : nil;
+    size_t count = badgesEnabled ? pendingCount : 0;
+    NSDockTile *tile = NSApp.dockTile;
+    tile.badgeLabel = count ? [NSString stringWithFormat:@"%zu", count] : nil;
+    [tile display];
+    if (@available(macOS 13.0, *)) {
+        if (badgesEnabled) [center setBadgeCount:(NSInteger)count withCompletionHandler:nil];
+    }
 }
 
 void pg_notifications_badge(size_t count) {
@@ -66,7 +80,8 @@ void pg_notifications_check(bool request) {
                     }];
             } else {
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    badgesEnabled = settings.badgeSetting == UNNotificationSettingEnabled;
+                    badgesEnabled = settings.authorizationStatus != UNAuthorizationStatusDenied &&
+                        settings.badgeSetting == UNNotificationSettingEnabled;
                     refreshBadge();
                 });
                 pg_notification_callback(settings.authorizationStatus == UNAuthorizationStatusDenied ? 1 :
@@ -87,6 +102,7 @@ void pg_notifications_show(const char *tag, const char *body, bool sound) {
             content:content trigger:nil];
         [center addNotificationRequest:request withCompletionHandler:^(NSError *error) {
             if (error) pg_notification_callback(3, NULL);
+            else dispatch_async(dispatch_get_main_queue(), ^{ refreshBadge(); });
         }];
     }
 }

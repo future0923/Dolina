@@ -46,14 +46,6 @@ fn real_builtin_development(cx: &mut TestAppContext) {
                 .all(|e| e.unwrap().file_name() == ".git")
     );
     let agent = AgentKind::from_id(&std::env::var("DOLINA_QA_AGENT").unwrap()).unwrap();
-    let files = ["alpha.py", "beta.py"];
-    let numbers = [13, 29];
-    for (file, n) in files.iter().zip(numbers) {
-        fs::write(project.join(file), format!("# expected: {n}\nVALUE = 0\n")).unwrap();
-    }
-    // The same test runs against either individual patch and against the merge.
-    let tests = "import unittest, alpha, beta\nclass Check(unittest.TestCase):\n    def test_values(self):\n        self.assertIn((alpha.VALUE, beta.VALUE), [(13,0), (0,29), (13,29)])\n";
-    fs::write(project.join("test_values.py"), tests).unwrap();
     cx.executor().allow_parking();
     palette_host(cx);
     cx.update(|cx| {
@@ -72,6 +64,23 @@ fn real_builtin_development(cx: &mut TestAppContext) {
         host.set_fixture_concurrency(4, 4);
         cx.set_reduce_motion(true);
     });
+    if let Some(package) = std::env::var_os("DOLINA_QA_REVIEW") {
+        return run_design_review(cx, project, agent, PathBuf::from(package));
+    }
+    if std::env::var_os("DOLINA_QA_ROLES").is_some() {
+        return run_roles(cx, project, agent);
+    }
+    if std::env::var_os("DOLINA_QA_DELEGATION").is_some() {
+        return run_delegation(cx, project, agent);
+    }
+    let files = ["alpha.py", "beta.py"];
+    let numbers = [13, 29];
+    for (file, n) in files.iter().zip(numbers) {
+        fs::write(project.join(file), format!("# expected: {n}\nVALUE = 0\n")).unwrap();
+    }
+    // The same test runs against either individual patch and against the merge.
+    let tests = "import unittest, alpha, beta\nclass Check(unittest.TestCase):\n    def test_values(self):\n        self.assertIn((alpha.VALUE, beta.VALUE), [(13,0), (0,29), (13,29)])\n";
+    fs::write(project.join("test_values.py"), tests).unwrap();
     let (mut window, workspace) = fixture_window(cx, &project);
     let parent = window.update(|_, cx| {
         workspace.update(cx, |w,cx| w.crew.calls = Calls::new(true,cx));
@@ -219,4 +228,349 @@ fn real_builtin_development(cx: &mut TestAppContext) {
             .unwrap()
             .success()
     );
+}
+
+fn assert_no_request(parent: &Entity<Session>, cx: &gpui_kit::App) {
+    let state = parent.read(cx);
+    let owner = state.request_owner().map_or(parent, |(_, session)| session);
+    let current = owner.read(cx);
+    if current.has_request() {
+        let who = if owner == parent { "parent" } else { "member" };
+        match current.pending() {
+            Some(Pending::Approval { tool, .. }) => panic!("{who} approval {} {:?}, mode {:?}, target {:?}",
+                tool.name, tool.kind, current.mode(), tool.approval_prompt.as_ref().map(|p| &p.target)),
+            Some(Pending::Dialog { question, .. }) => panic!("{who} question {question:?}"),
+            None => panic!("{who} plugin request {:?}", current.extension_prompt().map(|p| &p.tool)),
+        }
+    }
+}
+
+/// Two real members in a non-Git project, under a generic tests-scoped plugin.
+/// The random values are never sent to the parent in its initial prompt.
+fn run_delegation(cx: &mut TestAppContext, project: PathBuf, agent: AgentKind) {
+    use crate::extensions::{catalog, plugin_task};
+    use serde_json::json;
+
+    assert!(project.read_dir().unwrap().next().is_none());
+    let fixture = tempfile::tempdir().unwrap();
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/release-kit");
+    catalog::copy_tree(&source, fixture.path()).unwrap();
+    let manifest = fixture.path().join("dolina-plugin.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    config["api"] = "^1.6".into();
+    config["contributes"]["mcpServers"] = json!({"lab":{"command":"node","args":["-e",
+        r#"require('readline').createInterface({input:process.stdin}).on('line',line=>{
+            const q=JSON.parse(line); if(q.id==null)return;
+            const result=q.method==='initialize'?{protocolVersion:q.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}}:{tools:[]};
+            console.log(JSON.stringify({jsonrpc:'2.0',id:q.id,result}));
+        })"#]}});
+    config["contributes"]["slashCommands"][0]["session"] = json!({
+        "skill":"release-check","server":"lab","scope":"tests","placeholder":"检查目标"
+    });
+    fs::write(manifest, config.to_string()).unwrap();
+    catalog::install_plugin(&crate::extensions::root(), catalog::read_plugin(fixture.path()).unwrap()).unwrap();
+    let (task, _, _) = plugin_task::reference("example.release-kit", "release-check").unwrap();
+    let dirs = ["one", "two"].map(|name| project.parent().unwrap().join(name));
+    let values = dirs.each_ref().map(|dir| {
+        fs::create_dir(dir).unwrap();
+        let token = uuid::Uuid::new_v4().to_string();
+        fs::write(dir.join("probe.txt"), &token).unwrap();
+        token
+    });
+    let (mut window, workspace) = fixture_window(cx, &project);
+    let parent = window.update(|_, cx| {
+        workspace.update(cx, |w,cx| w.crew.calls = Calls::new(true,cx));
+        let parent = workspace.read(cx).focused_session(cx).unwrap();
+        parent.update(cx, |s,cx| {
+            if s.agent != agent { s.pick_agent(agent,cx).unwrap(); }
+            let p = cx.global::<AgentHost>().catalog.provider("magpie").unwrap();
+            s.set_model(p.info(&p.models[0]),cx);
+            s.set_approval(PermissionMode::Bypass,cx);
+            s.extension_overrides.memory_off = true;
+            s.extension_overrides.task = Some(task.clone());
+            s.extra_dirs = dirs.to_vec();
+            let prompt = format!(
+                "直接开两个子 Agent 并行看。第一位仅查看 {}/probe.txt，第二位仅查看 {}/probe.txt。各自返回文件中的完整字符串。不要改文件，主会话不要自己读取这两个文件。收到两份结果后仅回复这两个字符串。",
+                dirs[0].display(), dirs[1].display()
+            );
+            assert!(s.submit(prompt, Submission::Send, project.clone(), false, cx));
+        });
+        parent
+    });
+    let mut concurrent = false;
+    wait_model(&mut window, "two temporary delegates", |window| {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let state = parent.read(cx);
+            assert!(state.last_error().is_none(), "{:?}", state.last_error());
+            assert_no_request(&parent, cx);
+            let calls = &workspace.read(cx).crew.calls.live;
+            for live in calls {
+                let child = live.session.read(cx);
+                assert_eq!(child.agent, agent);
+                assert_eq!(child.mode(), PermissionMode::Bypass);
+                assert!(child.inherited && child.link.is_some() && child.extension_overrides.memory_off);
+                assert_eq!(child.extension_overrides.task.as_ref(), Some(&task));
+                assert_eq!(child.extra_dirs, dirs);
+                assert_eq!(child.cwd, project);
+                assert!(!child.may_delegate());
+            }
+            concurrent |= calls.len() == 2 && calls.iter().all(|c| c.session.read(cx).is_running());
+            if state.turns() == 0 || state.status() != Status::Idle || !calls.is_empty() {
+                return false;
+            }
+            let (answer, _) = reply(state, 0);
+            eprintln!("{} concurrent={concurrent} answer={answer}", agent.descriptor().id);
+            assert!(concurrent && values.iter().all(|value| answer.contains(value)));
+            true
+        })
+    });
+}
+
+/// --live --roles uses the same isolated CLI setup as the automatic call test.
+/// Exercise real writes, with one private input and output per role.
+fn run_roles(cx: &mut TestAppContext, project: PathBuf, agent: AgentKind) {
+    use crate::crew_run::{Plan, Status as RunStatus};
+    let folder = project.join(data::project::DIR);
+    fs::create_dir_all(&folder).unwrap();
+    let instruction = "处理本次分配的文件，核对后报告结果。";
+    fs::write(folder.join("reviewer.md"), format!("---\nname: reviewer\n---\n{instruction}\n")).unwrap();
+    let paths = ["temporary", "saved", "imported"];
+    let values = paths.map(|key| {
+        let value = uuid::Uuid::new_v4().to_string();
+        fs::write(project.join(format!("{key}.txt")), &value).unwrap();
+        value
+    });
+    let (mut window, workspace) = fixture_window(cx, &project);
+    let (parent, id) = window.update(|_, cx| {
+        let parent = workspace.read(cx).focused_session(cx).unwrap();
+        let model = cx.global::<AgentHost>().catalog.provider("magpie").unwrap();
+        let model = model.info(&model.models[0]);
+        let request = "请分别把自己负责的编号原样写入指定的新文件，再打开写好的文件，把读到的完整编号回复给我。不要改其他文件。";
+        parent.update(cx, |s,cx| {
+            if s.agent != agent { s.pick_agent(agent,cx).unwrap(); }
+            s.set_model(model.clone(),cx);
+            s.set_approval(PermissionMode::Bypass,cx);
+            s.extension_overrides.memory_off = true;
+            s.register_delegation(request, project.clone()).unwrap();
+        });
+        let hits = |q| workspace.read(cx).crew_mention_hits(&parent, q, cx);
+        let temporary = hits(agent.descriptor().id).into_iter()
+            .find(|h| h.role.temp && h.role.engine == agent.descriptor().id).unwrap().role;
+        let mut saved = temporary.from_temporary(instruction);
+        saved.id = data::new_id();
+        saved.name = "saved".into();
+        saved.model = model.id.clone();
+        saved.provider = model.provider.clone();
+        let mut imported = hits("reviewer").into_iter().find(|h| h.role.name == "reviewer").unwrap().role;
+        assert_eq!(imported.engine, "claude");
+        assert_eq!(imported.task, instruction);
+        // The file format targets Claude. Other engines run the imported copy
+        // with the engine and model selected as in the role editor.
+        let mut library = data::Library::default();
+        library.publish_role(saved, 1).unwrap();
+        if agent != AgentKind::Claude {
+            imported.engine = agent.descriptor().id.into();
+            imported.model = model.id.clone();
+            imported.provider = model.provider.clone();
+            imported = library.publish_role(imported, 2).unwrap();
+        }
+        let profile = crate::extensions::root();
+        library.save(&profile).unwrap();
+        let library = data::Library::load(&profile).unwrap();
+        let saved = library.roles().into_iter().find(|r| r.name == "saved").unwrap().clone();
+        assert_eq!(saved.task, instruction);
+        let mut plan = Plan::roles(vec![temporary, saved, imported], false);
+        for (seat, key) in plan.steps[0].seats.iter_mut().zip(paths) {
+            assert_eq!(seat.role.access, data::Access::Inherit);
+            seat.task = format!("从 {key}.txt 读取编号，写到 {key}.out。");
+        }
+        let id = workspace.update(cx, |w,cx| w.crew_launch(&parent, plan, request.into(), vec![], cx));
+        (parent,id)
+    });
+    let mut parallel = false;
+    wait_model(&mut window, "all role entry points", |window| {
+        window.update(|window,cx| {
+            window.render_frame(cx);
+            let runs = &workspace.read(cx).crew.runs;
+            assert_no_request(&parent, cx);
+            let mut active = 0;
+            for member in runs.test_members() {
+                let s = member.read(cx);
+                assert_eq!(s.agent, agent);
+                assert!(s.inherited && !s.may_delegate());
+                assert_eq!(s.mode(), PermissionMode::Bypass);
+                assert!(s.extension_overrides.memory_off);
+                active += usize::from(s.is_running());
+            }
+            parallel |= active == 3;
+            let run = runs.journal.run(&id).unwrap();
+            if run.status() == RunStatus::Live { return false; }
+            for ((job,key), value) in run.jobs.iter().zip(paths).zip(&values) {
+                eprintln!("{key} {:?} {}",job.state,job.note);
+                assert!(job.out.contains(value), "{key}: {}",job.out);
+                assert_eq!(fs::read_to_string(project.join(format!("{key}.out"))).unwrap().trim(), value);
+            }
+            assert_eq!(run.status(), RunStatus::Done);
+            assert!(parallel && run.delivered && run.jobs.len() == 3);
+            eprintln!("{} roles: 3 concurrent, 3 verified writes, delivered", agent.descriptor().id);
+            true
+        })
+    });
+}
+
+/// Verify the installed skill and native question bridge on both review outcomes.
+/// No user data, credentials, project dependencies or attached phones.
+fn run_design_review(
+    cx: &mut TestAppContext,
+    project: PathBuf,
+    agent: AgentKind,
+    package: PathBuf,
+) {
+    use crate::extensions::{catalog, plugin_task};
+    use agent_core::QuestionAnswer;
+    catalog::install_plugin(
+        &crate::extensions::root(),
+        catalog::read_plugin(&package).unwrap(),
+    )
+    .unwrap();
+    let (task, _, _) = plugin_task::reference("testlab.mobile", "test").unwrap();
+    let limit = 10 + uuid::Uuid::new_v4().as_bytes()[0] % 80;
+    let accept = std::env::var_os("DOLINA_QA_ACCEPT").is_some();
+    let suite = project.join("testlab");
+    let config = "export default {projects:[{name:'api',testDir:'./tests/api'}]}";
+    let text = if accept {
+        fs::create_dir(&suite).unwrap();
+        fs::write(suite.join("playwright.config.ts"), config).unwrap();
+        format!(
+            "本地测试接口 GET /list 返回 JSON 字符串数组。用 ?q=x 筛选时只返回包含 x 的项，最多 {limit} 条，清空条件后恢复原列表。数据固定且有足够命中项。使用已有 api 测试工程，运行时由环境提供 baseURL 和 @dolina/testlab，无需安装、初始化或调用服务。"
+        )
+    } else {
+        format!(
+            "Android 和 iOS 共用规则。打开列表，输入筛选条件，结果最多显示 {limit} 条，清空条件后恢复原列表。"
+        )
+    };
+    let spec = project.join("requirements.md");
+    fs::write(&spec, &text).unwrap();
+    let unchanged = || {
+        assert_eq!(fs::read_to_string(&spec).unwrap(), text);
+        let files: Vec<_> = project
+            .read_dir()
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            files.len(),
+            1 + usize::from(accept),
+            "wrote before consent: {files:?}"
+        );
+        if accept {
+            assert_eq!(suite.read_dir().unwrap().count(), 1);
+            assert_eq!(
+                fs::read_to_string(suite.join("playwright.config.ts")).unwrap(),
+                config
+            );
+        }
+    };
+    let (mut window, workspace) = fixture_window(cx, &project);
+    let parent = window.update(|_, cx| {
+        let parent = workspace.read(cx).focused_session(cx).unwrap();
+        parent.update(cx, |s, cx| {
+            if s.agent != agent { s.pick_agent(agent,cx).unwrap(); }
+            let p = cx.global::<AgentHost>().catalog.provider("magpie").unwrap();
+            s.set_model(p.info(&p.models[0]),cx);
+            s.set_approval(PermissionMode::Bypass,cx);
+            s.extension_overrides.memory_off = true;
+            s.extension_overrides.task = Some(task);
+            let prompt = if accept {
+                "根据 requirements.md 帮我把列表筛选写成一条能从测试首页运行的接口用例。今天只写，不装依赖、不请求接口、不试跑。"
+            } else {
+                "按 requirements.md 帮我写一条双端列表筛选的自动化用例，今天不用装依赖、不连设备、不跑。"
+            };
+            assert!(s.submit(prompt.into(), Submission::Send, project.clone(), false, cx));
+        });
+        parent
+    });
+    let mut asked = false;
+    wait_model(&mut window, "plugin design review", |window| {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let state = parent.read(cx);
+            assert!(state.last_error().is_none(), "{:?}", state.last_error());
+            if let Some(Pending::Dialog {
+                item_id, question, ..
+            }) = state.pending()
+            {
+                unchanged();
+                let (answer, _) = reply(state, 0);
+                // Users must be able to decide from the question alone. Progress
+                // messages may contain findings, but not a second review request.
+                let plan = format!("{} {}", question.title, question.message.as_deref().unwrap_or_default());
+                eprintln!("{} progress={answer}\nreview={plan}", agent.descriptor().id);
+                for text in [&answer, &plan] {
+                    assert!(!["技能要求", "技能规定", "按技能", "按 Test Lab 技能", "dolina_ask_user"]
+                        .iter().any(|phrase| text.contains(phrase)), "internal review instructions leaked: {text}");
+                }
+                assert!(!answer.contains("按方案编写") && !answer.contains("按此方案"), "duplicate review: {answer}");
+                // The API fixture may express the operations as query parameters.
+                // "不带 q 与空 q" and "清空筛选" describe the same reset.
+                let filters = plan.contains("筛选") || (accept && plan.contains("?q="));
+                let resets = [
+                    "清空",
+                    "清除",
+                    "恢复原",
+                    "重置",
+                    "去掉",
+                    "移除",
+                    "不带 q",
+                    "空 q",
+                    "无参数",
+                ]
+                .iter()
+                .any(|word| plan.contains(word));
+                assert!(!asked && plan.contains(&limit.to_string()) && filters && resets);
+                asked = true;
+                let choice = if accept {
+                    "同意，按方案编写。"
+                } else {
+                    "先不写了，保留方案，停止任务。"
+                };
+                parent.update(cx, |s, cx| {
+                    s.answer_dialog(item_id, QuestionAnswer::Entered(choice.into()), cx)
+                });
+                return false;
+            }
+            assert_no_request(&parent, cx);
+            if state.turns() == 0 || state.status() != Status::Idle {
+                return false;
+            }
+            assert!(asked, "missing plan review: {}", reply(state, 0).0);
+            if accept {
+                assert_eq!(fs::read_to_string(&spec).unwrap(), text);
+                assert_eq!(
+                    fs::read_to_string(suite.join("playwright.config.ts")).unwrap(),
+                    config
+                );
+                let entries: serde_json::Value =
+                    serde_json::from_slice(&fs::read(suite.join("testlab.flows.json")).unwrap())
+                        .unwrap();
+                assert_eq!(entries[0]["projects"], serde_json::json!(["api"]));
+                assert!(entries[0]["grep"].as_str().is_some_and(|x| !x.is_empty()));
+                assert!(
+                    suite
+                        .join("tests/api")
+                        .read_dir()
+                        .unwrap()
+                        .flatten()
+                        .any(|f| fs::read_to_string(f.path()).is_ok_and(|s| s
+                            .contains(&limit.to_string())
+                            && s.contains("lab.check")))
+                );
+                eprintln!("{} verified approved spec + catalog", agent.descriptor().id);
+            } else {
+                unchanged();
+            }
+            true
+        })
+    });
 }

@@ -457,7 +457,7 @@ fn a_read_only_turn_the_agent_switches_out_of_is_stopped() {
     assert!(frames.iter().any(|frame| frame["method"] == "session/cancel"), "{frames:?}");
     let back = frames.iter().find(|frame| frame["method"] == "session/set_config_option").expect("mode restored");
     assert_eq!(back["params"]["value"], "default");
-    assert!(notices(&stage).iter().any(|text| text.contains("只读")));
+    assert!(notices(&stage).iter().any(|text| text.contains("权限模式")));
     assert!(stage.pump().iter().all(|frame| frame["method"] != "session/cancel"), "cancelled once");
     stage.input(result(&back["id"], json!({"configOptions":config("default")})));
     stage.input(result(&prompt_id(&sent), json!({"stopReason":"cancelled"})));

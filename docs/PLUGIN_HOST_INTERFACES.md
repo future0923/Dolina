@@ -81,7 +81,7 @@
 
 ### 2.2 禅道（任务来源）
 
-下表记录改造前的专用逻辑。现在 [禅道](../../dolina-zentao/plugin) 和 [事件工单](../examples/plugins/incident-desk) 共用 `taskSource` 声明与宿主确认流程。禅道 0.9.1 改用逐次确认，事件工单保留连接级编号限制。当前接口与兼容规则见 §3.10。
+下表记录改造前的专用逻辑。现在 [禅道](../../dolina-zentao/plugin) 和 [事件工单](../examples/plugins/incident-desk) 共用 `taskSource` 声明与宿主确认流程。禅道使用逐次确认，事件工单保留连接级编号限制。当前接口与兼容规则见 §3.10。
 
 | # | 位置 | 改造前写死的内容 | 改成 | 接口 |
 |---|---|---|---|---|
@@ -103,7 +103,7 @@
 
 本节保留声明式与 Worker 协议。新增原生接口先看 §1.1 和 SDK。以下模板约束只适用于对应的进程适配器。
 
-以下是兼容路径。声明式贡献放在 `contributes`，`review` 等安装元数据位于清单根部。§3.2–§3.8 主要对应 1.4，服务页面对应 1.5。§3.10 单独使用 Worker 版本。
+以下是兼容路径。声明式贡献放在 `contributes`，`review` 等安装元数据位于清单根部。§3.2–§3.8 主要对应 1.4，服务页面对应 1.5。§3.10 涵盖原生和 Worker 任务来源。
 
 ### 3.1 工具来源名
 
@@ -168,6 +168,35 @@
 同时，宿主作为 MCP 客户端声明 `roots` 能力，对声明了 `project` 的插件服务和所有用户自己添加的本机 MCP 服务，在 `roots/list` 里返回同一组目录，目录变化时发送 `notifications/roots/list_changed`。
 
 安装审核为 `project` 列一行「读取对话所在项目的目录」，为 `conversation` 列一行「识别发起调用的对话」。
+
+#### 主动提问与人工操作
+
+交互主会话通过独立的 `dolina_input` 使用 `dolina_ask_user`。输入 `question` 和可选的 `options`（2 到 5 项）。省略选项时使用自由输入。选择「其他回答」保留原截止时间。回答经当前工具调用返回，不进入普通消息队列。只读与计划模式也可提问，禁用 `dolina_work` 不影响提问。群聊、子任务、自动化均不启用。一次只显示一个问题，最多 5 分钟。停止、换轮和断线使旧请求失效。跳过、超时和回答均不替代审批。
+
+多步任务需要续接时，主 Agent 在已有 `dolina_work.task_checkpoint` 的 `plan` 中维护目标与验收缺口。用户明确补充条件后，仅提炼变更项，例如 `{"phase":"step","decisions":[{"topic":"输出格式","value":"表格"}]}`。同主题更新，不同主题保留，空字符串删除对应条件。最多保存 6 项，主题最多 24 字，值最多 72 字。不保存问答原文、个人标识、凭据或审批，不把决定写成项目经验。用户改口时以最新要求为准，历史摘要不能代替授权或实际验证。
+
+条件和进度保存在当前会话修订内，续聊提供目标、条件、待验收项、阻塞和最近实证，重新打开或交接时补回已存的其他实证与备选路径。仅在用户换目标时重新使用 `start`。停止后等待用户明确继续，`cancel` 或最终验收成功的 `finish` 会清除计划。提问不会自动创建计划，禁用检查点不影响回答。允许协作时由主 Agent 分派独立任务、串行协调共享资源的冲突写入并汇总结果。
+
+人工步骤只是默认做法。用户在对话里给出账号、验证码等信息，或要求 Agent 代做时，Agent 直接用插件工具完成，插件提示不能写成始终禁止。仍需等待本人操作时，把人工步骤绑定到已授权的只读状态查询。宿主只传控制信号，不向插件转发自由文本或凭据。
+
+1. 清单声明 `conversation` 和只读工具，工具描述设置 `annotations.dolina.userInput = true`。宿主在交互主会话的 Agent 调用中发送 `_meta["dolina/userInput"]`。字段 `probe` 表示立即读取，`handled` 是本轮已经回答的请求 ID 列表或 null。前台卡片刷新、后台任务和其他会话不能弹出问题。
+2. 插件核对 `dolina/sourceConversation` 与运行发起者。人工步骤开始时立即结束长轮询，正常结果之外返回以下元数据。示例中的 `deadlineAt` 应替换为实际的 Unix 毫秒时间戳，取步骤和所属任务的较早截止点。
+
+```json
+{"_meta":{"dolina/userInput":{"id":"run-attempt-step-revision","question":"请在手机上完成登录","deadlineAt":1800000000000,"paused":false}}}
+```
+
+3. 等待中宿主约每秒复查同一个工具。步骤未变化时保持元数据稳定。操作自动完成、任务结束或取消时不再返回该请求，宿主撤回问题。步骤结束也应唤醒等待中的查询。
+4. 用户选择后，宿主以同一只读工具、参数和原会话发起复查，元数据内带 `probe: true` 和 `signal: {"id":"原请求 ID","action":"recheck"}`。只接受当前且尚未过期的 ID。信号只能控制等待检查，不能执行写入、同意授权、跳过断言或任意调用工具。
+
+| 用户选择 | action | 插件行为 |
+|---|---|---|
+| 已完成 | `recheck` | 立即检查真实条件，未满足时继续等待 |
+| 遇到问题 | `pause` | 暂停后续检查，返回状态供 Agent 排查 |
+| 继续检查 | `resume` | 恢复并立即检查，沿用原截止时间 |
+| 保持暂停、其他回答、跳过、超时 | 无 | 不向插件发送控制信号 |
+
+5. 每次接受信号后变更请求 ID，拒绝重复、跨步骤和跨会话信号。宿主把最新状态和 `userAnswer` 一起返回给 Agent。暂停期间仍计时。Test Lab 使用 `lab.waitForUser(question, check, options)` 发出结构化事件，只有只读检查返回 true 才能完成。普通步骤标题不触发问题。操作成功后使用独立的 `lab.precondition({label, actual, expected})` 检查已加载的非敏感数量或状态。条件不满足时在依赖它的操作前停止，在报告中记录实际值与期望值。前置条件不计入业务断言。禅道缺少事项信息时由 Agent 提问，连接与写回仍用专用的连接和确认流程。
 
 ### 3.4 请用户选目录
 
@@ -240,13 +269,13 @@
 
 ### 3.10 任务来源 `taskSource`
 
-Worker `^1.8` 的任务来源声明 `taskConnection: "sharedPassword"` 和 `task`。它允许给既有类型、连接字段和操作配置名称、编号前缀、状态限制及提示词。Worker `^1.9` 进一步支持自定义类型、字段、操作和可选的会话复用。低版本清单使用扩展字段会被拒绝。旧的任务来源保持原有协议和权限检查。
+Worker `^1.8` 的任务来源声明 `taskConnection: "sharedPassword"` 和 `task`。它允许给既有类型、连接字段和操作配置名称、编号前缀、状态限制及提示词。Worker `^1.9` 进一步支持自定义类型、字段、操作和可选的会话复用。低版本清单使用扩展字段会被拒绝。
 
-直接参考可安装的[离线事件工单](../examples/plugins/incident-desk/dolina-plugin.json) 和[禅道](../../dolina-zentao/plugin/dolina-plugin.json)。接口以 [Worker Schema](../sdk/typescript/worker-manifest.schema.json) 和 [Rust 校验](../crates/dolina_plugin_api/src/task_spec.rs) 为准。
+[禅道](../../dolina-zentao/plugin/dolina-plugin.json) 使用纯 Rust 任务来源，遵循[原生清单校验](../crates/dolina/src/plugins/review.rs)。Worker 示例见[离线事件工单](../examples/plugins/incident-desk/dolina-plugin.json)和 [Worker Schema](../sdk/typescript/worker-manifest.schema.json)。两类都使用[事项字段校验](../crates/dolina_plugin_api/src/task_spec.rs)。
 
-| 声明 | 宿主与 Worker 分工 |
+| 声明 | 宿主与任务来源分工 |
 |---|---|
-| `task.kinds` | 1–16 个，每个声明稳定的 `id`、展示名 `label`、编号别名 `aliases` 和可选的 `prompt`。宿主生成筛选、编号查询和 Agent 交接。Worker 按声明返回 `kind`，展示名由宿主快照保存。 |
+| `task.kinds` | 1–16 个，每个声明稳定的 `id`、展示名 `label`、编号别名 `aliases` 和可选的 `prompt`。宿主生成筛选、编号查询和 Agent 交接。任务来源按声明返回 `kind`，展示名由宿主快照保存。 |
 | `task.connection` | 必须有 `url`、`account`、`secret`。最多再加 8 项普通字段，值通过 `connection.fields` 传递。是否需要写回开关和编号由授权模式决定。 |
 | `task.writeAuthorization` | 可选，唯一可填值为 `"perAction"`，要求 `^1.9` 和至少一个操作。此时连接字段中不得出现 `allowWrite`、`writeId` 或 `writeBug`。缺省时使用原有规则。 |
 | `task.operations` | 最多 16 个。每项声明 `id`、`label`、可用的 `kinds`、可选的 `statuses` 及最多 8 个 `fields`。Worker 在 `tasks.write` 的 `task.operation` 和 `task.fields` 收到操作及字符串值。既有 `resolve` 操作保留专用的 `task.resolve` 选项、版本和重复编号。 |
@@ -259,7 +288,7 @@ Worker `^1.8` 的任务来源声明 `taskConnection: "sharedPassword"` 和 `task
 | 场景 | 清单 | 宿主行为 |
 |---|---|---|
 | 只读 | 无操作，不声明写回授权或控制字段 | 无可用写回操作 |
-| 逐次确认，如禅道 0.9.1 | `task.writeAuthorization: "perAction"` 与非空 `operations` | 连接不保存写权限。卡片确认后，只给本次 `tasks.write` 临时传入已确认的编号。读取、提议和后续请求都不继承这个授权 |
+| 逐次确认，如禅道 | `task.writeAuthorization: "perAction"` 与非空 `operations` | 连接不保存写权限。卡片确认后，只给本次 `tasks.write` 临时传入已确认的编号。读取、提议和后续请求都不继承这个授权 |
 | 兼容已有范围限制，如事件工单 | 有操作，省略 `writeAuthorization`，声明 `allowWrite` 和 `writeId` 或其旧名 `writeBug`，编号字段二选一 | 先检查连接开关和允许的编号，再进入卡片确认。既有 `^1.8` 清单沿用 `writeBug`，`writeId` 要求 `^1.9` |
 
 宿主按声明生成 Agent 工具参数和确认卡。例如事件工单可通过 `inc-42` 查询，`handoff` 仅适用于待处理事件，用户填写接手人工号 `ownerId` 后确认。该示例仅返回模拟回执。两种可写模式都要求明确的用户动作。Agent 只能起草。提交前宿主复验来源、连接修订、事项身份与版本、操作及输入。重复点击无法消费同一份确认。提交后回执丢失或无法判断时保留待核对记录，重启也不自动重发。
@@ -318,7 +347,7 @@ Worker `^1.8` 的任务来源声明 `taskConnection: "sharedPassword"` 和 `task
 以下记录对应禅道 0.9.0 和当时的隔离安装。使用独立数据目录、虚构口令和回环服务，没有调用模型，没有连接或写入真实禅道。0.9.1 的逐次授权另行验证。
 
 - [事件工单](../examples/plugins/incident-desk)在宿主中完成安装、连接、列表、按别名读取、自定义操作草稿、校验接手人工号、模拟回执和断开。Agent 工具通过协议直接调用，未向模型发送事项。
-- 禅道 0.9.0 通过宿主连接测试。当前版本的复验入口见[独立仓库的 Worker 联测](../../dolina-zentao/script/check-worker.sh)。仅测试连接不保存，保存时重新验证一次。保存后的列表、详情、同号查询和图片读取未增加登录次数。模拟失效后下一次读取仅增加一次登录，输错口令不覆盖已保存连接，断开后禁止继续读取。宿主测试写入次数为零。
+- 禅道 0.9.0 通过宿主连接测试。当前版本的复验入口见[原生联测](../../dolina-zentao/script/check-sources.sh)。仅测试连接不保存，保存时重新验证一次。保存后的列表、详情、同号查询和图片读取未增加登录次数。模拟失效后下一次读取仅增加一次登录，输错口令不覆盖已保存连接，断开后禁止继续读取。宿主测试写入次数为零。
 - Worker 独立模拟服务测试覆盖登录后 Cookie 轮换、并发读取、模拟时钟超过五分钟、换账号、403、服务离线、写回前失效和提交后丢失回执。丢失回执用例只收到一次提交。测试用例中写入仅发生在本地模拟服务内。
 - 两个 Worker 示例均通过 CLI 和生成的 JSON Schema 校验。Rust 默认测试宿主 223 项和插件 API 11 项通过，26 项默认忽略。另行运行了上述两项隔离 Worker 集成测试和 [Test Lab 回归](../../dolina-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md)。凭据和请求边界见[禅道实现](../../dolina-zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md#44-凭据和会话)。
 

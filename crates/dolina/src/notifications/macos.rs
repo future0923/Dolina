@@ -61,7 +61,10 @@ pub(super) fn start(rx: async_channel::Receiver<Command>, events: Sender<Event>)
                             pg_notifications_show(tag.as_ptr(), body.as_ptr(), sound)
                         }
                     }
-                    Command::Badge(count) => pg_notifications_badge(count),
+                    Command::Badge(count) => {
+                        pg_notifications_badge(count);
+                        if count > 0 { pg_notifications_check(false); }
+                    }
                     Command::Remove(tag) => {
                         if let Ok(tag) = CString::new(tag) {
                             pg_notifications_remove(tag.as_ptr())

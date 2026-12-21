@@ -212,18 +212,25 @@ impl Candidate {
         let transport = self.checked()?;
         let tools = bridge::probe(&transport, cwd, None)
             .map_err(|_| "无法读取工具，请检查服务连接或手动配置授权")?;
-        if !tools.iter().any(|t| t.read_only) {
-            return Err("没有标为只读的工具，未纳管".into());
-        }
         Ok(Inspected { candidate: self, tools })
     }
 }
 
 pub(super) fn import(root: &Path, items: &[Inspected], audience: &Audience) -> Result<Vec<Mcp>> {
+    import_replacing(root, items, audience, None)
+}
+
+/// Shares the agent's service. `replace` is Dolina's same-name service the agent's version takes over from.
+pub(super) fn import_replacing(root: &Path, items: &[Inspected], audience: &Audience, replace: Option<&Mcp>) -> Result<Vec<Mcp>> {
     if items.is_empty() {
         return Err("未选择服务".into());
     }
     Library::update(root, |library| {
+        if let Some(old) = replace {
+            let index = library.mcp.iter().position(|m| m == old).ok_or("服务已变化，请重新打开设置")?;
+            let old = library.mcp.remove(index);
+            library.mcp_write_rules.retain(|rule| rule.server != old.name);
+        }
         let start = library.mcp.len();
         for Inspected { candidate: item, tools } in items {
             let endpoint = item.checked()?;
@@ -238,11 +245,26 @@ pub(super) fn import(root: &Path, items: &[Inspected], audience: &Audience) -> R
             let m = library.mcp.last_mut().ok_or(BAD)?;
             m.options.imported_from = Some(item.source.agent.ok_or(BAD)?.to_owned());
             // Same snapshot semantics as a manually added server: changes to the
-            // catalog require an explicit refresh. Writes still need permission.
+            // catalog require an explicit refresh. The agent could write with it,
+            // so the other agents can too, each write still asked in the conversation.
             m.allowed = Some(tools.iter().map(|t| t.name.clone()).collect());
+            m.ask_writes = true;
             audience.apply(m)?;
         }
         Ok(library.mcp[start..].to_vec())
+    })
+}
+
+/// Removes a service from Dolina. The agents' own configs are not touched.
+pub(super) fn remove(root: &Path, expected: &Mcp) -> Result<()> {
+    if expected.owner.is_some() {
+        return Err("插件带来的服务请在插件页管理".into());
+    }
+    Library::update(root, |library| {
+        let index = library.mcp.iter().position(|m| m == expected).ok_or("服务已变化，请重新打开设置")?;
+        let old = library.mcp.remove(index);
+        library.mcp_write_rules.retain(|rule| rule.server != old.name);
+        Ok(())
     })
 }
 

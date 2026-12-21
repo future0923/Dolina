@@ -51,7 +51,7 @@ pub fn validate(views: &[View]) -> Result<(), String> {
                     || !crate::ui::valid_id(&route.list) || !crate::ui::valid_id(&route.detail)
                     || !crate::ui::valid_id(&route.id_param) || route.list == route.detail)
             {
-                return Err("只读 MCP 任务来源映射无效".into());
+                return Err("MCP 任务来源映射无效".into());
             }
         }
     }

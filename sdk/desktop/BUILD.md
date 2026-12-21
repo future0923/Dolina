@@ -8,7 +8,7 @@
 
 - `DOLINA_DESKTOP_PUBLISHER` 填发行方提供的 Ed25519 原始公钥，32 字节用 64 位小写十六进制表示。客户端构建只接收公钥。签发插件在单独的发布步骤完成。
 - `DOLINA_PACKAGE_NODE_HOME` 指向已解压的官方 Node 发行目录，需含 `bin/node`、`lib/node_modules/npm` 和 `LICENSE`。脚本要求 Node 24 以上。为兼容当前移动测试驱动，可选 Node 24.15 以上的 24 系列或 26 系列。
-- `DOLINA_CODESIGN_IDENTITY` 由 [macOS 打包脚本](../../script/package-macos.sh) 使用，默认仅做本机 ad hoc 签名。对外发行还要完成正式 macOS 签名、公证和隔离下载验收。插件发布公钥与 macOS 代码签名身份分别管理。
+- `DOLINA_CODESIGN_IDENTITY` 由 [macOS 打包脚本](../../script/package-macos.sh) 使用，未指定时用本机 Apple Development 证书签名，没有证书时做 ad hoc 签名。对外发行还要完成正式 macOS 签名、公证和隔离下载验收。插件发布公钥与 macOS 代码签名身份分别管理。
 
 从主仓库根目录执行，输出目录须为新路径。示例中的 `publisher-public.hex` 仅含上述公钥。
 

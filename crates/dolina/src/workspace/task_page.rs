@@ -553,7 +553,7 @@ impl Workspace {
                 format!("{} · {address}", config.account)
             }
             (_, None) if shared => "还没连接".into(),
-            (Some(project), Some(config)) => format!("{project} · 产品 {} · 只读同步，写回前都会问你", config.product),
+            (Some(project), Some(config)) => format!("{project} · 产品 {} · 同步事项，写回前都会问你", config.product),
             (Some(project), None) => format!("{project} · 连接后查看指派给你的事项"),
             _ => "先打开一个项目，再配置任务来源".into(),
         };
@@ -577,7 +577,7 @@ impl Workspace {
         } else {
             h_flex().min_w_0().flex_wrap().items_start().gap(px(12.))
             .child(v_flex().flex_1().min_w(px(220.)).gap(px(5.))
-                .child(detail(if shared { format!("插件「{}」 · {}", target.name, if writable { "确认后写回" } else { "只读" }) } else { format!("任务来源 · 由「{}」插件提供", target.name) }))
+                .child(detail(if shared { format!("插件「{}」 · {}", target.name, if writable { "确认后写回" } else { "仅同步" }) } else { format!("任务来源 · 由「{}」插件提供", target.name) }))
                 .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(target.view.title.clone()))
                 .child(h_flex().gap(px(6.)).when(shared && config.is_some(), |row| row.child(div().size(px(7.)).rounded_full()
                     .bg(color(if page.offline.is_some() { theme::ORANGE } else { theme::GREEN })))).child(subtitle)))

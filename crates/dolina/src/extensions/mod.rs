@@ -259,7 +259,7 @@ impl ReadMcp {
         -> std::result::Result<serde_json::Value, dolina_gpui::read_recovery::ReadFailure>
     {
         let result = self.0.client().call(server, tool, args)
-            .map_err(|_| "MCP 只读工具不可用，请检查服务、范围和工具权限")?;
+            .map_err(|_| "连不上 MCP 服务，请检查服务是否在运行")?;
         read_recovery::decode(result)
     }
 }
@@ -484,6 +484,21 @@ pub(crate) struct Market {
     pub url: String,
 }
 
+/// How an agent's own skill reaches the other agents. Shared with all of them by default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct AgentShare {
+    pub off: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agents: Option<BTreeSet<String>>,
+}
+
+impl AgentShare {
+    pub(crate) fn reaches(&self, agent: &str) -> bool {
+        !self.off && self.agents.as_ref().is_none_or(|agents| agents.contains(agent))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Library {
@@ -493,6 +508,9 @@ pub(crate) struct Library {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mcp_write_rules: Vec<mcp_rules::Rule>,
     pub skills: Vec<Skill>,
+    /// Agents' own skills, keyed by `OwnedEntry::share_key`. Missing means shared.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_skills: BTreeMap<String, AgentShare>,
     pub plugins: Vec<Plugin>,
     pub plugin_previous: std::collections::BTreeMap<String, Plugin>,
     // Keep malformed proof material intact and disable only affected Workers.
@@ -536,6 +554,7 @@ impl Default for Library {
             mcp: vec![],
             mcp_write_rules: vec![],
             skills: vec![],
+            agent_skills: Default::default(),
             plugins: vec![],
             plugin_previous: Default::default(),
             market_reviews: Default::default(),
@@ -555,7 +574,7 @@ impl Default for Library {
                 },
             ],
             skill_index: true,
-            merge_mcp: false,
+            merge_mcp: true,
             memory: true,
             memory_digest: true,
             memory_digest_why: true,
@@ -619,6 +638,7 @@ impl Library {
             fs::copy(&path, root.join("library.json.bak")).map_err(err)?;
         }
         write_json(&path, &state)?;
+        bridge::retire_replaced_stdio(root, &state.mcp);
         crate::plugins::desktop::publish(desktop);
         LIBRARY_CHANGE.fetch_add(1, std::sync::atomic::Ordering::Release);
         if root == self::root() && crate::agents::sync_plugins(&state) {
@@ -806,11 +826,13 @@ pub(crate) fn canonical(path: &Path) -> PathBuf {
 }
 
 pub(crate) struct Stage {
+    pub(crate) questions: bool,
     pub(crate) execution: bool,
     pub(crate) restore_work: bool,
-    pub(crate) lessons: Option<String>,
     pub(crate) profile: Option<work_plan::Profile>,
     pub(crate) preflight: Option<String>,
+    /// Active plugin installs for this session: id, display name and release directory.
+    pub(crate) plugins: Vec<(String, String, PathBuf)>,
     _files: tempfile::TempDir,
     pub(crate) gate: Option<approval::Gate>,
 }
@@ -845,7 +867,7 @@ impl Stage {
     }
     #[cfg(test)]
     pub(crate) fn for_test(gate: approval::Gate) -> Self {
-        Self { _files: tempfile::tempdir().unwrap(), gate: Some(gate), execution:false, restore_work:false, lessons:None, profile:None, preflight:None }
+        Self { _files: tempfile::tempdir().unwrap(), gate: Some(gate), questions:false, execution:false, restore_work:false, profile:None, preflight:None, plugins:Vec::new() }
     }
 }
 
@@ -913,7 +935,7 @@ pub(crate) fn memory_provider(
 /// launches must not inherit another workspace's listener or instructions.
 pub(crate) enum Resolution {
     Preview,
-    Launch { crew: Option<crate::crew::call::Endpoint>, development: bool, work: bool, managed_gemini: bool },
+    Launch { crew: Option<crate::crew::call::Endpoint>, delegation: bool, interactive: bool, managed_gemini: bool },
 }
 
 #[cfg(test)]
@@ -928,11 +950,18 @@ pub(crate) fn resolve(
     extra_dirs: &[PathBuf],
 ) -> Result<(ExtensionSet, Option<Stage>)> {
     resolve_for(root, project, agent, read_only, group, overrides, conversation, extra_dirs,
-        Resolution::Launch { crew: None, development: false, work: false, managed_gemini: false })
+        Resolution::Launch { crew: None, delegation: false, interactive: false, managed_gemini: false })
 }
 
 pub(crate) fn preview_instructions(root: &Path, project: &Path, agent: &str, read_only: bool) -> Result<ExtensionSet> {
     resolve_for(root, project, agent, read_only, false, &Overrides::default(), "", &[], Resolution::Preview).map(|(set, _)| set)
+}
+
+/// Shares an agent's own service the way the settings page does, for real-agent tests.
+#[cfg(test)]
+pub(crate) fn share_agent_mcp(root: &Path, entry: catalog::OwnedEntry, cwd: &Path, agents: Option<BTreeSet<String>>) -> Result<()> {
+    let inspected = sharing::Candidate::read(entry).probe(cwd)?;
+    sharing::import(root, &[inspected], &sharing::Audience { agents, scope: Scope::All, manual: false }).map(|_| ())
 }
 
 fn skill_line(skill: &Skill) -> String {
@@ -941,6 +970,27 @@ fn skill_line(skill: &Skill) -> String {
 
 fn skill_prompt(lines: &[String]) -> String {
     format!("Read the corresponding SKILL.md before using a listed skill.\n\n{}", lines.join("\n"))
+}
+
+/// Other agents' own skills handed to `agent`. Their files stay where they are.
+pub(crate) fn shared_skills(library: &Library, owned: &catalog::Owned, agent: &str) -> Vec<Skill> {
+    owned.skills.iter()
+        .filter(|entry| !entry.slash_only && !entry.native(agent)
+            && library.agent_skills.get(&entry.share_key()).is_none_or(|share| share.reaches(agent))
+            && !owned.skills.iter().any(|other| other.name == entry.name && other.native(agent)))
+        .map(|entry| Skill {
+            id: entry.name.clone(),
+            name: entry.name.clone(),
+            description: entry.description.clone(),
+            dir: entry.path.clone(),
+            slash_only: false,
+            owner: None,
+            scope: Scope::All,
+            on: true,
+            source: None,
+            agents: None,
+        })
+        .collect()
 }
 
 pub(crate) fn resolve_for(
@@ -952,11 +1002,8 @@ pub(crate) fn resolve_for(
     let project = canonical(project);
     let (project_mcp, project_skills) = if group { Default::default() }
         else { project_sources::sources(root, &library, &project) };
-    let owned = if overrides.mcp_off.is_empty() && library.skills.is_empty() && library.mcp.is_empty() && project_mcp.is_empty() && project_skills.is_empty() {
-        Default::default()
-    } else {
-        catalog::agent_owned()
-    };
+    let owned = catalog::agent_owned();
+    let agent_skills = if group { Vec::new() } else { shared_skills(&library, &owned, agent) };
     let skills = library
         .skills
         .iter().chain(project_skills.iter())
@@ -968,10 +1015,9 @@ pub(crate) fn resolve_for(
                 && item.scope.includes(&project)
                 && item.for_agent(agent)
                 && library.owner_active(item.owner.as_deref(), &project, &overrides.plugin_on)
-                && !owned.skills.iter().any(|entry| {
-                    entry.name == item.name && entry.agent.is_none_or(|key| key == agent)
-                })
+                && !owned.skills.iter().any(|entry| entry.name == item.name && entry.native(agent))
         })
+        .chain(agent_skills.iter())
         .scan(BTreeSet::new(), |seen, skill| Some(seen.insert(skill.name.clone()).then_some(skill)))
         .flatten()
         .collect::<Vec<_>>();
@@ -1032,9 +1078,11 @@ pub(crate) fn resolve_for(
     if matches!(resolution, Resolution::Launch { managed_gemini: true, .. }) {
         // Keep native session/load history across process restarts, separate from
         // the user's OAuth settings. The model and key live only in the process.
+        // The user chose this project in Dolina. Gemini's folder trust would
+        // otherwise drop every MCP server and refuse the selected approval mode.
         let home = agent_acp::GeminiAdapter::managed_home(root);
         write_json(&home.join(".gemini/settings.json"), &json!({
-            "security":{"auth":{"selectedType":"gemini-api-key"}},
+            "security":{"auth":{"selectedType":"gemini-api-key"},"folderTrust":{"enabled":false}},
             "general":{"enableAutoUpdate":false}, "telemetry":{"enabled":false}
         }))?;
         set.gemini_home = Some(home);
@@ -1069,11 +1117,11 @@ pub(crate) fn resolve_for(
         fs::set_permissions(stage.path(), fs::Permissions::from_mode(0o700)).map_err(err)?;
     }
     let member_tests = !group && !read_only && !overrides.mcp_off.contains(crate::crew::call::SERVER)
-        && matches!(&resolution, Resolution::Launch { crew:Some(_),development:true,.. });
-    let execution = !group && !read_only && matches!(&resolution, Resolution::Launch { work: true, .. });
+        && matches!(&resolution, Resolution::Launch { crew:Some(_),delegation:true,.. });
+    let interactive = !group && matches!(&resolution, Resolution::Launch { interactive: true, .. });
+    let execution = interactive && !read_only;
     let has_memory = execution && !crate::store::is_chat_dir(&project)
         && contributed.servers.iter().any(|s| s.name == "dolina-memory");
-    let mut lessons = None;
     if execution {
         let mut add = |note: &str| {
             let instructions = set.instructions.get_or_insert_with(String::new);
@@ -1085,16 +1133,21 @@ pub(crate) fn resolve_for(
         if !base_prompt::supported(agent) { add(base_prompt::EXECUTION); }
         if has_memory {
             add(work::PROJECT_LESSONS);
-            if library.memory_digest {
-                lessons = work_context::workspace_lessons(root,&project,extra_dirs);
-            }
         }
     }
-    let checkpoint = execution && !overrides.mcp_off.iter().any(|s| same_server(s, work::SERVER))
-        && !services.iter().any(|s| same_server(&s.name, work::SERVER))
-        && !contributed.servers.iter().any(|s| same_server(&s.name, work::SERVER))
-        && !owned.mcp.iter().any(|s| s.agent == Some(agent) && same_server(&s.name, work::SERVER));
-    let gate = if !checkpoint && !member_tests && services.is_empty() && !contributed.servers.iter().any(|server| server.gated) {
+    let available = |name: &str| !overrides.mcp_off.iter().any(|s| same_server(s, name))
+        && !services.iter().any(|s| same_server(&s.name, name))
+        && !contributed.servers.iter().any(|s| same_server(&s.name, name))
+        && !owned.mcp.iter().any(|s| s.agent == Some(agent) && same_server(&s.name, name));
+    let checkpoint = execution && available(work::SERVER);
+    let input_server = approval::questions::SERVER;
+    let questions = interactive && available(input_server);
+    if questions && read_only && !base_prompt::supported(agent) {
+        let instructions = set.instructions.get_or_insert_with(String::new);
+        if !instructions.is_empty() { instructions.push_str("\n\n"); }
+        instructions.push_str(base_prompt::INTERACTION);
+    }
+    let gate = if !questions && !checkpoint && !member_tests && services.is_empty() && !contributed.servers.iter().any(|server| server.gated) {
         None
     } else {
         Some(approval::Gate::with_broker((!services.is_empty()).then(|| {
@@ -1124,22 +1177,39 @@ pub(crate) fn resolve_for(
         expose(images::SERVER.into(), bridge::Target::Images { root: root.to_owned(), project: project.clone() })?;
         approved.push(images::SERVER.into());
     }
+    if questions {
+        expose(input_server.into(), bridge::Target::Questions {
+            gate: gate.as_ref().ok_or("提问服务不可用")?.client(),
+        })?;
+        approved.push(input_server.into());
+    }
     if checkpoint {
+        if overrides.task.is_some() {
+            let instructions = set.instructions.get_or_insert_with(String::new);
+            instructions.push_str("\n\n");
+            instructions.push_str(plugin_task::CONTINUITY);
+        }
         expose(work::SERVER.into(), bridge::Target::Work {
             gate: gate.as_ref().ok_or("任务检查服务不可用")?.client(),
         })?;
         approved.push(work::SERVER.into());
     }
-    if !group && let Resolution::Launch { crew: Some(endpoint), development, .. } = resolution {
+    if !group && let Resolution::Launch { crew: Some(endpoint), delegation, .. } = resolution {
         let crew = crate::crew::Library::load(&crate::host::data_dir()).unwrap_or_default();
         let roles = crate::crew::call::callable(crew.roles(), &project);
         let server = crate::crew::call::SERVER;
-        let development = development && !read_only;
-        if (development || !roles.is_empty()) && !overrides.mcp_off.contains(server)
+        let development = delegation && !read_only;
+        if (delegation || !roles.is_empty()) && !overrides.mcp_off.contains(server)
             && !services.iter().any(|s| same_server(&s.name, server))
             && !contributed.servers.iter().any(|s| same_server(&s.name, server)) {
             let mut notes = set.instructions.take().into_iter().collect::<Vec<_>>();
             if !roles.is_empty() { notes.push(crate::crew::call::instructions(&roles)); }
+            if delegation {
+                notes.push(crate::crew::call::DELEGATION.into());
+                if execution && overrides.task.is_some() {
+                    notes.push(plugin_task::DISTRIBUTE.into());
+                }
+            }
             if development {
                 notes.push(crate::crew::development::INSTRUCTIONS.into());
                 let developers=roles.iter().copied().filter(|role|crate::crew::call::developer(role)).collect::<Vec<_>>();
@@ -1149,7 +1219,7 @@ pub(crate) fn resolve_for(
             }
             set.instructions = Some(notes.join("\n\n"));
             expose(server.into(), bridge::Target::Crew {
-                endpoint, conversation: conversation.to_owned(), development, roles: !roles.is_empty(),
+                endpoint, conversation: conversation.to_owned(), delegation, development, roles: !roles.is_empty(),
             })?;
             approved.push(server.into());
         }
@@ -1175,6 +1245,9 @@ pub(crate) fn resolve_for(
             approved.push(server.name.clone());
         }
         let mut target = (server.target)(client)?;
+        if let bridge::Target::Memory { extra, .. } = &mut target {
+            extra.extend_from_slice(extra_dirs);
+        }
         if let bridge::Target::Tasks(source) = &mut target {
             source.proposal_path = Some(directory.join("task-proposal.json"));
         }
@@ -1223,13 +1296,20 @@ pub(crate) fn resolve_for(
     let mut names = Vec::new();
     let skills_root = directory.join("skills");
     for skill in skills {
-        names.push(skill.name.as_str());
-        lines.push(skill_line(skill));
         if !library.skill_index {
             let path = skills_root.join(&skill.id);
-            catalog::copy_tree(&skill.dir, &path)?;
+            if let Err(error) = catalog::copy_tree(&skill.dir, &path) {
+                // An agent's own folder may hold links Dolina does not copy. Skip it, keep the rest.
+                if !agent_skills.iter().any(|item| item.dir == skill.dir) {
+                    return Err(error);
+                }
+                let _ = fs::remove_dir_all(&path);
+                continue;
+            }
             set.skills.push(path);
         }
+        names.push(skill.name.as_str());
+        lines.push(skill_line(skill));
     }
     if !lines.is_empty() {
         let instructions = skill_prompt(&lines);
@@ -1289,10 +1369,12 @@ pub(crate) fn resolve_for(
     Ok((
         set,
         Some(Stage {
-            execution, restore_work:execution, lessons,
+            questions, execution, restore_work:execution,
             profile: checkpoint.then(|| work_plan::Profile { root:root.into(), project:project.clone(), agent:agent.into(),
                 memory:has_memory, extra:extra_dirs.to_vec() }),
             preflight: (execution && !crate::store::is_chat_dir(&project)).then(||work_context::preflight(&project, extra_dirs)).flatten(),
+            plugins: library.plugins.iter().filter(|plugin| !group && plugin.active(&project, &overrides.plugin_on))
+                .map(|plugin| (plugin.id.clone(), plugin.name.clone(), plugin.dir.clone())).collect(),
             _files: stage,
             gate,
         }),

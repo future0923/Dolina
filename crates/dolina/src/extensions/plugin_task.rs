@@ -29,7 +29,20 @@ pub(crate) struct Binding {
     pub spec: Spec,
 }
 
-const TEST_RULES: &str = "本对话为 UI 和接口自动化测试。可组合使用已授权的原生命令、技能和其他服务，自主检查工程、日志、环境及依赖，在独立临时副本中验证构建方案。写用例前用 project_inspect 核实 tests。只有该测试工程允许写入测试用例及配套文件。业务代码、客户端、构建配置和原工程测试只读，不得补 Java/JUnit 等原生单测，不得用 shell 或委派绕过限制。测试失败或构建受阻不构成修改授权。只有用户明确要求修改具体业务文件或原生测试时，主智能体才能在指定范围内申请单次例外。";
+// Only the interactive owner coordinates the task. A member receives its
+// scope via member_rules and must not start another round of delegation.
+pub(super) const CONTINUITY: &str = concat!(
+    "多步插件任务沿用当前目标、范围和待验收项。用户补充只改相关部分，询问进度不改变目标。目标明确且权限足够时直接推进。只有目标、验收范围或数据影响需要用户决定，或用户明确要求审稿时，才在一次提问里给出分步方案和预期。",
+    "只在阶段结果或阻塞变化时用 task_checkpoint 的 step 更新计划，plan 分别概括已完成、待完成和阻塞，分平台任务保留各端状态。将用户明确选择的非敏感条件按主题写入 plan.decisions，已有决定不重复问。历史摘要和经验不能代替授权或复验。",
+    "按需取证，仅读取变化和相关片段。长任务按范围简报已验证项、阻塞和下一步。交付给出可复用入口，区分正式验收、临时验证与缺口。"
+);
+
+pub(super) const DISTRIBUTE: &str = concat!(
+    "插件任务中能独立推进且并行有益时，主 Agent 可直接分工并汇总，传递各自的目标、限制和验收条件。",
+    "同一资源的冲突写入由主 Agent 串行协调，其他独立步骤可并行。"
+);
+
+const TEST_RULES: &str = "本对话为 UI 和接口自动化测试。可组合使用已授权的原生命令、技能和其他服务，自主检查工程、日志、环境及依赖，在独立临时副本中验证构建方案。写用例前用 project_inspect 核实 tests。只有该测试工程允许写入测试用例及配套文件。业务代码、客户端、构建配置和原工程测试不得修改，不得补 Java/JUnit 等原生单测，不得用 shell 或委派绕过限制。测试失败或构建受阻不构成修改授权。只有用户明确要求修改具体业务文件或原生测试时，主智能体才可在指定范围内修改。文件审批遵循当前权限模式，已明确授权的操作不重复询问。";
 
 impl Binding {
     pub fn tests(&self) -> bool {
@@ -83,7 +96,7 @@ impl Binding {
             "先核对插件能力和项目范围。工具不足时围绕原目标组合已授权的检索、终端和其他服务，独立验证替代方案。不得绕过插件权限、登录、审批或用户指定的操作方式。"
         };
         Ok(format!(
-            "{}\n开始前读取用户指定的技能文件 {path}。{strategy}",
+            "{}\n开始前读取用户指定的技能文件 {path}。{strategy}\n不要播报阅读技能、准备调用工具等内部动作。进度只报告用户关心的新发现、实际结果或阻塞，不逐次复述卡片。目标明确时直接检查并推进。需要用户决定时一次问清做什么、怎么验收，不在提问前预告或复述方案，不用技能要求、内部流程或工具名作为开场白。只有真机、登录、系统权限、不可恢复数据、外部发布或其他明确风险动作保留人工确认。",
             self.member_rules()
         ))
     }
@@ -133,9 +146,8 @@ pub(crate) fn selection(session: &Session, text: &str, cx: &App) -> Result<Optio
     if session.extension_overrides.task.as_ref() == Some(&task) {
         return Ok(None);
     }
-    if session.has_history() || session.is_running() || session.extension_overrides.task.is_some() {
-        return Err("请在新对话中开始插件任务，当前草稿已保留".into());
-    }
+    // An existing conversation can start or switch a plugin task. The
+    // changed overrides relaunch the idle agent on its native resume.
     let mut choices = session.extension_overrides.clone();
     choices.task = Some(task.clone());
     super::resolve_for(

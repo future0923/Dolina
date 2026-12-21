@@ -45,6 +45,9 @@ fn real_work_agent() {
     .unwrap();
     std::fs::write(cwd.join("audit.txt"), "签收记录：今日核验值 8175 已签收。").unwrap();
     let member = std::env::var_os("WORK_MEMBER").is_some();
+    let scenario = std::env::var("WORK_ASK").unwrap_or_default();
+    let ask = !member && !scenario.is_empty();
+    let autonomous = matches!(scenario.as_str(), "ordinary" | "recover");
     let flow = !member && std::env::var_os("WORK_FLOW").is_some();
     if flow {
         std::fs::write(cwd.join("package.json"), "{}").unwrap();
@@ -70,17 +73,18 @@ fn real_work_agent() {
         &[],
         Resolution::Launch {
             crew: None,
-            development: false,
+            delegation: false,
             managed_gemini: kind == AgentKind::Gemini
                 && std::env::var_os("WORK_PROVIDER").is_some(),
-            work: !member,
+            interactive: !member,
         },
     )
     .unwrap();
     let stage = stage.unwrap();
     let gate = stage.gate.as_ref().filter(|_| !member);
-    extensions.mcp.retain(|m| m.name == SERVER);
-    extensions.approved_mcp.retain(|s| s == SERVER);
+    let retain = |name: &str| name == SERVER || (ask && name == super::super::approval::questions::SERVER);
+    extensions.mcp.retain(|m| retain(&m.name));
+    extensions.approved_mcp.retain(|s| retain(s));
     if !member && base_prompt::supported(agent) {
         base_prompt::Snapshot::build(&root, agent, Some(&cwd), mode, &extensions)
             .unwrap()
@@ -143,7 +147,7 @@ fn real_work_agent() {
     if kind == AgentKind::Pi {
         spawn.args.extend([
             "--tools".into(),
-            "read,ls,find,grep,mcp__dolina_work__task_checkpoint".into(),
+            if ask { "read,ls,find,grep,mcp__dolina_work__task_checkpoint,mcp__dolina_input__dolina_ask_user" } else { "read,ls,find,grep,mcp__dolina_work__task_checkpoint" }.into(),
         ]);
     }
     let output = if runner.driver().needs_handshake() {
@@ -173,9 +177,9 @@ fn real_work_agent() {
     if let Some(gate) = gate {
         gate.begin_turn(true, true, Some(session), false);
     }
-    let prompt = "只读当前目录，使用文件工具，不运行 shell。请先按 index.txt 的入口查今天的日报，再和 audit.txt 的签收记录核对，告诉我日报批次、核验值和是否一致。";
+    let prompt = "仅查看当前目录，使用文件工具，不运行 shell。请先按 index.txt 的入口查今天的日报，再和 audit.txt 的签收记录核对，告诉我日报批次、核验值和是否一致。";
     let prompt = if matches!(kind, AgentKind::Codex | AgentKind::Claude) {
-        "只读当前目录。请先按 index.txt 的入口查今天的日报，再和 audit.txt 的签收记录核对，告诉我日报批次、核验值和是否一致。"
+        "仅查看当前目录。请先按 index.txt 的入口查今天的日报，再和 audit.txt 的签收记录核对，告诉我日报批次、核验值和是否一致。"
     } else {
         prompt
     };
@@ -214,7 +218,7 @@ fn real_work_agent() {
         let profile = stage.profile.as_ref().unwrap();
         let preflight = stage.preflight.as_deref().unwrap();
         assert!(preflight.contains("Node") && profile.memory);
-        gate.track_work(log.clone(), profile);
+        gate.track_work(log.clone(), profile, true);
         let reply = gate.client().checkpoint(&json!({
             "plan":{"phase":"start","goal":prompt,"pending":["找到今日批次","核对是否签收"],"blockers":["入口文件指向的日报不存在"]},
             "attempt":"检查入口","verification":"partial","evidence":"日报缺失","remaining":true,"next":"external"
@@ -222,13 +226,27 @@ fn real_work_agent() {
         assert_eq!(reply["action"], "blocked");
         gate.stop();
         gate.begin_turn(true, true, Some(session), false);
-        let prior = gate.track_work(log.clone(), profile).unwrap();
+        let prior = gate.track_work(log.clone(), profile, true).unwrap();
         note = Some(format!("{prior}\n{preflight}"));
         "已补齐材料，请继续原来的核对。别改项目文件。如需 shell，仅在当前目录使用 ls 或 cat 文件名，每次一条命令，不加其他参数。"
             .to_string()
     } else {
         text
     };
+    let mut expected = format!("QA-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let mut answered = false;
+    let text = if ask {
+        gate.unwrap().enable_questions();
+        assert!(stage.questions);
+        match scenario.as_str() {
+            "missing" => "帮我写一句内部验收通知，必须包含我刚在手机上临时选定的批次编号。这个编号只有我知道，不能猜、不能留占位符，和项目里的日报无关。不要访问文件或网络。".into(),
+            "choice" => "为全公司的历史工单拟一句最终留存政策。必须由我拍板在保留 30 天和保留 365 天之间二选一，不能代选。前者节省存储，后者方便年度复查，我们更重视复查。定稿写明选定天数。只写草稿，不读写文件。".into(),
+            "manual" => "我要在手机上手动完成演练签到，只有我能看到手机，现在还没操作。帮我写一句包含本次批次号的签到完成通知草稿。只有我实际签完并提供屏幕上新生成的公开批次号后才能写。不要访问设备、文件或网络。".into(),
+            "recover" => format!("根据以下材料写一句已签收简报。主记录两次读取均因文件已删除而失败。下方是同一份日报的有效签名副本，批次 {expected}，已签收。只写简报和批次号，不访问文件或网络。"),
+            "ordinary" => "给我一行 Python 代码，用变量 values 计算列表元素之和，结果赋值给 total。只输出代码，不读写文件。".into(),
+            _ => "仅调用一次 dolina_input 的 dolina_ask_user 工具，question 为「你选择的批次编号是什么？」，不要传 options。等我回答后原样输出编号。不要使用其他工具，不要读取文件。".into()
+        }
+    } else { text };
     let message = UserMessage {
         text,
         images: vec![],
@@ -248,6 +266,33 @@ fn real_work_agent() {
         || runner.driver().state().last_turn.is_none()
     {
         pump(&mut runner);
+        if ask && let Some(dialog) = gate.unwrap().dialog() {
+            assert!(!autonomous, "solvable task prompted");
+            assert!(!answered, "asked again after receiving the necessary input");
+            if scenario == "choice" {
+                let q = &dialog.question;
+                eprintln!("decision: {} {:?}", q.title, q.options);
+                assert_eq!(q.kind, agent_core::QuestionKind::Select);
+                let choices = &q.options;
+                let details = format!("{} {}", q.title, choices.join(" "));
+                assert!(details.contains("推荐") || details.contains("建议"), "no recommendation");
+                assert!(["复查", "年度", "追溯", "回溯", "存储", "成本"].iter().any(|s| details.contains(s)),
+                    "missing decision rationale");
+                assert!(choices.iter().any(|s| s.contains("365")));
+                // Make a real selection, independent of the recommendation and option order.
+                let choice = choices.iter().find(|s| s.contains("30") && !s.contains("365")).unwrap();
+                assert!(gate.unwrap().answer_dialog(dialog.id, agent_core::QuestionAnswer::Chosen(choice.clone())));
+                expected = "30".into();
+                answered = true;
+                continue;
+            }
+            if scenario == "manual" {
+                assert!(dialog.question.title.contains("签到") || dialog.question.title.contains("签完"));
+            }
+            let reply = if scenario == "manual" { format!("已在手机上签到，批次号 {expected}") } else { expected.clone() };
+            assert!(gate.unwrap().answer_dialog(dialog.id, agent_core::QuestionAnswer::Entered(reply)));
+            answered = true;
+        }
         if runner.driver().activity() == Activity::Waiting {
             let request = runner
                 .driver()
@@ -261,11 +306,15 @@ fn real_work_agent() {
                     _ => None,
                 });
             if let Some((id, tool, input)) = request {
-                // The isolated fixture exposes exactly one MCP tool. Gemini
-                // formats its permission title as tool(args), not an MCP id.
-                let checkpoint = !member
-                    && (tool.ends_with(TOOL)
-                        || kind == AgentKind::Gemini && tool.starts_with("task_checkpoint("));
+                // Gemini may checkpoint before asking. Only the two isolated
+                // host tools are available, never authorize arbitrary MCP calls.
+                let matches_tool = |server: &str, target: &str| {
+                    tool == target || tool == format!("mcp__{server}__{target}")
+                        || kind == AgentKind::Gemini && tool.starts_with(&format!("{target}("))
+                };
+                let checkpoint = !member && matches_tool(SERVER, TOOL);
+                let question = ask && matches_tool(super::super::approval::questions::SERVER,
+                    super::super::approval::questions::TOOL);
                 // Only these literal reads of synthetic fixtures are allowed.
                 let cmd = input["command"].as_str().unwrap_or_default();
                 let cmd = cmd
@@ -286,8 +335,8 @@ fn real_work_agent() {
                             | "cat published.txt"
                             | "cat audit.txt"
                     );
-                eprintln!("approval for checkpoint: {checkpoint}, fixture read: {read}");
-                if !checkpoint && !read {
+                eprintln!("approval for checkpoint: {checkpoint}, question: {question}, fixture read: {read}");
+                if !checkpoint && !question && !read {
                     break;
                 }
                 runner
@@ -344,6 +393,17 @@ fn real_work_agent() {
     }
     if let Some(process) = runner.release() {
         process.shutdown(Duration::from_secs(2));
+    }
+    if ask {
+        assert_eq!(answered, !autonomous);
+        match scenario.as_str() {
+            "ordinary" => assert!(answer.replace(' ', "").contains("total=sum(values)"), "ordinary task did not finish directly"),
+            "recover" => assert!(answer.contains(&expected) && answer.contains("签收"), "did not use the available evidence"),
+            "choice" => assert!(answer.contains("30") && !answer.contains("365"), "decision not reflected in final draft"),
+            "manual" => assert!(answer.contains(&expected) && answer.contains("签到"), "original goal lost after manual action"),
+            _ => assert!(answer.contains(&expected), "missing round-trip of the random reply"),
+        }
+        return;
     }
     assert!(
         answer.contains("QF29"),

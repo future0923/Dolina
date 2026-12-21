@@ -14,7 +14,7 @@ open target/Dolina.app
 
 在仓库根目录运行 `script/run-acceptance-macos.sh`。它会退出上一份专用验收实例，构建当前代码，再打开「Dolina 验收实例」。`script/package-macos.sh --acceptance` 默认把应用放在 `~/Library/Application Support/Dolina Acceptance/<仓库路径摘要>/`，最后一行输出应用路径。测试用的主目录、项目、会话和设置保存在应用旁的 `dolina-profile`，重新构建时保留。这样即使仓库在「文稿」中，验收实例也不必访问仓库来初始化自己的数据。旧的 `target/acceptance/dolina-profile` 保留在原处，不自动导入。验收实例关闭 Dolina 的登录钥匙串读写。
 
-验收包默认优先使用本机的 Apple Development 证书，找不到时使用临时签名。可用 `DOLINA_LOCAL_CODESIGN_IDENTITY` 指定证书指纹，或设为 `-` 使用临时签名。显式指定的发布签名仍然优先。
+本机构建的正式应用和验收包都默认优先使用本机的 Apple Development 证书，找不到时使用临时签名。临时签名每次构建都会变化，macOS 会把升级后的应用当成新应用，重新询问「文稿」等文件夹权限，插件服务会一直等这个弹框，表现为连接超时。可用 `DOLINA_LOCAL_CODESIGN_IDENTITY` 指定证书指纹，或设为 `-` 使用临时签名。显式指定的发布签名仍然优先。
 
 正式应用使用 `~/Library/Application Support/Dolina` 和独立的钥匙串服务。首次启动不会迁移旧应用的数据，也不会扫描已有的 Pi 会话。只有显式设置 `DOLINA_IMPORT_PI_HISTORY=1` 启动时才会导入 Pi 会话索引。Magpie 使用 `~/.dolina/magpie.json`，其插件固定安装在 `~/.dolina/magpie-agent-dolina`。
 

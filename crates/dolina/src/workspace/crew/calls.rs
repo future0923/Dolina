@@ -22,6 +22,7 @@ struct Live {
     agent: AgentKind,
     name: String,
     parent_mode: PermissionMode,
+    parent_agent: AgentKind,
     session: Entity<Session>,
     reply: std::sync::mpsc::Sender<Result<String, String>>,
     users_before: usize,
@@ -29,6 +30,14 @@ struct Live {
     seen_busy: bool,
     notice: Option<String>,
     _subscriptions: [Subscription; 3],
+}
+
+impl Live {
+    fn valid(&self, parent: &Session, cx: &App) -> bool {
+        parent.is_running() && parent.mode() == self.parent_mode && parent.agent == self.parent_agent
+            && parent.cwd == self.session.read(cx).cwd
+            && !parent.extension_overrides.mcp_off.contains(call::SERVER)
+    }
 }
 
 impl Calls {
@@ -79,12 +88,30 @@ impl Workspace {
         }
         match request.tool.as_str() {
             "list_agents" => return Some(Ok(if roles.is_empty() { "没有可以调用的智能体。".into() } else { call::roster(&refs) })),
-            "call_agent" => {}
+            "call_agent" | call::DELEGATE => {}
             other => return Some(Err(format!("不支持 {other}"))),
         }
         let name = request.args["name"].as_str().unwrap_or_default().trim();
         let task = request.args["task"].as_str().unwrap_or_default().trim().to_owned();
-        let Some(mut role) = roles.iter().find(|role| role.name == name).cloned() else {
+        let parent = origin.read(cx);
+        let Some(room) = parent.conversation_id() else {
+            return Some(Err("发起调用的对话尚未建立。".into()));
+        };
+        let temporary = request.tool == call::DELEGATE;
+        let mut role = if temporary {
+            if !parent.may_delegate() { return Some(Err("当前会话无法委派。".into())); }
+            let Some(index @ 1..=3) = request.args["index"].as_u64() else {
+                return Some(Err("子任务编号无效。".into()));
+            };
+            data::Role {
+                name: format!("临时成员 {index}"), engine: parent.descriptor().id.into(),
+                temp: true, memory: true,
+                task: "在当前项目中只处理分配的任务，避免干扰其他成员。".into(),
+                ..data::Role::following()
+            }
+        } else if let Some(role) = roles.iter().find(|role| role.name == name) {
+            role.clone()
+        } else {
             return Some(Err(format!("没有名为「{name}」的可调用智能体。可以调用：\n{}", call::roster(&refs))));
         };
         if task.is_empty() { return Some(Err("请在 task 里写明要它做什么。".into())); }
@@ -92,32 +119,33 @@ impl Workspace {
             return Some(Err(format!("{} 当前不可用。", engine_name(&role.engine))));
         };
         if !self.crew_slot(agent, cx) { return Some(Err("现在没有空闲的 Agent 名额，请稍后再调用或自己完成。".into())); }
-        let model = if role.model.is_empty() { None } else {
+        let model = if temporary { parent.model(cx) } else if role.model.is_empty() { None } else {
             match Group::models_for(agent, cx).into_iter().find(|model| model.id == role.model && (role.provider.is_empty() || model.provider == role.provider)) {
                 Some(model) => Some(model),
                 None => return Some(Err(format!("找不到「{}」指定的模型 {}。", role.name, role.model))),
             }
         };
-        let label = model.as_ref().map_or_else(|| "默认模型".to_owned(),
-            |model| if model.name.trim().is_empty() { model.id.clone() } else { model.name.clone() });
-        call::remember(Shown { name: role.name.clone(), task: task.clone(),
-            source: format!("{} · {} · {label}", role.revision_name(), engine_name(&role.engine)) });
-        if (request.args["read_only"].as_bool() == Some(true)
-            || matches!(origin.read(cx).mode(), PermissionMode::ReadOnly | PermissionMode::Plan))
+        if !temporary {
+            let label = model.as_ref().map_or_else(|| "默认模型".to_owned(),
+                |model| if model.name.trim().is_empty() { model.id.clone() } else { model.name.clone() });
+            call::remember(Shown { name: role.name.clone(), task: task.clone(),
+                source: format!("{} · {} · {label}", role.revision_name(), engine_name(&role.engine)) });
+        }
+        if matches!(parent.mode(), PermissionMode::ReadOnly | PermissionMode::Plan)
             && role.access == data::Access::Inherit {
             role.access = data::Access::Snapshot;
         }
-        let parent_mode = origin.read(cx).mode();
-        let cwd = origin.read(cx).cwd.clone();
-        let room = origin.read(cx).conversation_id();
-        let session = cx.new(|cx| Session::delegate(cwd.clone(), agent, room, cx));
-        session.update(cx, |session, cx| {
-            if role.access == data::Access::Inherit {
-                session.inherit_permissions(&origin, cx);
-            }
-            if let Some(model) = model { session.set_model(model, cx); }
-            session.extension_overrides.memory_off |= !role.memory;
-        });
+        let parent_mode = parent.mode();
+        let parent_agent = parent.agent;
+        let cwd = parent.cwd.clone();
+        let session = cx.new(|cx| Session::delegate(cwd, agent, Some(room), cx));
+        if let Err(error) = session.update(cx, |session, cx| {
+            session.configure_delegate(&origin, &role, cx);
+            if let Some(model) = model { session.apply_route(model, cx)?; }
+            Ok::<_, String>(())
+        }) {
+            return Some(Err(error));
+        }
         let users_before = session.read(cx).turns();
         let observe = cx.observe(&session, |this, member, cx| this.crew_call_changed(member, cx));
         let events = cx.subscribe(&session, |this, member, event: &SessionEvent, _| {
@@ -131,14 +159,13 @@ impl Workspace {
         }
         let watch = cx.observe(&origin, |this, parent, cx| {
             let invalid: Vec<_> = this.crew.calls.live.iter().filter(|call|
-                call.origin.entity_id() == parent.entity_id() &&
-                (!parent.read(cx).is_running() || parent.read(cx).mode() != call.parent_mode))
+                call.origin.entity_id() == parent.entity_id() && !call.valid(parent.read(cx), cx))
                 .map(|call| call.session.clone()).collect();
             for child in invalid { this.crew_call_changed(child, cx); }
         });
-        self.crew.calls.live.push(Live { origin: origin.downgrade(), agent, name: role.name.clone(), parent_mode, session: session.clone(), reply: request.reply.clone(), users_before,
+        self.crew.calls.live.push(Live { origin: origin.downgrade(), agent, name: role.name.clone(), parent_mode, parent_agent, session: session.clone(), reply: request.reply.clone(), users_before,
             started: Instant::now(), seen_busy: false, notice: None, _subscriptions: [observe, events, watch] });
-        let sent = session.update(cx, |session, cx| session.submit(prompt, Submission::Send, cwd, false, cx));
+        let sent = session.update(cx, |session, cx| session.submit(prompt, Submission::Send, project, false, cx));
         if !sent {
             let index = self.crew.calls.live.iter().position(|live| live.session == session)?;
             let live = self.crew.calls.live.remove(index);
@@ -152,10 +179,8 @@ impl Workspace {
         let Some(index) = self.crew.calls.live.iter().position(|live| live.session == member) else { return };
         let live = &mut self.crew.calls.live[index];
         let origin = live.origin.upgrade();
-        let abandoned = origin.as_ref().is_none_or(|origin| {
-            let s = origin.read(cx);
-            !s.is_running() || s.mode() != live.parent_mode || s.cwd != member.read(cx).cwd
-        }) || live.started.elapsed() > call::LIMIT;
+        let abandoned = origin.as_ref().is_none_or(|origin| !live.valid(origin.read(cx), cx))
+            || live.started.elapsed() > call::LIMIT;
         if let Some(parent) = origin {
             let pending = !abandoned && member.read(cx).has_request();
             parent.update(cx, |s, cx| s.relay_request(&member, &live.name, pending, cx));

@@ -387,14 +387,14 @@ impl Pane {
         let very_narrow = self.width < 480.;
         Button::new("mode-picker").custom(picker_variant(color(theme::SLATE), cx))
             .h(px(28.)).px(px(8.)).rounded(px(8.)).text_size(px(13.))
-            .tooltip("群聊成员只读，不改动任何东西")
+            .tooltip("群聊成员只讨论，不改动任何东西")
             .child(h_flex().gap(px(6.)).child(Icon::new(Lucide::Lock).size(px(14.)))
-                .when(!very_narrow, |row| row.child("成员只读"))
+                .when(!very_narrow, |row| row.child("成员只讨论"))
                 .child(Icon::new(Lucide::ChevronDown).size(px(14.)).text_color(color(theme::FAINT))))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, |menu, _, _| {
-                menu.label("群聊成员只读").item(PopupMenuItem::element(|_, _| div().w(px(276.)).py(px(4.)).text_size(px(12.5)).line_height(relative(1.55))
+                menu.label("群聊成员只讨论").item(PopupMenuItem::element(|_, _| div().w(px(276.)).py(px(4.)).text_size(px(12.5)).line_height(relative(1.55))
                     .text_color(color(theme::MUTED))
-                    .child("成员可以读文件、搜索、跑只读命令，不改文件，也不需要你审批。要动手时，在总结上点「交给 Agent 执行」，开一个有权限的单聊。"))
+                    .child("成员可以看文件、搜索、跑不改动内容的命令，不改文件，也不需要你审批。要动手时，在总结上点「交给 Agent 执行」，开一个有权限的单聊。"))
                     .disabled(true)).min_w(px(300.))
             })
             .into_any_element()
@@ -657,7 +657,7 @@ impl Pane {
                 .child(flow(true, "先互相回应，再总结", &["各自回答", "互相回应", "主持人总结"])))
             .child(h_flex().gap(px(7.)).pl(px(2.)).text_size(px(12.)).text_color(color(theme::FAINT))
                 .child(Icon::new(Lucide::Lock).size(px(12.)).flex_none())
-                .child("成员只读：可以读文件、搜索、跑只读命令，不改任何东西。要动手时，在总结上点「交给 Agent 执行」。"))
+                .child("成员只讨论：可以看文件、搜索、跑不改动内容的命令，不改任何东西。要动手时，在总结上点「交给 Agent 执行」。"))
             .test_support()
             .into_any_element()
     }
@@ -1730,7 +1730,7 @@ impl Render for ExecuteDialog {
             .child(text).when_some(aside, |row, aside| row.child(div().text_color(color(theme::FAINT)).child(aside)));
         let body = v_flex().flex_none()
             .child(div().mt(px(8.)).text_size(px(13.)).line_height(relative(1.5)).text_color(color(theme::MUTED))
-                .child("按这版总结开一个新的单聊，由一位 Agent 在项目里动手。群聊保持只读，不受影响。"))
+                .child("按这版总结开一个新的单聊，由一位 Agent 在项目里动手。群聊本身不改动项目，不受影响。"))
             .child(v_flex().mt(px(16.)).child(label("在哪个项目", chat.then_some("这个群聊没有关联项目，选一个")))
                 .child(h_flex().flex_wrap().gap(px(6.)).children(projects)
                     .when(self.projects.is_empty(), |row| row.child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child("还没有项目，先在侧栏打开一个项目。")))))

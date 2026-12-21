@@ -76,6 +76,11 @@ impl Runs {
             handed: HashMap::new() }
     }
 
+    #[cfg(all(test, feature = "ui-test"))]
+    pub(super) fn test_members(&self) -> impl Iterator<Item = &Entity<Session>> {
+        self.members.iter().map(|m| &m.session)
+    }
+
     /// Runs waiting on the user: approvals, checks and failures.
     /// Whether a conversation's key holds a lease, for tests.
     #[cfg(test)]
@@ -131,6 +136,29 @@ pub(super) fn reply(session: &Session, users_before: usize) -> (String, &'static
         _ => "正在思考",
     };
     (text, phase)
+}
+
+/// Linked sessions do not select the chat default on submit. An explicit
+/// role selection wins, and native models must stay with their own engine.
+fn member_model(role: &data::Role, agent: AgentKind, origin: Option<&Entity<Session>>, cx: &App)
+    -> Result<Option<agent_core::ModelInfo>, String>
+{
+    if !role.model.is_empty() {
+        return Group::models_for(agent, cx).into_iter()
+            .find(|m| m.id == role.model && (role.provider.is_empty() || m.provider == role.provider))
+            .map(Some).ok_or_else(|| format!("找不到角色指定的模型 {}", role.model));
+    }
+    if role.version != 0 || role.access != data::Access::Inherit { return Ok(None); }
+    let host = cx.global::<AgentHost>();
+    let current = origin.and_then(|parent| {
+        let source = parent.read(cx);
+        // register_delegation creates history even before the first chat turn.
+        // An implicit runtime default there is not a selection by the user.
+        source.model(cx).filter(|m| m.provider.starts_with("pg-")
+            || source.agent == agent && (source.state().model.is_some() || m.provider.starts_with("native:")))
+    });
+    Ok(current.filter(|m| host.catalog.why(agent, m).is_none())
+        .or_else(|| host.default_choice(agent).filter(|m| host.catalog.why(agent, m).is_none())))
 }
 
 impl Workspace {
@@ -318,22 +346,26 @@ impl Workspace {
         let Some(run) = self.crew.runs.journal.run_mut(id) else { return true };
         let cwd = run.project.clone();
         let room = run.conversation.or_else(|| uuid::Uuid::parse_str(&run.id).ok()).unwrap_or_else(uuid::Uuid::new_v4);
-        let model = (!role.model.is_empty()).then(|| Group::models_for(agent, cx).into_iter()
-            .find(|model| model.id == role.model && (role.provider.is_empty() || model.provider == role.provider)));
-        if let Some(None) = model {
-            let note = format!("找不到角色指定的模型 {}", role.model);
+        let session = cx.new(|cx| Session::delegate(cwd.clone(), agent, Some(room), cx));
+        if let Err(note) = session.update(cx, |session, cx| {
+            if let Some(origin) = &origin {
+                session.configure_delegate(origin, &role, cx);
+            } else {
+                session.extension_overrides.memory_off |= !role.memory;
+            }
+            if let Some(model) = member_model(&role, agent, origin.as_ref(), cx)? {
+                session.apply_route(model, cx)?;
+            }
+            Ok::<_, String>(())
+        }) {
             match job { Some(index) => run.fail(index, note), None => run.lead_failed(note) }
             if let Some(lease) = lease { self.crew.runs.journal.observe(id, lease, Lease::Exited); }
             return true;
         }
-        let session = cx.new(|cx| Session::delegate(cwd.clone(), agent, Some(room), cx));
-        session.update(cx, |session, cx| {
-            if role.access == data::Access::Inherit && let Some(origin) = &origin {
-                session.inherit_permissions(origin, cx);
-            }
-            if let Some(Some(model)) = model { session.set_model(model, cx); }
-            session.extension_overrides.memory_off |= !role.memory;
-        });
+        let prompt = match origin.as_ref().and_then(|s| s.read(cx).extension_overrides.task.as_ref()) {
+            Some(task) => format!("{}\n{prompt}", task.member_rules()),
+            None => prompt,
+        };
         let users_before = session.read(cx).turns();
         let observe = cx.observe(&session, |this, member, cx| this.crew_member_changed(member, cx));
         let events = cx.subscribe(&session, |this, member, event: &SessionEvent, _| {
@@ -666,11 +698,7 @@ impl Workspace {
             Act::Keep => {
                 let Some(run) = self.crew.runs.journal.run(&id) else { return };
                 let Some(job) = run.jobs.first() else { return };
-                let mut role = job.seat.role.clone();
-                role.name.clear();
-                role.task = format!("{}\n只读检查，给出结论、证据位置和仍需核实的事项。", run.text.trim());
-                role.auto = true;
-                role.temp = false;
+                let role = job.seat.role.from_temporary(&run.text);
                 self.open_role(role, super::editor::Origin::Keep, window, cx);
             }
         }
@@ -1058,9 +1086,47 @@ mod excerpt_tests {
 
     #[test]
     fn skips_headings_and_label_lines() {
-        let answer = "## 审查结论（先说清楚证据边界）\n\n---\n\n**本次委派没有附带任何「实现材料」**：任务描述里只有分析型提问。我在只读环境下无法打开文件。\n\n### 1. 网络重试";
+        let answer = "## 审查结论（先说清楚证据边界）\n\n---\n\n**本次委派没有附带任何「实现材料」**：任务描述里只有分析型提问。我在当前环境下无法打开文件。\n\n### 1. 网络重试";
         assert_eq!(excerpt(answer), "本次委派没有附带任何「实现材料」：任务描述里只有分析型提问。");
         assert_eq!(excerpt("**审查结论**\n\n幂等键必须在首次发起前生成并随重试复用。"), "幂等键必须在首次发起前生成并随重试复用。");
         assert_eq!(excerpt("## 只有标题"), "只有标题");
     }
+}
+
+#[cfg(all(test, feature = "ui-test"))]
+#[gpui_kit::test]
+fn first_manual_delegation_respects_model_selection(cx: &mut gpui_kit::TestAppContext) {
+    use crate::host::{AgentRuntime, AgentStatus};
+    use crate::workspace::ui_tests::{fixture_window, palette_host};
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    cx.update(|cx| {
+        let host = cx.global_mut::<AgentHost>();
+        let native = agent_core::ModelInfo { id: "local".into(), provider: "provider".into(), ..Default::default() };
+        host.replace(AgentKind::Pi, AgentRuntime { status: AgentStatus::Ready,
+            models: vec![native.clone()], default_model: Some(native), ..Default::default() });
+        host.catalog.providers = vec![serde_json::from_value(serde_json::json!({
+            "id": "shared", "name": "Shared", "base_url": "http://127.0.0.1:1",
+            "api": "Completions", "key": "None", "managed": false, "models": [{"id":"first"}, {"id":"second"}]
+        })).unwrap()];
+        host.catalog.default_model = Some(("pg-shared".into(), "first".into()));
+    });
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.update(|_, cx| {
+        let parent = workspace.read(cx).focused_session(cx).unwrap();
+        let role = super::delegate::temp_role(AgentKind::Pi);
+        parent.update(cx, |session, _| session.register_delegation("检查", cwd.path().into()).unwrap());
+        let model = |agent, cx: &App| member_model(&role, agent, Some(&parent), cx).unwrap();
+        assert_eq!(model(AgentKind::Pi, cx).unwrap().id, "first");
+        let provider = &cx.global::<AgentHost>().catalog.providers[0];
+        let choice = provider.info(&provider.models[1]);
+        parent.update(cx, |session, cx| session.apply_route(choice, cx).unwrap());
+        assert_eq!(model(AgentKind::Claude, cx).unwrap().id, "second");
+        let host = cx.global_mut::<AgentHost>();
+        host.catalog.offline.insert("shared".into());
+        assert!(model(AgentKind::Claude, cx).is_none());
+        cx.global_mut::<AgentHost>().catalog.default_model = Some(("native:pi:provider".into(), "local".into()));
+        assert!(model(AgentKind::Claude, cx).is_none());
+        assert_eq!(model(AgentKind::Pi, cx).unwrap().id, "local");
+    });
 }

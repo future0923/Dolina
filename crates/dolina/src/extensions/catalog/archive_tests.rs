@@ -278,6 +278,25 @@ fn native_service_requires_consent_and_rejects_swapped_or_unsigned_upgrades() {
 }
 
 #[test]
+fn review_copy_keeps_staged_files_for_the_open_dialog() {
+    let profile = tempfile::tempdir().unwrap();
+    let root = profile.path();
+    let archive = root.join("desktop.tar");
+    signed(json!({
+        "manifestVersion":1, "id":"example.review-copy", "name":"Review copy",
+        "api":"^1.6","execution":"declarative","version":"1.0.0","files":["main.mjs"],
+        "contributes":{"mcpServers":{"fixture":{"command":"node","args":["${PLUGIN_ROOT}/main.mjs"]}}}
+    }), &archive);
+    let shown = plugin_source(archive.to_str().unwrap()).unwrap();
+    assert!(install_reviewed_plugin(root, shown.clone(), false).is_err());
+    assert!(shown.staged.path().join("main.mjs").is_file());
+    install_reviewed_plugin(root, shown.clone(), true).unwrap();
+    assert!(shown.staged.path().join("main.mjs").is_file());
+    assert_eq!(shown.plugin.name, "Review copy");
+    assert!(current(root).desktop.is_some());
+}
+
+#[test]
 fn desktop_market_requires_bound_receipts_consent_and_monotonic_updates() {
     let profile = tempfile::tempdir().unwrap();
     let root = profile.path();

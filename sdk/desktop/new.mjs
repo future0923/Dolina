@@ -51,7 +51,7 @@ for await (const line of createInterface({input:process.stdin})) {
 }
 `);
   write('.gitignore', '/build/\n*.pem\n*.dolina\n');
-  write('README.md', '# ' + id + '\n\n编辑 view.rs 开发 GPUI 页面，service/ 提供只读 ping。\n\n' +
+  write('README.md', '# ' + id + '\n\n编辑 view.rs 开发 GPUI 页面，service/ 提供查询用的 ping。\n\n' +
     '在本目录构建，SDK 指向与客户端匹配的开发包。\n\n' +
     '    mkdir -p build\n    node "$SDK/module.mjs" --source . --out "$PWD/build/page.dylib" > build/module.json\n\n' +
     '把 service/、页面和构建回执交给发行方审核签发。用户只安装签名的 .dolina 包。\n');

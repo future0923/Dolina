@@ -66,7 +66,7 @@ static DESCRIPTOR: AgentDescriptor = AgentDescriptor {
         ModeEntry {
             mode: PermissionMode::Plan,
             label: "规划",
-            description: "只读，先给方案，你同意后再动手",
+            description: "先看代码给方案，你同意后再动手",
         },
         ModeEntry {
             mode: PermissionMode::Ask,

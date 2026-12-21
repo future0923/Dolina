@@ -232,7 +232,7 @@ pub(crate) fn session_menu(session: &Entity<crate::session::Session>, cx: &App) 
                     }
                 } else if hit(&item.name, "MCP 服务") {
                     let detail = if state.mode() == agent_core::PermissionMode::ReadOnly {
-                        "只读模式：只开放只读工具".into()
+                        "当前权限只开放读取类工具".into()
                     } else if let Some(plugin) = library
                         .plugins
                         .iter()
@@ -263,7 +263,7 @@ pub(crate) fn session_menu(session: &Entity<crate::session::Session>, cx: &App) 
                         &binding,
                         SessionToggle::Mcp(name.clone()),
                         target.name.clone(),
-                        format!("插件「{}」· 只读：读单条、按编号查、我的待办", target.name),
+                        format!("插件「{}」· 可查看：读单条、按编号查、我的待办", target.name),
                         !selection.mcp_off.contains(&name),
                     ))
                     .collect::<Vec<_>>()
@@ -287,7 +287,7 @@ pub(crate) fn session_menu(session: &Entity<crate::session::Session>, cx: &App) 
                             format!("来自 {} 自己的配置，可只对本次对话关闭", descriptor.label))
                     } else {
                         (format!("{} 自己加载 {} 个", descriptor.label, own.len()),
-                            format!("这里只读，改动请去 {} 自己的配置", descriptor.label))
+                            format!("在这里只能查看，改动请去 {} 自己的配置", descriptor.label))
                     };
                     let folded = compact_row(
                         if toggles_own { IconName::Server } else { IconName::Lock },
@@ -352,9 +352,7 @@ pub(crate) fn session_menu(session: &Entity<crate::session::Session>, cx: &App) 
                     && item.scope.includes(&project)
                     && item.for_agent(descriptor.id)
                     && library.owner_active(item.owner.as_deref(), &project, &selection.plugin_on)
-                    && !owned.skills.iter().any(|entry| {
-                        entry.name == item.name && entry.agent.is_none_or(|id| id == descriptor.id)
-                    })
+                    && !owned.skills.iter().any(|entry| entry.name == item.name && entry.native(descriptor.id))
             };
             let skills = library
                 .skills

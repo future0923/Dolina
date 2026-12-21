@@ -16,10 +16,12 @@ if [[ "${1:-}" == --acceptance ]]; then
 fi
 binary="${1:-}"
 output="${2:-$default_output}"
-# Keep the acceptance app's signing identity stable across rebuilds when possible.
-# Other packages retain their existing signing policy.
+# Keep local builds on a stable signing identity when one is available. An ad hoc
+# signature changes with every build, so macOS treats each upgrade as a new app
+# and asks again for folders such as Documents. Plugin services wait on that
+# prompt and time out. Release builds still use DOLINA_CODESIGN_IDENTITY.
 local_identity=-
-if [[ "$executable" == dolina-acceptance && "${DOLINA_CODESIGN_IDENTITY:--}" == "-" ]]; then
+if [[ "${DOLINA_CODESIGN_IDENTITY:--}" == "-" ]]; then
     local_identity="${DOLINA_LOCAL_CODESIGN_IDENTITY:-}"
     if [[ -z "$local_identity" ]]; then
         identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"

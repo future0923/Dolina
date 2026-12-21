@@ -195,71 +195,6 @@ mod edit_tests {
     }
 }
 
-pub(super) fn login_row(
-    server: &super::super::Mcp,
-    cx: &mut Context<Workspace>,
-) -> Option<AnyElement> {
-    if !matches!(server.transport, Transport::Http { .. })
-        || server.secret_name.is_some()
-        || server.options.dynamic_registration.is_none() && server.oauth_client.is_none()
-    {
-        return None;
-    }
-    let client = server.oauth_client.as_ref();
-    let label = client.map_or_else(
-        || "自动注册的 OAuth 客户端".to_owned(),
-        |config| {
-            format!(
-                "自己的 OAuth 客户端 · {}{}",
-                config.client_id.chars().take(8).collect::<String>(),
-                if config.has_secret {
-                    " · 密钥在钥匙串"
-                } else {
-                    ""
-                }
-            )
-        },
-    );
-    Some(
-        h_flex()
-            .flex_wrap()
-            .gap(px(8.))
-            .px(px(14.))
-            .py(px(8.))
-            .border_t_1()
-            .border_color(color(theme::LINE_SOFT))
-            .text_size(px(12.5))
-            .child(dim("登录"))
-            .child(label)
-            .child(command(
-                format!("client-{}", server.name),
-                IconName::Key,
-                if client.is_some() {
-                    "更换"
-                } else {
-                    "使用自己的客户端"
-                },
-                false,
-                FormKind::McpClient(server.clone()),
-                cx,
-            ))
-            .when(
-                client.is_some() && server.options.dynamic_registration == Some(true),
-                |row| {
-                    row.child(command(
-                        format!("auto-{}", server.name),
-                        IconName::RefreshCw,
-                        "改回自动注册",
-                        false,
-                        FormKind::McpAuto(server.clone()),
-                        cx,
-                    ))
-                },
-            )
-            .into_any_element(),
-    )
-}
-
 fn dim(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.))
@@ -1325,7 +1260,7 @@ impl McpDialog {
         } else if let Some(t) = &self.tested {
             (
                 format!(
-                    "找到 {} 个工具 · {} 个只读 · 已开放 {} 个",
+                    "找到 {} 个工具 · {} 个读取类 · 已开放 {} 个",
                     t.tools.len(),
                     t.tools.iter().filter(|tool| tool.read_only).count(),
                     t.tools
@@ -1428,7 +1363,7 @@ impl McpDialog {
                         })
                         .child(
                             dim(if tool.read_only {
-                                "只读"
+                                "读取"
                             } else {
                                 "会改动"
                             })
@@ -1470,7 +1405,7 @@ impl McpDialog {
         body.child(line("给哪些 Agent 用", agent_field))
             .child(labeled(
                 "工具",
-                Some("没标只读的按会改动处理，只读模式下不开放"),
+                Some("没标为读取的按会改动处理，每次调用前确认"),
                 results,
             ))
     }

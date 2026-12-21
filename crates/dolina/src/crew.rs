@@ -31,7 +31,7 @@ pub enum Hue { #[default] Blue, Violet, Teal, Orange, Green, Slate }
 pub enum Access { #[default] Input, Snapshot, Inherit }
 
 impl Access {
-    pub fn label(self) -> &'static str { match self { Self::Input => "指定输入", Self::Snapshot => "只读快照", Self::Inherit => "跟随主会话" } }
+    pub fn label(self) -> &'static str { match self { Self::Input => "指定输入", Self::Snapshot => "项目快照", Self::Inherit => "跟随主会话" } }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +102,22 @@ pub struct Role {
 }
 
 impl Role {
+    /// Defaults for a newly authored role. Deserialization of existing roles
+    /// intentionally keeps its own defaults and never upgrades a saved grant.
+    pub fn following() -> Self {
+        Self { access: Access::Inherit, tools: Tools::Search, ..Self::default() }
+    }
+
+    /// Saving a temporary run creates a fresh role. Never copy a historical
+    /// run's execution policy or append host instructions to the user's text.
+    pub fn from_temporary(&self, text: &str) -> Self {
+        Self {
+            engine: self.engine.clone(), model: self.model.clone(), provider: self.provider.clone(),
+            glyph: self.glyph, hue: self.hue, task: text.trim().to_owned(), auto: true,
+            ..Self::following()
+        }
+    }
+
     pub fn pin(&self) -> Pin { Pin { id: self.id.clone(), version: self.version } }
     pub fn revision_name(&self) -> String { format!("{} · v{}", self.name, self.version) }
 }

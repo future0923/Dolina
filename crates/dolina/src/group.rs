@@ -782,7 +782,7 @@ const FREE_REPLY: &str = "按用户要求自由回答。群聊不限定正文的
 
 fn brief(project: Option<&str>, latest: Option<&str>) -> String {
     let mut text = String::from("你是 Dolina 群聊里的一位成员，和其他几位 Agent 一起回答同一个问题。\n\
-        - 只读：可以读文件、搜索、运行只读命令；不要修改任何文件，也不要请求权限。\n");
+        - 只讨论：可以看文件、搜索、运行不改动内容的命令，不要修改任何文件，也不要请求权限。\n");
     match project {
         Some(name) => text.push_str(&format!("- 工作目录是项目「{name}」，需要时可以读代码。\n")),
         None => text.push_str("- 这次讨论没有关联项目，工作目录是空的，不需要读文件。\n"),
@@ -1078,7 +1078,7 @@ impl Session {
         if let Some((item_id, approval)) = pending {
             member.update(cx, |session, cx| {
                 if approval {
-                    session.answer_approval(item_id, ApprovalChoice::Deny, None, "群聊成员只读，不能改动任何东西；请直接回答。".into(), cx);
+                    session.answer_approval(item_id, ApprovalChoice::Deny, None, "群聊成员只讨论，不能改动任何东西，请直接回答。".into(), cx);
                 } else {
                     session.answer_dialog(item_id, QuestionAnswer::Cancelled, cx);
                 }

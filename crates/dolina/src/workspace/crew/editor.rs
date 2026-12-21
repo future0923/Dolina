@@ -347,7 +347,7 @@ impl Workspace {
         let Some(library) = &self.crew.library else { return; };
         let role = match &id {
             Some(id) => match library.newest_role(id) { Some(role) => role.clone(), None => return },
-            None => data::Role { id: data::new_id(), engine: cx.global::<AgentHost>().draft_agent().descriptor().id.into(), auto: true, access: data::Access::Inherit, tools: data::Tools::Search, ..Default::default() },
+            None => data::Role { id: data::new_id(), engine: cx.global::<AgentHost>().draft_agent().descriptor().id.into(), auto: true, ..data::Role::following() },
         };
         self.open_role(role, Origin::Plain, window, cx);
     }

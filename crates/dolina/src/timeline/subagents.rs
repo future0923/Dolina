@@ -30,7 +30,7 @@ pub(crate) fn member_row(
     cx: &mut App,
 ) -> Option<AnyElement> {
     // The transcript spaces its children. Merged tools must not occupy a row.
-    if group_head(&session.read(cx).items, index).is_some_and(|head| head != index) {
+    if step_group::locate(session.read(cx), index).is_some_and(|span| span.head != index) {
         return None;
     }
     Some(render_item(

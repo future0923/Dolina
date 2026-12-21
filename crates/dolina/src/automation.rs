@@ -475,11 +475,11 @@ pub async fn execute(run: Execution, executor: gpui_kit::BackgroundExecutor) -> 
             spawn.args.extend(["-c".into(), "web_search=\"disabled\"".into(), "-c".into(), "allow_login_shell=false".into()]);
             isolated = Some(home);
         }
-        _ => return Err("此智能体不支持只读自动化".into()),
+        _ => return Err("此智能体不支持自动化".into()),
     }
     let log = crate::store::conversation_store().stages(run.chat);
     let mut runner = StageRunner::new(adapter.create_driver(DriverOptions { title: Some(run.plan.name), resume: None, mode }), Some(log));
-    runner.note(Level::Info, "由自动化运行 · 只读".into());
+    runner.note(Level::Info, "由自动化运行 · 不改文件".into());
     if runner.log_path().is_none() { return Err("无法保存运行对话".into()); }
     let output = runner.start_with_launch(&spawn, &launch).map_err(|error| format!("无法启动智能体：{error}"))?;
     let started = Instant::now();
@@ -490,13 +490,13 @@ pub async fn execute(run: Execution, executor: gpui_kit::BackgroundExecutor) -> 
             let Ok(frame) = output.try_recv() else { break; };
             runner.receive(frame);
             let driver = runner.driver();
-            if driver.state().mode != mode { break 'running Err("智能体未保持只读权限，本次已停止。".into()); }
+            if driver.state().mode != mode { break 'running Err("智能体切换了运行权限，本次已停止。".into()); }
             if let Some(detail) = driver.items().iter().find_map(|item| match &item.kind {
                 ItemKind::Question(_) => Some("智能体需要人工输入，本次已停止。".into()),
                 ItemKind::Tool(tool) if tool.approval_request.is_some() || tool.status == ToolStatus::Denied
                     || (run.agent == AgentKind::Pi && !matches!(tool.name.as_str(), "read" | "grep" | "find" | "ls"))
                     || (run.agent == AgentKind::Codex && matches!(tool.name.as_str(), "fileChange" | "mcpToolCall")) =>
-                    Some("需要额外权限，只读运行已停止；没有自动授权或重试。".into()),
+                    Some("需要额外权限，本次运行已停止，没有自动授权或重试。".into()),
                 ItemKind::Notice { level: Level::Error, text } => Some(text.clone()),
                 _ => None,
             }) { break 'running Err(detail); }
@@ -513,7 +513,7 @@ pub async fn execute(run: Execution, executor: gpui_kit::BackgroundExecutor) -> 
                 if injected {model.provider = "dolina".into();}
                 if let Err(error) = runner.set_option(ChatOption::Model(model)) { break Err(error.to_string()); }
             }
-            let prompt = format!("这是 Dolina 的定时只读任务。仅为完成任务读取项目；不要修改任何文件、运行会产生写入的命令、申请额外权限或要求人工输入。只返回结果。\n\n{}", run.plan.prompt);
+            let prompt = format!("这是 Dolina 的定时任务。仅为完成任务查看项目，不要修改任何文件、运行会产生写入的命令、申请额外权限或要求人工输入。只返回结果。\n\n{}", run.plan.prompt);
             if let Err(error) = runner.send(&UserMessage { text: prompt, ..Default::default() }) { break Err(error.to_string()); }
             sent = true;
         } else if sent && finished && driver.activity() == Activity::Idle {
@@ -542,7 +542,7 @@ mod tests {
 
     fn plan(repeat: Repeat) -> Plan {
         Plan { model_route:None,job:None,id: 1, name: "测试".into(), project: "/tmp".into(), agent: "pi".into(), repeat,
-            weekday: 4, time: NaiveTime::from_hms_opt(9, 30, 0).unwrap(), prompt: "只读".into(),
+            weekday: 4, time: NaiveTime::from_hms_opt(9, 30, 0).unwrap(), prompt: "检查".into(),
             enabled: true, since: at(3, 8, 0), trigger: None, after: None }
     }
 

@@ -42,10 +42,17 @@ for (const [index, {request, link, conversation}] of cases.entries()) {
       const current = {
         ...expected,
         run: {...expected.run, ...(plan ? {sourcePlan:plan} : {}),
-          outcome:index === 0 ? 'assertion_failed' : 'passed'},
+          outcome:index === 0 ? 'assertion_failed' : 'passed', purpose:'regression', requiredChecks:[]},
+        screenshots:{total:2,steps:2,cases:0,available:1+index,purged:1-index,reasons:{}},
+        acceptance:{asserted:index===0?1:2,missing:0,missingChecks:[],unresolved:[],retried:0,
+          missingProjects:[],byProject:{
+            ios:{cases:1,missing:0,passed:index,asserted:index,required:0,missingChecks:[],invalidChecks:[]},
+            android:{cases:1,missing:0,passed:1,asserted:1,required:0,missingChecks:[],invalidChecks:[]},
+          },
+          notRun:0,unverified:0,allVerified:index===1,fullRegression:false},
         verification: [
-          {caseId:'ios-case', status:index === 0 ? 'unsuccessful' : 'assertion_recorded'},
-          {caseId:'android-case', status:'assertion_recorded'},
+          {caseId:'ios-case', attempts:1, checks:1, status:index === 0 ? 'unsuccessful' : 'assertion_recorded'},
+          {caseId:'android-case', attempts:1, checks:1, status:'assertion_recorded'},
         ],
       };
       assert.deepEqual(JSON.parse(serialized), current);

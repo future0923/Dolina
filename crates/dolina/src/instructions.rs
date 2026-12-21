@@ -974,7 +974,7 @@ impl Render for Page {
                         .child(prompt::VERSION)
                         .child(div().flex_1())
                         .child(Icon::new(IconId::Lock).size(px(13.)))
-                        .child("只读"),
+                        .child("不可编辑"),
                 )
                 .child(
                     card()

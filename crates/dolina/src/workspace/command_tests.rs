@@ -221,7 +221,7 @@ fn run_real_cli(cx: &mut TestAppContext, search: bool) {
         } else if kind == "missing" {
             "在已知文本文件 src/check.rs 中搜索 ProbeNeedle，告诉我匹配行。".to_owned()
         } else {
-            "帮我在 src 目录里找出所有包含 ProbeNeedle 的源码位置，告诉我文件名、行号和标识符的值。只读，不改文件。".to_owned()
+            "帮我在 src 目录里找出所有包含 ProbeNeedle 的源码位置，告诉我文件名、行号和标识符的值。只看，不改文件。".to_owned()
         };
         send(&mut window, &question);
         wait_for(&mut window, "bundled search", Duration::from_secs(80), |win| {

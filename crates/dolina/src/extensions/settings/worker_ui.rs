@@ -154,9 +154,8 @@ impl Form {
         }
         let consent = self.worker_consent.clone();
         self.run(window, cx, move || {
-            let mut slot = draft.lock().map_err(err)?;
-            let draft = slot.take().ok_or("安装清单已用过，请重新预览")?;
-            drop(slot);
+            // Install from a copy so the review stays on screen while busy.
+            let draft = draft.lock().map_err(err)?.clone().ok_or("安装清单已用过，请重新预览")?;
             let name = draft.plugin.name.clone();
             catalog::install_reviewed_worker(&root(), draft, consent)?;
             Ok(Outcome::WorkerSaved(name, update, desktop))
@@ -429,7 +428,7 @@ impl Form {
                         .into_iter()
                         .map(str::to_owned)
                         .chain((view.surface == dolina_plugin_api::ui::Surface::TaskSource).then_some(
-                            if crate::task_sources::shared(view) { "任务来源 · 只读" } else { "任务来源 · 写回需逐次确认" }.into()))
+                            if crate::task_sources::shared(view) { "任务来源 · 仅查看" } else { "任务来源 · 写回需逐次确认" }.into()))
                         .collect();
                     let section = if input { &mut composer } else { &mut pages };
                     section.push(row(

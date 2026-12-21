@@ -1,10 +1,12 @@
 //! Rendering one timeline row. Rows are produced lazily by the virtual list.
 //!
-//! Tool calls are drawn as one-line steps ("浏览了 / 编辑了 / 运行了") that
-//! expand on click. Consecutive reads, and consecutive edits, share one step:
-//! the first row of the run draws the whole group and the others draw nothing.
+//! Tool calls are drawn as one-line steps that expand on click. A run of quiet
+//! calls shares one step group (see `step_group`): the first row of the run
+//! draws the whole group and the others draw nothing.
 
 mod command_watch;
+pub(crate) mod step_group;
+pub(crate) mod step_plan;
 mod subagents;
 pub(crate) use subagents::{team_row, team_step, proposal_row, member_row, relay_row, Relay};
 use std::rc::Rc;
@@ -56,36 +58,6 @@ pub fn step_kind(tool_name: &str) -> StepKind {
         "bash" => StepKind::Run,
         _ => StepKind::Other,
     }
-}
-
-fn groupable(item: &Item) -> Option<StepKind> {
-    match &item.kind {
-        ItemKind::Tool(tool) if tool.approval.is_none() && tool.status != ToolStatus::AwaitingApproval => {
-            if crate::extensions::images::has_records(&tool.output) { return None; }
-            Some(step_kind(&tool.name)).filter(|kind| matches!(kind, StepKind::Browse | StepKind::Edit))
-        }
-        _ => None,
-    }
-}
-
-/// The first row of the read or edit run that `index` belongs to.
-pub fn group_head(items: &[Item], index: usize) -> Option<usize> {
-    let kind = groupable(items.get(index)?)?;
-    let mut head = index;
-    while head > 0 && groupable(&items[head - 1]) == Some(kind) {
-        head -= 1;
-    }
-    Some(head)
-}
-
-fn group_members(items: &[Item], head: usize, kind: StepKind) -> Vec<&Tool> {
-    items[head..]
-        .iter()
-        .map_while(|item| match &item.kind {
-            ItemKind::Tool(tool) if groupable(item) == Some(kind) => Some(tool),
-            _ => None,
-        })
-        .collect()
 }
 
 fn arg(tool: &Tool, key: &str) -> String {
@@ -255,6 +227,28 @@ fn mcp_identity(tool: &Tool) -> Option<(&str, &str, &Value)> {
     Some((server, name, &tool.input))
 }
 
+// Keep the tool record intact. Only the host's own completed questions get
+// a user-style presentation. Skips, failures and unrelated MCP tools stay rows.
+fn answered_question(tool: &Tool) -> Option<(SharedString, SharedString, Option<u64>)> {
+    if tool.status != ToolStatus::Done { return None; }
+    let ("dolina_input", "dolina_ask_user", args) = mcp_identity(tool)? else { return None; };
+    let title = args["question"].as_str()?.trim();
+    if title.is_empty() { return None; }
+    let output: Value = serde_json::from_str(&tool.output).ok()?;
+    let result = output.get("structuredContent").unwrap_or(&output);
+    let nested;
+    let result = if result.get("userAnswer").is_some() { result } else {
+        let first = result.get("content").unwrap_or(result).get(0)?;
+        nested = serde_json::from_str::<Value>(first.get("text")?.as_str()?).ok()?;
+        &nested
+    };
+    let answer = &result["userAnswer"];
+    if !matches!(answer["kind"].as_str(), Some("entered" | "chosen")) { return None; }
+    let value = answer["value"].as_str()?.trim();
+    if value.is_empty() { return None; }
+    Some((title.to_owned().into(), value.to_owned().into(), result["answeredAt"].as_u64()))
+}
+
 fn service_call(tool: &Tool) -> Option<(&str, ToolCall<'_>)> {
     let (server, method, args) = mcp_identity(tool)?;
     let state = match tool.status {
@@ -313,7 +307,12 @@ fn render_recall(session: &Entity<Session>, index: usize, cx: &App) -> Option<An
                 }
             }
             Some(("dolina-knowledge" | "dolina_knowledge", "knowledge_search" | "knowledge_read", _)) => {
-                if let Ok(result) = serde_json::from_str::<Vec<Hit>>(&tool.output) {
+                // Lists are wrapped in an object for Gemini. Older records hold the bare list.
+                let result = serde_json::from_str::<Value>(&tool.output).ok().and_then(|value| {
+                    let list = value.get("results").cloned().unwrap_or(value);
+                    serde_json::from_value::<Vec<Hit>>(list).ok()
+                });
+                if let Some(result) = result {
                     for hit in result {
                         if hits.len() < 20 && !hits.iter().any(|entry| entry.base == hit.base && entry.path == hit.path && entry.lines == hit.lines) {
                             hits.push(hit);
@@ -463,13 +462,18 @@ pub fn render_row(session: &Entity<Session>, index: usize, narrow: bool, window:
         let items = &conversation.items;
         let display = card_display(conversation.project(), items, index);
         let hidden = display == CardDisplay::Covered
-            || group_head(items, index).is_some_and(|head| head != index);
+            || step_group::locate(conversation, index).is_some_and(|span| span.head != index);
         let fork_note = conversation.fork_origin().filter(|_| conversation.fork_note_row() == Some(index))
             .map(|origin| if origin.from_message { format!("从「{}」分叉，原对话保持不变", origin.title) }
                 else { format!("复制自「{}」，之后两边互不影响", origin.title) });
         (hidden, display, fork_note, conversation.fork_origin().is_some_and(|origin| origin.inherited_turns == 0))
     };
-    let tail = session.read(cx).turn_tail(index).map(|tail| turn_tail(session, tail, cx));
+    let tail = {
+        let state = session.read(cx);
+        // A running step group already says what the turn is doing; the wait line would repeat it.
+        let grouped = state.is_running() && step_group::locate(state, index).is_some_and(|span| span.end == index);
+        state.turn_tail(index).filter(|tail| !(grouped && matches!(tail, crate::session::TurnTail::Live { .. })))
+    }.map(|tail| turn_tail(session, tail, cx));
     let changes = crate::review::render_turn_changes(session, index, cx);
     if hidden && fork_note.is_none() && tail.is_none() && changes.is_none() {
         return div().into_any_element();
@@ -540,6 +544,9 @@ fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, na
                 .on_click(move |_, _, cx| session.update(cx, |state, cx| state.handle_failure(id, cx))))))
             .into_any_element();
     }
+    if let Some(span) = step_group::locate(session_ref, index).filter(|span| span.head == index) {
+        return step_group::row(session, span, window, cx);
+    }
     let motion = entrance(item.toggled, TOGGLE_DURATION, window, cx);
     let fold = Fold::new(item.expanded, item.toggled, cx.reduce_motion());
     let is_last = index + 1 == session_ref.items.len();
@@ -564,6 +571,9 @@ fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, na
         },
         ItemKind::Reasoning { text, .. } => thinking(session, id, text, item.expanded, fold, is_last && running),
         ItemKind::Tool(tool) => {
+            if let Some((question, answer, at)) = answered_question(tool) {
+                return message_bubble(id, answer, vec![], session, false, Some((question, at)), window, cx);
+            }
             let expand = StepLayout { expanded: item.expanded, fresh_lines: item.fresh_lines, narrow };
             if matches!(display, CardDisplay::Append | CardDisplay::Replace)
                 && tool.status == ToolStatus::Done
@@ -589,6 +599,16 @@ fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, na
             {
                 return subagent_step(session, item, tool, name, fold, window, cx);
             }
+            if tool.name == "view_image" && tool.input["paths"].is_array() && mcp_identity(tool).is_none() {
+                // Codex's built-in image viewer reports the local files it read.
+                let paths: Vec<std::path::PathBuf> = tool.input["paths"].as_array().into_iter().flatten()
+                    .filter_map(|path| path.as_str()).map(std::path::PathBuf::from)
+                    .filter(|path| path.is_file()).collect();
+                if !paths.is_empty() {
+                    let (open, changed) = item.images_panel.map_or((false, None), |(open, at)| (open, Some(at)));
+                    return image_step(session, id, crate::extensions::images::Origin::Read, &paths, open, Fold::new(open, changed, cx.reduce_motion()));
+                }
+            }
             if crate::extensions::images::has_records(&tool.output) {
                 let (clean, origin, paths) = crate::extensions::images::extract(&crate::extensions::root(), &tool.output);
                 let mut tool = tool.clone();
@@ -607,11 +627,7 @@ fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, na
                 return tool_row(session, id, &tool, expand, step_kind(&tool.name), &[&tool], fold, window, cx);
             }
             let kind = if item.watch.is_some() { StepKind::Run } else { step_kind(&tool.name) };
-            let members = match kind {
-                StepKind::Browse | StepKind::Edit if groupable(item).is_some() => group_members(&session_ref.items, index, kind),
-                _ => vec![tool],
-            };
-            tool_row(session, id, tool, expand, kind, &members, fold, window, cx)
+            tool_row(session, id, tool, expand, kind, &[tool], fold, window, cx)
         }
         ItemKind::Notice { text, level } => session_grant_line(session, id, cx)
             .or_else(|| member_approval_line(session_ref, id, cx))
@@ -874,6 +890,11 @@ fn icon(name: Lucide) -> Icon {
 
 pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attachments::Attachment>, source: &Entity<Session>,
     fork: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+    message_bubble(id, text, files, source, fork, None, window, cx)
+}
+
+fn message_bubble(id: u64, text: SharedString, files: Vec<crate::attachments::Attachment>, source: &Entity<Session>,
+    fork: bool, reply: Option<(SharedString, Option<u64>)>, window: &mut Window, cx: &mut App) -> AnyElement {
     struct Tools { from: f32, over: bool, changed: Option<Instant> }
     impl Tools {
         fn opacity(&self) -> (f32, bool) {
@@ -892,16 +913,22 @@ pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attach
         .aria_label(label).focus_visible(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)));
     let fork_source = source.clone();
     let session = source.read(cx);
-    let (visible, citations) = crate::extensions::knowledge::split_context(&text);
-    let text: SharedString = crate::group::display_text(visible).to_owned().into();
-    let text = if session.agent == crate::agents::AgentKind::Pi {
-        agent_pi::display_skill_prompt(&text).map_or(text, SharedString::from)
+    let (text, citations, message) = if let Some((question, _)) = &reply {
+        let message = v_flex().min_w_0().gap(px(5.))
+            .child(div().opacity(0.66).child(question.clone()))
+            .child(div().child(text.clone())).into_any_element();
+        (text, Vec::new(), message)
     } else {
-        text
+        let (visible, citations) = crate::extensions::knowledge::split_context(&text);
+        let text: SharedString = crate::group::display_text(visible).to_owned().into();
+        let text = if session.agent == crate::agents::AgentKind::Pi {
+            agent_pi::display_skill_prompt(&text).map_or(text, SharedString::from)
+        } else { text };
+        let message = crate::message_refs::body(&text, session.extension_overrides.task.as_ref(), &session.cwd, &[], false,
+            crate::slash::commands(session, cx), cx.theme().mono_font_family.clone()).into_any_element();
+        (text, citations, message)
     };
     let copied = text.clone();
-    let message = crate::message_refs::body(&text, session.extension_overrides.task.as_ref(), &session.cwd, &[], false,
-        crate::slash::commands(session, cx), cx.theme().mono_font_family.clone());
     let tiles = files.iter().enumerate().map(|(index, file)| {
         let preview = files.clone();
         crate::attachments::tile(file, index, true, false, None,
@@ -913,16 +940,18 @@ pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attach
     let task_visibility = files.iter().any(|file| file.task_link().is_some()).then(||
         window.use_keyed_state(format!("message-task-{}-{id}",source.entity_id().as_u64()),cx,|_,_|std::cell::Cell::new(None)));
     let session = source.read(cx);
-    let group = session.group.is_some();
+    let group = reply.is_none() && session.group.is_some();
     if let Some(edit) = session.message_edit.as_ref().filter(|edit| edit.row == id) {
         return message_editor(source, edit, tiles, window, cx);
     }
     let launching = id == crate::session::LAUNCH_ROW_ID;
-    let can_edit = !launching && session.can_edit_message(id, cx);
-    let timestamp = session.index_of(id).and_then(|index| session.items[index].sent_at).and_then(message_time);
+    let can_edit = reply.is_none() && !launching && session.can_edit_message(id, cx);
+    let timestamp = reply.as_ref().and_then(|(_, at)| *at)
+        .or_else(|| session.index_of(id).and_then(|index| session.items[index].sent_at)).and_then(message_time);
+    let copy_label = if reply.is_some() { "复制回答" } else { "复制" };
     let edit_source = source.clone();
     let edit_focus = focus.clone();
-    let plugin_menu = !launching && (!crate::plugins::declarative::menu_rows(session, crate::plugins::declarative::MenuLocation::Message, cx).is_empty()
+    let plugin_menu = reply.is_none() && !launching && (!crate::plugins::declarative::menu_rows(session, crate::plugins::declarative::MenuLocation::Message, cx).is_empty()
         || task_visibility.is_some_and(|cached| {
             // Checking the current task connection reads the library and credentials metadata.
             // Cache visibility during hover animations; menu actions still recheck the live target.
@@ -946,10 +975,10 @@ pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attach
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx))
                 .child(short),
         ))
-        .child(keyboard(icon_button(("copy-message", id), Lucide::Copy, if group { 26. } else { 24. }), "复制")
+        .child(keyboard(icon_button(("copy-message", id), Lucide::Copy, if group { 26. } else { 24. }), copy_label)
             .test_support()
             .when(!group, |button| button.text_color(color(theme::FAINT)))
-            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("复制").build(window, cx))
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(copy_label).build(window, cx))
             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()))))
         .when(can_edit, |bar| bar.child(keyboard(icon_button(("edit-message", id), Lucide::Pencil, 24.), "编辑")
             .test_support().text_color(color(theme::FAINT))
@@ -971,7 +1000,7 @@ pub(crate) fn user_message(id: u64, text: SharedString, files: Vec<crate::attach
             })));
     let body = v_flex().min_w_0().max_w(relative(0.78)).items_end().gap(px(6.))
         .when(!tiles.is_empty(), |body| body.child(h_flex().min_w_0().flex_wrap().justify_end().gap(px(6.)).children(tiles)))
-        .when(!text.is_empty(), |body| body.child(div().px(px(16.)).py(px(10.)).rounded(px(18.))
+        .when(!text.is_empty(), |body| body.child(div().px(px(16.)).py(px(10.)).rounded(px(if reply.is_some() { 22. } else { 18. }))
             .bg(color(theme::USER_BG)).text_color(color(theme::USER_TEXT)).text_size(px(14.)).line_height(relative(1.6)).child(message)))
         .when(!citations.is_empty(), |body| {
             let key_hits = citations.clone();
@@ -1613,7 +1642,7 @@ fn crew_step(session: &Entity<Session>, item: &Item, tool: &Tool, name: &str, ta
         .child(chevron(true, fold.angle));
     let body = (fold.height > 0.).then(|| {
         let source = crate::crew::call::recall(name, task).or_else(|| role.as_ref().map(|role| role.revision_name())).unwrap_or_else(|| name.to_owned());
-        let foot: SharedString = format!("主 Agent 自动调用 · {source} · 只读").into();
+        let foot: SharedString = format!("主 Agent 自动调用 · {source}").into();
         let result: SharedString = tool.output.trim().lines().take(OUTPUT_LINES).collect::<Vec<_>>().join("\n").into();
         let task: SharedString = task.to_owned().into();
         let body = step_body(vec![

@@ -5,7 +5,7 @@ use super::*;
 use crate::crew_run::{Plan, State as JobState, Status as RunStatus};
 use crate::host::{AgentRuntime, AgentStatus};
 use crate::workspace::ui_tests::{fixture_window, palette_host, wait_loopback};
-use gpui_kit::{TestAppContext, VisualTestContext};
+use gpui_kit::{TestAppContext, VisualTestContext, test::TestWindowExt as _};
 
 fn role(name: &str, engine: &str) -> data::Role {
     data::Role { id: data::new_id(), version: 1, name: name.into(), desc: format!("{name}的用途"),
@@ -21,6 +21,110 @@ fn now() -> u64 { agent_core::now_ms() }
 /// Session leases still holding a slot in the run database.
 fn leases(window: &mut VisualTestContext, workspace: &Entity<Workspace>) -> usize {
     window.update(|_, cx| workspace.read(cx).crew.runs.journal.held())
+}
+
+#[test]
+fn temporary_roles_and_new_copies_follow_the_parent_for_every_engine() {
+    for agent in AgentKind::BUILTIN {
+        let mut role = delegate::temp_role(agent);
+        assert_eq!(role.engine, agent.descriptor().id);
+        assert!(role.temp);
+        assert_eq!((role.access, role.tools), (data::Access::Inherit, data::Tools::Search));
+
+        // Saving an old run must not carry its execution policy into the new role.
+        role.access = data::Access::Input;
+        role.tools = data::Tools::None;
+        role.provider = "example".into();
+        role.model = "custom".into();
+        let saved = role.from_temporary("  整理变更。\n另附验证结果。  ");
+        assert_eq!((saved.access, saved.tools), (data::Access::Inherit, data::Tools::Search));
+        assert_eq!(saved.task, "整理变更。\n另附验证结果。");
+        assert_eq!((saved.engine, saved.provider, saved.model), (role.engine, role.provider, role.model));
+        assert!(saved.id.is_empty() && saved.name.is_empty() && !saved.temp && saved.auto);
+        assert_eq!((role.access, role.tools), (data::Access::Input, data::Tools::None));
+    }
+}
+
+#[gpui_kit::test]
+fn temporary_mention_review_keeps_the_draft_until_confirmed(cx: &mut TestAppContext) {
+    let cwd = tempfile::tempdir().unwrap();
+    palette_host(cx);
+    cx.update(|cx| cx.global_mut::<AgentHost>().replace(AgentKind::Pi,
+        AgentRuntime { status: AgentStatus::Ready, ..Default::default() }));
+    let (mut visual, workspace) = fixture_window(cx, cwd.path());
+    let session = visual.update(|_, cx| workspace.read(cx).focused_session(cx).unwrap());
+    for width in [1100., 510.] {
+        visual.simulate_resize(gpui_kit::size(px(width), px(760.)));
+        visual.update(|window, cx| workspace.update(cx, |this, cx| {
+            let role = this.crew_mention_hits(&session, "pi", cx).into_iter()
+                .find(|hit| hit.role.temp && hit.role.engine == "pi").unwrap().role;
+            this.crew_mention_pick(&session, role, window, cx);
+            this.crew_review(session.clone(), "整理变更".into(), window, cx);
+        }));
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("crew-review-start").visible());
+            window.press("enter", cx);
+            assert!(window.find("crew-review-start").visible());
+            window.press("escape", cx);
+            assert!(window.try_find("crew-review-start").is_none_or(|node| !node.visible()));
+            let runs = &workspace.read(cx).crew.runs;
+            assert!(runs.journal.runs.is_empty());
+            let draft = &runs.drafts[&session.entity_id()];
+            assert!(!draft.trial);
+            assert_eq!(draft.plan.seats().next().unwrap().role.access, data::Access::Inherit);
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn saving_a_temporary_run_and_copying_a_project_agent_preserve_the_tasks(cx: &mut TestAppContext) {
+    let cwd = tempfile::tempdir().unwrap();
+    let agents = cwd.path().join(data::project::DIR);
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(agents.join("writer.md"), "---\nname: writer\n---\n补齐文档。\n").unwrap();
+    palette_host(cx);
+    let (mut visual, workspace) = fixture_window(cx, cwd.path());
+    visual.simulate_resize(gpui_kit::size(px(1100.), px(850.)));
+    visual.update(|window, cx| workspace.update(cx, |this, cx| {
+        assert!(this.crew.folder.is_none());
+        let plan = Plan::roles(vec![delegate::temp_role(AgentKind::Pi)], false);
+        let mut run = crate::crew_run::Run::new(plan, "整理变更。".into(), vec![], cwd.path().into(), None, 0, 1);
+        run.begin(0, 2);
+        run.finish(0, "完成", 1);
+        run.advance(0);
+        assert_eq!(run.status(), RunStatus::Done);
+        let id = run.id.clone();
+        this.crew.runs.journal.runs.push(run);
+        this.crew_act(&id, runs::Act::Keep, window, cx);
+    }));
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("crew-role-save").visible());
+        window.input("整理员", cx);
+        window.click("crew-role-save", cx);
+        workspace.update(cx, |this, cx| {
+            this.crew_read_project(cx);
+            this.crew_project_copy(0, window, cx);
+        });
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+        assert!(window.find("crew-role-save").visible());
+        assert_eq!(workspace.read(cx).crew.library.as_ref().unwrap().roles().len(), 1);
+        window.click("crew-role-save", cx);
+        let roles = workspace.read(cx).crew.library.as_ref().unwrap().roles();
+        assert_eq!(roles.len(), 2);
+        for (name, task) in [("整理员", "整理变更。"), ("writer", "补齐文档。")] {
+            let role = roles.iter().find(|role| role.name == name).unwrap();
+            assert_eq!(role.task, task);
+            assert_eq!((role.access, role.tools), (data::Access::Inherit, data::Tools::Search));
+        }
+    });
 }
 
 #[gpui_kit::test]

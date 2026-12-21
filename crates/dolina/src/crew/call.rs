@@ -17,6 +17,48 @@ use serde_json::Value;
 use super::Role;
 
 pub const SERVER: &str = "dolina-crew";
+pub const DELEGATE: &str = "delegate_tasks";
+pub const DELEGATION: &str = concat!(
+    "用户要求开子智能体时，直接用 dolina-crew 的 delegate_tasks 在当前项目分工，无需预设角色或 Git。",
+    "把 1–3 项任务和必要上下文写成 tasks 字符串数组，一次并发派出，结果按原顺序返回。",
+    "沿用主会话的模型、权限和插件范围，审批回到主会话。把用户的操作限制写进每项分工。",
+    "主会话协调共享文件、账号和设备的修改，避免并发冲突。用户禁止委派时自行处理。"
+);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tasks {
+    tasks: Vec<String>,
+}
+
+/// One MCP request can occupy the bridge until all members answer. Dispatch
+/// over separate connections so the first member never blocks its siblings.
+pub fn delegate(endpoint: &Endpoint, conversation: &str, args: &Value) -> Result<String, String> {
+    let Tasks { tasks } = Tasks::deserialize(args).map_err(|e| format!("委派参数无效：{e}"))?;
+    if !(1..=3).contains(&tasks.len()) || tasks.iter().any(|task| task.trim().is_empty()) {
+        return Err("请在 tasks 中提供 1–3 项非空任务。".into());
+    }
+    std::thread::scope(|scope| {
+        let calls = tasks.iter().enumerate().map(|(i, task)| {
+            let args = serde_json::json!({"index":i+1, "task":task});
+            std::thread::Builder::new().spawn_scoped(scope, move || call(endpoint, conversation, DELEGATE, &args))
+        }).collect::<Vec<_>>();
+        let results = calls.into_iter().enumerate().map(|(i, handle)| {
+            let reply = handle.map_err(|e| e.to_string())
+                .and_then(|h| h.join().map_err(|_| "委派线程已中断".to_owned()))
+                .and_then(|result| result);
+            match reply {
+                Ok(text) => serde_json::json!({"index":i+1, "result":text}),
+                Err(error) => serde_json::json!({"index":i+1, "error":error}),
+            }
+        }).collect::<Vec<_>>();
+        let failed = results.iter().all(|r| r.get("error").is_some());
+        // Gemini CLI interprets JSON tool text as structuredContent, which must be an object.
+        let text = serde_json::json!({"results":results}).to_string();
+        if failed { Err(text) } else { Ok(text) }
+    })
+}
+
 /// How long one call may run; MCP clients give up after 660 seconds.
 pub const LIMIT: Duration = Duration::from_secs(590);
 fn limit(tool: &str) -> Duration {
@@ -138,7 +180,7 @@ pub fn roster(roles: &[&Role]) -> String {
 /// What the main agent is told about the server.
 pub fn instructions(roles: &[&Role]) -> String {
     format!("## Dolina 智能体\n用户配置了可以帮你完成子任务的智能体。任务里遇到它们擅长的部分时，用 {SERVER} 的 call_agent 工具把子任务交给它，\
-        task 里写清楚要检查什么和所需的上下文。遵守角色范围，审批回到主会话。只需检查时传 read_only=true。回答会作为工具结果返回。改完后可以再调用同一位复查。\n{}", roster(roles))
+        task 里写清楚要检查什么和所需的上下文。遵守角色范围，审批回到主会话。回答会作为工具结果返回。改完后可以再调用同一位复查。\n{}", roster(roles))
 }
 
 /// What the timeline shows under a call: 名称 · vN · 引擎 · 模型.
@@ -182,6 +224,45 @@ mod tests {
         window.join().unwrap();
         let forged = Endpoint { ticket: "nope".into(), ..endpoint };
         assert!(call(&forged, "EntityId(7)", "call_agent", &args).is_err());
+    }
+
+    #[test]
+    fn temporary_delegation_is_parallel_ordered_and_keeps_partial_results() {
+        use serde_json::json;
+        let (endpoint, requests) = listen().unwrap();
+        let batch = std::thread::spawn(move || {
+            delegate(&endpoint, "room", &json!({"tasks":["one","two"]}))
+        });
+        // Neither member may need the other's response in order to start.
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        let mut pending = vec![];
+        while pending.len() < 2 && std::time::Instant::now() < until {
+            if let Ok(request) = requests.try_recv() { pending.push(request); }
+            else { std::thread::sleep(Duration::from_millis(5)); }
+        }
+        assert_eq!(pending.len(), 2);
+        pending.sort_by_key(|r| r.args["index"].as_u64());
+        for r in pending.iter().rev() {
+            assert_eq!(r.tool, DELEGATE);
+            assert_eq!(r.conversation, "room");
+            assert!(r.args.get("read_only").is_none());
+            r.reply.send(if r.args["task"] == "one" { Ok("done".into()) } else { Err("busy".into()) }).unwrap();
+        }
+        let value: Value = serde_json::from_str(&batch.join().unwrap().unwrap()).unwrap();
+        assert_eq!(value, json!({"results":[{"index":1,"result":"done"},{"index":2,"error":"busy"}]}));
+    }
+
+    #[test]
+    fn invalid_delegation_starts_no_members() {
+        use serde_json::json;
+        let endpoint = Endpoint { address: "127.0.0.1:0".parse().unwrap(), ticket: "test".into() };
+        for args in [
+            json!({"tasks":[]}), json!({"tasks":["one"," "]}), json!({"tasks":["a","b","c","d"]}),
+            json!({"tasks":["one"],"read_only":true}), json!({"tasks":["one"],"name":"missing"}),
+        ] {
+            let error = delegate(&endpoint, "room", &args).unwrap_err();
+            assert!(error.starts_with("委派参数无效") || error.starts_with("请在 tasks 中"));
+        }
     }
 
     #[test]

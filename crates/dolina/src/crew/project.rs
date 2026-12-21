@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use super::{Access, Glyph, Hue, Role, Tools, new_id};
+use super::{Glyph, Hue, Role, new_id};
 
 pub const DIR: &str = ".claude/agents";
 const FILE_MAX: u64 = 64 * 1024;
@@ -70,12 +70,12 @@ fn parse(text: &str, file: String) -> Option<Agent> {
 }
 
 impl Agent {
-    /// The agent as an unsaved role that may read and search the project.
+    /// Keep the project's instructions and use the same policy as a new role.
     pub fn role(&self) -> Role {
-        let task = super::clip(&format!("{}\n只读项目，给出结论、证据位置和仍需核实的事项。", self.body), super::TASK_MAX);
+        let task = super::clip(&self.body, super::TASK_MAX);
         Role { id: new_id(), version: 0, name: self.name.clone(), desc: super::clip(&self.desc, 48), task,
             glyph: Glyph::Bot, hue: self.hue(), engine: "claude".into(), model: self.model.clone(),
-            access: Access::Snapshot, tools: Tools::Search, auto: true, ..Default::default() }
+            auto: true, ..Role::following() }
     }
 
     fn hue(&self) -> Hue {
@@ -93,6 +93,7 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crew::{Access, Tools};
 
     #[test]
     fn reads_agent_files_and_skips_broken_ones() {
@@ -109,8 +110,8 @@ mod tests {
         assert_eq!(agent.desc, "Use when: checking UI against design/dolina-prototype.html");
         assert_eq!(agent.file, ".claude/agents/ui-reviewer.md");
         let role = agent.role();
-        assert_eq!((role.engine.as_str(), role.model.as_str(), role.access, role.tools, role.hue), ("claude", "sonnet", Access::Snapshot, Tools::Search, Hue::Blue));
-        assert!(role.task.starts_with("You compare the UI"));
+        assert_eq!((role.engine.as_str(), role.model.as_str(), role.access, role.tools, role.hue), ("claude", "sonnet", Access::Inherit, Tools::Search, Hue::Blue));
+        assert_eq!(role.task, agent.body);
         assert!(load(&dir.path().join("missing")).is_empty());
     }
 }

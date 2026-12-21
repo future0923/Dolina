@@ -580,7 +580,7 @@ pub(crate) fn composer_detail(picker: &Target, source: &Target, project: &Path, 
         ComposerBackend::Mcp(expected) => {
             let (binding, server, revision) = composer_mcp(picker, project)?.filter(|(_, _, revision)| revision == expected)
                 .ok_or("MCP 配置已改变，请重新打开待办")?;
-            let route = binding.routes.iter().find(|route| route.kind == brief.kind).ok_or("没有可用的只读详情工具")?;
+            let route = binding.routes.iter().find(|route| route.kind == brief.kind).ok_or("没有可用的详情查询工具")?;
             let reader = extensions::ReadMcp::open(&extensions::root(), project, server)?;
             let payload = reader.call(&binding.server, &route.detail, &json!({(route.id_param.clone()):brief.id}))?;
             let data = composer_mcp_transform(source, "tasks.get", json!({"backend":"mcp","payload":payload}),
@@ -1155,7 +1155,7 @@ impl AgentSource {
                     None => Operation::Comment,
                 };
                 if spec.is_some() && !config(&target, &connection).is_some_and(|cfg| cfg.revision == revision && may_propose(&target, &cfg, &lookup.id)) {
-                    return Err("该事项只读，不能提议写回".into());
+                    return Err("该事项不支持写回".into());
                 }
                 let task = detail_by_id(&target, &connection, &revision, requested, &lookup.id)?;
                 if !operation.permitted(&target, &task) { return Err("当前事项不支持这个操作".into()); }

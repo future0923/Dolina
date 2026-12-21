@@ -427,8 +427,10 @@ fn installed_native_service_uses_one_approved_start_and_recovers_by_lookup() {
     assert!(invoke(&gate, START, input.clone(), Some(&deny)).is_err());
     gate.set_full_access(true);
     invoke(&gate, START, input.clone(), None).unwrap();
+    // A handoff keeps the receiving conversation's full access.
     gate.begin_turn(true, false, Some(conversation), true);
-    assert!(invoke(&gate, START, input.clone(), Some(&deny)).is_err());
+    invoke(&gate, START, input.clone(), None).unwrap();
+    assert!(invoke(&gate, DEVICE, json!({"kind":"reset"}), Some(&deny)).is_err());
     gate.begin_turn(true, true, Some(conversation), true);
     external_tools_bind_and_recheck_the_reviewed_destination(&root, &project, &library, &gate);
 

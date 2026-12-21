@@ -161,6 +161,18 @@ fn installed(lib: &Library) -> Vec<Row> {
             let native = linked::registered(&p.id, &p.dir, &server.name).filter(|item| {
                 backend::declaration(p, &server.name).is_some_and(|d| (item.accepts)(&d))
             });
+            // Native desktop surfaces carry their own page title and icon.
+            // Show them even when a modern plugin uses only the tools/jobs
+            // declaration and has no legacy `ui` block.
+            if let Some(item) = native {
+                rows.push(row(
+                    Source::Linked(server.name.clone()),
+                    item.page,
+                    item.title,
+                    crate::assets::plugin_icon_or_default(p.declarations.icon.as_deref()),
+                    scope.clone(),
+                ));
+            }
             if let Some(ui) = p
                 .declarations
                 .ui
@@ -179,15 +191,6 @@ fn installed(lib: &Library) -> Vec<Row> {
                         scope.clone(),
                     ));
                 }
-            }
-            if let Some(item) = native {
-                rows.push(row(
-                    Source::Linked(server.name.clone()),
-                    item.page,
-                    item.title,
-                    crate::assets::plugin_icon_or_default(p.declarations.icon.as_deref()),
-                    scope,
-                ));
             }
         }
     }

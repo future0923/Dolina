@@ -171,7 +171,7 @@ impl Backend {
                 .as_ref()
                 .is_some_and(|list| !list.iter().any(|id| id == tool))
         {
-            return Err("此页面的只读工具不可用".into());
+            return Err("此页面需要的查询工具不可用".into());
         }
         Ok(())
     }

@@ -61,7 +61,7 @@ fn read_role(text: &str) -> Option<data::Role> {
     let task = ask::clip(&get("task"), data::TASK_MAX);
     if name.is_empty() || task.is_empty() { return None; }
     let desc = match ask::clip(&get("desc"), 48) { desc if desc.is_empty() => ask::clip(&task, 48), desc => desc };
-    Some(data::Role { id: data::new_id(), version: 0, name, desc, task, glyph: Glyph::Sparkle, hue: Hue::Violet, engine: String::new(), auto: true, access: data::Access::Inherit, tools: data::Tools::Search, ..Default::default() })
+    Some(data::Role { id: data::new_id(), version: 0, name, desc, task, glyph: Glyph::Sparkle, hue: Hue::Violet, engine: String::new(), auto: true, ..data::Role::following() })
 }
 
 /// The flow in a reply, using only roles that exist.

@@ -225,7 +225,7 @@ fn service_review(draft: &catalog::PluginDraft, previous: Option<&Plugin>, cx: &
         }
     }
     if !categories.is_empty() {
-        let labels = [(ToolCategory::Read, "只读"), (ToolCategory::Device, "设备"), (ToolCategory::Execute, "执行"),
+        let labels = [(ToolCategory::Read, "读取"), (ToolCategory::Device, "设备"), (ToolCategory::Execute, "执行"),
             (ToolCategory::External, "外部"), (ToolCategory::Destructive, "破坏")];
         let counts = labels.iter().filter_map(|(category, label)| {
             let count = categories.iter().filter(|c| *c == category).count();
@@ -233,7 +233,7 @@ fn service_review(draft: &catalog::PluginDraft, previous: Option<&Plugin>, cx: &
         }).collect::<Vec<_>>().join(" · ");
         items = items.child(row(IconName::Wrench, format!("{} 个工具，按类别授权", categories.len()), counts));
         items = items.child(h_flex().flex_wrap().p(px(10.)).gap(px(6.))
-            .children(["只读 · 自动", "设备 · 按授权", "执行 · 按授权", "外部 · 按环境", "破坏 · 每次询问"].map(|label| tag(label, false))));
+            .children(["读取 · 自动", "设备 · 按授权", "执行 · 按授权", "外部 · 按环境", "破坏 · 每次询问"].map(|label| tag(label, false))));
     }
     if declared.wants(CallContext::Project) {
         items = items.child(row(IconName::Folder, "读取对话所在项目的目录".into(),
@@ -328,7 +328,10 @@ impl Form {
         let service_review = service.is_some();
         let acknowledgment: SharedString = service.map_or(ACKNOWLEDGE.into(), Into::into);
         let enabled = !self.busy && (!needs_ack || self.claude_ack);
+        // Keep the acknowledgment and actions in view even for a long manifest.
+        // Only the details shrink when the window or available width changes.
         Some(v_flex().id("claude-review").test_support().track_focus(&self.focus)
+            .max_h(px((f32::from(window.viewport_size().height) - 88.).max(150.)))
             .on_key_down(cx.listener(move |form, event: &KeyDownEvent, window, cx| {
                 // The native checkbox sends its own change for Space and Enter.
                 // Only the tab order belongs to the review container.
@@ -337,7 +340,6 @@ impl Form {
                     let current=form.review_stops[..n].iter().position(|h|h.is_focused(window));
                     let next=if event.keystroke.modifiers.shift {current.map_or(n-1,|i|(i+n-1)%n)} else {current.map_or(0,|i|(i+1)%n)};
                     form.review_stops[next].focus(window,cx);
-                    if next==0 {form.review_scroll.scroll_to_bottom();}
                     cx.stop_propagation();window.prevent_default();return;
                 }
                 if event.keystroke.key == "escape" && !form.busy {cx.stop_propagation();window.close_dialog(cx);return;}
@@ -345,28 +347,33 @@ impl Form {
                     cx.stop_propagation(); form.go(window, cx);
                 }
             }))
-            .child(h_flex().px(px(18.)).pt(px(18.)).pb(px(14.)).gap(px(8.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD)
+            .child(h_flex().flex_none().px(px(18.)).pt(px(18.)).pb(px(14.)).gap(px(8.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD)
                 .child(Icon::new(icon).size(px(16.))).child(title))
-            .child(v_flex().id("claude-review-body").track_scroll(&self.review_scroll).overflow_y_scroll()
-                .max_h(px((f32::from(window.viewport_size().height) - 195.).max(100.))).px(px(18.)).pb(px(6.)).gap(px(10.))
-                .child(body)
+            .child(v_flex().id("claude-review-body").test_support().min_h_0().overflow_y_scroll()
+                .px(px(18.)).pb(px(6.)).gap(px(10.))
+                .child(body.flex_none())
+                .when_some(self.error.clone(), |body, error| body.child(detail(error).text_color(color(theme::RED)))))
+            .when(needs_ack, |dialog| dialog.child(v_flex().id("review-consent").test_support()
+                .flex_none().px(px(18.)).pt(px(10.)).border_t_1().border_color(color(theme::LINE_SOFT))
                 .when(service_review, |body| {
                     let checked=self.claude_ack;
                     body.child(gpui_kit::base::Checkbox::new("service-install-ack").track_focus(&self.review_stops[0])
                         .state(if checked {gpui_kit::base::CheckboxState::Checked} else {gpui_kit::base::CheckboxState::Unchecked})
                         .disabled(self.busy).accessibility_label(acknowledgment.clone())
                         .child(h_flex().gap(px(7.)).rounded(px(5.)).p(px(3.)).when(self.review_stops[0].is_focused(window),|r|r.bg(color(theme::HOVER)))
-                            .child(h_flex().size(px(15.)).justify_center().rounded(px(4.)).border_1().border_color(color(theme::LINE)).when(checked,|r|r.bg(color(theme::ACCENT)).child(Icon::new(IconName::Check).size(px(12.)))))
-                            .child(detail(acknowledgment.clone()).text_color(color(theme::TEXT_2))))
+                            .child(h_flex().flex_none().size(px(15.)).justify_center().rounded(px(4.)).border_1().border_color(color(theme::LINE)).when(checked,|r|r.bg(color(theme::ACCENT)).child(Icon::new(IconName::Check).size(px(12.)))))
+                            .child(detail(acknowledgment.clone()).min_w_0().line_height(px(18.)).text_color(color(theme::TEXT_2))))
                         .on_change({let owner=cx.entity();move|state,_,_,cx|owner.update(cx,|f,cx|{f.claude_ack=state==gpui_kit::base::CheckboxState::Checked;cx.notify();})}))
                 })
-                .when(needs_ack && !service_review, |body| body.child(Checkbox::new("claude-review-ack")
+                .when(!service_review, |body| body.child(Checkbox::new("claude-review-ack")
                     .checked(self.claude_ack).disabled(self.busy).accessibility_label(acknowledgment.clone())
                     .text_size(px(13.)).child(detail(acknowledgment.clone()).text_color(color(theme::TEXT_2))
                         .id(if self.claude_ack { "claude-review-checked" } else { "claude-review-unchecked" }).test_support())
                     .on_change(cx.listener(|form, checked, _, cx| { form.claude_ack = *checked; cx.notify(); }))))
-                .when_some(self.error.clone(), |body, error| body.child(detail(error).text_color(color(theme::RED)))))
-            .child(h_flex().justify_end().gap(px(8.)).border_t_1().border_color(color(theme::LINE_SOFT)).px(px(18.)).pt(px(14.)).pb(px(16.))
+            ))
+            .child(h_flex().flex_none().justify_end().gap(px(8.))
+                .when(!needs_ack, |bar| bar.border_t_1().border_color(color(theme::LINE_SOFT)))
+                .px(px(18.)).pt(px(if needs_ack { 10. } else { 14. })).pb(px(16.))
                 .child(Button::new("claude-review-cancel").when(service_review,|b|b.track_focus(&self.review_stops[1])).outline().label(cancel).on_click(|_, window, cx| window.close_dialog(cx)))
                 .child(Button::new("claude-review-confirm").when(service_review,|b|b.track_focus(&self.review_stops[2])).primary().disabled(!enabled).accessibility_label(action_label)
                     .child(h_flex().gap(px(6.)).child(action_label).child(div().opacity(0.65).text_size(px(11.)).child("⌘↵")))

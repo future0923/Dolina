@@ -23,8 +23,8 @@ static DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     modes: &[
         ModeEntry {
             mode: PermissionMode::ReadOnly,
-            label: "只读",
-            description: "只能读文件，命令在只读沙箱里跑",
+            label: "仅查看",
+            description: "只能看文件，命令在不能写入的沙箱里跑",
         },
         ModeEntry {
             mode: PermissionMode::Ask,

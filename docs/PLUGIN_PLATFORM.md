@@ -207,7 +207,7 @@ Worker API 1.8 在 `taskSource` 上新增 `task`，可配置共享连接字段�
 
 | 扩展点 | 用来做什么 | 档位 | 首个使用者 | 期 |
 |---|---|---|---|---|
-| `views[].surface = "taskSource"` | 事项列表、详情、截图、提议和经确认的写回 | Worker 或静态组合中的 Rust 适配器 | 禅道、事件工单 | 已提供清单接口，完整原生页面迁移另行验收 |
+| `views[].surface = "taskSource"` | 事项列表、详情、截图、提议和经确认的写回 | 原生 Rust 任务来源或 Worker | 禅道、事件工单 | [任务来源与授权](PLUGIN_HOST_INTERFACES.md#310-任务来源-tasksource) |
 | `automationTriggers` / `automationActions` | 自动化的触发条件和完成后动作 | worker `^1.7` | 自动化 | **已实现**（M6） |
 | `jobs` | [插件任务作为计划主体](PLUGIN_JOBS.md)，支持启动、进度、取消、接续和结果引用 | 本地 MCP 服务 / Worker | Test Lab 和通用示例 | **提案** |
 | `reviewProviders`、`commitMessage` | 审查意见、提交说明生成，需要 `changes:read` | worker `^1.7` | 改动页、提交弹窗 | **已实现**（M6） |

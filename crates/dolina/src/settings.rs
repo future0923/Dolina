@@ -223,7 +223,7 @@ fn shortcuts_page(cx: &gpui_kit::App) -> AnyElement {
         if bindings.insert(entry.clone(), action).is_some_and(|previous| previous != action) { conflicts.insert(shortcut); }
     }
     v_flex().id("shortcuts-page").test_support()
-        .child(heading("快捷键", "查看当前可用的按键和生效范围。此页只读。"))
+        .child(heading("快捷键", "查看当前可用的按键和生效范围。此页仅供查看。"))
         .child(div().mb(px(14.)).text_size(px(13.)).line_height(px(18.)).text_color(color(theme::MUTED))
             .child("同一个键可以在不同位置有不同作用。例如输入框里的回车是发送；菜单没有主动选中操作时，回车不执行。只提示应用内同一范围的冲突，不显示无法检测的系统级占用。"))
         .when(!conflicts.is_empty(), |page| page.child(div().mt(px(8.)).text_size(px(12.)).text_color(color(theme::ACCENT_TEXT))

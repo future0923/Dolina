@@ -51,8 +51,17 @@ pub(crate) fn outline(radius: f32) -> gpui_kit::Div {
     div().absolute().top_0().left_0().size_full().rounded(px(radius)).border(px(1.5)).border_color(color(theme::ACCENT))
 }
 
-pub(super) type Entry = dolina_gpui::menu::Entry<Workspace>;
-pub(super) type Line = dolina_gpui::menu::Line<Workspace>;
+pub(crate) type Entry = dolina_gpui::menu::Entry<Workspace>;
+pub(crate) type Line = dolina_gpui::menu::Line<Workspace>;
+
+/// Width of a roomy menu that fits its longest label.
+fn panel_width(lines: &[Line]) -> f32 {
+    let longest = lines.iter().filter_map(|line| match line {
+        Line::Item(entry) => Some(entry.label.chars().map(|c| if c.is_ascii() { 7.6 } else { 13.5 }).sum::<f32>()),
+        _ => None,
+    }).fold(0., f32::max);
+    (longest + 14. + 10. + 20. + 12. + 2. + 8.).clamp(220., MENU_MAX_WIDTH)
+}
 
 trait LineHeight {
     fn height(&self, full: bool) -> f32;
@@ -83,6 +92,8 @@ pub(super) struct SessionMenu {
     above: bool,
     full: bool,
     align_end: bool,
+    /// Layout width of a roomy menu.
+    width: f32,
     height: f32,
     /// Counts menus opened, so each one plays its entrance and a stale outside click cannot close a newer one.
     generation: usize,
@@ -146,18 +157,19 @@ impl Workspace {
         }
     }
 
-    pub(super) fn open_menu_lines(&mut self, lines: Vec<Line>, label: &'static str, outlined: Option<ElementId>, place: MenuPlace,
+    pub(crate) fn open_menu_lines(&mut self, lines: Vec<Line>, label: &'static str, outlined: Option<ElementId>, place: MenuPlace,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
         let lines: Rc<[Line]> = lines.into();
-        let align_end = matches!(place, MenuPlace::DropdownEnd(_));
-        let full = align_end || matches!(place, MenuPlace::Dropdown(_));
-        let width = if full { DROPDOWN_WIDTH } else { MENU_WIDTH };
+        let align_end = matches!(place, MenuPlace::DropdownEnd(_) | MenuPlace::PanelEnd(_));
+        let panel = matches!(place, MenuPlace::Panel(_) | MenuPlace::PanelEnd(_));
+        let full = panel || matches!(place, MenuPlace::Dropdown(_) | MenuPlace::DropdownEnd(_));
+        let width = if panel { panel_width(&lines) } else if full { DROPDOWN_WIDTH } else { MENU_WIDTH };
         let padding=if full {6.}else{MENU_PADDING};
         let height = 2. * (padding + MENU_BORDER) + lines.iter().map(|l|l.height(full)).sum::<f32>();
         let (anchor_top, anchor_bottom, anchor_left, gap) = match place {
-            MenuPlace::Pointer(at) => (at.y, at.y, at.x, px(2.)),
-            MenuPlace::DropdownEnd(bounds) => (bounds.top(), bounds.bottom(), bounds.right() - px(width), px(6.)),
+            MenuPlace::Pointer(at) | MenuPlace::Panel(at) => (at.y, at.y, at.x, px(2.)),
+            MenuPlace::DropdownEnd(bounds) | MenuPlace::PanelEnd(bounds) => (bounds.top(), bounds.bottom(), bounds.right() - px(width), px(6.)),
             MenuPlace::Below(bounds) | MenuPlace::Dropdown(bounds) => (bounds.top(), bounds.bottom(), bounds.left(), px(6.)),
         };
         let viewport = window.viewport_size();
@@ -178,6 +190,7 @@ impl Workspace {
             position: point(left, top),
             full,
             align_end,
+            width,
             above,
             height,
             generation: self.session_menus_opened,
@@ -352,7 +365,7 @@ impl Workspace {
         let menu = self.session_menu.as_ref()?;
         let generation = menu.generation;
         let (lines, rows) = (menu.lines.clone(), menu.rows.clone());
-        let (above, height, full, align_end) = (menu.above, menu.height, menu.full, menu.align_end);
+        let (above, height, full, align_end, width) = (menu.above, menu.height, menu.full, menu.align_end, menu.width);
         let owner = cx.entity().downgrade();
         let panel = v_flex().id(("session-menu", generation)).test_support().role(Role::Menu).aria_label(menu.label)
             .key_context(MENU_CONTEXT).track_focus(&menu.focus).occlude()
@@ -375,8 +388,8 @@ impl Workspace {
                     let lift = if above { height * (1. - scale) + 4. * scale * (1. - t) } else { -4. * scale * (1. - t) };
                     panel.relative().top(px(lift)).opacity(t)
                         .min_w(scaled(if full {220.}else{MENU_WIDTH})).max_w(scaled(MENU_MAX_WIDTH))
-                        .when(full,|v|v.w(scaled(DROPDOWN_WIDTH)))
-                        .when(align_end, |v| v.left(px(DROPDOWN_WIDTH * (1. - scale))))
+                        .when(full,|v|v.w(scaled(width)))
+                        .when(align_end, |v| v.left(px(width * (1. - scale))))
                         .p(scaled(if full {6.}else{MENU_PADDING})).border(scaled(MENU_BORDER)).rounded(scaled(12.))
                         .shadow(vec![BoxShadow { color: theme::shadow(0.45, 0.12), offset: point(px(0.), scaled(18.)),
                             blur_radius: scaled(40.), spread_radius: px(0.), inset: false }])
@@ -420,6 +433,7 @@ fn render_row(
     index: usize, entry: &Entry, focus: &FocusHandle, scaled: impl Fn(f32) -> Pixels, owner: &WeakEntity<Workspace>,full:bool,
 ) -> AnyElement {
     let owner = owner.clone();
+    let danger = entry.danger;
     let note_height=if full{18.}else{NOTE_HEIGHT};
     let text = v_flex().flex_1().min_w_0().whitespace_nowrap()
         .child(div().h(scaled(LABEL_HEIGHT)).line_height(scaled(LABEL_HEIGHT)).truncate().child(entry.label.clone()))
@@ -430,15 +444,16 @@ fn render_row(
         .when_some(entry.shortcut, |row, keys| row.aria_keyshortcuts(keys))
         .flex_none().h(scaled(if full{32.}else{ROW_HEIGHT} + entry.note.as_ref().map_or(0., |_| note_height)))
         .px(scaled(if full{10.}else{12.})).when(full,|el|el.pr(scaled(3.))).gap(scaled(if full{10.}else{7.})).rounded(scaled(if full{8.}else{6.}))
-        .text_size(scaled(if full{13.5}else{13.})).text_color(color(if full{theme::TEXT_2}else{theme::TEXT}))
-        .child(Icon::new(entry.icon).size(scaled(14.)).text_color(color(theme::TEXT_2)))
+        .text_size(scaled(if full{13.5}else{13.}))
+        .text_color(color(if entry.danger { theme::RED } else if full { theme::TEXT_2 } else { theme::TEXT }))
+        .child(Icon::new(entry.icon).size(scaled(14.)).text_color(color(if entry.danger { theme::RED } else if full { theme::MUTED } else { theme::TEXT_2 })))
         .child(text)
         .when_some(entry.shortcut, |row, keys| row.child(div().flex_none().pl(scaled(16.))
             .text_size(scaled(12.)).line_height(scaled(LABEL_HEIGHT)).text_color(color(theme::FAINT)).child(keys)))
         .map(|row| if entry.enabled {
             row.track_focus(focus).cursor_pointer()
-                .hover(|row| row.bg(color(theme::MENU_HOVER)).text_color(color(theme::TEXT)))
-                .focus(|row| row.bg(color(theme::MENU_HOVER)).text_color(color(theme::TEXT)))
+                .hover(move |row| { let row = row.bg(color(theme::MENU_HOVER)); if danger { row } else { row.text_color(color(theme::TEXT)) } })
+                .focus(move |row| { let row = row.bg(color(theme::MENU_HOVER)); if danger { row } else { row.text_color(color(theme::TEXT)) } })
                 .on_click(move |_, window, cx| {
                     let _ = owner.update(cx, |workspace, cx| workspace.pick_session_menu_row(index, window, cx));
                 })

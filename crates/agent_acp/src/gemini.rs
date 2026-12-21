@@ -90,6 +90,31 @@ fn auth_env(path: &Path) -> Vec<(String, String)> {
     environment.into_iter().collect()
 }
 
+/// Whether the user's own Gemini trust list explicitly distrusts `cwd`.
+/// Mirrors Gemini CLI: the longest matching rule wins, and TRUST_PARENT covers its parent folder.
+fn distrusted(rules: &Value, cwd: &Path) -> bool {
+    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let cwd = real(cwd);
+    let mut best: Option<(usize, &str)> = None;
+    for (rule, level) in rules.as_object().into_iter().flatten() {
+        let Some(level) = level.as_str() else { continue };
+        let path = Path::new(rule);
+        let effective = if level == "TRUST_PARENT" { path.parent().unwrap_or(path) } else { path };
+        if cwd.starts_with(real(effective)) && best.is_none_or(|(len, _)| rule.len() > len) {
+            best = Some((rule.len(), level));
+        }
+    }
+    best.is_some_and(|(_, level)| level == "DO_NOT_TRUST")
+}
+
+fn user_distrusts(cwd: &Path) -> bool {
+    let file = std::env::var_os("GEMINI_CLI_TRUSTED_FOLDERS_PATH").filter(|path| !path.is_empty()).map(PathBuf::from)
+        .or_else(|| gemini_dir().map(|dir| dir.join("trustedFolders.json")));
+    file.and_then(|file| fs::read(file).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|rules| distrusted(&rules, cwd))
+}
+
 fn spawn(program: &Path, cwd: PathBuf, native: bool) -> Spawn {
     let mut env = if native {
         gemini_dir().map(|dir| auth_env(&dir.join(".env"))).unwrap_or_default()
@@ -251,6 +276,10 @@ impl AgentAdapter for GeminiAdapter {
         if let Some(home) = home {
             spawn.env.push((HOME_ENV.into(), home.to_string_lossy().into_owned()));
         }
+        // The user opened this project in Dolina. An untrusted folder would drop every
+        // MCP server and refuse the selected approval mode. An explicit distrust stays.
+        let trust = if user_distrusts(&launch.cwd) { "false" } else { "true" };
+        spawn.env.push(("GEMINI_CLI_TRUST_WORKSPACE".into(), trust.into()));
         for dir in &launch.extra_dirs {
             if let Some(dir) = dir.to_str().filter(|dir| !dir.contains(',')) {
                 spawn.args.push(format!("--include-directories={dir}"));
@@ -294,5 +323,28 @@ mod tests {
             extensions: agent_core::ExtensionSet { disabled_mcp: disabled, ..Default::default() },
         };
         assert!(!GEMINI.command(Path::new("/bin/gemini"), &launch(Vec::new())).args.iter().any(|arg| arg.starts_with("--policy")));
+    }
+
+    #[test]
+    fn an_opened_project_is_trusted_unless_the_user_distrusts_it() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("work");
+        let app = work.join("app");
+        fs::create_dir_all(&app).unwrap();
+        let rules = |pairs: &[(&Path, &str)]| Value::Object(pairs.iter()
+            .map(|(path, level)| (path.display().to_string(), Value::from(*level))).collect());
+        assert!(!distrusted(&json!({}), &app));
+        assert!(distrusted(&rules(&[(&work, "DO_NOT_TRUST")]), &app));
+        assert!(!distrusted(&rules(&[(&work, "DO_NOT_TRUST"), (&app, "TRUST_FOLDER")]), &app), "the longer rule wins");
+        assert!(distrusted(&rules(&[(&work, "TRUST_FOLDER"), (&app, "DO_NOT_TRUST")]), &app));
+        assert!(!distrusted(&rules(&[(&app.join("child"), "TRUST_PARENT"), (&work, "DO_NOT_TRUST")]), &app));
+        assert!(!distrusted(&rules(&[(&root.path().join("other"), "DO_NOT_TRUST")]), &app));
+
+        let launch = Launch {
+            extra_dirs: Vec::new(), cwd: app.clone(), resume: None, mode: PermissionMode::Ask,
+            extensions: agent_core::ExtensionSet::default(),
+        };
+        let spawn = GEMINI.command(Path::new("/bin/gemini"), &launch);
+        assert!(spawn.env.iter().any(|(key, value)| key == "GEMINI_CLI_TRUST_WORKSPACE" && (value == "true" || value == "false")));
     }
 }

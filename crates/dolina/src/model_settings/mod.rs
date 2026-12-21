@@ -1352,7 +1352,7 @@ impl Render for PanelView {
                     }
                 })))
                 .child(h_flex().gap(px(10.)).child(logo("magpie",23.)).child("Magpie").child(div().flex_1()).child(if state.snapshot.offline.contains("magpie"){"网关离线".into()}else{linked.map_or_else(||"等待接入".to_owned(),|p|format!("{} 个模型 · Pi / Codex / Claude / OpenCode / Gemini CLI",p.models.len()))}))
-                .child("上游账号和密钥由 Magpie 管理。Dolina 只读取 ~/.dolina/magpie.json 中的网关目录和专用凭据，不改动各智能体的全局配置。");
+                .child("上游账号和密钥由 Magpie 管理。Dolina 仅读取 ~/.dolina/magpie.json 中的网关目录和专用凭据，不改动各智能体的全局配置。");
                 save = Some((
                     if linked.is_some() {
                         "重新同步"

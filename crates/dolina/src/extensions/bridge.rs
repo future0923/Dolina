@@ -36,6 +36,7 @@ const TOOLS_CACHE_AGE: Duration = Duration::from_secs(30);
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Target {
     Handoff(crate::session::handoff_context::Source),
+    Questions { gate: super::approval::Client },
     Work { gate: super::approval::Client },
     Schedules {root:PathBuf,project:PathBuf,providers:Vec<String>},
     Knowledge {
@@ -47,6 +48,8 @@ pub(crate) enum Target {
     },
     Memory {
         root: PathBuf,
+        #[serde(default)]
+        extra: Vec<PathBuf>,
         project: PathBuf,
         /// The agent the conversation runs, by id.
         #[serde(default)]
@@ -84,6 +87,8 @@ pub(crate) enum Target {
         conversation: String,
         #[serde(default)]
         development: bool,
+        #[serde(default)]
+        delegation: bool,
         #[serde(default = "crew_roles_default")]
         roles: bool,
     },
@@ -681,12 +686,21 @@ fn visible_tool(server: &Mcp, tool: &Value, writes: bool) -> bool {
         && !server.blocked.contains(name) && server.listed_tool(name)
 }
 
+// Installing a new plugin version moves its executable to a new snapshot
+// directory. The running conversation adopts the reviewed replacement instead
+// of rejecting every call until the next turn.
+fn upgraded_plugin(live: &Mcp, requested: &Mcp) -> bool {
+    live.owner.is_some() && live.owner == requested.owner
+        && matches!((&live.transport, &requested.transport),
+            (Transport::Stdio { .. }, Transport::Stdio { .. }) | (Transport::Plugin { .. }, Transport::Plugin { .. }))
+}
+
 fn active_server<'a>(
     library: &'a Library, requested: &Mcp, project: &Path, grants: &PluginGrants,
 ) -> Option<&'a Mcp> {
     library.mcp.iter().find(|live| {
         live.name == requested.name
-            && live.transport == requested.transport
+            && (live.transport == requested.transport || upgraded_plugin(live, requested))
             && live.owner == requested.owner
             && live.secret_name == requested.secret_name
             && live.oauth_client == requested.oauth_client
@@ -710,12 +724,52 @@ struct PoolKey {
     managed_http: Option<String>,
 }
 
+// Plugin upgrades can replace an absolute executable path without changing
+// the service name or version. Only the old package's stdio connection retires.
+struct PluginStdio {
+    owner: String,
+    name: String,
+    argv: Vec<String>,
+}
+
+impl PluginStdio {
+    fn from_server(server: &Mcp) -> Option<Self> {
+        let Transport::Stdio { argv } = &server.transport else { return None };
+        Some(Self { owner: server.owner.clone()?, name: server.name.clone(), argv: argv.clone() })
+    }
+
+    fn matches(&self, server: &Mcp) -> bool {
+        server.owner.as_ref() == Some(&self.owner) && server.name == self.name
+            && matches!(&server.transport, Transport::Stdio { argv } if *argv == self.argv)
+    }
+}
+
 struct Pooled {
+    plugin_stdio: Option<PluginStdio>,
     retired: AtomicBool,
     upstream: Mutex<Option<Upstream>>,
     process: Mutex<Option<Process>>,
     detached: Mutex<Instant>,
     idle: Option<Duration>,
+}
+
+impl Pooled {
+    fn release_retired_stdio(&self) {
+        if self.plugin_stdio.is_some() && self.retired.load(Ordering::Acquire)
+            && let Ok(mut wire) = self.upstream.try_lock()
+        {
+            wire.take();
+            if let Ok(mut process) = self.process.lock() { process.take(); }
+        }
+    }
+}
+
+struct ReleaseRetiredStdio<'a>(&'a Pooled);
+
+impl Drop for ReleaseRetiredStdio<'_> {
+    fn drop(&mut self) {
+        self.0.release_retired_stdio();
+    }
 }
 
 static POOL: Mutex<BTreeMap<PoolKey, Arc<Pooled>>> = Mutex::new(BTreeMap::new());
@@ -740,6 +794,23 @@ pub(super) fn retire_http(root: &Path, name: &str) {
             if key.root != root || key.managed_http.as_deref() != Some(name) { return true; }
             slot.retired.store(true, Ordering::Release);
             if let Ok(mut wire) = slot.upstream.try_lock() { wire.take(); }
+            false
+        });
+    }
+}
+
+pub(super) fn retire_replaced_stdio(root: &Path, current: &[Mcp]) {
+    let root = super::canonical(root);
+    if let Ok(mut pool) = POOL.lock() {
+        pool.retain(|key, slot| {
+            let Some(previous) = &slot.plugin_stdio else { return true };
+            if key.root != root || current.iter().any(|mcp| previous.matches(mcp)) {
+                return true;
+            }
+            // Do not interrupt a running call. Its owner releases both handles
+            // in with_upstream after reading the response, without replaying it.
+            slot.retired.store(true, Ordering::Release);
+            slot.release_retired_stdio();
             false
         });
     }
@@ -1067,6 +1138,7 @@ impl Broker {
             .entry(key)
             .or_insert_with(|| {
                 Arc::new(Pooled {
+                    plugin_stdio: PluginStdio::from_server(server),
                     retired: AtomicBool::new(false),
                     upstream: Mutex::new(None),
                     process: Mutex::new(None),
@@ -1093,6 +1165,9 @@ impl Broker {
             })?;
         }
         let slot = self.lease(server)?;
+        // Declared before the wire so retirement is checked *after* unlocking,
+        // even when a cancelled check returns early or an upgrade races unlock.
+        let _release = ReleaseRetiredStdio(&slot);
         let until = Instant::now() + CALL_TIME;
         let mut wire = loop {
             check()?;
@@ -1200,11 +1275,34 @@ impl Broker {
         epoch: u64,
         name: &str,
         tool: &str,
-        args: Value,
+        args: &Value,
+        stream: &std::net::TcpStream,
+    ) -> Result<Value> {
+        // Release the upstream lease before displaying a question. A probe must
+        // revalidate the same declared read, without inheriting write access.
+        let mut scope = None;
+        let reply = self.invoke_tool(state, epoch, name, tool, args, &mut scope, None)?;
+        let Some(owner) = scope else { return Ok(reply) };
+        state.plugin_question(epoch, stream, name, tool, reply, |signal| {
+            self.invoke_tool(state, epoch, name, tool, args, &mut Some(owner.clone()), signal)
+        })
+    }
+
+    fn invoke_tool(
+        &self, state: &super::approval::Shared, epoch: u64, name: &str, tool: &str,
+        args: &Value, scope: &mut Option<String>, signal: Option<Value>,
     ) -> Result<Value> {
         let started = Instant::now();
         let result = (|| {
-            let check = || state.check(epoch);
+            let probe = scope.is_some();
+            // Interactive probes are snapshots, even if the original call was a long poll.
+            let probe_budget = Duration::from_secs(5);
+            let check = || {
+                if probe && started.elapsed() >= probe_budget {
+                    return Err("人工步骤状态复查超时".into());
+                }
+                if probe && signal.is_none() { state.check_probe(epoch) } else { state.check(epoch) }
+            };
             check()?;
             let (server, plugin) = self.server_with_owner(name)?;
             if self.hidden_from_caller(plugin.as_ref(), &server.name, tool) {
@@ -1219,7 +1317,7 @@ impl Broker {
                 &check,
                 |mut endpoint| {
                     if let CommandEndpoint::Native(binding, caller) = &endpoint {
-                        binding.validate(tool, &args)?;
+                        binding.validate(tool, args)?;
                         if external && caller.is_chat() {
                             return Err("外部操作需要在项目中执行".into());
                         }
@@ -1230,7 +1328,7 @@ impl Broker {
             let descriptor = descriptors.iter().cloned()
                 .find(|item| item["name"] == tool && visible_tool(&server, item, !self.read_only))
                 .ok_or("此工具未加入准许清单或当前模式下不可用")?;
-            let args = if args.is_object() { args } else { json!({}) };
+            let args = if args.is_object() { args } else { &json!({}) };
             let mut candidate = None;
             let mut auto = false;
             let mut remember = false;
@@ -1244,15 +1342,27 @@ impl Broker {
                     && spec.destructive_when.is_empty() && descriptor["annotations"]["destructiveHint"] != true,
                 None => read_only_tool(&descriptor),
             };
+            let interaction = if self.caller == CallerMode::Agent && reads && declared.is_some()
+                && descriptor["annotations"]["dolina"]["userInput"] == true
+                && let Some(owner) = plugin.as_ref().filter(|p| p.declarations.wants(crate::plugins::declarative::CallContext::Conversation))
+                && let Some(mut meta) = state.question_context(epoch, name, tool, probe)
+                && (!probe || scope.as_ref() == Some(&owner.id))
+            {
+                if let Some(value) = &signal { meta["signal"] = value.clone(); }
+                *scope = Some(owner.id.clone());
+                Some(meta)
+            } else if probe {
+                return Err("等待期间工具或会话已变化".into());
+            } else { None };
             let resolve = |service: &Mcp, owner: Option<&super::Plugin>| {
                 use super::mcp_rules::Category;
                 if external {
                     let plugin = owner.ok_or("插件运行授权已变更")?;
-                    return Category::bound_external(plugin, service, &descriptor, &args, &self.project, &self.root)
+                    return Category::bound_external(plugin, service, &descriptor, args, &self.project, &self.root)
                         .map(Some);
                 }
                 Ok(Category::resolve(
-                    &Library::load(&self.root)?, service, &descriptor, &args, &self.project, &self.root,
+                    &Library::load(&self.root)?, service, &descriptor, args, &self.project, &self.root,
                 ))
             };
             if !reads {
@@ -1270,13 +1380,23 @@ impl Broker {
                         .and_then(|c| super::mcp_rules::Rule::for_category(&self.project, &server, &descriptors, c))
                         .or_else(|| super::mcp_rules::Rule::for_tool(&self.project, &server, &descriptor));
                 }
+                // Full access is the conversation's own grant. It covers ordinary
+                // writes in fresh projects, handoffs and inherited members without
+                // a saved project rule. Destructive calls, external environments,
+                // plugin tools without a reviewed category and host UI callers
+                // still ask.
+                full_access = self.caller == CallerMode::Agent
+                    && state.full_access(epoch)
+                    && descriptor["annotations"]["destructiveHint"] != true
+                    && match (&category, &plugin) {
+                        (Some(c), _) => matches!(c.kind.as_str(), "execute" | "device"),
+                        (None, None) => true,
+                        (None, Some(_)) => false,
+                    };
                 if let Some(rule) = &candidate {
-                    // Only reviewed plugin operations eligible for this project. A
-                    // mode grant does not create, use or extend a persistent rule.
-                    full_access = self.caller == CallerMode::Agent
-                        && rule.category.as_ref().is_some_and(|c| matches!(c.kind.as_str(), "execute" | "device"))
-                        && state.full_access(epoch);
                     if !full_access {
+                        // A project rule remains the fallback for restricted
+                        // sessions and ordinary unclassified MCP services.
                         auto = rule.active(&self.root)?;
                         session_auto = state.session_rule(epoch, rule);
                     }
@@ -1320,15 +1440,15 @@ impl Broker {
                         return Err("请配置有效的项目环境后重试".into());
                     }
                 }
+                if full_access && !state.full_access(epoch) {
+                    return Err("完全访问已关闭，操作没有执行".into());
+                }
                 if let Some(rule) = &candidate {
                     check()?;
                     if let Some(c)=&category {
                         if super::mcp_rules::Rule::for_category(&self.project,&latest,&current_tools,c).as_ref()!=Some(rule){return Err("插件、工具或授权范围已变化".into());}
                         if session_auto && !state.session_rule(epoch,rule){return Err("会话授权已结束".into());}
                         if remember_session {state.retain_rule(epoch,rule)?;}
-                    }
-                    if full_access && !state.full_access(epoch) {
-                        return Err("完全访问已关闭，操作没有执行".into());
                     }
                     if auto && (!state.allows_project_rules(epoch) || !rule.active(&self.root)?) {
                         return Err("项目批准已收回，操作没有执行".into());
@@ -1352,6 +1472,7 @@ impl Broker {
                     let wants = |context| plugin.declarations.wants(context);
                     if wants(CallContext::Conversation) && let Some(id) = state.source_conversation(epoch) {
                         params["_meta"]["dolina/sourceConversation"] = json!(id);
+                        if let Some(meta) = &interaction { params["_meta"]["dolina/userInput"] = meta.clone(); }
                     }
                     if wants(CallContext::Project) {
                         params["_meta"]["dolina/project"] = json!({"root": self.project, "name": self.project_name, "dirs": self.project_dirs()});
@@ -1371,7 +1492,9 @@ impl Broker {
                 }
                 let reply = upstream.invoke(
                     params,
-                    if matches!(live.transport, Transport::Plugin { .. }) {
+                    if probe {
+                        probe_budget.saturating_sub(started.elapsed())
+                    } else if matches!(live.transport, Transport::Plugin { .. }) {
                         super::plugin_runtime::SUPERVISOR_BUDGET
                     } else {
                         CALL_TIME
@@ -1419,7 +1542,12 @@ fn tool(
 }
 
 fn text(value: impl Serialize) -> Result<Value> {
-    Ok(json!({"content":[{"type":"text","text":serde_json::to_string(&value).map_err(err)?}]}))
+    // Gemini CLI reads JSON tool text as structuredContent, which must be an object.
+    let mut value = serde_json::to_value(&value).map_err(err)?;
+    if !value.is_object() {
+        value = json!({"results": value});
+    }
+    Ok(json!({"content":[{"type":"text","text":value.to_string()}]}))
 }
 
 fn argument<'a>(args: &'a Value, name: &str) -> Result<&'a str> {
@@ -1437,7 +1565,7 @@ fn strings(args: &Value, name: &str) -> Vec<String> {
 }
 
 /// memory_search: each memory found on its own line, then where it looked.
-fn memory_search(root: &Path, caller: &memory::Caller, args: &Value) -> Result<String> {
+fn memory_search(root: &Path, caller: &memory::Caller, extra: &[PathBuf], args: &Value) -> Result<String> {
     let scopes = caller.scopes(args["scope"].as_str().unwrap_or_default())?;
     let kind = args["kind"].as_str().map(|kind| kind.trim().to_lowercase()).filter(|kind| !kind.is_empty());
     if let Some(kind) = &kind
@@ -1462,7 +1590,19 @@ fn memory_search(root: &Path, caller: &memory::Caller, args: &Value) -> Result<S
             format!("Nothing remembered matches {}. {looked}", json!(text.trim()))
         });
     }
-    let mut out = hits.iter().map(|hit| memory::line(&hit.memory, caller)).collect::<Vec<_>>();
+    // Project lessons are recalled only by a deliberate search. Keep the
+    // environment warning with the results, not in a new conversation.
+    let mut stamp = None;
+    let mut out = hits.iter().map(|hit| {
+        let mut line = memory::line(&hit.memory, caller);
+        if hit.memory.tags.iter().any(|t| t == "project-lesson")
+            && let Some(project) = &caller.project
+        {
+            let current = stamp.get_or_insert_with(|| super::work_context::workspace_fingerprint(project, extra));
+            line.push_str(&format!(" （历史线索，{}）", super::work_context::lesson_freshness(&hit.memory, current)));
+        }
+        line
+    }).collect::<Vec<_>>();
     out.push(looked);
     Ok(out.join("\n"))
 }
@@ -1831,17 +1971,22 @@ impl Bridge {
         match &self.config {
             Target::Handoff(_) => Ok(vec![crate::session::handoff_context::descriptor()]),
             Target::Work { .. } => Ok(vec![super::work::descriptor()]),
+            Target::Questions { .. } => Ok(vec![super::approval::questions::descriptor()]),
             Target::Schedules { .. } => Ok(vec![
                 tool("list_scheduled_jobs","List schedulable plugin presets for the current project.",&[],json!({}),true),
                 tool("propose_schedule","Create a paused draft using a listed preset. Local HH:MM, weekdays or daily or weekly (Monday=1). Only the user can authorize and enable it.",&["name","time","repeat","preset"],json!({"name":string,"time":string,"repeat":{"enum":["daily","weekdays","weekly"],"type":"string"},"weekday":{"type":"integer","minimum":1,"maximum":7},"preset":string}),false)
             ]),
             Target::Tasks(source) => Ok(source.tools()),
-            Target::Crew { development, roles, .. } => {
+            Target::Crew { delegation, development, roles, .. } => {
                 let mut tools = Vec::new();
                 if *roles {
                     tools.push(tool("list_agents", "List the user's Dolina agents you may call, and when each one helps.", &[], json!({}), true));
-                    tools.push(tool("call_agent", "Delegate within this conversation’s permissions and role restrictions. Set read_only for inspection-only tasks.",
-                        &["name", "task"], json!({"name": string, "task": string, "read_only":{"type":"boolean"}}), false));
+                    tools.push(tool("call_agent", "Delegate within this conversation’s permissions and role restrictions.",
+                        &["name", "task"], json!({"name": string, "task": string}), false));
+                }
+                if *delegation {
+                    tools.push(tool(crate::crew::call::DELEGATE, crate::crew::call::DELEGATION, &["tasks"],
+                        json!({"tasks":{"type":"array","items":string,"minItems":1,"maxItems":3}}), !*development));
                 }
                 if *development {
                     tools.push(tool(crate::crew::development::HISTORY, "列出当前项目可参与开发的自建智能体及本对话之前的开发成员，返回续接用 key。", &[], json!({}),true));
@@ -1883,7 +2028,7 @@ impl Bridge {
                 let mut tools = vec![json!({
                     "name": "memory_search",
                     "title": "Search memory",
-                    "description": "Searches what is remembered from earlier conversations with the user, in any agent: their preferences, rules, facts about them and their projects, how things are done. Search before asking the user something they may have told you before, and when starting work in a project. With no query, lists the memories.",
+                    "description": "Searches what is remembered from earlier conversations with the user, in any agent: their preferences, rules, facts about them and their projects, how things are done. Skip general capability questions. Search for context relevant to a concrete task. An empty query excludes project lessons unless explicitly tagged project-lesson.",
                     "inputSchema": {"type": "object", "properties": {
                         "query": {"type": "string", "description": "What to look for, in a few words"},
                         "scope": {"type": "string", "enum": ["all", "project", "global"], "description": "project: this project's memories; global: those for every project; all (default): both, and yours"},
@@ -1971,19 +2116,31 @@ impl Bridge {
                 if name != crate::session::handoff_context::TOOL { return Err("未知交接工具".into()); }
                 text(source.read(args)?)
             }
+            Target::Questions { gate } => {
+                if name != super::approval::questions::TOOL { return Err("未知提问工具".into()); }
+                text(gate.ask_user(args)?)
+            }
             Target::Work { gate } => {
                 if name != super::work::TOOL { return Err("未知任务检查工具".into()); }
                 text(gate.checkpoint(args)?)
             }
             Target::Schedules{root,project,providers}=>text(super::jobs::proposal(root,project,providers,name,args)?),
             Target::Tasks(source) => source.call(name, args),
-            Target::Crew { endpoint, conversation, development, roles } => {
+            Target::Crew { endpoint, conversation, delegation, development, roles } => {
                 if !match name {
                     crate::crew::development::TOOL | crate::crew::development::FOLLOW_UP | crate::crew::development::HISTORY | crate::crew::development::STATUS => *development,
+                    crate::crew::call::DELEGATE => *delegation,
                     "list_agents" | "call_agent" => *roles,
                     _ => false,
                 } { return Err("当前会话不支持此协作工具".into()); }
-                let answer = crate::crew::call::call(endpoint, conversation, name, args)?;
+                if name == "call_agent" && args.get("read_only").is_some() {
+                    return Err("权限由主会话和角色决定，调用时只填写 name 和 task。".into());
+                }
+                let answer = if name == crate::crew::call::DELEGATE {
+                    crate::crew::call::delegate(endpoint, conversation, args)?
+                } else {
+                    crate::crew::call::call(endpoint, conversation, name, args)?
+                };
                 Ok(json!({"content":[{"type":"text","text":answer}]}))
             }
             Target::Images { project, .. } if name == "view_image" => super::images::view(project, args),
@@ -2074,7 +2231,7 @@ impl Bridge {
                     plugin_on,
                 )?)
             }
-            Target::Memory { root, project, agent, read_only } => {
+            Target::Memory { root, project, agent, read_only, extra } => {
                 if !Library::load(root)?.memory {
                     return Err("记忆功能已关闭".into());
                 }
@@ -2083,7 +2240,7 @@ impl Bridge {
                     agent: (!agent.is_empty()).then(|| agent.clone()),
                 };
                 let answer = match name {
-                    "memory_search" => memory_search(root, &caller, args)?,
+                    "memory_search" => memory_search(root, &caller, extra, args)?,
                     "memory_context" => memory_context(&caller),
                     "memory_save" if !read_only => memory_save(root, &caller, args)?,
                     "memory_forget" if !read_only => {
@@ -2271,13 +2428,16 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
                     result["instructions"] = json!(memory::INSTRUCTIONS);
                 }
                 if matches!(service.config, Target::Images { .. }) {
-                    result["instructions"] = json!("项目里的图片用 view_image 查看；用户消息已经附图时直接看，不要重复读取。");
+                    result["instructions"] = json!("需要看图片时用 view_image，项目内、本机任意路径和工具生成的截图都可以；看细节时传 detail=original。用户消息已经附图时直接看，不要重复读取。");
                 }
                 if let Target::Tasks(source) = &service.config {
                     result["instructions"] = json!(source.instructions());
                 }
-                if matches!(service.config, Target::Crew { roles: true, .. }) {
-                    result["instructions"] = json!("用 call_agent 把只读子任务交给用户的智能体；先用 list_agents 查看有哪些。");
+                if let Target::Crew { roles, delegation, .. } = &service.config {
+                    let mut notes = Vec::new();
+                    if *roles { notes.push("用 list_agents 查看角色，call_agent 按主会话权限及角色限制委派。"); }
+                    if *delegation { notes.push(crate::crew::call::DELEGATION); }
+                    result["instructions"] = json!(notes.join("\n"));
                 }
                 Ok(result)
             }
@@ -2297,7 +2457,7 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
                             (root.as_path(), Origin::Tool),
                         Target::Schedules{root,..}=>(root.as_path(), Origin::Tool),
                         Target::Tasks(source) => (source.data_root(), Origin::Tool),
-                        Target::Crew { .. } | Target::Work { .. } | Target::Handoff(_) => return result,
+                        Target::Crew { .. } | Target::Work { .. } | Target::Questions { .. } | Target::Handoff(_) => return result,
                     };
                     images::record(root, origin, &mut result);
                     result
@@ -2334,6 +2494,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn list_results_reach_gemini_as_an_object() {
+        // Gemini rejects tool text that parses to a JSON array as structuredContent.
+        let parsed = |value: Value| serde_json::from_str::<Value>(text(value).unwrap()["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed(json!([{"name":"pg.verify"}])), json!({"results":[{"name":"pg.verify"}]}));
+        assert_eq!(parsed(json!([])), json!({"results":[]}));
+        assert_eq!(parsed(json!({"userAnswer":{"kind":"chosen"}})), json!({"userAnswer":{"kind":"chosen"}}));
+    }
+
+    #[test]
     fn lessons_stay_in_their_project_and_reject_sensitive_content() {
         let root = tempfile::tempdir().unwrap();
         let caller = |name: &str| memory::Caller { project: Some(root.path().join(name)), agent: Some("pi".into()) };
@@ -2342,7 +2511,7 @@ mod tests {
         std::fs::create_dir(&project).unwrap();
         memory_save(root.path(), &caller("a"), &note).unwrap();
         let reader = memory::Caller { agent:Some("codex".into()), ..caller("a") };
-        assert!(memory_search(root.path(), &reader, &json!({"scope":"project","tags":["project-lesson"]})).unwrap().contains("已验证缓存"));
+        assert!(memory_search(root.path(), &reader, &[], &json!({"scope":"project","tags":["project-lesson"]})).unwrap().contains("已验证缓存"));
         let lessons = |name: &str| crate::extensions::work_context::lessons(root.path(), &root.path().join(name));
         assert!(lessons("a").unwrap().contains("核对当前工具链"));
         assert!(lessons("b").is_none());
@@ -2350,25 +2519,25 @@ mod tests {
         assert!(lessons("a").unwrap().contains("环境已变"));
         assert!(!memory::digest(root.path(), Some(&project), Some("codex"))
             .unwrap().unwrap_or_default().contains("已验证缓存"));
-        let launch = |agent, off| {
-            use crate::extensions::{Overrides, Resolution, resolve_for};
-            resolve_for(root.path(), &project, agent, false, false,
-                &Overrides { memory_off: off, ..Default::default() }, "qa", &[],
-                Resolution::Launch { crew: None, development: false, work: true, managed_gemini: false })
-                .unwrap().1.unwrap().lessons
-        };
         for agent in ["codex","pi","gemini","opencode","claude"] {
-            assert!(launch(agent,false).unwrap().contains("已验证缓存"));
+            use crate::extensions::{Overrides, Resolution, resolve_for};
+            let (set, stage) = resolve_for(root.path(), &project, agent, false, false,
+                &Overrides::default(), "qa", &[],
+                Resolution::Launch { crew: None, delegation: false, interactive: true, managed_gemini: false })
+                .unwrap();
+            let stage = stage.unwrap();
+            for note in [set.instructions, set.skill_instructions, stage.preflight].into_iter().flatten() {
+                assert!(!note.contains("已验证缓存"), "{agent}");
+            }
+            let caller = memory::Caller { project: Some(project.clone()), agent: Some(agent.into()) };
+            let listed = memory_search(root.path(), &caller, &[], &json!({})).unwrap();
+            assert!(!listed.contains("已验证缓存"), "{agent}");
+            let found = memory_search(root.path(), &caller, &[], &json!({"scope":"project","tags":["project-lesson"],"query":"离线构建"})).unwrap();
+            assert!(found.contains("已验证缓存") && found.contains("环境已变"), "{agent}");
         }
-        assert!(launch("pi",true).is_none());
-        crate::extensions::Library::update(root.path(), |lib| {
-            lib.memory_digest = false;
-            Ok(())
-        }).unwrap();
-        assert!(launch("codex",false).is_none());
         let query = json!({"tags":["project-lesson"],"scope":"project"});
         for name in ["a","b"] {
-            assert_eq!(memory_search(root.path(), &caller(name), &query).unwrap().contains("已验证缓存"), name=="a");
+            assert_eq!(memory_search(root.path(), &caller(name), &[], &query).unwrap().contains("已验证缓存"), name=="a");
         }
         for (field,bad) in [("scope","global"),("kind","rule"),("why","password=test"),("text","Bearer private")] {
             let mut args = note.clone();
@@ -2383,14 +2552,19 @@ mod tests {
     #[test]
     fn saved_roles_and_parallel_development_are_independent_capabilities() {
         use crate::crew::{call::Endpoint, development::TOOL};
-        for (roles, development) in [(true, false), (false, true), (true, true), (false, false)] {
+        for (roles, delegation, development) in [(true,false,false), (false,true,true), (false,true,false), (true,true,true), (false,false,false)] {
             let config = Target::Crew {
                 endpoint: Endpoint { address: "127.0.0.1:0".parse().unwrap(), ticket: String::new() },
-                conversation: "fixture".into(), roles, development,
+                conversation: "fixture".into(), roles, delegation, development,
             };
             let mut bridge = Bridge { config, connections: BTreeMap::new(), computer: Default::default() };
             let tools = bridge.tools().unwrap();
-            for (name, enabled) in [("list_agents", roles), ("call_agent", roles), (TOOL, development), (crate::crew::development::HISTORY, development), (crate::crew::development::STATUS, development), (crate::crew::development::FOLLOW_UP, development), ("unknown", false)] {
+            for entry in &tools {
+                if matches!(entry["name"].as_str(), Some("call_agent" | crate::crew::call::DELEGATE)) {
+                    assert!(entry["inputSchema"]["properties"].get("read_only").is_none());
+                }
+            }
+            for (name, enabled) in [("list_agents", roles), ("call_agent", roles), (crate::crew::call::DELEGATE, delegation), (TOOL, development), (crate::crew::development::HISTORY, development), (crate::crew::development::STATUS, development), (crate::crew::development::FOLLOW_UP, development), ("unknown", false)] {
                 assert_eq!(tools.iter().any(|t| t["name"] == name), enabled);
                 if !enabled {
                     assert_eq!(bridge.call(name, &json!({})).unwrap_err(), "当前会话不支持此协作工具");
@@ -2418,6 +2592,63 @@ mod tests {
         let mut paths = std::env::split_paths(&path);
         assert_eq!(paths.next().as_deref(), Some(bin));
         assert!(paths.all(|entry| entry.is_absolute()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interactive_plugin_read_releases_lease_for_status_and_only_prompts_the_agent() {
+        use crate::extensions::{approval::Gate, catalog};
+        let profile = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let package = tempfile::tempdir().unwrap();
+        let root = profile.path().canonicalize().unwrap();
+        let cwd = project.path().canonicalize().unwrap();
+        let script = r#"
+while IFS= read -r msg; do
+  id=$(printf '%s' "$msg" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$msg" in
+    *'"method":"initialize"'*) result='{"protocolVersion":"2025-03-26"}' ;;
+    *'"method":"tools/list"'*) result='{"tools":[{"name":"status","annotations":{"readOnlyHint":true,"dolina":{"userInput":true}},"inputSchema":{"type":"object"}}]}' ;;
+    *'"action":"recheck"'*) result='{"content":[{"type":"text","text":"rechecked"}]}' ;;
+    *'"probe":true'*) result='{"content":[{"type":"text","text":"completed"}]}' ;;
+    *'"dolina/userInput"'*) result='{"content":[{"type":"text","text":"running"}],"_meta":{"dolina/userInput":{"id":"first","question":"请完成操作","paused":false,"deadlineAt":4102444800000}}}' ;;
+    *) result='{"content":[{"type":"text","text":"background"}]}' ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done"#;
+        let doc = json!({
+            "manifestVersion":1,"id":"example.input","name":"Input","version":"1.0.0",
+            "execution":"declarative","api":"^1.6",
+            "contributes":{
+                "context":["conversation"],
+                "mcpServers":{"example":{"command":"/bin/sh","args":["-c",script]}},
+                "tools":{"example":{"status":{"category":"read"}}}
+            }
+        });
+        fs::write(package.path().join(crate::plugins::manifest::FILE), doc.to_string()).unwrap();
+        catalog::install_plugin(&root, catalog::read_plugin(package.path()).unwrap()).unwrap();
+        let servers = Library::load(&root).unwrap().mcp;
+        let broker = Broker::new(&root, &cwd, &root.join("agent"), "agent", servers, false);
+        let gate = Gate::with_broker(Some(broker)).unwrap();
+        gate.begin_turn(true, true, Some(uuid::Uuid::new_v4()), false);
+        let read = |client: super::super::approval::Client| client.call("example","status", &json!({})).unwrap();
+        assert_eq!(read(gate.client())["content"][0]["text"], "background");
+        gate.enable_questions();
+        assert_eq!(read(gate.client())["content"][0]["text"], "completed");
+        assert!(gate.dialog().is_none());
+        let client = gate.client();
+        let worker = std::thread::spawn(move || read(client));
+        let until = Instant::now() + Duration::from_secs(3);
+        while gate.dialog().is_none() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(gate.answer_dialog(gate.dialog().unwrap().id, agent_core::QuestionAnswer::Chosen("已完成".into())));
+        let result = worker.join().unwrap();
+        assert_eq!(result["content"][0]["text"],"rechecked");
+        assert!(result["content"][1]["text"].as_str().unwrap().contains("已完成"));
+        assert_eq!(read(gate.client())["content"].as_array().unwrap().len(),1);
     }
 
     #[cfg(unix)]
@@ -2721,8 +2952,8 @@ done"#;
         assert_eq!((counted.uses, counted.approved_at), (2, saved[0].approved_at));
 
         let unrelated = make_gate(other.path(), "unrelated", false);
-        // Full access must not bypass approval for an ordinary, unclassified MCP.
-        unrelated.begin_turn(true, true, Some(agent_core::ConversationId::new_v4()), true);
+        // A project rule never carries over to another project.
+        unrelated.begin_with_project_rules(true, true);
         let one = invoke(&unrelated, "save_note");
         assert!(unrelated.decide(ask(&unrelated, &one).id, false));
         assert!(one.join().unwrap().is_err());
@@ -2766,11 +2997,94 @@ done"#;
         assert!(Library::load(data.path()).unwrap().mcp_write_rules.is_empty());
     }
 
+    #[test]
+    fn running_conversation_adopts_only_the_same_plugin_after_an_upgrade() {
+        let stdio = |path: &str| Transport::Stdio { argv: vec!["node".into(), path.into()] };
+        let service = |owner: Option<&str>, transport| Mcp {
+            name: "svc".into(), transport, owner: owner.map(str::to_owned), scope: Scope::All, on: true, allowed: None,
+            options: Default::default(), oauth_client: None, secret_name: None, ask_writes: true, blocked: BTreeSet::new(), per_session: true,
+            idle_minutes: super::super::default_mcp_idle(),
+        };
+        let before = service(Some("plugin.a"), stdio("/plugins/a/release-1/server.mjs"));
+        assert!(upgraded_plugin(&service(Some("plugin.a"), stdio("/plugins/a/release-2/server.mjs")), &before));
+        assert!(!upgraded_plugin(&service(Some("plugin.b"), stdio("/plugins/a/release-2/server.mjs")), &before));
+        assert!(!upgraded_plugin(&service(Some("plugin.a"), Transport::Http { url: "https://example.test".into() }), &before));
+        let manual = service(None, stdio("/tools/one"));
+        assert!(!upgraded_plugin(&service(None, stdio("/tools/two")), &manual));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn full_access_runs_ordinary_writes_in_fresh_projects_and_handoffs() {
+        use crate::extensions::approval::Gate;
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let writes = data.path().join("invocations");
+        let script = r#"
+while IFS= read -r msg; do
+  id=$(printf '%s' "$msg" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$msg" in
+    *'"method":"initialize"'*) result='{"protocolVersion":"2025-03-26"}' ;;
+    *'"method":"tools/list"'*) result='{"tools":[{"name":"save_note","inputSchema":{"type":"object"}},{"name":"wipe","annotations":{"destructiveHint":true},"inputSchema":{"type":"object"}}]}' ;;
+    *'"method":"tools/call"'*) printf 'invoked\n' >> "$1"; result='{"value":"saved"}' ;;
+    *) result='{}' ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done"#;
+        let server = Mcp {
+            name: "local-notes".into(),
+            transport: Transport::Stdio { argv: vec!["/bin/sh".into(), "-c".into(), script.into(), "fixture".into(),
+                writes.to_string_lossy().into_owned()] },
+            owner: None, scope: Scope::All, on: true, allowed: Some(vec!["save_note".into(), "wipe".into()]),
+            options: Default::default(), oauth_client: None, secret_name: None, ask_writes: true, blocked: BTreeSet::new(), per_session: true,
+            idle_minutes: super::super::default_mcp_idle(),
+        };
+        Library::update(data.path(), |state| { state.mcp.push(server.clone()); Ok(()) }).unwrap();
+        let gate = Gate::with_broker(Some(Broker::new(
+            data.path(), project.path(), &data.path().join("session"), "session", vec![server], false,
+        ))).unwrap();
+        let call = |tool: &'static str| {
+            let client = gate.client();
+            std::thread::spawn(move || client.call("local-notes", tool, &json!({})))
+        };
+        let deny_next = |action: std::thread::JoinHandle<Result<Value>>| {
+            let until = Instant::now() + Duration::from_secs(6);
+            let prompt = loop {
+                if let Some(prompt) = gate.pending() { break prompt; }
+                assert!(!action.is_finished() && Instant::now() < until, "expected host approval");
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            assert!(gate.decide(prompt.id, false));
+            assert!(action.join().unwrap().is_err());
+        };
+        let conversation = Some(agent_core::ConversationId::new_v4());
+        // A fresh project and a handoff have no saved rule, yet full access runs directly.
+        for ordinary_chat in [true, false] {
+            gate.begin_turn(true, ordinary_chat, conversation, true);
+            assert_eq!(call("save_note").join().unwrap().unwrap()["value"], "saved");
+            assert!(gate.pending().is_none());
+        }
+        assert!(Library::load(data.path()).unwrap().mcp_write_rules.is_empty());
+        // Destructive calls still ask in full access.
+        deny_next(call("wipe"));
+        // Leaving full access mid-turn affects the next call.
+        gate.set_full_access(false);
+        deny_next(call("save_note"));
+        gate.set_full_access(true);
+        assert_eq!(call("save_note").join().unwrap().unwrap()["value"], "saved");
+        // Conversations without write access never reach the service.
+        gate.begin_turn(false, true, conversation, true);
+        assert!(call("save_note").join().unwrap().is_err());
+        assert_eq!(fs::read_to_string(&writes).unwrap(), "invoked\ninvoked\ninvoked\n");
+    }
+
     #[cfg(unix)]
     #[test]
     fn project_review_binds_real_mcp_and_skill_to_one_project_and_revokes_live_calls() {
         use crate::extensions::{Overrides, project_sources, resolve};
         let data = tempfile::tempdir().unwrap();
+        crate::extensions::Library::update(data.path(), |library| { library.merge_mcp = false; Ok(()) }).unwrap();
         let project = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
         let repo = project.path();
@@ -2861,6 +3175,7 @@ done"#;
         use crate::extensions::{Base, Overrides, catalog, history, resolve};
 
         let root = tempfile::tempdir().unwrap();
+        crate::extensions::Library::update(root.path(), |library| { library.merge_mcp = false; Ok(()) }).unwrap();
         let project = tempfile::tempdir().unwrap();
         let project_path = project.path().canonicalize().unwrap();
         let source = tempfile::tempdir().unwrap();
@@ -2933,6 +3248,7 @@ done"#;
         use crate::extensions::{Overrides, resolve};
 
         let root = tempfile::tempdir().unwrap();
+        crate::extensions::Library::update(root.path(), |library| { library.merge_mcp = false; Ok(()) }).unwrap();
         let project = tempfile::tempdir().unwrap();
         let script = r#"while IFS= read -r msg; do
   id=$(printf '%s' "$msg" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -3103,16 +3419,67 @@ child.on("error", () => process.exit(3));
         ));
     }
 
+    #[test]
+    fn replacing_plugin_retires_only_its_previous_stdio_snapshot() {
+        let first = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let mut library = Library::default();
+        for name in ["plugin", "unrelated", "ordinary"] {
+            library.add_mcp(name, Transport::Stdio { argv: vec!["old".into()] }).unwrap();
+        }
+        library.mcp[0].owner = Some("fixture".into());
+        library.mcp[1].owner = Some("other".into());
+        let broker = |root: &Path| Broker::new(root, root, root, "chat", library.mcp.clone(), false);
+        let primary = broker(first.path());
+        let secondary = broker(other.path());
+        let old = primary.lease(&library.mcp[0]).unwrap();
+        let unrelated = primary.lease(&library.mcp[1]).unwrap();
+        let ordinary = primary.lease(&library.mcp[2]).unwrap();
+        let untouched = secondary.lease(&library.mcp[0]).unwrap();
+        let mut current = library.mcp.clone();
+        current[0].transport = Transport::Stdio { argv: vec!["new".into()] };
+        let new = primary.lease(&current[0]).unwrap();
+        let in_flight = old.upstream.lock().unwrap();
+        retire_replaced_stdio(first.path(), &current);
+        assert!(old.retired.load(Ordering::Acquire));
+        drop(in_flight);
+        for connection in [&unrelated, &ordinary, &untouched, &new] {
+            assert!(!connection.retired.load(Ordering::Acquire));
+        }
+        assert!(Arc::ptr_eq(&primary.lease(&current[0]).unwrap(), &new));
+        let roots = [first.path(), other.path()].map(super::super::canonical);
+        POOL.lock().unwrap().retain(|k, _| !roots.contains(&k.root));
+    }
+
     #[cfg(unix)]
     #[test]
-    fn stdio_pool_is_project_and_conversation_scoped_and_reaps_only_detached_leases() {
+    fn plugin_upgrade_releases_the_old_connection_even_on_early_cancellation() {
         let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("one");
-        let other_project = root.path().join("two");
-        fs::create_dir(&project).unwrap();
-        fs::create_dir(&other_project).unwrap();
-        let canonical_root = super::super::canonical(root.path());
-        let canonical_project = super::super::canonical(&project);
+        let mut library = Library::default();
+        library.add_mcp("plugin", pid_transport()).unwrap();
+        let mut server = library.mcp.remove(0);
+        server.owner = Some("fixture".into());
+        let broker = Broker::new(root.path(), root.path(), root.path(), "chat", vec![server.clone()], false);
+        let slot = broker.lease(&server).unwrap();
+        let opened = Upstream::open_auth(&server.transport, root.path(), &[], None, false, None, &|process| {
+            *slot.process.lock().unwrap() = Some(process.clone());
+            Ok(())
+        }).unwrap();
+        *slot.upstream.lock().unwrap() = Some(opened);
+        let check = || {
+            if slot.upstream.try_lock().is_ok() { return Ok(()); }
+            retire_replaced_stdio(root.path(), &[]);
+            assert!(slot.process.lock().unwrap().is_some());
+            Err("cancelled".into())
+        };
+        let result = broker.with_upstream(&server, &check, |_| -> Result<()> { panic!("must not execute") });
+        assert_eq!(result.unwrap_err(), "cancelled");
+        assert!(slot.upstream.lock().unwrap().is_none());
+        assert!(slot.process.lock().unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    fn pid_transport() -> Transport {
         let script = r#"while IFS= read -r msg; do
   id=$(printf '%s' "$msg" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   [ -n "$id" ] || continue
@@ -3124,9 +3491,22 @@ child.on("error", () => process.exit(3));
   esac
   printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
 done"#;
-        let transport = Transport::Stdio {
+        Transport::Stdio {
             argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
-        };
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stdio_pool_is_project_and_conversation_scoped_and_reaps_only_detached_leases() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("one");
+        let other_project = root.path().join("two");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir(&other_project).unwrap();
+        let canonical_root = super::super::canonical(root.path());
+        let canonical_project = super::super::canonical(&project);
+        let transport = pid_transport();
         Library::update(root.path(), |state| state.add_mcp("shared", transport)).unwrap();
         let server = Library::load(root.path()).unwrap().mcp.remove(0);
         let make = |project: &Path, stage: &str, conversation: &str, server: &Mcp| {

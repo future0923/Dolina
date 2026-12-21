@@ -315,6 +315,26 @@
   .flist button { height: 26px; display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 12.5px; border-radius: 6px; padding: 0 8px 0 4px; margin-left: -4px; text-align: left; }
   .flist button:hover { background: var(--hover); }
   .flist .dim { color: var(--faint); }
+  /* One step: many quiet tool calls folded under a single live line, then a counted line. */
+  .sgroup { min-width: 0; }
+  .sgroup .step-head .sgroup-live { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: 14px; }
+  .sgroup .step-head .sgroup-live.sweeping { color: transparent; }
+  .sgroup .step-head .sgroup-count { flex: none; color: var(--muted); }
+  .sgroup .step-head .sgroup-bad { flex: none; color: var(--red); font-size: 12.5px; }
+  .sgroup .step-body > div { overflow: hidden; }
+  .sgroup .step-inner { display: flex; flex-direction: column; gap: 8px; }
+  .sgroup .sg-member .step-head { font-size: 13.5px; }
+  .sgroup .sg-member .step-head .cmd { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .sg-cmd { border: 1px solid var(--line); border-radius: 12px; background: var(--raised); padding: 10px 14px 8px; min-width: 0; }
+  .sg-cmd .sg-type { color: var(--text-2); font-size: 12.5px; margin-bottom: 6px; }
+  .sg-cmd .sg-line { font-size: 12.5px; line-height: 1.65; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+  .sg-cmd .out { max-height: 180px; overflow-y: auto; margin-top: 6px; padding-right: 6px; overflow-wrap: anywhere; }
+  .sg-cmd .sg-exit { display: flex; justify-content: flex-end; font-size: 12px; color: var(--faint); margin-top: 6px; }
+  .sg-cmd .sg-exit.bad { color: var(--red); }
+  .sg-cmd .sg-copy { display: flex; justify-content: flex-end; margin-top: 2px; }
+  .sg-cmd .sg-copy .icon-btn { width: 24px; height: 24px; color: var(--faint); }
+  .sg-cmd .sg-copy .icon-btn:hover { color: var(--text); }
+  .sgroup button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
   @keyframes leave { to { opacity: 0; transform: translateY(6px) scale(.99); } }
   /* A pending request stays in the thread as one line; the controls live in the dock below. */
@@ -407,8 +427,32 @@
   .dk-title { font-size: 14.5px; font-weight: 600; color: var(--text); }
   .dk-sub { margin: 4px 4px 0 27px; color: var(--muted); font-size: 13px; line-height: 1.55; }
   .dk-timer { margin-left: auto; color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .dk-bar { position: absolute; left: 0; top: 0; height: 2px; background: var(--accent); opacity: .7; transform-origin: left; animation: drain linear forwards; }
-  @keyframes drain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+  .dk-ring { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; overflow:visible; }
+  .dk-ring rect { fill:none; stroke:var(--accent); stroke-width:2; stroke-linecap:round; stroke-dasharray:1; animation:perimeter linear forwards; }
+  @keyframes perimeter { from { stroke-dashoffset:0 } to { stroke-dashoffset:1 } }
+  .tl-memos { border:1px solid var(--line); border-radius:12px; background:var(--raised); font-size:13px; margin-bottom:16px; }
+  .tl-memos .memo-head,.tl-memos .memo-line { display:flex; align-items:center; gap:12px; }
+  .memo-head { flex-wrap:wrap; padding:14px 18px; }
+  .memo-head span { flex:1; color:var(--muted); }
+  .memo-section,.memo-empty { border-top:1px solid var(--line); padding:16px 18px; }
+  .memo-section>b { font-size:14px; }
+  .tl-memos .memo-line { align-items:flex-start; margin-top:12px; }
+  .memo-platform { color:var(--muted); font-size:12px; width:68px; flex:none; line-height:20px; overflow-wrap:anywhere; }
+  .memo-body { flex:1; min-width:0; line-height:20px; overflow-wrap:anywhere; }
+  .memo-body span { color:var(--muted); }
+  .memo-body div { margin-top:2px; font-size:14px; line-height:22px; }
+  .memo-line .icon-btn { opacity:0; width:26px; height:26px; color:var(--muted); }
+  .memo-line:hover .icon-btn,.memo-line:focus-within .icon-btn { opacity:1; }
+  .memo-empty { display:grid; gap:6px; text-align:center; padding:36px 18px; }
+  .memo-empty span { color:var(--muted); }
+  .dk .inline-reply { display:flex; align-items:center; gap:15px; margin-top:4px; padding:0 12px; min-height:42px; border:1px solid transparent; border-radius:12px; color:var(--faint); cursor:text; }
+  .dk .inline-reply:focus-within { border-color:var(--accent); }
+  .inline-reply input { flex:1; min-width:0; font:inherit; font-size:14px; color:var(--text); background:transparent; user-select:text; outline:none; }
+  .inline-reply input::placeholder { color:var(--faint); }
+  .user.reply { overflow-wrap:anywhere; border-radius:22px; }
+  .reply-context { opacity:.66; margin-bottom:5px; }
+  .tl-pj-dir .git.target { color:var(--text-2); white-space:normal; overflow-wrap:anywhere; }
+  .tl-pj-dir .git.target small { display:block; color:var(--faint); font-size:12px; }
   .dk-cmd { margin: 12px 0 0; display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 11px; background: #121213; border: 1px solid var(--line-soft); transition: border-color .15s; }
   .dk-cmd:focus-within { border-color: rgba(242,179,61,.5); }
   .dk-cmd .p { color: var(--accent); }
@@ -1583,6 +1627,44 @@
   .tl-page .pg-head .sub { display:flex; align-items:center; flex-wrap:wrap; gap:4px 0; }
   .tl { container-type:inline-size; margin-top:20px; }
   .tl:focus { outline:none; }
+  .tl-launch-list { border:1px solid var(--line); border-radius:12px; overflow:hidden }
+  .tl-launch-row { display:flex; align-items:center; padding:14px 16px; gap:12px; min-height:66px }
+  .tl-launch-row + .tl-launch-row { border-top:1px solid var(--line-soft,var(--line)) }
+  .tl-launch-row .topic { flex:1;min-width:0;font-size:14px;font-weight:550;overflow-wrap:anywhere }
+  .tl-launch-row .source { color:var(--muted);font-size:12px;margin-top:4px;font-weight:400 }
+  .tl-launch-row .targets { color:var(--muted);font-size:13px;display:flex;align-items:center;gap:5px;padding:5px 8px;border-radius:7px }
+  .tl-launch-row button.targets:hover { background:var(--field) }
+  .tl-launch-row .targets:focus-visible { outline:1px solid var(--accent) }
+  .tl-launch-row .source .mine { color:var(--accent) }
+  .tl-sync { border:1px solid var(--line); border-radius:12px; margin-bottom:12px; overflow:hidden }
+  .tl-sync > div { display:flex; align-items:center; gap:10px; padding:8px 12px 8px 16px; min-height:48px; font-size:13px }
+  .tl-sync > div + div { border-top:1px solid var(--line-soft,var(--line)) }
+  .tl-sync .ic { color:var(--accent); display:flex; flex:none }
+  .tl-sync .t { flex:1; min-width:0; overflow-wrap:anywhere }
+  .tl-sync .t span { color:var(--muted) }
+  .tl-team-dlg { width:min(460px, calc(100vw - 36px)); max-height:calc(100dvh - 40px); overflow-y:auto }
+  .tl-team-dlg:focus { outline:none }
+  .tl-team-dlg input { width:100%; padding:9px 12px; border-radius:10px; background:#151516; border:1px solid var(--line); font-size:13.5px; color:var(--text) }
+  .tl-team-dlg textarea { margin-top:0; height:76px; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12.5px }
+  .tl-team-dlg select { width:100%; padding:9px 12px; border-radius:10px; background:#151516; border:1px solid var(--line); font-size:13.5px; color:var(--text) }
+  [data-theme="light"] .tl-team-dlg select { background:#f6f6f8 }
+  .tl-team-dlg input:focus, .tl-team-dlg textarea:focus, .tl-team-dlg select:focus { outline:none; border-color:var(--accent) }
+  [data-theme="light"] .tl-team-dlg input { background:#f6f6f8 }
+  .tl-team-dlg .row2 { display:flex; gap:10px } .tl-team-dlg .row2 > .field { flex:1; min-width:0 }
+  .tl-team-dlg .code { margin-top:12px; display:flex; align-items:center; gap:8px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12px; overflow-wrap:anywhere }
+  .tl-team-dlg .code span { flex:1; min-width:0; color:var(--text-2) }
+  .tl-members { margin-top:12px; padding:2px 12px; border:1px solid var(--line); border-radius:10px; font-size:13px }
+  .tl-members > div { display:flex; align-items:center; gap:8px; min-height:44px; min-width:0 }
+  .tl-members > div + div { border-top:1px solid var(--line-soft,var(--line)) }
+  .tl-members .n { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  .tl-members .n span { margin-left:8px; color:var(--text-3); font-size:12px }
+  .tl-files { margin-top:12px; padding:2px 12px; border:1px solid var(--line); border-radius:10px; font-size:13px }
+  .tl-files > div { display:flex; align-items:center; gap:10px; min-height:34px; min-width:0 }
+  .tl-files > div + div { border-top:1px solid var(--line-soft,var(--line)) }
+  .tl-files .p { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12.5px }
+  .tl-files .add { color:var(--green) } .tl-files .del { color:var(--red) }
+  .tl-launch-query { width:min(100%,250px);font-size:13px;padding:5px 10px;height:32px;border-radius:8px;border:1px solid var(--line);background:var(--raised);color:inherit;margin-left:auto }
+  .tl-launch-query:focus { outline:1px solid var(--accent) }
   .tl-bar { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:16px; }
   .tl-bar .seg-pick .n { color:var(--faint); font-size:11.5px; font-variant-numeric:tabular-nums; }
   .tl-bar .seg-pick button.on .n { color:var(--muted); }
@@ -1758,6 +1840,13 @@
   .tl-step .t { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .tl-step .t small { margin-left:6px; color:var(--faint); font-size:11.5px; }
   .tl-step .du { color:var(--faint); font:11px "Plex Mono", monospace; }
+  .tl-step.nested { padding-left:56px; }
+  .tl-step.nested::before,.tl-step.nested::after { left:35px; }
+  .tl-capture { display:flex; flex-direction:column; padding:16px; gap:10px; background:var(--raised); border:1px solid var(--line); border-radius:14px; margin-bottom:16px; font-size:13px; }
+  .tl-capture .fields { display:flex; gap:10px; flex-wrap:wrap; }
+  .tl-capture label { flex:1 1 180px; color:var(--muted); font-size:12px; }
+  .tl-capture input { display:block; margin-top:5px; color:var(--text); width:100%; height:34px; border-radius:8px; border:1px solid var(--line); padding:0 9px; background:var(--lane); }
+  .tl-capture input:focus { outline:1px solid var(--accent); }
   .tl-step.failed { color:var(--text); }
   .tl-step.skipped .t { color:var(--faint); }
   .tl-step.cleanup .t { font-style:normal; }
@@ -3806,6 +3895,11 @@
   .dialog.pv .ex-note { margin-top: 10px; display: flex; gap: 8px; padding: 9px 11px; border-radius: 10px; background: rgba(143,163,191,.06); border: 1px solid var(--line-soft); color: var(--muted); font-size: 12.5px; line-height: 1.55; text-wrap: pretty; }
   .dialog.pv .ex-note .i { width: 14px; height: 14px; flex: none; margin-top: 2px; color: var(--slate); }
   .dialog.pv .ex-warn.pretty { text-wrap: pretty; }
+  .dialog.pv:has(> .review-consent) { width:min(580px, calc(100vw - 24px)); }
+  .dialog.pv .review-consent { flex:none; padding:10px 18px 0; border-top:1px solid var(--line-soft); }
+  .dialog.pv .review-consent .ex-ack { margin:0; padding:3px; gap:7px; font-size:12px; line-height:18px; }
+  .dialog.pv .review-consent .ex-ack:focus-visible { background:var(--hover); outline:none; border-radius:5px; }
+  .dialog.pv .review-consent + .foot { border:0; padding-top:10px; }
   .dialog.pv .ex-ack:disabled { opacity: .45; cursor: default; }
   .dialog.pv .pv-body > .ex-contents:first-child { margin-top: 12px; }
   .ex-sk-file + .ex-sk-file, .ex-sk-file + .ex-sk-state { border-top: 1px solid var(--line-soft); }
@@ -3951,6 +4045,172 @@
   .ca-hook .took { flex: none; color: var(--faint); font-size: 12px; }
   @media (max-width: 900px) { .ex-card .ca-agents { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 620px) { .ca-agents, .ex-card .ca-agents { grid-template-columns: minmax(0, 1fr); } }
+/* Skills · review draft. All rules are confined to the preview. */
+.sk-view {container-type:inline-size; color:var(--text); font-size:13px}
+.sk-view .ms-head {align-items:center;margin:0 0 26px;gap:12px}
+.sk-view .ms-head .side {gap:7px}
+.sk-view .ms-head h1 {outline:none}
+.sk-view .ms-head .sub {font-size:13px}
+.sk-view .b, .sk-drawer .b {height:32px;gap:7px;font-size:13px}
+.sk-view .i, .sk-drawer .i {width:16px;height:16px;flex:none}
+.sk-view .i.s, .sk-drawer .i.s {width:14px;height:14px}
+.sk-tools,.sk-find,.sk-tabs,.sk-title,.sk-status,.sk-person,.sk-boxhead,.sk-pair,.sk-hero,.sk-foot {display:flex;align-items:center;gap:10px}
+.sk-tools {margin-bottom:14px}
+.sk-find {flex:1;min-width:0;background:var(--well);border-radius:9px;border:1px solid var(--line);height:36px;padding:0 11px;gap:8px;color:var(--muted)}
+.sk-find:focus-within {border-color:var(--accent)}
+.sk-find input {color:var(--text);width:100%;min-width:0;outline:none;background:transparent;border:0;font:inherit}
+.sk-find input::placeholder {color:var(--muted)}
+.sk-tools .b {height:36px;min-width:138px;justify-content:space-between;font-weight:400;color:var(--text-2)}
+.sk-iconbtn {width:30px;height:30px;display:inline-grid;place-items:center;flex:none;border-radius:7px;color:var(--muted)}
+.sk-iconbtn:hover,.sk-iconbtn.open {background:var(--raised-2);color:var(--text)}
+.sk-tabs {gap:23px;overflow:auto;scrollbar-width:none}
+.sk-tabs button {display:flex;align-items:center;gap:7px;flex-shrink:0;position:relative;height:42px;white-space:nowrap;color:var(--muted);font-size:13px}
+.sk-tabs button:hover,.sk-tabs button[aria-pressed=true] {color:var(--text)}
+.sk-tabs button[aria-pressed=true] {font-weight:550}
+.sk-tabs button[aria-pressed=true]::after {content:"";height:2px;position:absolute;inset:auto 0 0;border-radius:3px;background:var(--accent)}
+.sk-tabs small {color:var(--muted);font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
+.sk-tabs [data-filter=todo] small:not(:empty) {color:var(--accent-text)}
+.sk-table {border-top:1px solid var(--line)}
+.sk-item {position:relative;display:flex;align-items:center;gap:10px;min-height:76px;border-bottom:1px solid var(--line-soft);padding:0 5px 0 3px}
+.sk-item:before {content:"";position:absolute;inset:3px -9px;pointer-events:none;z-index:-1;border-radius:9px}
+.sk-item:is(:hover,:focus-within,:has(.open)):before {background:color-mix(in srgb,var(--hover) 76%,transparent)}
+.sk-main {display:grid;min-width:0;grid-template-columns:36px minmax(0,1fr) 140px 93px;gap:14px;align-items:center;text-align:left;flex:1;padding:15px 0;border-radius:7px;font-size:13px}
+.sk-badge {width:36px;height:36px;background:color-mix(in srgb,currentColor 10%,transparent);display:grid;place-items:center;border-radius:10px}
+.sk-badge .i {width:19px;height:19px;stroke-width:1.65}
+.sk-title {font-weight:550;color:var(--text);font-size:14px;gap:8px;min-width:0}
+.sk-title span,.sk-desc {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sk-title small {color:var(--muted);background:var(--raised);border-radius:5px;flex:none;font-size:11px;padding:2px 6px;font-weight:400}
+.sk-desc,.sk-scope small,.sk-soft {display:block;color:var(--muted);font-size:12.5px;font-weight:400;line-height:1.5;margin-top:4px}
+.sk-scope {color:var(--text-2);font-size:12.5px}
+.sk-scope small {font-size:12px}
+.sk-status {font-size:12.5px;gap:7px;white-space:nowrap;color:var(--text-2)}
+.sk-status:before {content:"";display:inline-block;flex:none;width:6px;height:6px;background:var(--green);border-radius:50%}
+.sk-status.off {color:var(--muted)}
+.sk-status.off:before {background:var(--muted)}
+.sk-status.todo {color:var(--accent-text)}
+.sk-status.todo:before {background:var(--accent)}
+.sk-empty {text-align:center;color:var(--muted);padding:55px 0;line-height:2}
+.sk-empty button,.sk-link {color:var(--accent-text);font-size:12.5px}
+.sk-link:hover,.sk-empty button:hover {text-decoration:underline}
+.sk-view :is(button,input):focus-visible:not(input),.sk-drawer :is(button,summary,input):focus-visible {outline:2px solid var(--accent);outline-offset:1px}
+.overlay.sk-layer {place-items:stretch end;background:rgba(0,0,0,.36)}
+.sk-drawer {display:flex;flex-direction:column;color:var(--text);width:min(430px,100vw);height:100dvh;background:var(--side);border-left:1px solid var(--line);box-shadow:-12px 0 45px #0002;outline:none;font-size:13px;animation:sk-slide .21s var(--ease)}
+@keyframes sk-slide {from{transform:translateX(100%)}}
+.sk-layer.closing .sk-drawer {animation:sk-out .15s ease-in forwards}
+@keyframes sk-out {to{transform:translateX(100%)}}
+.sk-boxhead {padding:24px 22px 14px;font-size:15px;font-weight:550;justify-content:space-between}
+.sk-inner {flex:1;min-height:0;overflow:auto;padding:4px 24px 30px}
+.sk-hero {gap:13px;margin:8px 0 13px}
+.sk-hero .sk-badge {width:42px;height:42px;border-radius:12px}
+.sk-hero .sk-title {font-size:17px;line-height:1.4;overflow-wrap:anywhere}
+.sk-drawer p {color:var(--text-2);line-height:1.7;margin:0;font-size:13px}
+.sk-drawer h4 {margin:24px 0 9px;font-size:13px;font-weight:550}
+.sk-drawer .sk-note {margin:14px 0 0;padding:12px 14px;background:color-mix(in srgb,var(--accent) 8%,transparent);border-radius:9px;color:var(--text-2);font-size:12.5px}
+.sk-note .sk-link {display:block;margin-top:6px}
+.sk-group {background:var(--main);border:1px solid var(--line);border-radius:11px;padding:0 14px}
+.sk-person,.sk-pair {min-height:45px;font-size:13px;padding:8px 0;line-height:1.5}
+.sk-group>*+* {border-top:1px solid var(--line-soft)}
+.sk-person .am {width:21px;height:21px;border-radius:6px;font-size:12px}
+.sk-pair {justify-content:space-between}
+.sk-pair>span:first-child {color:var(--muted);flex:none}
+.sk-drawer details summary {cursor:pointer;display:flex;align-items:center;justify-content:space-between;min-height:45px}
+.sk-drawer details[open] .i {transform:rotate(90deg)}
+.sk-drawer details p {font-size:12px;color:var(--muted);overflow-wrap:anywhere;padding-bottom:14px;white-space:pre-line}
+.sk-drawer .sk-foot {border-top:1px solid var(--line);padding:16px 24px;justify-content:flex-end}
+.sk-person input {accent-color:var(--accent);height:16px;width:16px}
+.sk-drawer .sk-group+.sk-group {margin-top:16px}
+.sk-drawer .b:disabled {opacity:.4;pointer-events:none}
+.sk-drawer .b.sk-danger {color:white;background:#bc4343}
+@container (max-width:740px) {
+  .sk-main {grid-template-columns:34px minmax(0,1fr) 106px 82px;gap:10px}
+  .sk-item {gap:5px;padding-inline:0}
+}
+@container (max-width:575px) {
+  .sk-view .ms-head > div:first-child {flex-basis:50px}
+  .sk-view .ms-head {margin-bottom:17px}
+  .sk-main {grid-template-columns:32px minmax(0,1fr) max-content;gap:4px 10px}
+  .sk-scope {grid-area:2/2/3/4;color:var(--muted);font-size:12px}
+  .sk-scope small {display:inline}
+  .sk-scope small:before {content:" · "}
+  .sk-main .sk-badge {width:32px;height:32px}
+  .sk-main .sk-title {font-size:13px}
+  .sk-tabs {gap:16px}
+  .sk-view .ms-head .sub {display:none}
+  .sk-view .sk-tools .b {min-width:0;padding:0 10px}
+  .sk-main .sk-status {font-size:12px}
+  .sk-main .sk-desc {white-space:normal}
+}
+@container (max-width:350px) {
+  .sk-view .sk-tools {flex-wrap:wrap}
+  .sk-view .sk-find {flex-basis:100%}
+  .sk-main {grid-template-columns:32px minmax(0,1fr)}
+  .sk-main .sk-status {grid-area:3/2}
+  .sk-scope {grid-area:2/2}
+  .sk-tabs {gap:11px}
+  .sk-tabs button {gap:4px}
+}
+.hub-bar {display:flex;align-items:center;justify-content:space-between;gap:16px;padding-bottom:8px}
+.hub-bar .sk-find {flex:0 1 236px;height:32px;font-size:12.5px;min-width:125px}
+.hub-view .ms-head {margin-bottom:18px}
+.hub-master {display:flex;gap:18px;align-items:center;justify-content:space-between;padding:15px 18px;border-radius:12px;border:1px solid var(--line);background:var(--side);margin-bottom:14px}
+.hub-master strong {font-size:14px;font-weight:550;line-height:1.5}
+.hub-master .sk-soft {margin-top:3px}
+.hub-master .switch {width:36px;height:21px;border-radius:12px}
+.hub-master .switch::after {width:17px;height:17px}
+.hub-master .switch.on::after {transform:translateX(15px)}
+.hub-view .sk-item {gap:20px;min-height:72px}
+.hub-view .sk-main {padding-block:12px}
+.hub-view .side .b:disabled {color:var(--muted);background:var(--raised);border-color:var(--line);box-shadow:none;cursor:default;opacity:.6}
+.hub-total {font-size:12.5px;color:var(--muted)}
+.hub-agents {display:inline-flex;gap:3px;margin-left:2px}
+.hub-agents .am,.hub-pane .sk-pair .am {width:16px;height:16px;font-size:9.5px;border-radius:4px}
+.hub-pane .sk-pair > span:first-child {display:flex;align-items:center;gap:8px}
+.hub-check {width:18px;height:18px;border-radius:5px;border:1px solid var(--line);display:grid;place-items:center;color:transparent;margin-left:auto}
+.hub-check.on {background:var(--accent);border-color:var(--accent);color:var(--on-accent,#1a1a1a)}
+.hub-check .i {width:12px;height:12px;stroke-width:2.4}
+.hub-check:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+@container (max-width:420px){
+  .hub-master {padding:12px 14px;align-items:flex-start}
+  .hub-master .switch {margin-top:1px}
+}
+.hub-view .sk-main {grid-template-columns:38px minmax(0,1fr) auto;gap:15px}
+.hub-view .sk-badge {width:38px;height:38px}
+.hub-view .sk-title {font-size:14px}
+.hub-view .sk-desc {font-size:13px}
+.hub-view .sk-item.inactive .sk-main {opacity:.58}
+.hub-view .hub-state {display:flex;align-items:center;justify-content:flex-start}
+.hub-view .hub-state:empty {display:none}
+.hub-view .hub-fix {display:flex;align-items:center;gap:3px;color:var(--accent-text);font-size:12.5px;border-radius:6px;padding:5px 6px;margin:0 -6px;white-space:nowrap}
+.hub-view .hub-fix:hover {background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.hub-view .hub-fix .i {width:12px;height:12px}
+.hub-pane .sk-inner {overflow-wrap:anywhere}
+.hub-pane .sk-person .i {color:var(--muted)}
+.hub-pane .hub-field {display:grid;gap:8px;margin:15px 0}
+.hub-pane .hub-field input {width:100%;height:36px;background:var(--main);border:1px solid var(--line);border-radius:8px;color:var(--text);padding:0 10px;font:inherit}
+.hub-pane [role=alert] {color:var(--red);margin-top:8px}
+.sk-status.pending:before {background:var(--accent)}
+@container (max-width:640px){
+  .hub-view .sk-item {gap:12px;padding:0}
+  .hub-view .sk-main {gap:10px;grid-template-columns:34px minmax(0,1fr)}
+  .hub-view .sk-badge {width:34px;height:34px}
+  .hub-view .hub-count {display:none}
+  .hub-view .sk-tabs {gap:15px}
+  .hub-view .sk-tabs button {gap:5px}
+}
+@container (max-width:505px){
+  .hub-bar {flex-direction:column-reverse;align-items:stretch;gap:4px}
+  .hub-bar .sk-find {flex:0 0 34px}
+  .hub-view .sk-item {gap:9px}
+  .hub-view .sk-item:has(.hub-count) .hub-state {min-width:62px}
+  .hub-view .sk-desc {white-space:normal;font-size:12px}
+  .hub-view .sk-title {font-size:13px;flex-wrap:wrap;gap:5px}
+}
+@container (max-width:350px){
+  .hub-view .sk-main {display:block}
+  .hub-view .sk-badge {display:none}
+  .hub-view .sk-tabs {gap:10px}
+}
+@media (prefers-reduced-motion:reduce){.sk-layer .sk-drawer {animation:none!important}}
 </style>
 <style>
 /* 智能体协作 · unified prototype */
@@ -4273,7 +4533,6 @@
     <button class="btn" data-act="palette" title="搜索 ⌘K"><svg class="i"><use href="#search"/></svg></button>
     <button class="btn" data-act="rail-crew" data-view="crew" title="智能体协作" aria-label="智能体协作"><svg class="i"><use href="#bot"/></svg></button>
     <button class="btn" data-act="rail-automation" data-view="automation" title="自动化" aria-label="自动化"><svg class="i"><use href="#clock"/></svg><span class="badge bad" id="railAutoBadge"></span></button>
-    <button class="btn" data-act="open-terminal" title="终端"><svg class="i"><use href="#terminal"/></svg></button>
     <div class="spacer"></div>
     <button class="btn" id="themeBtn" data-act="theme-toggle" title="换成浅色"><svg class="i"><use href="#sun"/></svg></button>
     <button class="btn" data-act="rail-settings" data-view="settings" title="设置 ⌘,"><svg class="i"><use href="#cog"/></svg></button>
@@ -4579,7 +4838,7 @@ const usable = key => AGENTS[key].group === "installed" && AGENTS[key].status ==
 // A mode the agent lacks falls back to the agent's own default.
 const fitMode = (mode, key) => (AGENTS[key].modes[mode] ? mode : AGENTS[key].defaultMode);
 const modeOf = s => s.mode || fitMode(state.mode, agentKey(s));
-const modeLabel = (key, mode) => AGENTS[key].modes[mode]?.[0] || (mode === "read" ? "只读" : "请求审批");
+const modeLabel = (key, mode) => AGENTS[key].modes[mode]?.[0] || (mode === "read" ? "仅查看" : "请求审批");
 const allowsModel = (key, id) => {
   const groups = AGENTS[key].models;
   return !groups || groups.includes(pickerModels.find(m => m.id === id)?.group);
@@ -5137,7 +5396,7 @@ function taskConnectionHtml() {
   const direct = state.mode === "direct";
   const ready = state.phase === "ok";
   const busy = state.phase === "loading";
-  const status = { loading: "正在测试连接…", invalid: "请填写有效的服务地址、账号和凭据。", failed: "无法读取待办。请检查连接地址或服务权限后重试。", ok: "连接可用 · 只读权限已确认" }[state.phase] || "";
+  const status = { loading: "正在测试连接…", invalid: "请填写有效的服务地址、账号和凭据。", failed: "无法读取待办。请检查连接地址或服务权限后重试。", ok: "连接可用 · 查询权限已确认" }[state.phase] || "";
   const isHttp = direct && /^http:\/\//i.test(state.url);
   return `<div class="m4t-generic">
     <section class="m4t-connect" aria-labelledby="m4t-connect-title">
@@ -5168,7 +5427,7 @@ function taskConnectionHtml() {
       : `<div class="lead">测试通过后显示该插件支持的范围。不需要限制时，使用默认范围。</div>`}
     </section>
     <div class="test-row"><button type="button" class="b sm primary" data-act="tconn-save" ${ready ? "" : "disabled"}>保存并查看</button>
-      <span class="m4-host">${icon("lock", "s")} 只读 · 不会写回</span></div>
+      <span class="m4-host">${icon("lock", "s")} 仅查询 · 不会写回</span></div>
   </div>`;
 }
 const M4T_LOOKUP_TASKS = [
@@ -5223,7 +5482,7 @@ function m4tOpen(id) {
 }
 /* ---------- 禅道独立插件（待审核 · ?zt=…#zt-…） ----------
    插件自己按禅道开源接口登录和读取，不依赖 MCP，也不需要产品 ID。只有「我的待办」按当前账号筛选；
-   按编号查不加任何范围，只看禅道账号自己的权限，已关闭的也能查。全程只读。页面、表单和选择器由 Dolina 绘制。 */
+   按编号查不加任何范围，只看禅道账号自己的权限，已关闭的也能查。全程只查询，不改动。页面、表单和选择器由 Dolina 绘制。 */
 const ZT_SCENES = [["page", "待办与详情"], ["lookup", "按编号查"], ["missing", "查不到 / 无权限"], ["empty", "没有待办"], ["offline", "连不上"], ["expired", "登录失效"], ["narrow", "窄窗"],
   ["connect", "首次连接"], ["connect-error", "密码不对"], ["settings", "连接设置"], ["menu", "输入框 ＋ 菜单"], ["picker", "输入框选一条"], ["picker-lookup", "输入框按编号"], ["picker-connect", "输入框 · 未连接"], ["draft", "已放进草稿"], ["plugin", "设置 · 插件卡片"]];
 function ztScene() {
@@ -5353,7 +5612,7 @@ function ztConnectHtml() {
 function ztPageHtml() {
   const form = zt.conn === "none" || zt.edit;
   const dot = zt.conn === "offline" || zt.conn === "expired" ? "warn" : "";
-  const head = `<header class="pg-head"><div><div class="m4-host">插件「禅道」 · 只读</div><h1 id="zt-title" tabindex="-1">禅道</h1>
+  const head = `<header class="pg-head"><div><div class="m4-host">插件「禅道」 · 仅查询</div><h1 id="zt-title" tabindex="-1">禅道</h1>
     <div class="sub">${zt.conn === "none" ? "还没连接" : `<span class="zt-dot ${dot}"></span>weilai · ${ZT_HOST}${zt.conn === "offline" ? " · 连不上" : zt.conn === "expired" ? " · 登录已失效" : ""}`}</div></div>
     ${form ? "" : `<div class="side"><button type="button" class="b sm" data-act="zt-sync" ${zt.syncing ? "disabled" : ""}>${icon("refresh", "s")}刷新</button><button type="button" class="b sm" data-act="zt-settings">${icon("cog", "s")}连接设置</button></div>`}</header>`;
   let body;
@@ -5470,12 +5729,13 @@ const ztMenuEntries = () => ztScene() ? [{ sep: true }, { header: "来自插件"
    页面里的 App、运行、设备和日志都是合成样例（Demo Shop 首单券）。 */
 const TL_SCENES = [
   ["xcode", "可选安装 XcodeBuildMCP", "set"],
-  ["report", "报告 · 失败步骤", "ws"], ["runs", "运行列表", "ws"], ["empty", "还没有运行", "ws"], ["loading", "加载中", "ws"], ["offline", "断线自动恢复", "ws"], ["memory", "记忆查询", "chat"],
+  ["report", "报告 · 失败步骤", "ws"], ["runs", "运行列表", "ws"], ["empty", "空项目", "ws"], ["loading", "加载中", "ws"], ["offline", "断线自动恢复", "ws"], ["memory", "记忆查询", "chat"],
   ["compare", "两次对比", "ws"], ["rules", "按规则", "ws"], ["purged", "附件已清理", "ws"], ["narrow", "窄窗", "ws"],
   ["devices", "设备", "ws"], ["reset", "重置确认", "ws"],
+  ["team", "团队用例", "ws"], ["team-connect", "连接团队", "ws"], ["team-publish", "发布到团队", "ws"], ["team-members", "成员管理", "ws"], ["team-member", "创建成员", "ws"], ["projects", "管理项目", "ws"],
   ["run", "运行卡片 · 实时", "chat"], ["cards", "运行卡片 · 各状态", "chat"], ["explore", "探索", "chat"], ["expiring", "探索快到期", "chat"], ["explored", "探索已结束", "chat"],
   ["approve", "审批 · 执行", "chat"], ["approve-ext", "审批 · 外部", "chat"], ["approve-destroy", "审批 · 破坏", "chat"], ["ask", "从步骤追问", "chat"], ["sent", "引用已发送", "chat"],
-  ["write", "写用例 · 行内引用", "chat"], ["project", "首次在项目里测试", "chat"], ["source", "分仓 · 关联源码", "chat"], ["multi", "多目录项目", "chat"], ["multi-pick", "多目录 · 选工程", "chat"], ["install", "安装审核", "set"], ["plugin", "插件卡片与授权", "set"], ["fixing", "环境修复中", "set"],
+  ["write", "写用例 · 行内引用", "chat"], ["project", "首次在项目里测试", "chat"], ["source", "分仓 · 关联源码", "chat"], ["reply", "分支与主动提问", "chat"], ["multi", "多目录项目", "chat"], ["multi-pick", "多目录 · 选工程", "chat"], ["install", "安装审核", "set"], ["update", "更新审核", "set"], ["plugin", "插件卡片与授权", "set"], ["fixing", "环境修复中", "set"],
 ];
 const TL_GROUPS = { ws: "工作区", chat: "对话", set: "设置" };
 function tlScene() {
@@ -5542,23 +5802,23 @@ const TL_GLYPH = { passed: "check", failed: "x", error: "warn", cancelled: "minu
 const TL_STEPS = [
   { id: "s1", title: "准备数据", sub: "新用户 · 购物车 ¥68.00", dur: "0.4s", state: "passed", shot: null, reqs: [0, 1] },
   { id: "s2", title: "深链登录", sub: "demoshop://login", dur: "6.1s", state: "passed", shot: "home", reqs: [2] },
-  { id: "s3", title: "打开结算页", sub: "demoshop://checkout", dur: "2.3s", state: "passed", shot: "checkout", reqs: [3] },
-  { id: "s4", title: "读取结算金额", sub: "3 个元素", dur: "0.8s", state: "passed", shot: "checkout", reqs: [] },
-  { id: "s5", title: "按规则核对优惠", sub: "COUPON-001", dur: "0.2s", state: "failed", shot: "checkout", reqs: [3] },
+  { id: "s3", title: "打开结算页", sub: "demoshop://checkout", dur: "2.3s", state: "failed", error:"优惠核验失败", shot: "checkout", reqs: [3] },
+  { id: "s4", title: "读取结算金额", parent:"s3", dur: "6ms", state: "passed", shot: "checkout", reqs: [3] },
+  { id: "s5", title: "按规则核对优惠", parent:"s3", sub: "COUPON-001", dur: "2ms", state: "failed", shot: "checkout", reqs: [3] },
   { id: "s6", title: "提交订单", state: "skipped" },
   { id: "s7", title: "核对订单", state: "skipped" },
   { id: "s8", title: "清理数据", sub: "删除用户 u_7f3a", dur: "0.3s", state: "passed", cleanup: true, reqs: [4] },
 ];
 const TL_REQS = [
-  { m: "POST", p: "/test-support/users", c: 201, ms: "38ms", tr: "4a1e07",
+  { scheme: "https", m: "POST", p: "/test-support/users", c: 201, ms: "38ms", tr: "4a1e07",
     req: '{\n  "type": "new",\n  "tag": "run-104/coupon-new"\n}', res: '{\n  "id": "u_7f3a",\n  "phone": "13800000001",\n  "token": "••••"\n}' },
-  { m: "PUT", p: "/test-support/users/u_7f3a/cart", c: 200, ms: "22ms", tr: "4a1e09",
+  { scheme: "http", m: "PUT", p: "/test-support/users/u_7f3a/cart", c: 200, ms: "22ms", tr: "4a1e09",
     req: '{\n  "items": [{ "sku": "SKU-1024", "qty": 1 }]\n}', res: '{\n  "subtotalCents": 6800\n}' },
-  { m: "POST", p: "/auth/login", c: 200, ms: "82ms", tr: "7b30c2",
+  { scheme: "https", m: "POST", p: "/auth/login", c: 200, ms: "82ms", tr: "7b30c2",
     req: '{\n  "phone": "13800000001",\n  "code": "••••••"\n}', res: '{\n  "token": "••••",\n  "isNew": true\n}' },
-  { m: "POST", p: "/orders/quote", c: 200, ms: "41ms", tr: "9c2e41", hl: 3,
+  { scheme: "https", m: "POST", p: "/orders/quote", c: 200, ms: "41ms", tr: "9c2e41", hl: 3,
     req: '{\n  "userId": "u_7f3a",\n  "cart": "current"\n}', res: '{\n  "subtotalCents": 6800,\n  "coupon": "COUPON-001",\n  "discountCents": 1000,\n  "payableCents": 5800\n}' },
-  { m: "DELETE", p: "/test-support/users/u_7f3a", c: 204, ms: "17ms", tr: "d0f4a8", req: "（无请求体）", res: "（无响应体）" },
+  { scheme: "https", m: "DELETE", p: "/test-support/users/u_7f3a", c: 204, ms: "17ms", tr: "d0f4a8", req: "（无请求体）", res: "（无响应体）" },
 ];
 const TL_LOG = [
   ["10:26:38.102", "info", "4a1e07", "POST /test-support/users type=new tag=run-104/coupon-new → u_7f3a"],
@@ -5604,7 +5864,7 @@ const TL_CHECKS = [
   { id: "android-img", title: "Android 17 模拟器镜像", d: "缺少 system-images;android-37.0;google_apis;arm64-v8a（约 1.6 GB）", state: "missing", fix: "安装" },
 ];
 const TL_CATS = {
-  read: ["只读", "eye", "查询、报告、附件、环境检查", "自动放行"],
+  read: ["查询", "eye", "查询、报告、附件、环境检查", "自动放行"],
   device: ["设备", "monitor", "探索、准备设备", "首次询问"],
   execute: ["执行", "play", "构建、运行、取消、初始化、导入、保存诊断", "首次询问"],
   external: ["外部", "link", "向配置的环境发请求", "按环境询问"],
@@ -5617,7 +5877,7 @@ const tl = {
   diag: [
     {at:"10:31", text:"接口返回的优惠金额为 1000 分，Android 和接口用例均通过。iOS 结算页显示为 ¥9.00，建议检查 PriceFormatter.swift 的金额格式化逻辑。"},
     {at:"10:29", text:"iOS 首单券用例未通过，预期优惠 ¥10.00，页面显示 ¥9.00。需要核对接口返回值和页面截图。"}
-  ], status: null, plugin: false, fixing: null, detailsOpen: false, checksOpen: false,
+  ], status: null, plugin: true, fixing: null, detailsOpen: false, checksOpen: false,
   project: TL_PROJECT, remembered: TL_PROJECTS.map(p => p.name),
   team: null,
   grants: [
@@ -5684,32 +5944,92 @@ function tlPhone(screen, { w = "", mark = "", tap = null, off = false, boot = fa
 function tlHead() {
   const bad = tl.devices.some(d => d.state === "offline");
   const project = tlProject(tl.project);
-  return `<header class="pg-head"><div><div class="m4-host">插件「Test Lab」 · <button type="button" class="tl-proj" data-act="tl-project" aria-haspopup="menu" aria-label="切换项目，当前 ${esc(project.name)}">${esc(project.name)}${icon("down", "xs")}</button> · ${tlSourceLine(project)}</div><h1 id="tl-title" tabindex="-1">测试</h1>
+  return `<header class="pg-head"><div><div class="m4-host">插件「Test Lab」 · <button type="button" class="tl-proj" data-act="tl-project" aria-haspopup="menu" aria-label="切换项目，当前 ${esc(project.name)}">${esc(project.name)}${icon("down", "xs")}</button> · <button type="button" class="tl-proj" data-act="tl-team" aria-haspopup="menu" aria-label="${tlTeam() ? `团队 ${esc(tlTeam().name)}` : "只在本机"}，团队菜单">${tlTeam() ? `${icon("users", "xs")}团队 ${esc(tlTeam().name)}` : "只在本机"}${icon("down", "xs")}</button> · ${tlSourceLine(project)}</div><h1 id="tl-title" tabindex="-1">测试</h1>
     <div class="sub"><span class="zt-dot"></span>testlabd 运行中 · agent-device 0.22.4 · ${tl.devices.filter(d => d.state === "idle").length} 台设备空闲${bad ? " · 1 台离线" : ""}</div></div>
-    <div class="side"><button type="button" class="b sm" data-act="tl-agent">${icon("bot", "s")}让 Agent 写用例</button><button type="button" class="b sm primary" data-act="tl-run-menu">${icon("play", "s")}运行…</button></div></header>`;
+    <div class="side"><button type="button" class="b sm" data-act="tl-agent">${icon("bot", "s")}让 Agent 写用例</button><button type="button" class="b sm primary" data-act="tl-run-menu">${icon("play", "s")}批量运行…</button></div></header>`;
 }
 const tlClearedProjects = new Set();
 const tlExperienceScope = () => esc(tl.project) + (tlProject(tl.project).runs ? " · 团队工作副本" : " · 本地模式");
-const tlExperienceEmpty = () => tlClearedProjects.has(tl.project) || !tlProject(tl.project).runs;
+const tlForgotten = new Set();
+const tlMemos = [
+  ["页面操作","iOS","列表滚动后再点选","先重新定位目标行，再点击行内按钮。"],
+  ["页面操作","Android","切换筛选条件后","等列表加载完成，再核对第一行内容。"],
+  ["设备与环境","iOS","切换模拟器后","重新建立设备会话，再检查当前页面。"],
+  ["数据处理","接口","验证分页边界时","先准备超过一页的数据，结束后只清理本次创建的记录。"]
+];
+const tlVisibleMemos = () => tlClearedProjects.has(tl.project) || !tlProject(tl.project).runs ? [] :
+  tlMemos.map(([group,platform,when,how],id)=>({group,platform,when,how,id})).filter(m=>!tlForgotten.has(tl.project+"-"+m.id));
 function tlExperience() {
-  return `<section style="margin:0 0 16px;border:1px solid var(--line);border-radius:12px;padding:14px;display:grid;gap:10px;font-size:13px">
-    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><b>项目经验</b><span style="color:var(--muted);flex:1">${tlExperienceScope()} · 仅保存在本机</span>
-    ${tlExperienceEmpty() ? "" : `<button type="button" class="b sm" data-act="tl-experience-clear">${icon("trash","s")}清空经验</button>`}</div>
-    ${tlExperienceEmpty() ? "暂无项目经验" : `<div><span style="color:var(--orange)">环境阻塞</span> · iOS 模拟器 · 未找到依赖 PaymentKit，检查工作区和依赖产物。</div><div>安装已验证 · iPhone · DemoShop · Debug</div><div>复验通过 · 登录弹窗遮挡入口 → 先处理弹窗，再定位入口。</div>`}
-    </section>`;
+  const list=tlVisibleMemos();
+  const groups=[...new Set(list.map(m=>m.group))];
+  return `<section class="tl-memos">
+    <div class="memo-head"><b>项目经验</b><span>${tlExperienceScope()} · 仅保存在本机</span>
+    ${!list.length ? "" : `<button type="button" class="b sm" data-act="tl-experience-clear">${icon("trash","s")}清空经验</button>`}</div>
+    ${!list.length ? '<div class="memo-empty"><b>还没有验证过的做法</b><span>解决问题并复验通过后，Agent 会在这里记下做法。同项目的新对话会按需使用。</span></div>' : groups.map(g=>`<div class="memo-section"><b>${g}</b>
+     ${list.filter(m=>m.group===g).map(m=>`<div class="memo-line"><span class="memo-platform">${m.platform}</span><div class="memo-body"><span>${m.when}</span><div>${m.how}</div></div><button class="icon-btn" title="删除这条经验" aria-label="删除这条经验" data-act="tl-memo-delete" data-id="${m.id}">${icon("trash","s")}</button></div>`).join("")}</div>`).join("")}
+  </section>`;
+}
+const tlLaunchItems = [
+ {title:"新用户首单优惠", platforms:["Android","iOS"], source:"已发布"},
+ {title:"购物车数量加减", platforms:["Android","iOS"], source:"本地草稿"},
+ {title:"订单金额校验", platforms:["接口"], source:"已发布"}
+];
+// Each project is either local or connected to one team. The binding belongs to the project.
+const TL_TEAM = { name: "Demo QA", host: "db.demo.local:3306", user: "weilai", admin: true, version: 6, latest: 7, by: "李四", at: "10:20", what: "订单金额校验" };
+tl.teams = {};
+const tlTeam = (name = tl.project) => tl.teams[name] || null;
+const tlTeamItems = [
+ {title:"新用户首单优惠", platforms:["Android","iOS"], by:"张三"},
+ {title:"购物车数量加减", platforms:["Android","iOS"], by:"你", edited:true},
+ {title:"订单金额校验", platforms:["接口"], by:"李四", newer:true},
+ {title:"收货地址编辑", platforms:["Android","iOS"], by:"王五"},
+ {title:"优惠券叠加", platforms:["接口"], by:"你", draft:true},
+];
+const tlItems = () => tlTeam() ? tlTeamItems : tlLaunchItems;
+const tlChanged = () => tlTeamItems.filter(i => i.edited || i.draft).length;
+const tlItemSource = item => !tlTeam() ? esc(item.source)
+  : item.draft ? '<span class="mine">你的草稿 · 未发布</span>'
+  : `团队 · ${esc(item.by)}创建${item.edited ? ' · <span class="mine">你改过，未发布</span>' : item.newer && tlTeam().latest > tlTeam().version ? ` · v${tlTeam().latest} 有更新` : ""}`;
+function tlSyncHtml() {
+ const t = tlTeam();
+ if (!t) return "";
+ const rows = [];
+ if (t.latest > t.version) rows.push(`<div><span class="ic">${icon("download","s")}</span><span class="t">团队有新版本 v${t.latest}<span> · ${esc(t.by)} ${t.at} 改了「${esc(t.what)}」</span></span><button type="button" class="b sm" data-act="tl-team-update">更新到 v${t.latest}</button></div>`);
+ if (tlChanged()) rows.push(`<div><span class="ic">${icon("edit","s")}</span><span class="t">你有 ${tlChanged()} 个用例还没发布<span> · 只有你自己能运行</span></span><button type="button" class="b sm" data-act="tl-team-publish">发布…</button></div>`);
+ return rows.length ? `<div class="tl-sync" role="status">${rows.join("")}</div>` : "";
+}
+function tlLaunchSearch(q) {
+ const rows = [...document.querySelectorAll(".tl-launch-row")];
+ rows.forEach(r=>r.hidden=!r.querySelector(".topic").firstChild.textContent.toLowerCase().includes(q.trim().toLowerCase()));
+ rows.forEach(r=>r.style.display=r.hidden?"none":"flex");
+ const miss = document.getElementById("tl-no-match");
+ if (miss) miss.hidden=rows.some(r=>!r.hidden);
+}
+function tlLaunchHtml(){
+ return tlSyncHtml()+'<div class="tl-launch-list">'+tlItems().map((item,i)=>{
+ const many=item.platforms.length>1, tag=many?"button":"span";
+ return `<div class="tl-launch-row"><div class="topic">${esc(item.title)}<div class="source">${tlItemSource(item)}</div></div>
+ <${tag} class="targets" ${many?'type="button" aria-haspopup="menu" data-act="tl-launch-target" data-i="'+i+'"':''}>${item.choice||item.platforms.join(" + ")}${many?icon("down","xs"):""}</${tag}>
+ <button type="button" class="b sm" data-act="tl-launch-now" data-i="${i}">${icon("play","s")}运行</button></div>`;
+ }).join("")+'<div id="tl-no-match" style="padding:16px;color:var(--muted)" hidden>没有匹配的用例</div></div>';
 }
 function tlTabsHtml() {
   const failing = TL_RULES.filter(r => Object.values(r.cells).includes("f")).length;
-  const tabs = [["runs", "运行", tl.empty ? 0 : TL_RUNS.length], ["rules", "规则", TL_RULES.length - 1, failing], ["devices", "设备", tl.devices.length], ["experience", "项目经验", tlExperienceEmpty() ? 0 : 3]];
+  const tabs = [["library", "用例", tl.empty ? 0 : tlItems().length], ["runs", "运行记录", tl.empty ? 0 : TL_RUNS.length], ["rules", "规则", tl.empty ? 0 : TL_RULES.length - 1, tl.empty ? 0 : failing], ["devices", "设备", tl.devices.length], ["experience", "项目经验", tl.empty ? 0 : tlVisibleMemos().length]];
   return `<div class="tl-bar"><span class="seg-pick" role="tablist" aria-label="测试工作区">${tabs.map(([k, l, n, bad]) =>
     `<button type="button" role="tab" id="tl-tab-${k}" aria-selected="${tl.tab === k}" tabindex="${tl.tab === k ? 0 : -1}" class="${tl.tab === k ? "on" : ""}" data-act="tl-tab" data-k="${k}">${l}<span class="n">${n}</span>${bad ? `<span class="n bad-n">${bad} 失败</span>` : ""}</button>`).join("")}</span>
-    <span class="hint">${{ runs: "回归运行按代码执行，不调用模型", rules: "期望值只写在规则文件里", devices: "Test Lab 创建的模拟器和登记的真机", experience: "历史经验仅供参考，不授予操作权限" }[tl.tab]}</span></div>`;
+    ${tl.tab==="library"?'<input class="tl-launch-query" placeholder="搜索用例" aria-label="搜索用例" oninput="tlLaunchSearch(this.value)">':""}
+    <span class="hint" ${tl.tab==="library"?"hidden":""}>${{ runs: "仅显示正式运行", rules: "期望值只写在规则文件里", devices: "Test Lab 创建的模拟器和登记的真机", experience: "同项目的新对话会按需使用，操作权限不变" }[tl.tab]}</span></div>`;
 }
 function tlRunsHtml() {
-  if (tl.empty) return `<div class="tl-empty"><div class="orb">${icon("flask")}</div><b>还没有运行记录</b>
-    <span>让 Agent 先搭好测试工程，探索 App 并写出第一条用例。用例写好后，回归运行不再调用模型。</span>
+  if (tl.empty && tl.tab === "runs") return `<div class="tl-empty"><div class="orb">${icon("flask")}</div><b>还没有正式运行记录</b>
+    <span>在「用例」里点击运行，结果会显示在这里。编写时的试跑不计入记录。</span></div>`;
+  if (tl.empty && tl.catalogIssue) return `<div class="tl-empty"><div class="orb">${icon("flask")}</div><b>暂时无法读取用例</b>
+    <span>请检查测试工程和 testlab.flows.json</span></div>`;
+  if (tl.empty) return `<div class="tl-empty"><div class="orb">${icon("flask")}</div><b>还没有可运行的用例</b>
+    <span>告诉 Agent 想测什么，确认步骤和预期结果后再写入用例。</span>
     <div class="acts"><button type="button" class="b primary" data-act="tl-agent">${icon("bot", "s")}让 Agent 写用例</button><button type="button" class="b" data-act="tl-tab" data-k="devices">${icon("monitor", "s")}看设备</button></div>
-    <div class="steps"><span><span class="n">1</span>Agent 探索 App</span><span><span class="n">2</span>写成用例代码</span><span><span class="n">3</span>运行并看报告</span></div></div>`;
+    <div class="steps"><span><span class="n">1</span>梳理场景</span><span><span class="n">2</span>确认方案</span><span><span class="n">3</span>编写用例</span></div></div>`;
   if (tl.loading) return `<div class="tl-runs" aria-busy="true"><div class="tl-loading-note" role="status"><span class="cx-spin"></span>正在从 testlabd 读取运行记录…</div>${Array.from({ length: 5 }, () => `<div class="tl-skel"><i></i><div style="display:grid;gap:7px"><i class="w2"></i><i style="width:40%"></i></div><i></i><i></i></div>`).join("")}</div>`;
   const runs = TL_RUNS.filter(r => tl.filter === "all" || (tl.filter === "failed" ? ["failed", "error"].includes(r.status) : r.status === "running"));
   const trend = TL_TREND.map(([pct, bad = 0], i) => `<i style="--i:${i};height:${Math.max(22, pct)}%" class="${i === TL_TREND.length - 1 ? "now" : ""}" title="${bad ? bad + " 项失败" : "全部通过"}"><b style="height:${pct}%"></b>${bad ? `<em style="height:${100 - pct || 100}%"></em>` : ""}</i>`).join("");
@@ -5754,7 +6074,7 @@ function tlTreeHtml(run) {
           const ck = `${plat}:${c.key}`, cOpen = !!tl.cases[ck];
           const steps = tlSteps(plat, c.key, run);
           return `<button type="button" class="tl-case ${state === "failed" ? "bad" : ""}" data-nav data-act="tl-case" data-plat="${plat}" data-key="${c.key}" aria-expanded="${cOpen}">${icon("down", "chev")}<span class="tl-dot ${state}"></span><span class="t">${esc(c.title)}</span><span class="du">${c.dur}</span></button>
-            <div class="tl-fold ${cOpen ? "" : "shut"}"><div ${cOpen ? "" : "inert"}>${steps.map(st => `<button type="button" class="tl-step ${st.state} ${st.cleanup ? "cleanup" : ""}" data-nav data-act="tl-step" data-plat="${plat}" data-key="${c.key}" data-step="${st.id}" aria-current="${tl.plat === plat && tl.caseKey === c.key && tl.step === st.id}"><span class="tl-dot ${st.state}"></span><span class="t">${esc(st.title)}${st.sub ? `<small>${esc(st.sub)}</small>` : ""}</span><span class="du">${st.state === "skipped" ? "跳过" : st.dur}</span></button>`).join("")}</div></div>`;
+            <div class="tl-fold ${cOpen ? "" : "shut"}"><div ${cOpen ? "" : "inert"}>${steps.map(st => `<button type="button" class="tl-step ${st.parent ? "nested" : ""} ${st.state} ${st.cleanup ? "cleanup" : ""}" data-nav data-act="tl-step" data-plat="${plat}" data-key="${c.key}" data-step="${st.id}" aria-current="${tl.plat === plat && tl.caseKey === c.key && tl.step === st.id}"><span class="tl-dot ${st.state}"></span><span class="t">${esc(st.title)}${st.sub ? `<small>${esc(st.sub)}</small>` : ""}</span><span class="du">${st.state === "skipped" ? "跳过" : st.dur}</span></button>`).join("")}</div></div>`;
         }).join("") || `<div class="zt-miss">${icon("check", "s")}<span>这个平台没有失败</span></div>`}</div></div>`;
     }).join("")}</div></nav>`;
 }
@@ -5786,12 +6106,12 @@ function tlShotHtml(step) {
       ${step.plain ? "" : `<div><div class="tl-kv" style="margin-bottom:6px"><dt>本用例</dt><dd>3 张截图 · ←→ 切换</dd></div><div class="tl-film" role="group" aria-label="本用例的截图">${film.map(([scr, label]) => `<button type="button" data-act="tl-film" data-shot="${scr}" aria-pressed="${tl.shot === scr}">${tlPhone(scr)}${label}</button>`).join("")}</div></div>`}</div></div>`;
 }
 function tlReqsHtml(step) {
-  const list = step.plain ? [] : step.reqs.length ? step.reqs : [];
-  if (!list.length) return `<div class="tl-gone">${icon("server", "s")}<div><b>这一步没有接口请求</b>用例的全部请求在第 1、3、5 步。</div></div>`;
-  return `<div class="tl-reqs">${list.map(i => {
+  const list = step.plain ? [] : step.reqs || [];
+  if (!list.length) return `<div class="tl-gone">${icon("server", "s")}<div><b>${step.plain ? "未开启网络采集" : "此步骤未发现请求"}</b></div></div>`;
+  return `<div class="hint" style="margin-bottom:10px">设备代理 · ${step.parent ? "所属步骤 · " : ""}按时间关联 · 已脱敏</div><div class="tl-reqs">${list.map(i => {
     const r = TL_REQS[i], open = tl.reqOpen === i;
     const res = r.hl ? r.res.split("\n").map((line, n) => n === r.hl ? `<span class="hl">${esc(line)}</span>` : esc(line)).join("\n") : esc(r.res);
-    return `<button type="button" class="tl-req" data-act="tl-req" data-i="${i}" aria-expanded="${open}"><span class="m ${r.m.toLowerCase()}">${r.m}</span><span class="p">${esc(r.p)}</span><span class="c">${r.c}</span><span class="ms">${r.ms}</span><span class="tr">${r.tr}</span>${icon("down", "chev")}</button>
+    return `<button type="button" class="tl-req" data-act="tl-req" data-i="${i}" aria-expanded="${open}"><span class="m ${r.m.toLowerCase()}">${r.m}</span><span class="p">${r.scheme.toUpperCase()} · api.demo.test${esc(r.p)}</span><span class="c">${r.c}</span><span class="ms">${r.ms}</span><span class="tr">${r.tr}</span>${icon("down", "chev")}</button>
       ${open ? `<div class="tl-req-body"><div><div class="k"><span>请求</span><span>x-trace-id ${r.tr}</span></div><pre>${esc(r.req)}</pre></div><div><div class="k"><span>响应 · ${r.c}</span><span>${r.ms}</span></div><pre>${res}</pre></div></div>` : ""}`;
   }).join("")}</div>`;
 }
@@ -5818,7 +6138,7 @@ function tlEvHtml() {
   const { run, c, step } = tlCurrent();
   if (!tlTotal(run.res)) return `<section class="tl-ev" tabindex="-1"><div class="tl-panel"><div class="tl-gone">${icon("warn", "s")}<div><b>这次运行没有执行用例</b>${esc(run.note || "")}。构建日志在「更多」里，可以让 Agent 先看构建错误。</div></div></div></section>`;
   const tabs = run.cases ? [["compare", "对比"], ["shot", "截图"]] : [["compare", "对比", step.state === "failed" ? "1 项不符" : ""], ["shot", "截图", ""], ["api", "接口", step.plain ? "" : String(step.reqs?.length || "")], ["log", "日志", ""]];
-  const panel = run.cases ? tlCouponPanel(run, step) : { compare: () => tlCompareHtml(step, c), shot: () => tlShotHtml(step), api: () => tlReqsHtml(step), log: tlLogHtml }[tl.ev]();
+  const panel = run.cases ? tlCouponPanel(run, step) : { compare: () => tlCompareHtml(step, c), shot: () => (step.parent && step.state==="passed" ? '<div class="hint">所属步骤截图</div>':"")+tlShotHtml(step), api: () => tlReqsHtml(step), log: () => `<div class="tl-gone"><div><b>${step.state==="failed"?"步骤失败":step.state==="skipped"?"跳过":"步骤通过"} · ${step.dur||"—"}</b>${esc(step.title)}${step.state==="failed"?" · "+esc(step.error||"优惠与预期不符"):""}</div></div>` }[tl.ev]();
   return `<section class="tl-ev" tabindex="-1" aria-labelledby="tl-ev-title"><div class="tl-ev-h"><button type="button" class="b sm tl-back-steps" data-act="tl-steps-back">${icon("left", "s")}全部步骤</button>
       <div class="top"><span class="tl-dot ${step.state}"></span><span>${TL_PLATS[tl.plat].name} · ${esc(c.title)}</span>${step.dur ? `<span>· ${step.dur}</span>` : ""}${c.file ? `<button type="button" class="src" data-act="tl-src">${icon("braces")}${esc(c.file.split("/").pop())}:42</button>` : ""}</div>
       <h2 id="tl-ev-title" tabindex="-1">${esc(step.title)}</h2>${step.state === "failed" ? `<div class="why">${esc(step.error || "结算页的优惠和规则不一致，后面 2 步没有执行，清理照常完成。")}</div>` : ""}</div>
@@ -5924,19 +6244,51 @@ function tlDeviceShot(d) {
     : d.capture ? `<div class="tl-phone"><div class="tl-scr"><img src="./testlab/first-order/${d.capture}" alt=""></div></div>` : tlPhone(d.screen || "home");
   return active ? `<button type="button" class="tl-dev-shot${d.unavailable ? " retry" : ""}" data-act="tl-dev-shot" data-id="${d.id}" aria-label="${d.unavailable ? "重试截图" : "放大截图"} · ${esc(d.name)}">${shot}</button>` : shot;
 }
+function tlCapturePanel(d,source) {
+  const {el,close}=overlay("", "", ()=>source?.focus({preventScroll:true}));
+  function draw() {
+    const active=tl.captureActive===d.id;
+    el.innerHTML=`<section role="dialog" aria-modal="true" class="tl-capture" style="width:min(468px,calc(100vw - 36px));max-height:88vh;overflow:auto;gap:14px;padding:20px" tabindex="-1">
+    <div style="display:flex;align-items:center;gap:10px"><b style="font-size:16px">网络采集</b><span class="st ${active?"ok":"off"}">${active?tl.netChecked?"检查通过":"等待设备":"未开启"}</span><span class="grow"></span><button class="b sm" data-close>关闭</button></div>
+    <div style="display:flex;flex-direction:column;gap:4px"><b>${esc(d.name)} · ${esc(d.os)}</b><span class="hint">仅在 ${esc(TL_PROJECT)} 使用这台设备运行测试时记录</span></div>
+    ${active?`<div>1　将这台设备的 Wi-Fi 代理设为自动</div><div class="mono">http://192.168.1.10:8879/proxy.pac</div>
+      <div>2　在测试设备上安装并信任本次测试证书</div><div class="mono">http://192.168.1.10:8879/ca.cer</div>
+      ${d.os.startsWith("iOS")?'<div class="hint">iOS 安装后，前往「设置 → 通用 → 关于本机 → 证书信任设置」，核对指纹后仅对本次证书开启完全信任。重启代理后证书会更换。</div>':""}
+      <div class="hint mono" style="overflow-wrap:anywhere">SHA-256　8b6c9a21ac142b7c6561ba52d3b540e8<br>e877694ec261eb05ff44c2ff7ec5137f</div>
+      <div>3　在设备浏览器访问以下地址，再检查连接</div><div class="mono">https://check.testlab.test/</div>
+      <div class="hint">仅采集 api.demo.test · 结束后恢复原代理并移除证书</div>`:
+      `<div class="fields">${["电脑 IP","设备 IP","测试域名（逗号分隔）"].map((k,i)=>`<label style="flex-basis:${i===2?400:155}px">${k}<input placeholder="${["192.168.1.10","192.168.1.20","api.demo.test"][i]}" value="${["192.168.1.10","192.168.1.20","api.demo.test"][i]}"></label>`).join("")}</div>
+      <div class="hint">两端连接同一网络。只采集指定域名的脱敏摘要，下一步将引导你配置代理和证书。仅用于已授权的测试设备。</div>`}
+    <div style="display:flex;justify-content:flex-end;gap:8px"><button class="b sm ${active?"":"primary"}" data-toggle>${active?"停止采集":"启动代理"}</button>${active?'<button class="b sm primary" data-check>检查连接</button>':""}</div></section>`;
+    el.querySelector("section").focus();
+    el.querySelector("[data-close]").onclick=close;
+    el.querySelector("[data-toggle]").onclick=()=>{d.netConfigured=true;tl.captureActive=active?null:d.id;tl.netChecked=false;tlRedrawDevice(d);draw()};
+    if(active)el.querySelector("[data-check]").onclick=()=>{tl.netChecked=true;tlRedrawDevice(d);draw()};
+  }
+  draw();
+}
+function tlDeviceMenu(source,point) {
+  const d=tl.devices.find(x=>x.id===source.dataset.id);
+  const entries=[{header:d.name}];
+  if(d.state==="idle")entries.push({label:"安装应用…",op:"prepare",icon:"download"});
+  if(["idle","busy"].includes(d.state))entries.push({label:"刷新截图",op:"refresh",icon:"refresh"});
+  if(d.state==="offline")entries.push({label:"重新检测",op:"probe",icon:"refresh"});
+  entries.push({label:"网络采集…",op:"network",icon:"server"});
+  if(!d.physical&&d.os.startsWith("iOS")&&d.managed!==false&&["idle","offline"].includes(d.state))entries.push({sep:true},{label:"重置",op:"reset",icon:"refresh"},{label:"删除模拟器",op:"delete",icon:"trash",danger:true});
+  showMenu(source,entries,e=>e.op==="network"?tlCapturePanel(d,source):ACTIONS["tl-dev-"+e.op](d,source),false,point,"end");
+}
+document.addEventListener("contextmenu",ev=>{
+  const source=ev.target.closest(".tl-dev")?.querySelector('[data-act="tl-dev-menu"]');
+  if(source){ev.preventDefault();tlDeviceMenu(source,{x:ev.clientX,y:ev.clientY});}
+});
 function tlDevicesHtml() {
   return `<div class="tl-devs">${tl.devices.map((d, i) => {
     const st = { idle: `<span class="st ok">空闲</span>`, busy: `<span class="st busy">使用中</span>`, booting: `<span class="st warn">${d.resetting ? "正在重置" : d.creating ? "创建中" : "启动中"}</span>`, offline: `<span class="st off">离线</span>` }[d.state];
-    const refresh = `<button type="button" class="b sm" data-act="tl-dev-refresh" data-id="${d.id}" aria-busy="${!!d.refreshing}" aria-disabled="${!!d.refreshing}">${icon("refresh", "s")}刷新截图</button>`;
     const note = d.unavailable && !d.refreshing && ["idle","busy"].includes(d.state) ? `<div class="tl-dev-note" role="status">${d.physical ? "请解锁设备后重试" : "截图失败，请重试"}</div>` : d.state === "busy" ? `<div class="tl-dev-note">被 <b>${esc(d.holder)}</b> 占用 · ${esc(d.left)}后释放<br>来自 <button type="button" data-act="tl-open-chat">${esc(d.from)}</button></div>`
       : d.state === "booting" ? `<div class="tl-prog${d.pct == null ? " ind" : ""}"><span${d.pct == null ? "" : ` style="width:${d.pct}%"`}></span></div><div class="tl-dev-note">${esc(d.resetting ? "抹掉数据后重新启动" : d.note)}</div>` : `<div class="tl-dev-note">${esc(d.note)}</div>`;
-    const managed = !d.physical && d.os.startsWith("iOS") && d.managed !== false;
-    const maintenance = managed && ["idle","offline"].includes(d.state) ? `<button type="button" class="b sm" data-act="tl-dev-reset" data-id="${d.id}">${icon("refresh", "s")}重置</button><button type="button" class="b sm" data-act="tl-dev-delete" data-id="${d.id}">${icon("trash", "s")}删除模拟器</button>` : "";
-    const acts = d.state === "idle" ? `<button type="button" class="b sm" data-act="tl-dev-prepare" data-id="${d.id}">${icon("download", "s")}安装应用…</button>${refresh}${maintenance}`
-      : d.state === "busy" ? `<button type="button" class="b sm" data-act="tl-open" data-id="run-105">${icon("eye", "s")}看运行</button>${refresh}`
-      : d.state === "offline" ? `<button type="button" class="b sm" data-act="tl-dev-probe" data-id="${d.id}">${icon("refresh", "s")}重新检测</button>${maintenance}` : "";
+    const acts = (d.state==="busy"?'<button type="button" class="b sm" data-act="tl-open" data-id="run-105">看运行</button>':"")+`<button type="button" class="b sm" data-act="tl-dev-menu" aria-haspopup="menu" aria-label="${esc(d.name)} 更多操作" data-id="${d.id}">•••</button>`;
     return `<section class="tl-dev ${d.state}" data-device="${d.id}" style="--i:${i}" aria-label="${esc(d.name)}">${tlDeviceShot(d)}
-      <div class="body"><span class="nm">${esc(d.name)}</span><span class="os">${esc(d.os)}</span>${st}${note}<div class="acts">${acts}</div></div></section>`;
+      <div class="body"><span class="nm">${esc(d.name)}</span><span class="os">${esc(d.os)}</span><div style="display:flex;align-items:center;gap:6px;white-space:nowrap">${st}${d.netConfigured?`<span class="st ${tl.captureActive===d.id?tl.netChecked?"ok":"warn":"off"}">${tl.captureActive===d.id?tl.netChecked?"代理已连接":"代理待连接":"代理已关闭"}</span>`:""}</div>${note}<div class="acts">${acts}</div></div></section>`;
   }).join("")}<button type="button" class="tl-dev-add" data-act="tl-dev-add">${icon("plus")}<b>添加设备</b><span>新建模拟器，或登记一台真机</span></button></div>`;
 }
 // Redraws one device card and the header's idle count in place, without replaying the grid's fade-in.
@@ -5975,7 +6327,7 @@ function tlPageHtml() {
   if (tl.offline) body = `<div role="status" style="display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:14px;color:var(--muted)">${icon("warn","s")}<div style="flex:1;min-width:0;font-size:13px"><div style="font-size:14px;color:var(--text);margin-bottom:4px">读取测试记录失败</div>暂时无法连接团队数据库，正在自动重试。</div><button type="button" class="b sm" data-act="tl-reconnect">重试</button></div>`;
   else if (tl.view === "report") body = tlReportHtml();
   else if (tl.view === "compare") body = tlCompareViewHtml();
-  else body = tlTabsHtml() + `<div id="tl-tabpanel" role="tabpanel" aria-labelledby="tl-tab-${tl.tab}">${tl.tab === "experience" ? tlExperience() : tl.tab === "rules" ? tlRulesHtml() : tl.tab === "devices" ? tlDevicesHtml() : tlRunsHtml()}</div>`;
+  else body = tlTabsHtml() + `<div id="tl-tabpanel" role="tabpanel" aria-labelledby="tl-tab-${tl.tab}">${tl.tab === "library" && !tl.empty ? tlLaunchHtml() : tl.tab === "experience" ? tlExperience() : tl.tab === "rules" ? tlRulesHtml() : tl.tab === "devices" ? tlDevicesHtml() : tlRunsHtml()}</div>`;
   return `<div class="pg-body"><div class="pg-col m4-page tl-page">${tlHead()}<div class="tl ${tl.view === "report" && tl.picked ? "has-sel" : ""}">${body}</div></div></div>`;
 }
 function tlRender(focus) {
@@ -6027,10 +6379,10 @@ function tlProjectDirsHtml(it) {
     const role = d.name === it.name ? `主目录 · 测试代码 <span class="mono">testlab/</span>` : unused ? "不参与构建"
       : d.platform ? `${d.platform} · <span class="mono">${esc(d.build)}</span>` : esc(d.note);
     const pick = waiting && d.platform === "Android" ? `<button type="button" class="b sm" data-act="tl-project-pick" data-id="${it.id}" data-dir="${esc(d.name)}">用于 Android</button>` : "";
-    return `<div class="tl-pj-dir ${unused ? "off" : ""}"><span class="mono nm">${esc(d.name)}</span><span class="role">${role}</span><span class="git">${esc(d.branch)} · <span class="mono">${esc(d.head)}</span></span><span class="act">${pick}</span></div>`;
+    return `<div class="tl-pj-dir ${unused ? "off" : ""}"><span class="mono nm">${esc(d.name)}</span><span class="role">${role}</span>${d.target ? `<span class="git target">测试 ${esc(d.target)} · <span class="mono">${esc(d.commit)}</span><small>本地 ${esc(d.branch)} · ${esc(d.head)}</small></span>` : `<span class="git">${esc(d.branch)} · <span class="mono">${esc(d.head)}</span></span>`}<span class="act">${pick}</span></div>`;
   }).join("");
   const state = waiting ? `<span class="tl-pj-st">${icon("folder", "xs")}Android 有 ${androids.length} 个工程</span>` : `<span class="tl-pj-st ok">${icon("check", "xs")}已记住</span>`;
-  const note = waiting ? "选一次，按项目记住" : `按 ${esc(it.name)} 的目录记住，目录有增减时重新识别`;
+  const note = waiting ? "选一次，按项目记住" : it.dirs.some(d => d.target) ? "测试分支按项目和平台记住，本地分支不变" : `按 ${esc(it.name)} 的目录记住，目录有增减时重新识别`;
   return `<section class="it pcard tl-card" data-item="${it.id}" tabindex="-1" aria-label="Test Lab 识别项目 ${esc(it.name)}"><header class="pc-hd">${icon("folder", "s")}<span class="pc-src">Test Lab</span><span class="pc-t">项目 · ${esc(it.name)} · ${it.dirs.length} 个目录</span><span class="grow"></span>${state}</header>
     <div class="pc-body"><div class="tl-pj-dirs">${rows}</div></div>
     <footer class="pc-ft"><span class="who">${note}</span></footer></section>`;
@@ -6188,6 +6540,7 @@ function tlFold(key, label) {
   const name = key === "detailsOpen" ? label + " 详情" : label;
   return `<button type="button" class="tl-fold" data-act="tl-fold" data-key="${key}" aria-controls="tl-${key}" aria-label="${open ? "收起" : "展开"}${esc(name)}" aria-expanded="${open}">${icon(open ? "down" : "right")}${esc(label)}</button>`;
 }
+const TL_MEMBERS = [["weilai", "管理员 · 你"], ["张三", "12-08 首次登录"], ["李四", "12-09 首次登录"], ["王五", "还没登录过"]];
 function tlPluginControls() {
   const open = TL_CHECKS.filter(c => !["optional", "ok"].includes(c.state)).length;
   const rows = TL_CHECKS.map(c => {
@@ -6201,13 +6554,9 @@ function tlPluginControls() {
   const grants = tl.grants.length ? tl.grants.map((g, i) => `<div class="ex-row"><span class="ex-ic">${icon(TL_CATS[g.cat][1])}</span><div class="body"><div class="nm">「${TL_CATS[g.cat][0]}」类${g.env ? `<span class="kind">环境 ${esc(g.env)}</span>` : ""}</div><div class="d">${icon("folder", "xs")} ${esc(g.project)} · ${esc(g.when)} · 用过 ${g.uses} 次</div></div>
       <div class="ctl"><button type="button" class="b sm" data-act="tl-revoke" data-i="${i}" aria-label="撤回「${TL_CATS[g.cat][0]}」类在 ${esc(g.project)} 的授权">撤回</button></div></div>`).join("")
     : `<div class="ex-row"><div class="body"><div class="d">还没有项目授权。Agent 第一次用到设备、执行或外部类工具时会问你。</div></div></div>`;
-  const projects = tl.remembered.length ? tl.remembered.map(tlProject).map(p => `<div class="ex-row"><span class="ex-ic">${icon("folder")}</span><div class="body"><div class="nm">${esc(p.name)}<span class="kind">${p.dirs ? `${p.dirs.length} 个目录` : p.source ? "分仓" : "源码同仓"}</span></div><div class="d">测试 ${esc(p.tests)} · ${p.dirs ? tlSourceLine(p) : `${p.source ? `源码 ${esc(p.source)} · ` : ""}${esc(p.branch)} · <span class="mono">${esc(p.head)}</span>`}</div></div>
-      <div class="ctl"><button type="button" class="b sm" data-act="tl-forget" data-name="${esc(p.name)}" aria-label="忘记 ${esc(p.name)}">忘记</button></div></div>`).join("")
-    : `<div class="ex-row"><div class="body"><div class="d">还没有记住的项目。在任一项目的对话里用 Test Lab，会自动识别并记住。</div></div></div>`;
   return `<div class="m4-access-details tl-plug" id="tl-detailsOpen" ${tl.detailsOpen ? "" : "hidden"}>
     <div><div class="ca-sec-h"><span class="lb">${tlFold("checksOpen", "环境检查")}</span><span class="aside">${tl.fixing ? "修复完成后自动重新检查" : `12:41 检查 · ${open ? `${open} 项要处理` : "全部通过"}`}</span><button type="button" class="b sm" data-act="tl-recheck">${icon("refresh", "s")}重新检查</button></div><div class="list" id="tl-checksOpen" ${tl.checksOpen ? "" : "hidden"}>${rows}</div></div>
     <div><div class="ca-sec-h"><span class="lb">后台运行</span><span class="aside">Dolina 退出后，testlabd 跑完进行中的运行再停止</span><button type="button" class="switch on" role="switch" aria-checked="true" aria-label="后台运行" data-act="tl-bg"></button></div></div>
-    <div><div class="ca-sec-h" id="tl-projects-h" tabindex="-1"><span class="lb">记住的项目</span><span class="aside">在哪个项目里发起对话，就测哪个项目</span></div><div class="list">${projects}</div></div>
     <div><div class="ca-sec-h" id="tl-grants-h" tabindex="-1"><span class="lb">项目授权</span><span class="aside">插件大版本升级或工具有变化时重新询问</span></div><div class="list">${grants}</div>
       <div class="ca-note">工具按类别授权：${Object.values(TL_CATS).map(([n, , , how]) => `${n}${how}`).join("，")}。</div></div>
   </div>`;
@@ -6514,7 +6863,7 @@ function m4tPageHtml() {
   const lookup = m4tScene() === "search";
   const source = taskConnectionSource();
   const head = `<header class="pg-head"><div><div class="m4-host">任务来源 · 由「${source.provider}」插件提供</div><h1 id="m4-page-title" tabindex="-1">${source.title}</h1>
-    <div class="sub">${lookup || standaloneZentaoReview() ? "kestrel-db · 禅道直连 · 只读" : review ? "kestrel-db · 只读任务来源" : "kestrel-db 对应禅道产品「Kestrel」 · 只读同步，写回前都会问你"}</div></div>
+    <div class="sub">${lookup || standaloneZentaoReview() ? "kestrel-db · 禅道直连 · 仅查询" : review ? "kestrel-db · 任务来源 · 仅查询" : "kestrel-db 对应禅道产品「Kestrel」 · 同步事项，写回前都会问你"}</div></div>
     ${m4t.status === "connect" ? "" : `<div class="side"><button type="button" class="b sm" data-act="m4t-sync">${icon("refresh", "s")}刷新</button><button type="button" class="b sm" data-act="m4t-settings">${icon("cog", "s")}连接设置</button></div>`}</header>`;
   let body;
   if (m4t.status === "connect" && review) {
@@ -6534,7 +6883,7 @@ function m4tPageHtml() {
   } else if (lookup) {
     body = `${m4tLookupHtml()}<div class="m4t-split"><section class="m4t-list" aria-label="我的待办"><p style="padding:0 14px;color:var(--muted)">当前没有指派给你的待办</p></section><div id="m4t-lookup-result"></div></div>`;
   } else if (review) {
-    body = `<section class="m4t-connect" role="status"><h2>没有待办</h2><div class="lead">已连接 · ${taskConnectionDemo.mode === "mcp" ? `MCP「${source.service}」` : "单独连接"} · ${taskConnectionDemo.scope === "alternate" ? source.alternate : source.scope} · 只读</div></section>`;
+    body = `<section class="m4t-connect" role="status"><h2>没有待办</h2><div class="lead">已连接 · ${taskConnectionDemo.mode === "mcp" ? `MCP「${source.service}」` : "单独连接"} · ${taskConnectionDemo.scope === "alternate" ? source.alternate : source.scope} · 仅同步</div></section>`;
   } else {
     const counts = { all: M4T_TASKS.length };
     M4T_TASKS.forEach(t => { counts[t.kind] = (counts[t.kind] || 0) + 1; });
@@ -6562,7 +6911,7 @@ function m4tCardHtml(it) {
   const op = it.operation || "comment";
   const readonly = !m4t.writable;
   const button = (key, title, primary = false) => `<button type="button" class="b sm ${primary ? "primary" : ""}" data-act="m4t-card" data-id="${it.id}" data-op="${key}">${title}</button>`;
-  const status = {done:"已写回",skip:"没有写回",off:"插件已停用",error:"卡片出错",conflict:"记录已变更",failed:"写回失败",writing:"正在写回…"}[it.state] || (readonly ? "当前连接只读" : "等待确认");
+  const status = {done:"已写回",skip:"没有写回",off:"插件已停用",error:"卡片出错",conflict:"记录已变更",failed:"写回失败",writing:"正在写回…"}[it.state] || (readonly ? "当前连接不能写回" : "等待确认");
   const taskStatus = it.taskStatus || "激活";
   const note = it.state === "edit" ? `<textarea class="pc-quote" aria-label="写回说明">${esc(it.text)}</textarea>` : `<div class="pc-quote">${fmt(it.text)}</div>`;
   const choices = ["comment", taskStatus === "激活" ? "resolve" : "activate"];
@@ -6664,6 +7013,7 @@ function renderSidebar() {
   if (filtered && !sessions.some(show)) html += '<div class="side-note">没有符合条件的对话</div>';
   const m4Pages = tlScene() ? [["testlab", "测试", "Test Lab", "flask"]] : ztScene() ? [["zentao", "禅道", "禅道", "target"]] : m4tScene() ? (m4t.off ? [] : [["zentao", taskConnectionSource().title, taskConnectionSource().provider, "target"]]) : m4AccessScene() ? m4AccessVisible() :
     m4Scene() && m4Board.status !== "revoked" ? (m4Scene() === "many" ? M4_PAGES : M4_PAGES.slice(0, 1)) : [];
+  if (!m4Pages.length && tl.plugin) m4Pages.push(["testlab", "测试", "Test Lab", "flask"]);
   if (m4Pages.length) {
     const pages = m4Pages;
     const at = pages.findIndex(p => p[0] === m4Board.page);
@@ -6841,7 +7191,7 @@ function drawMention() {
   const files = hits.filter(f => !f.member && !f.crew);
   const memberRows = people.length ? `<div class="mh">单独聊 · 在右侧打开这一位</div>` + people.map((f, i) =>
     `<button class="mi member ${i === sel ? "kb" : ""}" data-i="${i}">${agentMark(f.member.agent)}<span class="fn">${esc(AGENTS[f.member.agent].name)}</span><span class="md">${esc(modelName(f.member.model))}</span></button>`).join("") : "";
-  const crewRows = crew.length ? `<div class="mh">交给智能体 · 只读，结果回到这里</div>` + crew.map((f, k) => {
+  const crewRows = crew.length ? `<div class="mh">交给智能体 · 结果回到这里</div>` + crew.map((f, k) => {
     const i = k + people.length;
     return `<button class="mi member ${i === sel ? "kb" : ""}" data-i="${i}">${f.crew.mark}<span class="fn">${esc(f.crew.name)}</span><span class="rel">${esc(f.crew.sub)}</span></button>`;
   }).join("") : "";
@@ -7438,6 +7788,77 @@ function commandChoice(s, it, choice) {
     s.status = "idle"; s.activity = null; s.live = null; renderStatus();
   }, 950);
 }
+// Step-group review: a run of quiet tool calls under one line that changes while it works, then counts when done.
+const groupScenes = ["#step-group-live", "#step-group-done"];
+function seedStepGroups() {
+  const source = findSession("pool");
+  const live = location.hash === "#step-group-live";
+  const started = Date.now() - 42000;
+  const shell = (command, out, extra = {}) => ({ id: uid(), kind: "run", ...extra, cmd: command, full: extra.full || command, out, status: extra.status || "ok", exit: extra.exit === undefined ? 0 : extra.exit, bad: extra.bad, started });
+  const failed = shell("cargo test -p viewer export -- --nocapture", [
+    "   Compiling viewer v0.4.0 (/Users/weilai/Documents/viewer)",
+    "    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.21s",
+    "     Running unittests src/lib.rs (target/debug/deps/viewer-6b1f0c)",
+    "running 7 tests",
+    "test export::csv::streams_in_batches ... ok",
+    "test export::csv::quotes_commas_and_newlines ... ok",
+    "test export::xlsx::writes_shared_strings ... FAILED",
+    "",
+    "failures:",
+    "",
+    "---- export::xlsx::writes_shared_strings stdout ----",
+    "thread 'export::xlsx::writes_shared_strings' panicked at viewer/src/export/xlsx.rs:88:9:",
+    "assertion `left == right` failed",
+    "  left: 3",
+    " right: 2",
+    "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+    "",
+    "failures:",
+    "    export::xlsx::writes_shared_strings",
+    "",
+    "test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s",
+    "error: test failed, to rerun pass `-p viewer --lib`",
+  ], { exit: 1, bad: true, full: "cargo test -p viewer export -- --nocapture; echo exit=$?" });
+  const members = live ? [
+    { id: uid(), kind: "read", path: "viewer/src/scroll.rs" },
+    shell("rg -n 'export|xlsx' viewer/src", ["viewer/src/export/mod.rs:12:pub mod xlsx;", "viewer/src/export/xlsx.rs:88:    assert_eq!(strings.len(), 2);"], { status: "ok" }),
+    shell("cargo test -p viewer export", ["   Compiling viewer v0.4.0", "    Finished `test` profile in 6.21s", "running 7 tests", "test export::csv::streams_in_batches ... ok"], { status: "running", exit: null }),
+  ] : [
+    { id: uid(), kind: "read", path: "viewer/src/export/xlsx.rs" },
+    { ...failed, open: true },
+    { id: uid(), kind: "edit", path: "viewer/src/export/xlsx.rs", add: 2, del: 1 },
+    shell("cargo test -p viewer export", ["   Compiling viewer v0.4.0", "    Finished `test` profile in 6.21s", "running 7 tests", "test export::csv::streams_in_batches ... ok", "test export::csv::quotes_commas_and_newlines ... ok", "test export::xlsx::writes_shared_strings ... ok", "", "test result: ok. 7 passed; 0 failed; 0 ignored; measured 0; finished in 0.42s"], { status: "ok" }),
+    { id: uid(), kind: "read", path: "viewer/src/export/csv.rs" },
+    { id: uid(), kind: "web", cmd: "xlsx shared strings inlineStr vs sst" },
+    { id: uid(), kind: "image", path: "target/snapshots/xlsx-rows.png" },
+  ];
+  const items = [
+    { id: uid(), type: "user", text: live ? "跑一下导出的测试，看看哪里不对。" : "导出 xlsx 的测试挂了，查一下修掉，再跑一遍相关的测试。" },
+    { id: uid(), type: "say", text: live ? "我先看一下 xlsx 导出的测试和实现，再跑测试。" : "导出测试里有一处共享字符串计数不一致。我先定位并修复，然后重跑导出的测试确认。" },
+    { id: uid(), type: "stepgroup", status: live ? "running" : "ok", open: !live, live: "Reading viewer/src/export/xlsx.rs to see how shared strings are counted", members },
+  ];
+  if (!live) items.push({ id: uid(), type: "say", text: "修复后 7 个导出测试全部通过。之前失败的是共享字符串计数，表格里多算了一条表头样式，不是内容问题。" });
+  Object.assign(source, { title: live ? "排查 xlsx 导出测试" : "修复 xlsx 导出测试", items, loaded: true, status: live ? "running" : "idle", activity: live ? "正在运行" : null, status: live ? "running" : "idle", activityStart: started, live: live ? { start: started, first: started + 1400, out: 275, tps: 88 } : null, last: null, turns: 1 });
+  state.panes = [{ id: "p1", tabs: [source.id], active: source.id, grow: 1, dock: null }];
+  if (live) {
+    const lines = [
+      "Reading viewer/src/export/xlsx.rs to see how shared strings are counted",
+      "Running cargo test -p viewer export to reproduce the failure",
+      "The shared strings helper counts the header style as an entry. Checking the call sites",
+      "Reading viewer/src/export/csv.rs to compare how its rows are written",
+    ];
+    let index = 0;
+    setInterval(() => {
+      const group = source.items.find(item => item.type === "stepgroup");
+      if (!group) return;
+      index = (index + 1) % lines.length;
+      group.live = lines[index];
+      const el = inPane(source, `[data-item="${group.id}"] .sgroup-live`);
+      if (el) el.textContent = group.live;
+    }, 2600);
+  }
+}
+
 function seedCommandWatch() {
   const source = findSession("pool");
   const search = "LC_ALL=C grep -aoE '.{80}Allow WebSearch.{80}' ./bin/agent";
@@ -7456,7 +7877,7 @@ function seedCommandWatch() {
     const items = [{id:uid(),type:"user",text:question},{id:uid(),type:"say",text:reply}];
     if (id === "pool") items.push(step("run","运行了",{cmd:"ls -lh ./bin/agent",took:"1 秒",out:["-rwxr-xr-x  1 user  staff  293M  ./bin/agent"]}));
     items.push(item);
-    if (done) items.push({id:uid(),type:"say",text:"这次搜索超时了。已有输出指向 src/config.rs 第 38 行，我会只读这段代码确认。"},
+    if (done) items.push({id:uid(),type:"say",text:"这次搜索超时了。已有输出指向 src/config.rs 第 38 行，我会看一下这段代码确认。"},
       step("read","读取了 1 个文件",{chips:["config.rs"],files:["src/config.rs"]}),
       {id:uid(),type:"say",text:"配置定义在 src/config.rs 第 38 行，类型是 Option<String>。"});
     Object.assign(s,{title,agent,model:AGENTS[agent].defaultModel,mode:"edits",items,loaded:true,files:[],branch:"main",
@@ -7466,6 +7887,66 @@ function seedCommandWatch() {
     tabs.push(id);
   }
   state.panes = [{id:"p1",tabs,active:early?tabs[0]:tabs[commandScenes.indexOf(location.hash)],grow:1,dock:null}];
+}
+
+function groupCommand(it) {
+  const down = it.running;
+  const head = `${icon("terminal", "ic")}<span class="sgroup-count">${down ? "正在运行" : it.bad ? "命令执行失败" : "已运行"}</span><span class="mono cmd">${esc(it.cmd)}</span>`;
+  const label = down ? runningLine(head) : head;
+  const lines = it.out.map(l => `<div class="line">${esc(l) || " "}</div>`).join("");
+  const body = `<div class="sg-cmd">
+      <div class="sg-type">${esc(it.shell || "Shell")}</div>
+      <div class="mono sg-line"><span class="dim">$ </span>${esc(it.full || it.cmd)}</div>
+      ${lines ? `<div class="out mono">${lines}</div>` : ""}
+      ${it.exit != null && it.exit !== 0 ? `<div class="sg-copy"><button class="icon-btn" data-act="group-copy" data-id="${it.id}" title="复制输出" aria-label="复制输出">${icon("copy", "s")}</button></div><div class="sg-exit bad">退出码 ${it.exit}</div>`
+        : it.exit != null ? `<div class="sg-exit">退出码 ${it.exit}</div>` : ""}
+    </div>`;
+  return `<div class="it step sg-member ${it.open ? "open" : ""}" data-item="${it.id}" aria-busy="${down}">
+    <button class="step-head" data-act="group-toggle" data-id="${it.id}" aria-expanded="${it.open}">${label}${icon("right", "s chev")}</button>
+    <div class="step-body">${it.open ? `<div><div class="step-inner">${body}</div></div>` : ""}</div>
+  </div>`;
+}
+
+function groupMember(s, id) {
+  for (const item of s.items) {
+    if (item.type !== "stepgroup") continue;
+    const found = item.members.find(m => m.id === id);
+    if (found) return found;
+  }
+}
+
+function renderStepGroup(it, s) {
+  const running = it.status === "running";
+  const counts = {};
+  for (const m of it.members) {
+    const key = m.kind === "read" ? "读取了" : m.kind === "edit" ? "编辑了" : m.kind === "web" ? "搜索了网页" : m.kind === "image" ? "已查看" : m.kind === "mcp" ? "调用了" : "执行了";
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  const unit = { "读取了": "个文件", "编辑了": "个文件", "搜索了网页": "次", "已查看": "张图像", "执行了": "条命令", "调用了": "个工具" };
+  const failed = it.members.filter(m => m.bad).length;
+  let head;
+  if (running) {
+    head = `<span class="sgroup-live shimmer sweeping">${esc(it.live)}</span>`;
+  } else {
+    const order = ["执行了", "已查看", "读取了", "编辑了", "搜索了网页", "调用了"];
+    const parts = order.filter(k => counts[k]).map(k => `${k} ${counts[k]} ${unit[k]}`);
+    head = `<span class="sgroup-count">${esc(parts.join(" · "))}</span>${failed ? `<span class="sgroup-bad">${failed} 条失败</span>` : ""}`;
+  }
+  const members = it.members.map(m => {
+    if (m.kind === "run") return groupCommand(m);
+    const glyph = { read: "eye", edit: "edit", web: "search", image: "image" }[m.kind] || "wrench";
+    const title = m.kind === "edit" ? `编辑了 <span class="mono">${esc(m.path)}</span> ${diffNums(m.add, m.del)}`
+      : m.kind === "read" ? `读取了 <span class="mono">${esc(m.path)}</span>`
+      : m.kind === "web" ? `搜索网页 <span class="mono">${esc(m.cmd)}</span>`
+      : `查看图像 <span class="mono">${esc(m.path)}</span>`;
+    return `<div class="it step sg-member" data-item="${m.id}"><div class="step-head">${icon(glyph, "ic")}<span class="sgroup-count">${title}</span></div></div>`;
+  }).join("");
+  return `<div class="it step sgroup ${it.open ? "open" : ""}" data-item="${it.id}" aria-busy="${running}">
+    <button class="step-head" data-act="group-toggle" data-id="${it.id}" aria-expanded="${it.open}">
+      <span class="sgroup-icon">${running ? runningLine(`${icon("terminal", "ic")}`) : icon("terminal", "ic")}</span>${head}${icon("right", "s chev")}
+    </button>
+    <div class="step-body" ${it.open ? "" : "inert"}><div><div class="step-inner">${members}</div></div></div>
+  </div>`;
 }
 
 function renderStep(it, s) {
@@ -7549,6 +8030,16 @@ function renderApproval(it, s) {
 
 const ASK_ICON = { select: "help", confirm: "help", input: "text", editor: "edit" };
 function renderAskLine(it) {
+  if (it.agentQuestion && it.state === "answered") {
+    it.at ||= Date.now();
+    return `<div class="it umsg" data-item="${it.id}" tabindex="-1">
+      <div class="user reply"><div class="reply-context">${esc(it.title)}</div>${esc(it.answer)}</div>
+      <div class="umsg-meta">
+        <span class="at" title="${esc(msgTime(it.at,true))}">${esc(msgTime(it.at))}</span>
+        <button class="icon-btn" data-act="copy-msg" data-id="${it.id}" title="复制回答" aria-label="复制回答">${icon("copy","s")}</button>
+      </div>
+    </div>`;
+  }
   if (it.state === "pending") return `<div class="it waiting" data-item="${it.id}">${icon(ASK_ICON[it.method], "ic")}${esc(it.title)}<span class="where">在下方回答 ${icon("down", "xs")}</span></div>`;
   if (it.state === "answered") {
     const answer = it.method === "editor" ? "已确认内容" : it.answer;
@@ -7593,6 +8084,7 @@ function renderItem(it, s) {
   if (it.type === "say") return `<p class="it say" data-item="${it.id}">${fmt(it.text)}${it.streaming ? '<span class="caret"></span>' : ""}</p>`;
   if (it.type === "think") return `<div class="it thinking" data-item="${it.id}">${icon("sparkle", "s")}<span class="shimmer">${esc(it.text)}</span></div>`;
   if (it.type === "step") return renderStep(it, s);
+  if (it.type === "stepgroup") return renderStepGroup(it, s);
   if (it.type === "note" && it.feedback) {
     return `<div class="it note context-feedback" data-item="${it.id}" data-phase="${it.phase}" role="status" aria-atomic="true"><span class="feedback-mark" aria-hidden="true">${feedbackMark(it)}</span><span class="feedback-label ${it.phase === "running" ? "shimmer" : ""}">${esc(it.text)}</span></div>`;
   }
@@ -7823,7 +8315,7 @@ const GROUP_SUGGESTIONS = [
 
 function projectPlace(s) {
   const project = `<button class="b" data-act="project-menu">${icon("folder", "s")}<span class="name">${esc(s.project)}</span>${icon("down", "s")}</button>`;
-  if (isGroup(s)) return `<div class="where">在 ${project} 的 <span class="branch mono">${icon("branch", "s")}${esc(s.branch)}</span> 分支上讨论 · 成员只读</div>`;
+  if (isGroup(s)) return `<div class="where">在 ${project} 的 <span class="branch mono">${icon("branch", "s")}${esc(s.branch)}</span> 分支上讨论 · 成员只讨论</div>`;
   if (!s.branch) return `<div class="where project-place">在 ${project} 中工作</div>`;
   return `<div class="where project-place">
     <span class="project-name">${s.worktree ? "从" : "在"} ${project} 的</span>
@@ -7849,7 +8341,7 @@ function renderThread(s) {
       ${modeSwitch(s)}
       ${s.project
         ? projectPlace(s)
-        : `<div class="where"><button class="b" data-act="project-menu" title="选一个项目，或保持不关联">${icon("message", "s")}不关联项目${icon("down", "s")}</button><span class="free">${isGroup(s) ? "成员只读，" : ""}在独立的空目录里运行，不读写你的项目</span></div>`}
+        : `<div class="where"><button class="b" data-act="project-menu" title="选一个项目，或保持不关联">${icon("message", "s")}不关联项目${icon("down", "s")}</button><span class="free">${isGroup(s) ? "成员只讨论，" : ""}在独立的空目录里运行，不读写你的项目</span></div>`}
     </div>${isGroup(s) ? seatsHtml(s) : ""}`;
     const ideas = isGroup(s) ? GROUP_SUGGESTIONS : s.project ? SUGGESTIONS : CHAT_SUGGESTIONS;
     el.querySelector(".suggest-wrap").innerHTML = `<div class="suggest">${ideas.map(([ic, text]) => `<button data-act="suggest" data-text="${text}">${icon(ic, "ic")}<div>${text}</div></button>`).join("")}</div>`;
@@ -7949,7 +8441,7 @@ function renderComposer(s) {
   if (s.subagent) {
     el.classList.add("ro");
     const strip = el.querySelector(".ro-strip");
-    const html = `${icon("lock", "s")}<span>只读 · 子智能体「${esc(s.subagent)}」的工作记录</span>`;
+    const html = `${icon("lock", "s")}<span>仅供查看 · 子智能体「${esc(s.subagent)}」的工作记录</span>`;
     if (strip.dataset.html !== html) { strip.innerHTML = html; strip.dataset.html = html; }
     return;
   }
@@ -7964,8 +8456,8 @@ function renderComposer(s) {
   agentBtn.title = group ? `群聊成员：${s.group.members.map(memberLabel).join("、")}` : !s.draft && s.items.length ? `这个对话由 ${AGENTS[ag].name} 运行，点开可以交给其他 Agent` : "选择用哪个 Agent";
   const mode = group ? "read" : modeOf(s);
   q(".mode-btn").className = `pick mode-btn mode-${mode}`;
-  q(".mode-btn").innerHTML = group ? `${icon("lock", "s")}<span class="lbl">成员只读</span>${icon("down", "s chev")}` : `${icon(MODE_META[mode].icon, "s")}<span class="lbl">${modeLabel(ag, mode)}</span>${icon("down", "s chev")}`;
-  q(".mode-btn").title = group ? "群聊成员只读，不改动任何东西" : `${AGENTS[ag].name} · ${modeLabel(ag, mode)}`;
+  q(".mode-btn").innerHTML = group ? `${icon("lock", "s")}<span class="lbl">成员只讨论</span>${icon("down", "s chev")}` : `${icon(MODE_META[mode].icon, "s")}<span class="lbl">${modeLabel(ag, mode)}</span>${icon("down", "s chev")}`;
+  q(".mode-btn").title = group ? "群聊成员只讨论，不改动任何东西" : `${AGENTS[ag].name} · ${modeLabel(ag, mode)}`;
   const extBtn = q(".ext-btn");
   extBtn.innerHTML = exBtnHtml(s);
   extBtn.classList.toggle("pending", !!s.ext?.pending);
@@ -8505,7 +8997,7 @@ function dockTimer(it) {
   const left = Math.max(0, it.deadline - Date.now());
   return {
     label: `<span class="dk-timer" data-deadline="${it.deadline}" data-suffix="${timeoutSuffix(it)}">${Math.ceil(left / 1000)} ${timeoutSuffix(it)}</span>`,
-    bar: `<div class="dk-bar" style="width:100%;animation-duration:${it.timeout}ms;animation-delay:${left - it.timeout}ms"></div>`,
+    bar: `<svg class="dk-ring" aria-hidden="true"><rect width="100%" height="100%" rx="21" pathLength="1" style="animation-duration:${it.timeout}ms;animation-delay:${left - it.timeout}ms"/></svg>`,
   };
 }
 
@@ -8556,6 +9048,10 @@ function dockHtml(it, dockState) {
     keys.push(it.method === "editor" ? "⌘⏎ 提交" : "⏎ 提交");
     buttons = `<button class="b ghost" data-act="ask-skip">跳过</button><button class="b primary" data-act="ask-submit">提交</button>`;
   }
+  if (it.agentQuestion && it.method === "select") {
+    body += `<label class="inline-reply">${icon("edit","ic")}<input aria-label="其他回答" placeholder="其他回答…" maxlength="16384" value="${esc(it.otherDraft || "")}"></label>`;
+    buttons += `<button class="b primary" data-act="ask-submit" ${it.otherDraft?.trim() ? "" : "disabled"}>发送</button>`;
+  }
   if (B6.handoff) buttons = `<button class="b ghost dk-handoff" data-act="ask-handoff" title="写交接说明；确认前不处理当前请求">${icon("swap")}交给其他 Agent…</button>${buttons}`;
   if (!saying) keys.push("Esc 停止");
   return `<div class="dk" tabindex="-1" data-ask="${it.id}">${timer.bar}
@@ -8582,6 +9078,19 @@ function drawDock(s, it) {
   const dock = paneEl(p).querySelector(".dock");
   dock.innerHTML = dockHtml(it, p.dock);
   const card = dock.firstElementChild;
+  const other = card.querySelector(".inline-reply input");
+  if (other) other.onfocus = () => {
+    p.dock.sel = -1;
+    const keys = card.querySelector(".dk-keys");
+    const original = keys.innerHTML;
+    keys.innerHTML = "<span>⏎ 发送</span><span>Esc 退出输入</span>";
+    other.onblur = () => { keys.innerHTML = original; };
+    card.querySelectorAll(".opt").forEach(row => row.classList.remove("sel"));
+  };
+  if (other) other.oninput = () => {
+    it.otherDraft = other.value;
+    card.querySelector('[data-act="ask-submit"]').disabled = !other.value.trim();
+  };
   if (localScope(it)) card.addEventListener("focusin", event => {
     if (!event.target.matches("button")) return;
     p.dock.sel = event.target.matches(".opt") ? Number(event.target.dataset.i) : -1;
@@ -8637,6 +9146,10 @@ function submitDock() {
   if (it.type === "approval") {
     if (dockState.saying) decide(it.id, "deny", focusedEl(".dock .say-input").value.trim());
     else pickOption(dockState.sel);
+    return;
+  }
+  if (it.agentQuestion && dockState.sel < 0) {
+    if (it.otherDraft?.trim()) answerAsk(s,it,{value:it.otherDraft.trim()});
     return;
   }
   if (it.method === "input" || it.method === "editor") answerAsk(s, it, { value: focusedEl(".dock .dk-field").value });
@@ -8771,7 +9284,7 @@ function reviewNotesHtml(s) {
   if (n.state === "running") return `<div class="rv-notes" aria-busy="true"><div class="rv-notes-h"><span class="shimmer">插件「${esc(n.plugin)}」正在审查，最多等 30 秒…</span><span class="grow"></span><button class="b ghost sm" data-act="rv-notes-stop">停止</button></div></div>`;
   const tone = { error: "bad", warning: "warn", info: "" };
   return `<section class="rv-notes ${n.open ? "" : "closed"}" aria-label="${esc(n.plugin)} 的审查意见">
-    <button class="rv-notes-h" data-act="rv-notes-toggle" aria-expanded="${n.open}">${icon("down", "s chev")}<span>「${esc(n.plugin)}」的审查意见</span><span class="count">${n.comments.length}</span><span class="grow"></span><span class="dim">只读了要提交的改动</span></button>
+    <button class="rv-notes-h" data-act="rv-notes-toggle" aria-expanded="${n.open}">${icon("down", "s chev")}<span>「${esc(n.plugin)}」的审查意见</span><span class="count">${n.comments.length}</span><span class="grow"></span><span class="dim">只看了要提交的改动</span></button>
     <div class="rv-notes-list">${n.comments.map(c => `<button class="rv-note" data-act="jump-file" data-path="${esc(c.path)}"><span class="sev ${tone[c.severity]}">${{ error: "问题", warning: "建议", info: "提示" }[c.severity]}</span><span class="body"><span class="mono loc">${esc(c.path)}${c.line ? `:${c.line}` : ""}</span><span class="tx">${esc(c.text)}</span></span></button>`).join("")}</div>
   </section>`;
 }
@@ -9028,7 +9541,7 @@ function renderSourceReview(s) {
     <button class="icon-btn" data-act="toggle-review" title="关闭审查">${icon("x")}</button>`;
   $("#rvSum").style.display = "";
   const failed = delivery?.status === "failed";
-  $("#rvSum").innerHTML = `<span>${files.length} 个文件</span>${delivery ? (failed ? `<span class="del">· 测试未通过</span>` : `<span class="ok">· 测试通过</span>`) : src.id === "base" ? "· 只读" : ""}
+  $("#rvSum").innerHTML = `<span>${files.length} 个文件</span>${delivery ? (failed ? `<span class="del">· 测试未通过</span>` : `<span class="ok">· 测试通过</span>`) : src.id === "base" ? "· 仅供查看" : ""}
     ${(net || work) && staged ? `<span class="ok">· 已暂存 ${staged} 块</span>` : ""}<span class="grow"></span>
     ${s.restores.length ? `<button class="rv-restore" data-act="rv-restore" title="恢复上次撤回的改动">恢复</button>` : ""}
     ${files.length ? `<button class="b ghost sm" data-act="rv-fold-all">${allClosed ? "全部展开" : "全部折叠"}</button>` : ""}
@@ -10658,7 +11171,7 @@ function modelMenu(anchor, target = null) {
 function modeMenu(anchor) {
   const s = current();
   if (isGroup(s)) {
-    showMenu(anchor, [{ header: "群聊成员只读" }, { info: "成员可以读文件、搜索、跑只读命令，不改文件，也不需要你审批。要动手时，在总结上点「交给 Agent 执行」，开一个有权限的单聊。" }], () => {});
+    showMenu(anchor, [{ header: "群聊成员只讨论" }, { info: "成员可以看文件、搜索、跑不改动内容的命令，不改文件，也不需要你审批。要动手时，在总结上点「交给 Agent 执行」，开一个有权限的单聊。" }], () => {});
     return;
   }
   const ag = agentKey(s);
@@ -10892,7 +11405,7 @@ const autoExamples = [
     ] },
   { id: "tests", name: "每周测试盘点", project: "kestrel-db", agent: "codex", repeat: "weekly", time: "17:00", day: "4",
     prompt: "检查现有测试和最近的提交，整理覆盖缺口。不要安装依赖、执行测试或修改文件。",
-    enabled: true, history: [{ at: "周五 17:00", status: "运行失败", text: "需要执行 cargo test，只读运行不允许，本次已停止。未自动授权，也未重试。", session: "auto-tests-run" }] },
+    enabled: true, history: [{ at: "周五 17:00", status: "运行失败", text: "需要执行 cargo test，本次运行不改文件，已停止。未自动授权，也未重试。", session: "auto-tests-run" }] },
   { id: "docs", name: "文档变更检查", project: "Dolina", agent: "pi", repeat: "daily", time: "18:00", day: "0",
     prompt: "比较文档和实际实现，列出不一致之处。", enabled: false, history: [] },
 ];
@@ -10926,7 +11439,7 @@ const AUTO_RUN_CLASS = { "已完成": "ok", "运行失败": "bad", "已跳过": 
 function autoRunSession(job, { id, time = "刚刚", text, failure } = {}) {
   const s = { id: id || "auto-run-" + ++autoSequence, project: job.project, branch: "main", title: job.name, time, ctx: 6, status: "idle", files: [],
     agent: job.agent, auto: job.id, unread: !failure, items: [
-      { id: uid(), type: "note", icon: "clock", text: `由自动化「${job.name}」运行 · 只读` },
+      { id: uid(), type: "note", icon: "clock", text: `由自动化「${job.name}」运行 · 不改文件` },
       { id: uid(), type: "user", text: job.prompt },
     ] };
   if (text) s.items.push({ id: uid(), type: "say", text });
@@ -10942,7 +11455,7 @@ function autoRunSession(job, { id, time = "刚刚", text, failure } = {}) {
 function autoSeed() {
   if (findSession("auto-review-run")) return;
   const [review, tests] = autoExamples;
-  autoRunSession(tests, { id: "auto-tests-run", time: "周五", failure: "需要执行 cargo test，只读运行不允许执行命令，本次已停止。没有自动授权，也没有重试。" });
+  autoRunSession(tests, { id: "auto-tests-run", time: "周五", failure: "需要执行 cargo test，本次运行不允许执行会改动内容的命令，已停止。没有自动授权，也没有重试。" });
   autoRunSession(review, { id: "auto-review-run", time: "周五", text: "检查了 4 个模块的改动。`session.rs` 新增的队列恢复缺少测试；`settings.rs` 的模型列表在 magpie 离线时会显示空白，需要你确认是否接受。" });
   renderSidebar();
 }
@@ -10966,7 +11479,7 @@ function automationHtml() {
   const row = job => `<article class="auto-row" data-auto-id="${esc(job.id)}">
     <div class="auto-id"><span class="auto-mark">${icon("clock")}</span><div class="auto-info">
       <div class="auto-name"><button data-act="auto-history" data-id="${esc(job.id)}">${esc(job.name)}</button>${autoStatus(job)}</div>
-      <div class="auto-meta">${icon("folder", "xs")} ${esc(job.project)} <span>·</span> ${agentMark(job.agent)} ${esc(AGENTS[job.agent].name)} <span>·</span> 只读</div>
+      <div class="auto-meta">${icon("folder", "xs")} ${esc(job.project)} <span>·</span> ${agentMark(job.agent)} ${esc(AGENTS[job.agent].name)} <span>·</span> 不改文件</div>
     </div></div>
     <div class="auto-time">${esc(autoSchedule(job))}<small class="${job.enabled && !job.running ? "on" : ""}">${job.running ? runningLabel("正在运行…") : job.enabled ? `下次：${esc(autoNext(job))}` : "已暂停 · 不会运行"}</small></div>
     <div class="auto-actions">
@@ -10980,7 +11493,7 @@ function automationHtml() {
       <p class="sub">把要反复做的事设成计划，运行结果都留在这里。</p></div>
       <button class="b primary" id="auto-new" data-act="auto-new">${icon("plus", "s")}新建自动化</button>
     </div>
-    <div class="auto-policy">${icon("shield", "s")}<div><strong>在本机按时运行 · 只读</strong><br>Dolina 打开且电脑唤醒时才会执行；错过的记为「已跳过」，不补跑。每次运行新建独立对话，不会往已有对话发消息。</div></div>
+    <div class="auto-policy">${icon("shield", "s")}<div><strong>在本机按时运行 · 不改文件</strong><br>Dolina 打开且电脑唤醒时才会执行；错过的记为「已跳过」，不补跑。每次运行新建独立对话，不会往已有对话发消息。</div></div>
     <div class="auto-toolbar" role="group" aria-label="按状态筛选">${filters.map(([key,label,count]) => `<button data-act="auto-filter" data-filter="${key}" aria-pressed="${key === autoFilter}">${label}<span class="count">${count}</span></button>`).join("")}</div>
     <div class="auto-list">${shown.length ? `<div class="auto-cols" aria-hidden="true"><span>任务</span><span>计划</span><span></span></div>${shown.map(row).join("")}`
       : `<div class="auto-empty"><span class="auto-mark">${icon("clock")}</span><strong>${autoJobs.length ? "该状态下没有任务" : "还没有自动化"}</strong>
@@ -11034,7 +11547,7 @@ function autoEdit(job, returnTo) {
     <div class="hint auto-trigger-hint" id="auto-trigger-hint"></div>
     <div class="field"><label for="auto-prompt">任务说明</label><textarea id="auto-prompt" maxlength="8000" placeholder="告诉 Agent 每次要检查什么、结果怎么写。">${esc(draft.prompt)}</textarea></div>
     ${select("auto-after", "完成后", [["", "不做别的"], ...AUTO_ACTIONS.map(a => [a.id, `${a.title} · 来自插件「${a.plugin}」`])], draft.after || "")}
-    <div class="auto-policy">${icon("shield", "s")}<div>仅以只读权限运行。需要额外权限时，本次运行停止并留下原因，不会自动授权。</div></div>
+    <div class="auto-policy">${icon("shield", "s")}<div>运行时不改文件。需要额外权限时，本次运行停止并留下原因，不会自动授权。</div></div>
     <div class="foot"><button class="b" data-x="cancel">取消</button><button class="b primary" data-x="save" disabled>${job ? "保存修改" : "保存为暂停"} <span class="k">⌘⏎</span></button></div>`, returnTo);
   const field = key => panel.querySelector("#auto-" + key);
   const keys = ["name", "project", "agent", "repeat", "day", "time", "prompt", "trigger", "after"];
@@ -11374,7 +11887,7 @@ function instructionsHtml() {
     </div>
     <div class="grp-h">自定义指令<span class="grow"></span><span>保存后对支持此功能的新对话生效</span></div>
     <div class="list ins-edit">${insEditorHtml()}</div>
-    <div class="grp-h">内置指令<span class="n">v1.0</span><span class="grow"></span>${icon("lock")}只读</div>
+    <div class="grp-h">内置指令<span class="n">v1.0</span><span class="grow"></span>${icon("lock")}不可编辑</div>
     <div class="list">
       ${insSource("base", "message-text", "基础指令", "理解用户意图、使用工具、保护数据和交付结果", insBase)}
       ${insSource("engine", "terminal", "引擎适配指令", "根据当前引擎的工具和权限补充操作约定", insEngines[key], insSelect("engine", "查看引擎指令", Object.keys(insEngines), key, insEngineName))}
@@ -11823,7 +12336,7 @@ function umLink() {
   const linked=msProviders.includes(umMagpie);
   const {panel,close}=umDialog(linked?"Magpie 接入设置":"接入 Magpie",`<div class="sub">在 Magpie 安装 Dolina 的 Agent 插件，打开「Agent → Dolina」接入开关。插件按数据目录检测安装状态，写入独立文件 <span class="mono">~/.dolina/magpie.json</span>（同时提供根地址与 <span class="mono">/v1</span> 多协议网关）。</div>
   <div class="um-tools">${umLogo(umMagpie)}<strong>Magpie</strong><span class="grow"></span>${linked?umMagpie.offline?"网关离线":`${umMagpie.models.length} 个模型 · Pi / Codex / Claude / OpenCode / Gemini CLI`:"等待接入"}</div>
-  <div class="sub">上游账号和密钥由 Magpie 管理。Dolina 只读取网关目录和专用凭据，不改动各智能体的全局配置。</div>
+  <div class="sub">上游账号和密钥由 Magpie 管理。Dolina 仅读取网关目录和专用凭据，不改动各智能体的全局配置。</div>
   <div class="foot"><button class="b" data-close2>关闭</button><button class="b primary" data-sync>${linked?"重新同步":"检测接入"}</button></div>`,"link");
   panel.querySelector("[data-close2]").onclick=close;
   panel.querySelector("[data-sync]").onclick=()=>{close();if(!linked){msProviders.unshift(umMagpie);if(!um.def){um.follow=true;um.def=umLinkedKey();}}um.open="magpie";um.query="";umTest(umMagpie)};
@@ -12119,7 +12632,7 @@ function shortcutsHtml() {
     ["标签与审查", [["关闭当前标签", "⌘W"], ["向右拆分", "⌘D"], ["切换审查面板", "⌘\\"], ["切换到第 1–9 个标签", "⌘1–9"]]],
     ["输入框", [["发送或加入队列", "↵"], ["换行", "⇧↵"], ["引导当前轮（Pi / Codex）", "⌘↵"], ["粘贴文字或截图", "⌘V"]]],
   ];
-  return `<div class="pg-head"><div><h1>快捷键</h1><div class="sub">查看当前可用的按键和生效范围。此页只读。</div></div></div>
+  return `<div class="pg-head"><div><h1>快捷键</h1><div class="sub">查看当前可用的按键和生效范围。此页仅供查看。</div></div></div>
     <p class="next-note">同一个键可以在不同位置有不同作用。例如输入框里的回车是发送；菜单没有主动选中操作时，回车不执行。只提示应用内同一范围的冲突，不显示无法检测的系统级占用。</p>
     ${groups.map(([title, entries]) => `<div class="grp-h">${title}</div><div class="list">
       ${entries.map(([label, key]) => `<div class="set-row"><span class="body">${label}</span><kbd class="shortcut-key">${key}</kbd></div>`).join("")}
@@ -12623,7 +13136,7 @@ function filterSessions(anchor) {
 const NEXT_REVIEW = [
   ["slash-commands-pi", "斜杠命令菜单 · 已审核", "输入 / 打开命令菜单：每个命令有自己的图标和颜色，右侧预览说明、参数和用法。方向键或鼠标移动高亮，回车只填入草稿；未选中时回车不发送。"],
   ["slash-command-picked", "已选命令的草稿 · 已审核", "选中的命令变成输入框开头的图标标签，占位文字提示参数和用途。在开头退格或点标签上的 × 移除；手动输入 /review 加空格也会变成标签；发出后气泡保留同样的标签。"],
-  ["gemini-ready", "Gemini CLI 新对话 · 已审核", "沿用现有输入区和模型选择。默认权限为「默认询问」；首版不提供规划模式或只读自动化。"],
+  ["gemini-ready", "Gemini CLI 新对话 · 已审核", "沿用现有输入区和模型选择。默认权限为「默认询问」；首版不提供规划模式或自动化。"],
   ["settings-models-gemini", "Gemini CLI 统一模型 · 已审核", "选择统一模型即可试聊，无需单独登录 Google。"],
   ["gemini-outdated", "Gemini CLI 版本过旧 · 已审核", "复用升级和重新检测卡，保留草稿。"],
   ["next-paste", "1 · 直接粘贴截图", "在输入框按 ⌘V，或点示例按钮。文字粘贴保持原样，截图只加入草稿。"],
@@ -12827,7 +13340,7 @@ function commitDialog(preset = "") {
   const genButton = el.querySelector('[data-x="gen"]');
   const confirmButton = el.querySelector('[data-x="ok"]');
   const setState = (html, cls = "") => { status.className = `cm-state ${cls}`; status.innerHTML = html; };
-  const idleNote = () => setState(via ? `${icon("grid", "xs")}插件「${esc(via)}」只读这次要提交的改动，按它的规范生成` : `${icon("sparkle", "xs")}AI 只读这次要提交的改动，用 ${esc(model)} 生成`);
+  const idleNote = () => setState(via ? `${icon("grid", "xs")}插件「${esc(via)}」只看这次要提交的改动，按它的规范生成` : `${icon("sparkle", "xs")}AI 只看这次要提交的改动，用 ${esc(model)} 生成`);
   const sync = () => {
     const busy = !!gen;
     box.classList.toggle("gen", busy);
@@ -12881,7 +13394,7 @@ function commitDialog(preset = "") {
     if (x === "gen") generate(preset === "failed" && !status.classList.contains("bad"));
     if (x === "gen-via") ev.stopPropagation();
     if (x === "gen-via" && !gen) showMenu(ev.target.closest("[data-x]"), [{ header: "用什么生成" },
-      { label: `${model}`, icon: "sparkle", value: null, checked: !via, desc: "当前对话的模型，只读改动" },
+      { label: `${model}`, icon: "sparkle", value: null, checked: !via, desc: "当前对话的模型，只看改动" },
       ...generators.map(g => ({ label: g.title, icon: "grid", value: g.plugin, checked: via === g.plugin, desc: `来自插件「${g.plugin}」` }))], e => {
         via = e.value; idleNote(); sync(); genButton.focus();
       });
@@ -13194,7 +13707,7 @@ const ACTIONS = {
   "toggle-review": toggleReview,
   "rv-review": (_, target) => {
     const s = current();
-    showMenu(target, [{ header: "用哪个插件审查" }, ...REVIEW_PLUGINS.map(r => ({ label: r.title, icon: "scan-eye", value: r, desc: `来自插件「${r.plugin}」 · 只读要提交的改动` }))], e => {
+    showMenu(target, [{ header: "用哪个插件审查" }, ...REVIEW_PLUGINS.map(r => ({ label: r.title, icon: "scan-eye", value: r, desc: `来自插件「${r.plugin}」 · 只看要提交的改动` }))], e => {
       s.reviewNotes = { plugin: e.value.plugin, state: "running", open: true, comments: [] };
       renderReview();
       s.reviewTimer = setTimeout(() => {
@@ -13526,6 +14039,23 @@ const ACTIONS = {
     }
     stepBox.classList.toggle("open", it.open);
   },
+  "group-toggle": (d, target) => {
+    const s = current();
+    const group = s.items.find(item => item.id === d.id);
+    const openable = group || groupMember(s, d.id);
+    if (!openable) return;
+    const member = !group;
+    openable.open = !openable.open;
+    const box = target.closest(".step");
+    target.setAttribute("aria-expanded", String(openable.open));
+    box.querySelector(":scope > .step-body").inert = !openable.open;
+    box.classList.toggle("open", openable.open);
+    if (member) { box.outerHTML = groupCommand(openable); inPane(s, `[data-item="${openable.id}"] .step-head`)?.focus({ preventScroll: true }); }
+  },
+  "group-copy": d => {
+    const member = groupMember(current(), d.id);
+    if (member) navigator.clipboard?.writeText(`${member.full || member.cmd}\n${member.out.join("\n")}`).catch(() => {});
+  },
   "jump-file": d => jumpToFile(d.path),
   "revoke-session": d => {
     const s = current(), it = s.items.find(item => item.id === d.id);
@@ -13540,7 +14070,10 @@ const ACTIONS = {
     toast("已撤回授权，下次会重新询问。");
   },
   "ask-pick": d => pickOption(Number(d.i)),
-  "ask-submit": submitDock,
+  "ask-submit": () => {
+    if (pendingAsk(current())?.agentQuestion) focusedPane().dock.sel = -1;
+    submitDock();
+  },
   "ask-handoff": () => handoffDialog(current()),
   "ask-skip": () => {
     const s = current();
@@ -13646,7 +14179,7 @@ const ACTIONS = {
   "send-msg-edit": () => sendMsgEdit(),
   "copy-msg": d => {
     const it = current().items.find(x => x.id === d.id);
-    navigator.clipboard?.writeText(it.text).catch(() => {});
+    navigator.clipboard?.writeText(it.agentQuestion ? it.answer : it.text).catch(() => {});
     toast("已复制", { icon: "copy" });
   },
   "toggle-file": (d, target) => {
@@ -13915,13 +14448,13 @@ function exMcpCard(m) {
     <div class="ms-top" data-act="ex-toggle" data-id="${m.id}">
       <span class="ex-ic">${icon("server")}</span>
       <div class="body"><div class="nm">${exServiceName(m.name)}${m.origin ? `<span class="kind">来自 ${esc(AGENTS[m.origin].name)}</span>` : exSrcTag(m)}${status}</div>
-        <div class="meta">${where}${key}<span class="dot">·</span><span>${m.tools.length} 个工具 · ${ro} 个只读</span></div></div>
+        <div class="meta">${where}${key}<span class="dot">·</span><span>${m.tools.length} 个工具 · ${ro} 个仅查询</span></div></div>
       <div class="ctl">${manage}${exSwitch("mcp", m, `启用 ${m.name}`, blocked)}
         <button class="icon-btn chev" data-act="ex-toggle" data-id="${m.id}" aria-expanded="${open}" aria-controls="ex-fold-${m.id}" aria-label="${open ? "收起" : "展开"} ${esc(m.name)} 的工具" title="${open ? "收起" : "展开"}工具">${icon("down", "s")}</button></div>
       <div class="ms-uses">${uses}<button class="ms-use ex-goto" data-act="ex-mcp-status" data-name="${esc(m.name)}">生效情况${icon("right","s")}</button>${exScope("mcp", m)}</div>
     </div>
     <div class="ms-fold" id="ex-fold-${m.id}"><div><div class="ms-inner">
-      <div class="ms-note">${icon("shield")}<span>经 Dolina 代理交给 Agent：密钥不出钥匙串，每次调用都记在对话里，点停止后立即拒绝后续调用。只读模式下只开放标为只读的工具，没标注的按会改动处理。</span></div>
+      <div class="ms-note">${icon("shield")}<span>经 Dolina 代理交给 Agent：密钥不出钥匙串，每次调用都记在对话里，点停止后立即拒绝后续调用。不改文件的模式下只开放标为仅查询的工具，没标注的按会改动处理。</span></div>
       ${m.cmd ? `<div class="ex-opts"><span class="lb">进程</span>
         <span class="seg-pick sm" role="radiogroup" aria-label="${esc(m.name)} 的进程">${[["shared", "同一项目共用"], ["session", "每个对话单独启动"]].map(([k, l]) => `<button role="radio" aria-checked="${m.run === k}" class="${m.run === k ? "on" : ""}" data-act="ex-run" data-id="${m.id}" data-k="${k}">${l}</button>`).join("")}</span>
         <span class="lb">空闲</span><button class="b sm sel" data-act="ex-idle" data-id="${m.id}">${esc(m.idle)}后关闭${icon("down", "s")}</button></div>` : ""}
@@ -13930,7 +14463,7 @@ function exMcpCard(m) {
         ${m.oauth.client && m.oauth.dcr ? `<button class="b sm ghost" data-act="ex-oauth-auto" data-id="${m.id}">改回自动注册</button>` : ""}</div>` : ""}
       <div class="ex-tools">${m.tools.map((t, i) => `<div class="ex-tool ${t.on ? "" : "off"}"><span class="tn mono">${esc(t.name)}</span><span class="td">${esc(t.desc)}</span>
         ${(S.projectRules || []).filter(r => r.server === m.id && r.tool === t.name).map(r => `<span class="m7-tag" title="在 ${esc(r.project)} 的普通单聊里不再询问">${esc(r.project)} 内总是允许</span>`).join("")}
-        <span class="ex-rw ${t.rw}">${t.rw === "r" ? "只读" : "会改动"}</span>
+        <span class="ex-rw ${t.rw}">${t.rw === "r" ? "仅查询" : "会改动"}</span>
         <button class="switch ${t.on ? "on" : ""}" role="switch" aria-checked="${t.on}" aria-label="开放工具 ${esc(t.name)}" data-act="ex-tool" data-id="${m.id}" data-i="${i}"></button></div>`).join("")}</div>
       ${log}
     </div></div></div>
@@ -13951,7 +14484,290 @@ function exSkillRow(k) {
     <div class="ctl">${update}${k.shadow ? `<span class="own">以 Agent 自带的为准</span>` : exSwitch("skill", k, `启用技能 ${k.name}`, blocked)}</div></div>`;
 }
 
+// Skills and MCP review. One catalog per type, shared across the prototype's settings pages.
+const hubRoute=()=>/^#settings-(skills-(library|preview|manage|simple|unified)|mcp-(library|simple|unified))$/.test(location.hash);
+const hubMcp=()=>settingsTab==="MCP 服务";
+const hub={
+  skills:{managed:true,search:"",filter:"all",items:[
+    ["Test Lab","编写和运行自动化测试，分析失败原因","插件","先确认方案，再编写用例。调试通过后，从用例页运行正式回归。","flask","var(--accent-text)"],
+    ["QueryCraft","查询数据库，分析和解释数据","本机","选择已有连接，确认表结构后执行查询并解释结果。"],
+    ["会议纪要","整理会议要点，写入钉钉文档","本机","按议题整理结论和待办，确认后写入指定文档。"],
+    ["ego-browser","操作浏览器，验证网页交互并截图","本机","在独立标签页中操作，保留用户已打开的页面。"],
+    ["代码审查","检查代码变更，找出潜在问题和遗漏的测试","GitHub","按影响程度列出问题，附文件位置和复现步骤。"],
+    ["文档处理","撰写和修改 Word 文档，检查排版","本机","保留原文档样式，交付前核对分页和表格。"],
+    ["表格分析","整理工作表、计算指标并生成图表","本机","先检查表头和数据类型，再生成公式和图表。"],
+    ["dolina-plugin-author","开发、调试和打包 Dolina 插件","项目","检查宿主和插件接口，在独立测试环境中验证插件。"],
+    ["接口文档","根据代码生成和更新接口文档","本机","先读路由和类型定义，再按现有文档格式补充。"],
+    ["发布检查","发布前检查版本、变更记录和构建结果","本机","逐项确认构建和发布前置条件。"]
+  ].map(([name,desc,src,guide,ic="wand",color="var(--muted)"])=>({name,desc,src,ic,color,guide,scope:src==="项目"?"Dolina":"所有项目",off:name==="发布检查",update:name==="代码审查",shadow:name==="文档处理"?"Codex":null,from:name==="接口文档"?"claude":null,agents:name==="表格分析"?["codex","claude"]:null,service:{QueryCraft:"QueryCraft",会议纪要:"钉钉文档"}[name]||null}))},
+  mcp:{managed:true,search:"",filter:"all",items:[
+    ["QueryCraft","查询数据库，查看连接和表结构",["查看连接","查看表结构","执行查询"],"本机","10:28 · 查看表结构 · 0.4 秒"],
+    ["禅道","查看需求、跟进任务和处理 Bug",["我的需求","我的任务","我的 Bug","查询详情","更新状态"],"插件","09:16 · 查询详情 · 0.4 秒","check-circle","var(--green)"],
+    ["钉钉文档","搜索、读取和编辑在线文档",["搜索文档","读取文档","编辑文档"],"远程"],
+    ["钉钉表格","读取工作表，批量写入单元格",["读取工作表","查找单元格","写入数据"],"远程"],
+    ["DevOps","查询工作项、构建记录和应用日志",["查询工作项","查看详情","查询构建","读取日志","更新工作项","触发构建"],"项目"],
+    ["Fetch","读取网页并转换为 Markdown",["读取网页"],"本机"],
+    ["Splunk","检索日志，查看原始事件",["检索日志","查看原始事件"],"本机"],
+    ["GitHub","搜索仓库、查看议题和拉取请求",["搜索仓库","查看议题","查看拉取请求"],"远程"]
+  ].map(([name,desc,tools,src,log,ic="server",color="var(--muted)"])=>({name,desc,ic,color,tools,src,log,off:["Splunk","GitHub"].includes(name),from:name==="GitHub"?"codex":null,agents:null,expired:name==="钉钉文档",shadow:name==="Fetch"?"Claude Code":null,scope:src==="项目"?"Dolina":"所有项目"}))}
+};
+const hubCurrent=()=>hubMcp()?hub.mcp:hub.skills;
+const hubService=s=>hub.mcp.items.find(m=>m.name===s.service);
+const hubBadge=s=>`<span class="sk-badge" style="color:${s.color}">${icon(s.ic)}</span>`;
+function hubState(s){
+  if(s.off)return ["off",s.from?"仅 "+AGENTS[s.from].name+" 使用":"已停用"];
+  if(s.busy)return ["pending","连接中…"];
+  if(s.expired)return ["todo","需登录"];
+  if(s.shadow)return ["todo","与 "+s.shadow+" 不一致"];
+  if(s.service&&hub.mcp.managed){
+    const m=hubService(s);
+    if(!m||m.off||m.expired||m.busy)return ["todo",!m?"缺少 "+s.service:m.off?s.service+" 已停用":m.busy?"连接中…":s.service+" 需登录"];
+  }
+  return s.update?["update","有更新"]:["on",s.tools?"已连接":"已启用"];
+}
+const HUB_AGENTS=["codex","claude","gemini","opencode","pi"];
+const hubTag=s=>s.from?"来自 "+AGENTS[s.from].name:s.src==="插件"?"插件":s.scope!=="所有项目"?"项目":s.src==="GitHub"?"GitHub":"";
+const hubWho=s=>s.agents?[...new Set([...(s.from?[s.from]:[]),...s.agents])]:null;
+const hubMarks=s=>{const who=hubWho(s);return who&&!s.off?`<span class="hub-agents" title="只给 ${who.map(k=>AGENTS[k].name).join("、")}">${who.map(k=>agentMark(k)).join("")}</span>`:""};
+function hubSummary(){
+  const mc=hubMcp();
+  if(!hubCurrent().managed)return mc?"每个服务单独交给智能体，所有工具在对话开始时就占用上下文。":"每个技能单独交给智能体，每个技能的说明都会占用上下文。";
+  return mc?"所有服务合成一个 dolina 入口交给智能体，用到时再搜索和调用工具。":"所有技能合成一个 dolina-skills 交给智能体，用到哪个再读哪个。";
+}
+function hubHtml(){
+  const mc=hubMcp(),label=mc?"服务":"技能",on=hubCurrent().managed;
+  return `<section class="sk-view hub-view">
+    <div class="pg-head ms-head"><div><h1 tabindex="-1">${settingsTab}</h1></div>
+    <div class="side"><button class="b primary" data-act="hub" data-op="add">${icon("plus","s")}添加${label}${icon("down","s")}</button></div></div>
+    <div class="hub-master">
+      <div><strong id="hub-mode-title">由 Dolina 统一管理</strong><span class="sk-soft" id="hub-mode-hint">${hubSummary()}</span></div>
+      <button class="switch ${on?"on":""}" role="switch" aria-labelledby="hub-mode-title" aria-describedby="hub-mode-hint" aria-checked="${on}" data-act="hub" data-op="master"></button>
+    </div>
+    <div class="hub-content">${hubContent()}</div></section>`;
+}
+function hubContent(){
+  const mc=hubMcp(),label=mc?"服务":"技能",st=hubCurrent();
+  return `<div class="hub-bar"><span class="hub-total">${st.items.length} 个${label}</span>
+      <label class="sk-find">${icon("search")}<input type="search" autocomplete="off" placeholder="${mc?"搜索服务或工具":"搜索技能或用途"}" aria-label="搜索${label}" value="${esc(st.search)}"></label>
+    </div>
+    <div class="sk-results">${hubRows()}</div>`;
+}
+function hubRows(){
+  const {items,search}=hubCurrent();
+  const rows=items.map((s,i)=>{
+    const [kind,state]=hubState(s);
+    if(![s.name,s.desc,s.src,s.scope,...s.tools||[]].join(" ").toLowerCase().includes(search.trim().toLowerCase()))return "";
+    const tag=hubTag(s);
+    const status=kind==="update"||kind==="todo"?`<button class="hub-fix" data-act="hub" data-op="fix">${esc(state)}${icon("right","s")}</button>`:
+      kind==="pending"?`<span class="sk-status pending">${state}</span>`:"";
+    return `<div class="sk-item ${s.off?"inactive":""}" data-index="${i}">
+      <button class="sk-main" data-act="hub" data-op="detail" aria-label="查看 ${esc(s.name)} 详情">
+        ${hubBadge(s)}<span style="min-width:0"><span class="sk-title"><span>${esc(s.name)}</span>${tag?"<small>"+tag+"</small>":""}${hubMarks(s)}</span><span class="sk-desc">${esc(s.desc)}</span></span></button>
+      <div class="hub-state">${status}</div>
+      <button class="switch ${s.off?"":"on"}" role="switch" aria-label="${esc(s.name)}" aria-checked="${!s.off}" data-act="hub" data-op="toggle"></button>
+      <button class="sk-iconbtn" data-act="hub" data-op="more" aria-label="${esc(s.name)} 更多操作">${icon("more")}</button>
+    </div>`;
+  }).join("");
+  return '<div class="sk-table">'+(rows||'<div class="sk-empty">没有符合条件的结果<br><button data-act="hub" data-op="reset">显示全部</button></div>')+'</div>';
+}
+function hubRefresh(){
+  const view=$("#page .hub-view");
+  if(!view)return;
+  view.querySelector(".sk-results").innerHTML=hubRows();
+}
+function hubMenu(anchor,s,point){
+  const entries=[{label:"查看详情",icon:"file-text",op:"detail"}];
+  if(s.tools&&!s.off)entries.push({label:s.expired?"重新登录":"重新连接",icon:"refresh",op:"connect"});
+  if(s.shadow)entries.push({label:"改用 "+s.shadow+" 的版本",icon:"refresh",op:"adopt"});
+  if(s.update)entries.push({label:"查看更新",icon:"refresh",op:"update"});
+  if(s.service&&hub.mcp.managed&&hubService(s))entries.push({label:"查看关联服务",icon:"server",op:"service"});
+  entries.push({label:s.from?(s.off?"共享给其他智能体":"停止共享"):s.off?"启用":"停用",icon:s.off?"play":"pause",op:"toggle"});
+  if(!["插件","项目"].includes(s.src)&&!s.from)entries.push({sep:true},{label:"从 Dolina 移除…",icon:"trash",op:"remove",color:"var(--red)"});
+  showMenu(anchor,entries,e=>hubRun(s,e.op,anchor),true,point,"end");
+}
+function hubAction(d,anchor){
+  const st=hubCurrent(),mc=hubMcp();
+  if(d.op==="master"){
+    const view=anchor.closest(".hub-view");
+    st.managed=!st.managed;
+    anchor.classList.toggle("on",st.managed);
+    anchor.setAttribute("aria-checked",String(st.managed));
+    view.querySelector("#hub-mode-hint").textContent=hubSummary();
+    view.querySelector(".hub-content").innerHTML=hubContent();
+    return;
+  }
+  if(d.op==="reset"){st.search="";renderPage();return}
+  if(d.op==="add"){
+    const entries=mc?[["粘贴网址或启动命令","link","paste"],["从本机导入","monitor","import"],["浏览服务目录","grid","market"]]:
+      [["浏览技能市场","grid","market"],["从 GitHub 安装","link","git"],["从本地文件夹添加","folder","folder"]];
+    return showMenu(anchor,entries.map(([label,icon,op])=>({label,icon,op})),e=>{
+      if(e.op==="market")return exMarketDialog(mc?"mcp":"skill");
+      hubPanel(null,e.op,anchor);
+    },true,null,"end");
+  }
+  const s=st.items[+anchor.closest(".sk-item").dataset.index];
+  if(d.op==="more")return hubMenu(anchor,s);
+  hubRun(s,d.op,anchor);
+}
+function hubRun(s,op,anchor){
+  if(op==="toggle"){
+    s.off=!s.off;hubRefresh();
+    const i=hubCurrent().items.indexOf(s);
+    ($('#page [data-index="'+i+'"] [data-op="'+(anchor.dataset.op==="toggle"?"toggle":"detail")+'"]')||$("#page .hub-view h1"))?.focus({preventScroll:true});
+    return;
+  }
+  if(op==="adopt"){const who=s.shadow;s.shadow=null;hubRefresh();toast("已改用 "+esc(who)+" 的版本，所有智能体保持一致");return}
+  if(op==="fix")op=s.expired?"connect":s.shadow?"detail":s.update?"update":s.service?"service":"detail";
+  if(op==="service"&&!hubService(s))return hubPanel(null,"paste",anchor,{name:s.service});
+  hubPanel(op==="service"?hubService(s):s,op==="service"?"detail":op,anchor);
+}
+document.addEventListener("input",ev=>{
+  if(ev.target.matches(".hub-view .sk-find input")){hubCurrent().search=ev.target.value;hubRefresh()}
+});
+document.addEventListener("contextmenu",ev=>{
+  const row=ev.target.closest(".hub-view .sk-item");
+  if(!row)return;
+  ev.preventDefault();hubMenu(row.querySelector('[data-op="more"]'),hubCurrent().items[+row.dataset.index],{x:ev.clientX,y:ev.clientY});
+});
+function hubPanel(s,mode,anchor,seed={}){
+  const origin=s;
+  const {el,close}=overlay('<section class="sk-drawer hub-pane" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="hub-title"></section>',"sk-layer",()=>{
+    const i=hubCurrent().items.indexOf(origin);
+    (anchor?.isConnected?anchor:$('#page .hub-view [data-index="'+i+'"] .sk-main')||$("#page .hub-view h1"))?.focus({preventScroll:true});
+  });
+  const pane=el.firstChild;
+  const btn=(op,label,style="")=>`<button class="b ${style}" data-cmd="${op}">${label}</button>`;
+  const link=(op,label)=>`<button class="sk-link" data-cmd="${op}">${label} ›</button>`;
+  const pair=(name,value)=>`<div class="sk-pair"><span>${name}</span>${value}</div>`;
+  const input=(key,label,example,value="")=>`<label class="hub-field">${label}<input name="${key}" autocomplete="off" spellcheck="false" value="${esc(value)}" placeholder="${example}"></label>`;
+  const imports=[{name:"GitHub",desc:"搜索仓库、查看议题和拉取请求",tools:["搜索仓库","查看议题","查看拉取请求"]},{name:"Linear",desc:"搜索和更新团队任务",tools:["搜索任务","更新任务"]}];
+  function draw(view){
+    mode=view;
+    let body="",foot="",title="";
+    if(s){
+      const [kind,state]=hubState(s);
+      title=s.tools?"服务详情":"技能详情";
+      body=`<div class="sk-hero">${hubBadge(s)}<div><div class="sk-title">${esc(s.name)}</div><span class="sk-soft">${s.from?"来自 "+esc(AGENTS[s.from].name):esc(s.src)} · ${esc(s.scope)}</span></div></div><p>${esc(s.desc)}</p>`;
+      const noun=s.tools?"服务":"技能";
+      const shadow=s.shadow&&view==="detail"?`<p class="sk-note">${esc(s.shadow)} 自带一个同名${noun}，${s.tools?"配置":"内容"}和这里不同。${esc(s.shadow)} 的对话用它自带的，其他智能体用这里的。改用它的版本后各智能体保持一致，原配置不会改动。</p>`:"";
+      const adopt=s.shadow?btn("adopt","改用 "+esc(s.shadow)+" 的版本","primary"):"";
+      const owner=s.from?AGENTS[s.from].name:"";
+      const found=s.from?`<p class="sk-note">这是 ${esc(owner)} 自己的${noun}，Dolina 仅读取原${s.tools?"配置":"文件"}。${s.off?"共享后其他智能体也能用":"共享后下面勾选的智能体也能用"}，${esc(owner)} 的原${s.tools?"配置":"文件"}不会改动。</p>`:"";
+      const agentsBlock=s.off&&s.from?"":'<h4>给哪些智能体</h4><div class="sk-group">'+HUB_AGENTS.map(k=>{
+        const own=s.from===k,on=own||!s.agents||s.agents.includes(k);
+        return pair(agentMark(k)+esc(AGENTS[k].name),own?'<span class="sk-soft">自带</span>':`<button class="hub-check ${on?"on":""}" role="checkbox" aria-checked="${on}" aria-label="给 ${esc(AGENTS[k].name)} 用" data-cmd="ag-${k}">${icon("check","s")}</button>`);
+      }).join("")+'</div>';
+      const toggleBtn=(n,on)=>s.from?btn("toggle",s.off?"共享给其他智能体":"停止共享",s.off?"primary":""):btn("toggle",s.off?"启用"+n:"停用"+n,on);
+      if(view==="remove"){
+        title="从 Dolina 移除";
+        body+='<p class="sk-note">移除后，新对话将无法使用这项'+(s.tools?"服务":"技能")+'。原始文件和已有对话会保留。</p>';
+        foot=btn("close","取消")+btn("delete","移除","sk-danger");
+      }else if(view==="update"){
+        title="更新技能";
+        body+='<h4>本次更新</h4><p>增加对测试遗漏的检查，补充复现步骤示例。</p><p class="sk-note">更新后，所有智能体将在新对话中使用新版。</p>';
+        foot=btn("close","取消")+btn("apply","更新技能","primary");
+      }else if(s.tools){
+        const skill=hub.skills.items.find(x=>x.service===s.name);
+        const [ck,cs]=s.shadow&&!s.off&&!s.busy&&!s.expired?["on","已连接"]:[kind,state];
+        body+='<h4>连接</h4><div class="sk-group">'+pair("状态",`<span class="sk-status ${ck}">${cs}</span>`)+
+          (skill?pair("关联技能",hub.skills.managed?link("skill",esc(skill.name)):esc(skill.name)+" · 使用原配置"):"")+
+          pair("最近调用",esc(s.log||"暂无记录"))+'</div>';
+        if(s.expired&&!s.off)body+='<p class="sk-note">登录已过期。重新登录后，所有对话都可以继续使用这个服务。</p>';
+        body+=shadow+found+agentsBlock;
+        body+='<h4>工具 · '+s.tools.length+'</h4><div class="sk-group">'+s.tools.map(t=>'<div class="sk-person">'+icon("braces","s")+esc(t)+'</div>').join("")+'</div>';
+        foot=s.off?toggleBtn("服务","primary"):toggleBtn("服务","")+(adopt||btn("connect",s.busy?"连接中…":s.expired?"重新登录":"重新连接",s.expired?"primary":""));
+      }else{
+        body+='<h4>使用方式</h4><p>'+esc(s.guide)+'</p><h4>技能信息</h4><div class="sk-group">'+pair("状态",s.off?hubState(s)[1]:"已启用")+pair("生效范围",esc(s.scope))+pair("更新方式",s.from?"跟随 "+esc(AGENTS[s.from].name)+" 的原文件":s.src==="插件"?"随插件更新":s.src==="GitHub"?"从 GitHub 检查更新":"跟随源文件");
+        if(s.service){
+          const m=hubService(s);
+          body+=pair("关联服务",!hub.mcp.managed?esc(s.service)+" · 使用原配置":m?link("service",esc(m.name)+" · "+hubState(m)[1]):link("missing","添加 "+esc(s.service)));
+        }
+        body+='</div>';
+        if(kind==="todo"&&!s.shadow)body+='<p class="sk-note">这个技能要用到 '+esc(s.service)+'。处理好之后，所有智能体都能正常使用。</p>';
+        body+=shadow+found+agentsBlock;
+        if(s.source)body+='<h4>来源</h4><p>'+esc(s.source)+'</p>';
+        foot=toggleBtn("技能",s.off?"primary":"")+(adopt||(s.update?btn("update","查看更新","primary"):""));
+      }
+    }else if(view==="import"){
+      title="从本机导入";
+      body='<p>沿用本机已有连接，保留原配置。</p><h4>发现的服务</h4><div class="sk-group">'+imports.map((m,i)=>pair(m.name,hub.mcp.items.some(x=>x.name===m.name)?"已导入":link("import-"+i,"导入"))).join("")+'</div>';
+    }else{
+      const mc=view==="paste",git=view==="git";
+      title=mc?"添加 MCP 服务":git?"从 GitHub 安装":"从本地添加技能";
+      body=(mc?input("name","服务名称","例如 GitHub",seed.name||""):"")+input("source",mc?"服务网址或启动命令":git?"仓库地址":"技能文件夹",mc?"https://… 或 npx …":git?"owner/repo 或 GitHub 链接":"包含 SKILL.md 的文件夹",seed.source||"")+
+        '<p class="sk-soft">'+(mc?"连接成功后，工具会自动出现在新对话中。":git?"安装后，有新版本时会在技能页提醒。":"沿用原文件夹，文件更新后在新对话中生效。")+'</p><p role="alert"></p>';
+      foot=btn("close","取消")+btn("save",mc?"连接":"添加技能","primary");
+    }
+    pane.innerHTML=`<div class="sk-boxhead"><span id="hub-title">${title}</span><button class="sk-iconbtn" aria-label="关闭" data-cmd="close">${icon("x")}</button></div><div class="sk-inner">${body}</div>${foot?'<div class="sk-foot">'+foot+'</div>':""}`;
+    if(s?.busy)pane.querySelectorAll(".sk-foot button").forEach(b=>b.disabled=true);
+    (pane.querySelector("input")||pane).focus({preventScroll:true});
+  }
+  function connect(){
+    const target=s;
+    target.busy=true;draw("detail");hubRefresh();
+    setTimeout(()=>{
+      target.expired=false;target.busy=false;hubRefresh();
+      if(!el.inert&&s===target)draw("detail");
+    },650);
+  }
+  function add(entry,mc){
+    const st=mc?hub.mcp:hub.skills;
+    const found=st.items.find(e=>e.name.toLowerCase()===entry.name.toLowerCase());
+    if(found){s=found;draw("detail");toast("已有同名项目，保留现有配置");return}
+    s={scope:"所有项目",ic:mc?"server":"wand",color:"var(--blue)",...entry};
+    st.items.unshift(s);
+    Object.assign(st,{filter:"all",search:""});
+    if(st===hubCurrent())renderPage();else hubRefresh();
+    close();toast("已添加 "+esc(s.name));
+  }
+  pane.onclick=e=>{
+    const a=e.target.closest("[data-cmd]")?.dataset.cmd;
+    if(!a)return;
+    if(a==="close")return close();
+    if(a==="connect")return connect();
+    if(a==="delete"){
+      const st=s.tools?hub.mcp:hub.skills;
+      st.items=st.items.filter(x=>x!==s);hubRefresh();return close();
+    }
+    if(a.startsWith("import-"))return add({...imports[+a.slice(7)],src:"本机"},true);
+    if(a==="save"){
+      const mc=mode==="paste";
+      const source=pane.querySelector('[name="source"]').value.trim();
+      const name=mc?pane.querySelector('[name="name"]').value.trim():source.split("/").filter(Boolean).at(-1)?.replace(/\.git$/,"");
+      if(!name||!source){pane.querySelector("[role=alert]").textContent="请填写完整信息。";return}
+      if(mc)return add({name,src:source.startsWith("http")?"远程":"本机",desc:seed.desc||"提供搜索与内容查询",tools:["搜索","获取详情"]},true);
+      return add({name,source,src:mode==="git"?"GitHub":"本机",desc:"根据任务自动选用此技能",guide:"需要时读取 SKILL.md 中的操作说明。"},false);
+    }
+    if(a==="missing"){seed={name:s.service};s=null;return draw("paste")}
+    if(a==="update")return draw(a);
+    if(a.startsWith("ag-")){
+      const k=a.slice(3),others=HUB_AGENTS.filter(x=>x!==s.from);
+      let list=(s.agents||others).filter(x=>x!==s.from);
+      list=list.includes(k)?list.filter(x=>x!==k):[...list,k];
+      if(!list.length&&!s.from){toast("至少留一个智能体");return}
+      s.agents=list.length===others.length?null:others.filter(x=>list.includes(x));
+      hubRefresh();draw("detail");
+      pane.querySelector('[data-cmd="'+a+'"]')?.focus({preventScroll:true});
+      return;
+    }
+    if(a==="adopt"){const who=s.shadow;s.shadow=null;hubRefresh();toast("已改用 "+esc(who)+" 的版本，所有智能体保持一致");return draw("detail")}
+    if(a==="apply"){s.update=false;hubRefresh();close();toast("技能已更新");return}
+    if(a==="toggle"){s.off=!s.off;hubRefresh();return draw("detail")}
+    if(a==="service")s=hubService(s);
+    if(a==="skill")s=hub.skills.items.find(x=>x.service===s.name);
+    draw("detail");
+  };
+  pane.onkeydown=e=>{
+    if(e.key!=="Tab")return;
+    const controls=[...pane.querySelectorAll("button:not(:disabled),input")],i=controls.indexOf(document.activeElement);
+    e.preventDefault();controls[i<0?(e.shiftKey?controls.length-1:0):(i+(e.shiftKey?-1:1)+controls.length)%controls.length]?.focus();
+  };
+  draw(mode);
+  if(mode==="connect")connect();
+}
+
 function exHtml(page) {
+  if(hubRoute()&&["技能","MCP 服务"].includes(page))return hubHtml();
   const S = exS();
   const P = EX_PAGES[page];
   const actions = page === "插件" && m3DevScene() ? [["m3-dev-open", "terminal", "调试本地插件"], ...P.btns] : P.btns;
@@ -14054,7 +14870,7 @@ function kbHtml() {
       <div class="ctl">${exScope("kb", k)}${exSwitch("kb", k, `启用知识库 ${k.name}`)}<button class="icon-btn" data-act="ex-more" data-kind="kb" data-id="${k.id}" aria-label="${esc(k.name)} 的更多操作" title="更多操作">${icon("more", "s")}</button></div></div>`;
   };
   return `<div class="pg-head ms-head">
-      <div><h1 tabindex="-1">知识库</h1><div class="sub">你交给 Agent 查的资料：文件夹、网页和以前的对话。Agent 用只读工具查，任何权限模式都能用；每轮回答用到了哪些片段，都会在对话里列出出处。</div></div>
+      <div><h1 tabindex="-1">知识库</h1><div class="sub">你交给 Agent 查的资料：文件夹、网页和以前的对话。Agent 用查询工具查，任何权限模式都能用；每轮回答用到了哪些片段，都会在对话里列出出处。</div></div>
       <div class="side"><button class="b sm primary" data-act="km-add">${icon("plus", "s")}新建知识库</button></div>
     </div>
     <div class="grp-h ex-grp">已建的知识库<span class="n">${S.kb.length}</span><span class="grow"></span><span>Agent 会自己查，你也可以在输入框里 @ 一个知识库</span></div>
@@ -14676,13 +15492,13 @@ function exItems(s) {
   const mcpDs = m => {
     const on = m.tools.filter(t => t.on);
     const r = on.filter(t => t.rw === "r").length;
-    if (read) return `只读模式：只开放 ${r} 个只读工具`;
-    return `${m.src === "plugin" ? `插件「${m.plugin}」` : "Dolina"} · ${on.length} 个工具${r === on.length ? " · 只读" : ""}`;
+    if (read) return `不改文件的模式：只开放 ${r} 个仅查询工具`;
+    return `${m.src === "plugin" ? `插件「${m.plugin}」` : "Dolina"} · ${on.length} 个工具${r === on.length ? " · 仅查询" : ""}`;
   };
   const mcp = group ? [
-    ...(devops?.on && available(devops) && ro ? [{ k: "group-mcp-devops", ic: "server", n: "devops", ds: "只开放已启用的只读工具" }] : []),
-    { k: "group-mcp-zentao", ic: "server", n: "zentao", ds: "只开放已启用的只读工具" },
-    { k: "group-mcp-fetch", ic: "server", n: "fetch", ds: "只开放已启用的只读工具" },
+    ...(devops?.on && available(devops) && ro ? [{ k: "group-mcp-devops", ic: "server", n: "devops", ds: "只开放已启用的查询工具" }] : []),
+    { k: "group-mcp-zentao", ic: "server", n: "zentao", ds: "只开放已启用的查询工具" },
+    { k: "group-mcp-fetch", ic: "server", n: "fetch", ds: "只开放已启用的查询工具" },
   ] : S.mcp.filter(m => m.id !== "cua" && mcpOk(m))
     .map(m => ({ k: m.id, ic: "server", n: m.name, ds: mcpDs(m) }));
   const own = group || ag !== "codex" ? [] : S.ownMcp.map(o => ({ n: o.name, ds: o.file }));
@@ -14722,13 +15538,13 @@ function exPopBody(s) {
   const ownItem = o => `<div class="ex-pi locked">${icon("lock")}<div class="body"><div class="n">${esc(o.n)}</div><div class="ds mono">${esc(o.ds)}</div></div></div>`;
   const ownHits = own.filter(hit);
   const ownOpen = st.ownOpen || !!q;
-  const ownHtml = ownHits.length ? `<button class="ex-pi ex-own" data-act="ex-pop-own" data-k="own-fold" aria-expanded="${ownOpen}">${icon("lock")}<div class="body"><div class="n">${esc(AGENTS[ag].name)} 自己加载 ${own.length} 个</div><div class="ds">这里只读，改动请去 ${esc(AGENTS[ag].name)} 自己的配置</div></div>${icon("down", "s chev")}</button>${ownOpen ? `<div class="ex-own-list">${ownHits.map(ownItem).join("")}</div>` : ""}` : "";
+  const ownHtml = ownHits.length ? `<button class="ex-pi ex-own" data-act="ex-pop-own" data-k="own-fold" aria-expanded="${ownOpen}">${icon("lock")}<div class="body"><div class="n">${esc(AGENTS[ag].name)} 自己加载 ${own.length} 个</div><div class="ds">这里仅供查看，改动请去 ${esc(AGENTS[ag].name)} 自己的配置</div></div>${icon("down", "s chev")}</button>${ownOpen ? `<div class="ex-own-list">${ownHits.map(ownItem).join("")}</div>` : ""}` : "";
   const skillHit = !q || `技能 ${skills.map(k => k.name).join(" ")}`.toLowerCase().includes(q);
   const blockedItem = x => `<button class="ex-pi blocked" data-act="ex-goto" data-page="${x.page}" data-name="${esc(x.name)}" title="去「${x.page}」处理">${icon(x.ic)}<div class="body"><div class="n">${esc(x.n)}</div><div class="ds">${esc(x.why)}</div></div><span class="go">${x.go}${icon("right", "s")}</span></button>`;
   const body = [
     group ? `<div class="note">${icon("lock")}<span>群聊可查知识库、以前的对话和记忆。MCP 服务默认关闭，可为本群聊手动开启；写工具和技能不开放。</span></div>` : "",
     sec("手动开启的插件", manual),
-    mcp.filter(hit).length || ownHtml ? `<div class="mh">${group ? "手动开启只读 MCP" : "MCP 服务"}</div>${mcp.filter(hit).map(row).join("")}${ownHtml}` : "",
+    mcp.filter(hit).length || ownHtml ? `<div class="mh">${group ? "手动开启查询类 MCP" : "MCP 服务"}</div>${mcp.filter(hit).map(row).join("")}${ownHtml}` : "",
     group || !skillHit ? "" : `<div class="mh">技能</div><div class="ex-pi locked">${icon("wand")}<div class="body"><div class="n">${auto.length} 个自动选用 · ${slash.length} 个用 / 调用</div><div class="ds">${esc([...auto, ...slash].map(k => k.name).join("、"))}</div></div></div>`,
     sec("知识库", know.filter(x => x.k !== "memory")),
     sec("记忆", know.filter(x => x.k === "memory")),
@@ -14746,7 +15562,7 @@ function exPopHtml(s) {
   const ag = agentKey(s);
   const search = exPopRows(s) >= 10;
   return `<div class="hd"><div class="t">这次对话可用的扩展</div>
-      <div class="s">${group ? "群聊成员只读" : `${esc(AGENTS[ag].name)} · ${esc(modeLabel(ag, modeOf(s)))}`} · 授权不带到群聊、自动化和交接</div></div>
+      <div class="s">${group ? "群聊成员只讨论" : `${esc(AGENTS[ag].name)} · ${esc(modeLabel(ag, modeOf(s)))}`} · 授权不带到群聊、自动化和交接</div></div>
     ${search ? `<label class="ex-q">${icon("search")}<input id="exPopQ" placeholder="搜索扩展" value="${esc(st.q || "")}" autocomplete="off" spellcheck="false" aria-label="搜索这次对话的扩展"></label>` : ""}
     <div class="sc">${exPopBody(s)}</div>
     <div class="ft"><span class="grow">${st.pending ? "改动从下一条消息起生效" : "按项目默认开启"}</span><button data-act="ex-manage">${icon("cog", "s")}管理扩展</button></div>`;
@@ -15638,7 +16454,7 @@ function exImportMcp(names) {
       <span class="ms-use">${agentMark(o.agent)} Codex</span></label>`).join("")}</div>
       ${targets.html}
       <div class="field"><label for="import-scope">生效范围</label><div class="box pick"><select id="import-scope"><option value="" disabled selected>选择项目或启用方式</option>${[...PROJECTS.map(p=>p.name),"所有项目","只在手动开启时"].map(p=>`<option>${esc(p)}</option>`).join("")}</select>${icon("down","s ic")}</div></div>
-      <div class="ms-note">${icon("shield")}<span>只共享标为只读的工具。原有密钥不会复制，需要登录的服务会单独提示。</span></div>
+      <div class="ms-note">${icon("shield")}<span>只共享标为仅查询的工具。原有密钥不会复制，需要登录的服务会单独提示。</span></div>
       <div class="hint" role="status"></div>
     </div><div class="foot"><span class="write">样例预览 · 不连接实际服务</span><span class="grow"></span><button class="b" data-cancel>取消</button><button class="b primary" data-ok disabled>确认纳管</button></div>
   </section>`,"",()=> (anchor?.isConnected ? anchor : $("#page .ms-head h1"))?.focus({preventScroll:true}));
@@ -15699,7 +16515,7 @@ function exMcpStatus(name) {
     <h3 id="status-title">${icon("server")}${exServiceName(name)} · 生效情况</h3>
     <div class="pv-body"><div class="hint">${m? "生效范围 · "+esc(m.scope) : "仅 Codex 自己加载，其他 Agent 还不能使用。"} </div>
       <div class="ex-contents" data-result aria-live="polite"></div>
-      <div class="ms-note">${icon("shield")}<span>${native?"Codex 直接使用原配置，权限由 Codex 和服务本身管理。":"Dolina 按项目和对话权限提供工具。"}检查只读取工具列表。</span></div>
+      <div class="ms-note">${icon("shield")}<span>${native?"Codex 直接使用原配置，权限由 Codex 和服务本身管理。":"Dolina 按项目和对话权限提供工具。"}检查时仅读取工具列表。</span></div>
     </div>
     <div class="foot"><button class="b ghost" data-probe>${icon("refresh","s")}重新检测</button><span class="grow"></span>
       <button class="b" data-close>关闭</button>${!m?'<button class="b primary" data-next>纳入管理</button>':m.origin?'<button class="b" data-adjust>共享设置</button>':""}</div></section>`,"",()=> (anchor?.isConnected ? anchor : $("#page .ms-head h1"))?.focus({preventScroll:true}));
@@ -15819,8 +16635,8 @@ function exMcpDialog(seed = {}) {
     if (st.test === "needs-client") return `<div class="fh warn">${icon("key", "s")}<span class="grow">这个服务不支持自动注册客户端。在上方填好你在服务方创建的 OAuth 客户端，再测试</span><button class="b sm" data-f="test">测试并登录</button></div>`;
     if (st.test !== "ok") return `<div class="fh"><span class="grow">测试会启动一次服务并读取工具列表，不调用任何工具</span><button class="b sm" data-f="test">${icon("zap", "s")}测试并读取工具</button></div>`;
     const ro = st.tools.filter(t => t.rw === "r").length;
-    return `<div class="fh ok">${icon("check-circle", "s")}<span class="grow">找到 ${st.tools.length} 个工具 · ${ro} 个只读 · 已开放 ${st.tools.filter(t => t.on).length} 个</span><button class="b sm" data-f="test">${icon("refresh", "s")}重新读取</button></div>
-      <div class="ex-tools">${st.tools.map((t, i) => `<div class="ex-tool ${t.on ? "" : "off"}"><span class="tn mono">${esc(t.name)}</span><span class="td">${esc(t.desc)}</span><span class="ex-rw ${t.rw}">${t.rw === "r" ? "只读" : "会改动"}</span>
+    return `<div class="fh ok">${icon("check-circle", "s")}<span class="grow">找到 ${st.tools.length} 个工具 · ${ro} 个仅查询 · 已开放 ${st.tools.filter(t => t.on).length} 个</span><button class="b sm" data-f="test">${icon("refresh", "s")}重新读取</button></div>
+      <div class="ex-tools">${st.tools.map((t, i) => `<div class="ex-tool ${t.on ? "" : "off"}"><span class="tn mono">${esc(t.name)}</span><span class="td">${esc(t.desc)}</span><span class="ex-rw ${t.rw}">${t.rw === "r" ? "仅查询" : "会改动"}</span>
         <button class="switch ${t.on ? "on" : ""}" role="switch" aria-checked="${t.on}" aria-label="开放工具 ${esc(t.name)}" data-f="tool" data-i="${i}"></button></div>`).join("")}</div>`;
   };
   const render = () => {
@@ -15851,7 +16667,7 @@ function exMcpDialog(seed = {}) {
         const can = usable(k);
         return `<button class="agent-chk ${st.agents.has(k) ? "on" : ""}" role="checkbox" aria-checked="${st.agents.has(k)}" data-f="agent" data-k="${k}" ${can ? "" : "disabled"}>${chk}${agentMark(k)}${esc(AGENTS[k].name)}${can ? "" : `<span class="why">${esc(STATUS_TEXT[AGENTS[k].status] || "不可用")}</span>`}</button>`;
       }).join("")}</div>`}</div>
-      <div class="field"><label>工具<span class="aside">没标只读的按会改动处理，只读模式下不开放</span></label><div class="found">${toolsHtml()}</div></div>`;
+      <div class="field"><label>工具<span class="aside">没标仅查询的按会改动处理，不改文件的模式下不开放</span></label><div class="found">${toolsHtml()}</div></div>`;
     ok.disabled = !valid();
     if (focusId) { const f = el.querySelector(`#${focusId}`); if (f) { f.focus(); if (caret != null && f.setSelectionRange) try { f.setSelectionRange(caret, caret); } catch {} } }
   };
@@ -16243,6 +17059,9 @@ function exMarketDialog(kind, srcId) {
       close();
       if (kind === "plugin") exPluginDialog({ src: i.src, ready: true, pkg: i.pkg, market: EX_MARKETS.find(m => m.id === st.src).name, update: i.upd ? { from: "0.3.0", oldCmd: "uvx team-build-mcp --stdio" } : null,
         onInstalled: () => { i.installed = true; } });
+      if(hubRoute()&&(kind==="mcp"||kind==="skill")){
+        return hubPanel(null,kind==="mcp"?"paste":"git",null,{name:i.title||i.name,source:kind==="mcp"?i.cmd||i.url:i.src+"/"+i.name,desc:i.d});
+      }
       if (kind === "mcp") exMcpDialog({ name: (i.title || i.name).toLowerCase().replace(/\s+/g, "-"), how: i.url ? "http" : "stdio", cmd: i.cmd, url: i.url, env: (i.env || [""]).map(k => ({ k, v: "" })),
         from: `MCP 注册表 · ${i.name} ${i.ver}` });
       if (kind === "skill") exSkillDialog({ src: `${i.src}@${i.name}`, ready: true, market: i });
@@ -16712,6 +17531,7 @@ function exGoto(page, name) {
   });
 }
 const EX_ACTIONS = {
+  "hub": hubAction,
   "ex-import-mcp": d => exImportMcp([d.name]),
   "ex-batch-mcp": () => exImportMcp(),
   "ex-mcp-status": d => exMcpStatus(d.name),
@@ -17464,6 +18284,7 @@ document.addEventListener("keydown", ev => {
       ev.preventDefault();
       commandChoice(s, s.items.find(it => it.watch === "confirm"), "back");
     }
+    else if (ask && ev.target.matches(".inline-reply input") && !ev.isComposing) { ev.preventDefault(); focusedEl(".dock .dk").focus(); }
     else if (ask && focusedPane().dock?.saying) { focusedPane().dock.saying = false; drawDock(s, ask); }
     else if (s.plan?.open && ev.target.closest(".pb")) togglePlanBar(s, false);
     else if (isBusy(s)) stopSession(s);
@@ -17608,7 +18429,7 @@ function seatsHtml(s, enter = -1) {
     <div class="gs-head"><span>答题成员 <b>${g.members.length - 1}</b> / ${GROUP_MAX - 1}</span></div>
     <div class="gs-seats">${seats.filter((_, i) => i !== g.host).join("")}${add}</div>
     <div class="gs-flow" role="group" aria-label="每轮回答之后">${flow(false, "各自回答，直接总结", ["各自回答", "主持人总结"])}${flow(true, "先互相回应，再总结", ["各自回答", "互相回应", "主持人总结"])}</div>
-    <div class="gs-ro">${icon("lock", "xs")}成员只读：可以读文件、搜索、跑只读命令，不改任何东西。要动手时，在总结上点「交给 Agent 执行」。</div>
+    <div class="gs-ro">${icon("lock", "xs")}成员只讨论：可以看文件、搜索、跑不改动内容的命令，不改任何东西。要动手时，在总结上点「交给 Agent 执行」。</div>
   </div>`;
 }
 function redrawSeats(s, focusSel, enter) {
@@ -18269,7 +19090,7 @@ function executeDialog(s, it) {
   let project = s.project;
   const { el, close } = overlay(`<section class="dialog hf gx" role="dialog" aria-modal="true" aria-labelledby="gx-title" tabindex="-1">
     <h3 id="gx-title">${icon("play")}交给 Agent 执行</h3>
-    <div class="hf-body"><div class="sub">按这版总结开一个新的单聊，由一位 Agent 在项目里动手。群聊保持只读，不受影响。</div>
+    <div class="hf-body"><div class="sub">按这版总结开一个新的单聊，由一位 Agent 在项目里动手。群聊本身不改动项目，不受影响。</div>
       <div class="field"><label>在哪个项目${s.project ? "" : `<span class="aside">这个群聊没有关联项目，选一个</span>`}</label><div class="gx-projects" id="gxProjects"></div></div>
       <div class="field"><label>执行的 Agent</label><div class="ao-list" id="gxTargets"></div></div>
       <div class="field"><label>执行说明<span class="aside">按总结生成，可以改</span></label><textarea class="hf-note" id="gxNote" spellcheck="false"></textarea>
@@ -18639,6 +19460,7 @@ const demoPane = id => {
   findSession(id).loaded = true;
 };
 if (commandScenes.includes(location.hash)) seedCommandWatch();
+if (groupScenes.includes(location.hash)) seedStepGroups();
 // Simulated requests only. Each tab retries once so revocation can be checked mid-run.
 if (location.hash === "#session-approval") {
   document.title = "Dolina · 本次对话授权与命令折叠";
@@ -19108,7 +19930,7 @@ if (ztScene()) {
   if (scene === "plugin") {
     const S = exS();
     S.plugins.unshift({ id: "zentao", worker: true, zt: true, desktop: true, name: "禅道", ver: "0.9.2 · 插件包", ic: "target", tone: "amber", on: true, status: "ok", scope: "所有项目",
-      about: "看指派给你的 Bug、任务和需求，按编号查任何一条，放进对话。只读，不会改禅道里的内容。", contents: [["target", "侧栏页面 · 禅道"], ["rows", "输入框 · 禅道…"]] });
+      about: "看指派给你的 Bug、任务和需求，按编号查任何一条，放进对话。只查询，不会改禅道里的内容。", contents: [["target", "侧栏页面 · 禅道"], ["rows", "输入框 · 禅道…"]] });
     settingsTab = "插件";
     openPage("settings");
     $("#page .ms-head h1")?.focus({ preventScroll: true });
@@ -19287,11 +20109,111 @@ if (tlScene()) {
     panel.querySelector('[data-x="cancel"]').addEventListener("click", close);
     panel.querySelector('[data-x="ok"]').addEventListener("click", () => { run(); close(); });
   }
+  // Team dialogs. The first field takes focus; no button is focused or preselected.
+  function tlTeamDialog(html, wire, back) {
+    const { el, close } = overlay(`<div class="dialog tl-team-dlg" role="dialog" aria-modal="true" aria-labelledby="tlTeamTitle" tabindex="-1">${html}</div>`, "", () => back?.()?.focus({ preventScroll: true }));
+    const panel = el.querySelector(".dialog");
+    (panel.querySelector("textarea, input:not([type=hidden]), select") || panel).focus({ preventScroll: true });
+    panel.querySelectorAll('[data-x="cancel"]').forEach(b => b.addEventListener("click", close));
+    wire(panel, close);
+  }
+  const tlTeamBack = () => document.querySelector('[data-act="tl-team"]');
+  const tlTeamRedraw = () => { if (state.view === "tl") tlRender(); else renderPage(); };
   function tlCard(id) {
     const s = findSession("tl-chat") || current();
     return { s, it: s.items.find(x => x.id === id) };
   }
   Object.assign(ACTIONS, {
+    "tl-team": (_d, target) => {
+      const t = tlTeam();
+      showMenu(target, t
+        ? [{ header: `${tl.project} 连接 ${t.name} · ${t.user}` }, ...(t.admin ? [{ label: "成员管理…", icon: "users", op: "members" }] : []), { sep: true }, { label: "改回只在本机", icon: "x", op: "unbind" }]
+        : [{ header: `${tl.project} 只在本机` }, { label: "连接团队…", icon: "users", op: "connect", desc: "用管理员给你开的账号登录，只影响这个项目" }],
+        e => ACTIONS[`tl-team-${e.op}`](), true);
+    },
+    "tl-team-members": () => {
+      const t = tlTeam(), used = Object.entries(tl.teams).filter(([, x]) => x.name === t.name).map(([n]) => n).join("、");
+      const reopen = () => { setTimeout(() => ACTIONS["tl-team-members"](), 0); };
+      tlTeamDialog(`<h3 id="tlTeamTitle">${icon("users")}成员管理 · ${esc(t.name)}</h3>
+        <div class="sub">${esc(t.host)} · 库 dolina_testlab · 用于 ${esc(used)}。成员用你开的账号，在自己项目的「测试」页点「连接团队」登录。</div>
+        <div class="tl-members">${TL_MEMBERS.map(([name, note], i) => `<div><span class="n">${esc(name)}<span>${esc(note)}</span></span>${i ? `<button type="button" class="b sm" data-x="reset" data-name="${esc(name)}">重置密码</button><button type="button" class="b sm" data-x="remove" data-name="${esc(name)}" aria-label="移除 ${esc(name)}">移除</button>` : ""}</div>`).join("")}</div>
+        <div class="foot"><button class="b" data-x="add">${icon("plus", "s")}创建成员</button><span class="grow"></span><button class="b" data-x="cancel">完成</button></div>`,
+        (panel, close) => {
+          panel.querySelector('[data-x="add"]').addEventListener("click", () => { close(); ACTIONS["tl-team-member"]({ back: reopen }); });
+          panel.querySelectorAll('[data-x="reset"]').forEach(b => b.addEventListener("click", () => { close(); ACTIONS["tl-team-member"]({ name: b.dataset.name, back: reopen }); }));
+          panel.querySelectorAll('[data-x="remove"]').forEach(b => b.addEventListener("click", () => { close(); ACTIONS["tl-team-remove"]({ name: b.dataset.name, back: reopen }); }));
+        }, tlTeamBack);
+    },
+    "tl-team-connect": () => {
+      const known = Object.values(tl.teams)[0];
+      tlTeamDialog(`<h3 id="tlTeamTitle">${icon("users")}连接团队</h3>
+        <div class="sub">把 ${esc(tl.project)} 连到团队。连接后同事发布的用例在「用例」里直接能运行，其他项目不受影响。</div>
+        <div class="field"><label for="tlTeamDb">团队</label><select id="tlTeamDb">${known ? `<option value="known">${esc(known.name)} · ${esc(known.host)}（本机其他项目在用）</option>` : ""}<option value="new">新的数据库连接…</option></select></div>
+        <div id="tlTeamNew" ${known ? "hidden" : ""}>
+          <div class="row2"><div class="field" style="flex:3"><label for="tlDbHost">MySQL 地址</label><input id="tlDbHost" placeholder="db.example.com"></div><div class="field"><label for="tlDbPort">端口</label><input id="tlDbPort" value="3306"></div></div>
+          <div class="row2"><div class="field"><label for="tlDbUser">MySQL 用户</label><input id="tlDbUser"></div><div class="field"><label for="tlDbPass">MySQL 密码</label><input id="tlDbPass" type="password" autocomplete="off"></div></div>
+        </div>
+        <div class="field"><label for="tlTeamProject">团队里的项目<span class="aside">之后按这个对应，不再靠文件夹同名</span></label><select id="tlTeamProject"><option>${esc(tl.project)}（团队里已有 · v6）</option><option>mall-app（团队里已有 · v2）</option><option>作为新项目加入团队</option></select></div>
+        <div class="row2"><div class="field"><label for="tlTeamUser">账号</label><input id="tlTeamUser" value="${known ? esc(known.user) : ""}" autocomplete="off"></div><div class="field"><label for="tlTeamPass">密码</label><input id="tlTeamPass" type="password" autocomplete="off"></div></div>
+        <div class="hint" style="margin-top:12px">账号由管理员在「成员管理」里创建。连的是空库时会先建团队，这次登录的账号成为管理员。</div>
+        <div class="foot"><span class="grow"></span><button class="b" data-x="cancel">取消</button><button class="b primary" data-x="ok">连接</button></div>`,
+        (panel, close) => {
+          const db = panel.querySelector("#tlTeamDb");
+          db.addEventListener("change", () => { panel.querySelector("#tlTeamNew").hidden = db.value !== "new"; });
+          panel.querySelector('[data-x="ok"]').addEventListener("click", () => {
+            close(); tl.teams[tl.project] = { ...TL_TEAM }; tlTeamRedraw();
+            toast(`${tl.project} 已连接 ${TL_TEAM.name}`, { icon: "check-circle" });
+          });
+        }, tlTeamBack);
+    },
+    "tl-team-member": d => {
+      const name = d?.name, pass = "k7Qm-2xPa";
+      tlTeamDialog(`<h3 id="tlTeamTitle">${icon("users")}${name ? `重置 ${esc(name)} 的密码` : "创建成员"}</h3>
+        <div class="sub">${name ? "重置后旧密码立即失效。" : ""}把账号和初始密码告诉对方，对方在项目的「测试」页点「连接团队」登录。</div>
+        ${name ? "" : `<div class="field"><label for="tlMemberName">账号</label><input id="tlMemberName" placeholder="例如 zhaoliu" autocomplete="off"></div>`}
+        <div class="field"><label for="tlMemberPass">初始密码<span class="aside">已随机生成，可以改</span></label><input id="tlMemberPass" value="${pass}" autocomplete="off"></div>
+        <div class="foot"><span class="grow"></span><button class="b" data-x="cancel">取消</button><button class="b primary" data-x="ok" ${name ? "" : "disabled"}>${name ? "重置密码" : "创建"}</button></div>`,
+        (panel, close) => {
+          const input = panel.querySelector("#tlMemberName"), ok = panel.querySelector('[data-x="ok"]');
+          input?.addEventListener("input", () => { ok.disabled = !input.value.trim(); });
+          ok.addEventListener("click", () => {
+            const n = name || input.value.trim();
+            if (!name) TL_MEMBERS.push([n, "还没登录过"]);
+            close();
+            toast(name ? `已重置 ${n} 的密码` : `已创建 ${n}，把账号和初始密码告诉对方`, { icon: "check-circle" });
+          });
+        }, d?.back || tlTeamBack);
+    },
+    "tl-team-remove": d => tlConfirm({ title: `移除 ${esc(d.name)}？`, ok: "移除", iconName: "users",
+      body: `<p class="sub">${esc(d.name)} 的账号立即失效，所有连这个团队的项目都登录不了。已发布的用例和报告保留。</p>`,
+      back: d.back || tlTeamBack,
+      run: () => { const i = TL_MEMBERS.findIndex(([n]) => n === d.name); if (i > 0) TL_MEMBERS.splice(i, 1); toast(`已移除 ${d.name}`); } }),
+    "tl-team-unbind": () => tlConfirm({ title: `${esc(tl.project)} 改回只在本机？`, ok: "改回只在本机", iconName: "users",
+      body: `<p class="sub">只有这个项目不再连接 ${esc(tlTeam().name)}，其他项目不受影响。本机的用例、草稿和运行记录都保留，以后可以再连。</p>`,
+      back: tlTeamBack,
+      run: () => { delete tl.teams[tl.project]; tlTeamRedraw(); toast(`${tl.project} 已改回只在本机`); } }),
+    "tl-team-update": () => {
+      const t = tlTeam(); t.version = t.latest;
+      tlTeamItems.forEach(i => { i.newer = false; });
+      tlRender(".tl-launch-list .tl-launch-row button");
+      toast(`已更新到团队 v${t.version}，你的改动保留`, { icon: "check-circle" });
+    },
+    "tl-team-publish": () => {
+      const t = tlTeam(), behind = t.latest > t.version;
+      const files = [["tests/cart/quantity.spec.ts", 18, 4, "改"], ["pages/cart.page.ts", 6, 0, "改"], ["tests/api/coupon-stack.spec.ts", 52, 0, "新"]];
+      tlTeamDialog(`<h3 id="tlTeamTitle">${icon("users")}发布到团队</h3>
+        <div class="sub">发布后同事在「用例」里就能运行。${behind ? `团队已有 v${t.latest}，会先合并再发布为 v${t.latest + 1}。` : `将发布为 v${t.version + 1}。`}发布前确认文件里没有密码和密钥。</div>
+        <div class="tl-files">${files.map(([f, a, d, k]) => `<div><span class="p">${esc(f)}</span><span class="hint">${k === "新" ? "新文件" : "修改"}</span><span class="add">+${a}</span>${d ? `<span class="del">−${d}</span>` : ""}</div>`).join("")}</div>
+        <div class="field"><label for="tlPubNote">说明<span class="aside">选填，同事在新版本提示里能看到</span></label><input id="tlPubNote" placeholder="例如 购物车数量上限改成 99"></div>
+        <div class="foot"><span class="grow"></span><button class="b" data-x="cancel">取消</button><button class="b primary" data-x="ok">发布 v${(behind ? t.latest : t.version) + 1}</button></div>`,
+        (panel, close) => panel.querySelector('[data-x="ok"]').addEventListener("click", () => {
+          close();
+          t.version = t.latest = Math.max(t.latest, t.version) + 1;
+          tlTeamItems.forEach(i => { i.newer = false; if (i.edited || i.draft) { i.edited = false; i.draft = false; i.by = "你"; } });
+          tlRender(".tl-launch-list .tl-launch-row button");
+          toast(`已发布 v${t.version}，同事在「用例」里就能运行`, { icon: "check-circle" });
+        }), () => document.querySelector('[data-act="tl-team-publish"]') || tlTeamBack());
+    },
     "tl-diags": (_, trigger) => {
       const { el, close } = overlay(`<section class="dialog pv tl-diags" role="dialog" aria-modal="true" aria-labelledby="tlDiagTitle" tabindex="-1">
         <h3 id="tlDiagTitle">${icon("bot")}Agent 诊断<span style="flex:1"></span><button class="icon-btn" aria-label="关闭" data-x="close">${icon("x","s")}</button></h3>
@@ -19327,6 +20249,15 @@ if (tlScene()) {
         if (e.shiftKey && [panel,first].includes(e.target)) { e.preventDefault(); last.focus(); }
         else if (!e.shiftKey && e.target === last) { e.preventDefault(); first.focus(); }
       });
+    },
+    "tl-memo-delete": d => {
+      const m = tlVisibleMemos().find(item=>item.id===Number(d.id));
+      if (!m) return;
+      const key = tl.project+"-"+m.id;
+      tlConfirm({title:"删除这条项目经验？",iconName:"trash",ok:"删除",
+        body:`<p class="sub">${esc(m.when)} · ${esc(m.how)}</p><p class="sub">删除后，新对话不再使用这条经验。用例和报告会保留。</p>`,
+        back:()=>document.querySelector('[data-act="tl-memo-delete"][data-id="'+d.id+'"]')||document.getElementById("tl-tab-experience"),
+        run:()=>{tlForgotten.add(key);tlRender();toast("已删除这条经验");}});
     },
     "tl-experience-clear": () => tlConfirm({title:`清空 ${tlExperienceScope()} 的项目经验？`,iconName:"trash",ok:"清空经验",
       body:'<p class="sub">清除当前项目和工作副本在本机记住的构建经验、处理方法和近期失败提示。用例、运行报告、设备和账号会保留。无法撤销。</p>',
@@ -19383,6 +20314,7 @@ if (tlScene()) {
       tlSwapEv(narrow ? "#tl-ev-title" : null);
     },
     "tl-steps-back": () => { tl.picked = false; document.querySelector(".tl")?.classList.remove("has-sel"); focusAfter('.tl-step[aria-current="true"]'); },
+    "tl-dev-menu": (_,source)=>tlDeviceMenu(source),
     "tl-ev": d => { tl.ev = d.k; tlSwapEv(`#tl-ev-${d.k}`); },
     "tl-req": d => { tl.reqOpen = tl.reqOpen === Number(d.i) ? -1 : Number(d.i); tlSwapEv(`.tl-req[data-i="${d.i}"]`); },
     "tl-film": d => { tl.shot = d.shot; tlSwapEv(`[data-act="tl-film"][data-shot="${d.shot}"]`); },
@@ -19429,18 +20361,45 @@ if (tlScene()) {
     },
     "tl-project": (_d, target) => showMenu(target, [{ header: "默认跟随当前对话的项目" },
       ...tl.remembered.map(tlProject).map(p => ({ label: p.name, checked: p.name === tl.project, desc: `${p.dirs ? `${p.dirs.length} 个目录` : `${p.source ? "分仓" : "源码同仓"} · ${p.branch}`} · ${p.runs ? `${p.runs} 次运行` : "还没有运行"}` })),
-      { sep: true }, { header: "在其他项目里用 Test Lab，会自动加入" }],
+      { sep: true }, { label: "管理项目…", icon: "folder", op: "manage", desc: "在其他项目的对话里用 Test Lab，会自动加入" }],
       e => {
+        if (e.op === "manage") return ACTIONS["tl-projects"]();
         tl.project = e.label;
         tl.empty = !tlProject(e.label).runs;
         tlRender('[data-act="tl-project"]');
       }, true),
+    "tl-projects": () => {
+      const reopen = () => { setTimeout(() => ACTIONS["tl-projects"](), 0); };
+      const rows = tl.remembered.map(tlProject).map(p => `<div><span class="n">${esc(p.name)}<span>${p.dirs ? `${p.dirs.length} 个目录` : p.source ? "分仓" : "源码同仓"} · 测试 ${esc(p.tests)}</span></span>${p.name === tl.project ? `<span class="hint">当前</span>` : `<button type="button" class="b sm" data-x="forget" data-name="${esc(p.name)}" aria-label="忘记 ${esc(p.name)}">忘记</button>`}</div>`).join("");
+      tlTeamDialog(`<h3 id="tlTeamTitle">${icon("folder")}管理项目</h3>
+        <div class="sub">Test Lab 记住的项目。在哪个项目里发起对话，就测哪个项目，新项目第一次用时自动加入。</div>
+        <div class="tl-members">${rows}</div>
+        <div class="foot"><span class="grow"></span><button class="b" data-x="cancel">完成</button></div>`,
+        (panel, close) => panel.querySelectorAll('[data-x="forget"]').forEach(b => b.addEventListener("click", () => { close(); ACTIONS["tl-forget"]({ name: b.dataset.name, back: reopen }); })),
+        () => document.querySelector('[data-act="tl-project"]'));
+    },
     "tl-forget": d => tlConfirm({ title: `忘记 ${d.name}？`, ok: "忘记",
       body: `<p class="sub">Test Lab 不再沿用 ${esc(d.name)} 的源码目录和测试位置。运行记录保留，下次在 ${esc(d.name)} 的对话里用 Test Lab 时重新识别。</p>`,
-      back: () => document.querySelector("#tl-projects-h"),
-      run: () => { tl.remembered = tl.remembered.filter(name => name !== d.name); renderPage(); toast(`已忘记 ${d.name}`); } }),
-    "tl-run-menu": (d, target) => showMenu(target, [{ header: "直接运行，不调用模型" }, { label: "全部回归", icon: "play", desc: "20 项 · iOS、Android、接口 · 约 4 分钟" }, { label: "首单券 @coupon", icon: "tag", desc: "10 项 · 约 2 分钟" }, { label: "只跑接口", icon: "server", desc: "8 项 · 不占设备 · 约 10 秒" }, { sep: true }, { label: "重跑 run-104 的失败", icon: "refresh", desc: "1 项 · iOS" }],
-      e => toast(`已开始「${e.label}」· run-106，在「运行」里看进度`, { icon: "play" }), true, null, "end"),
+      back: d.back || (() => document.querySelector('[data-act="tl-project"]')),
+      run: () => { tl.remembered = tl.remembered.filter(name => name !== d.name); toast(`已忘记 ${d.name}`); } }),
+    "tl-launch-target": (d,target) => {
+       const item=tlItems()[d.i];
+       showMenu(target,[{header:"在哪个平台运行"},...[item.platforms.join(" + "),...item.platforms].map(label=>({label}))],e=>{
+         item.choice=e.label;target.innerHTML=esc(e.label)+icon("down","xs");
+       },true,null,"end");
+    },
+    "tl-launch-now": d => {
+       const item=tlItems()[d.i];toast("已开始「"+item.title+"」 · "+(item.choice||item.platforms.join(" + "))+(tlTeam()&&!item.edited&&!item.draft?" · 团队 v"+tlTeam().version:"")+"，在「运行记录」里看进度",{icon:"play"});
+    },
+    "tl-run-menu": (d, target) => {
+      const items = tlItems(), api = items.filter(i => i.platforms.includes("接口")).length, t = tlTeam();
+      const whose = t && tlChanged() ? ` · 含你没发布的 ${tlChanged()} 个` : "";
+      showMenu(target, [{ header: "在本机直接跑测试代码，不调用模型" },
+        { label: "运行全部用例", icon: "play", desc: `${items.length} 个 · iOS、Android、接口${whose}` },
+        ...(api ? [{ label: "只运行接口用例", icon: "server", desc: `${api} 个 · 不用手机和模拟器 · 约 10 秒` }] : []),
+        { sep: true }, { label: "重跑上次失败的用例", icon: "refresh", desc: "run-104 失败 1 个 · iOS" }],
+        e => toast(`已开始「${e.label}」，在「运行记录」里看进度`, { icon: "play" }), true, null, "end");
+    },
     "tl-open-chat": () => {
       let s = findSession("tl-chat");
       if (!s) s = tlSession([...agentSteps(), { id: uid(), type: "tl-run", state: "failed", run: "run-104", clock: "3:42", res: { ios: "fppppp", android: "pppppp", api: "pppppppp" } }]);
@@ -19586,13 +20545,23 @@ if (tlScene()) {
 
   // Scene setup.
   if (group === "ws") {
-    if (scene === "empty") tl.empty = true;
+    if (scene === "empty") {
+      const query = new URLSearchParams(location.search);
+      tl.empty = true;
+      tl.tab = query.has("history") ? "runs" : "library";
+      tl.catalogIssue = query.has("invalid");
+    }
     if (scene === "offline") {
       tl.offline = true;
       later(30000, () => { if (state.view === "tl" && tl.offline) { tl.offline = false; tlRender(); } });
     }
     if (scene === "loading") tl.loading = true;
+    if (scene.startsWith("team")) tl.tab = "library";
+    if (["team", "team-publish", "team-members", "team-member"].includes(scene)) tl.teams[tl.project] = { ...TL_TEAM };
+    if (["team-members", "team-member"].includes(scene)) tl.teams.mall = { ...TL_TEAM, version: 3, latest: 3 };
+    if (scene === "team-connect") tl.teams.mall = { ...TL_TEAM, version: 3, latest: 3 };
     if (scene === "rules") tl.tab = "rules";
+    if (scene === "runs" && !new URLSearchParams(location.search).has("history")) tl.tab = "library";
     if (scene === "runs" && new URLSearchParams(location.search).has("experience")) tl.tab = "experience";
     if (scene === "devices" || scene === "reset") tl.tab = "devices";
     if (scene === "devices" && new URLSearchParams(location.search).has("manage")) {
@@ -19605,14 +20574,25 @@ if (tlScene()) {
     }
     if (scene === "devices" && new URLSearchParams(location.search).has("retry")) tl.devices[0].unavailable = true;
     if (["report", "purged", "narrow"].includes(scene)) Object.assign(tl, { view: "report", picked: scene === "narrow" });
+    if (new URLSearchParams(location.search).has("capture")) {
+      if (scene==="devices") {tl.captureDevice=tl.devices.find(d=>d.state==="idle").id;if(location.search.includes("setup")||location.search.includes("tags")){tl.captureActive=tl.captureDevice;tl.devices.find(d=>d.id===tl.captureDevice).netConfigured=true;}
+      if(location.search.includes("tags")){tl.netChecked=true;tl.devices.find(d=>d.state==="offline").netConfigured=true;}}
+      else Object.assign(tl,{ev:"api",picked:true,...(location.search.includes("protocol")?{step:"s1",reqOpen:-1}:{})});
+    }
     if (scene === "purged") Object.assign(tl, { purged: true, ev: "shot" });
     if (scene === "compare") tl.view = "compare";
     if (scene === "narrow") document.documentElement.classList.add("tl-narrow-demo");
     tlSession([...agentSteps(), { id: uid(), type: "tl-run", state: "failed", run: "run-104", clock: "3:42", res: { ios: "fppppp", android: "pppppp", api: "pppppppp" } }]);
     tlOpen();
-    focusAfter(tl.view === "report" ? (tl.picked ? "#tl-ev-title" : '.tl-step[aria-current="true"]') : tl.view === "compare" ? ".tl-cmp-row" : `#tl-tab-${tl.tab}`);
+    if (scene !== "empty") focusAfter(tl.view === "report" ? (tl.picked ? "#tl-ev-title" : '.tl-step[aria-current="true"]') : tl.view === "compare" ? ".tl-cmp-row" : `#tl-tab-${tl.tab}`);
     if (scene === "loading") later(2600, () => { tl.loading = false; if (state.view === "tl") renderPage(); });
+    if(scene==="devices"&&tl.captureDevice&&!location.search.includes("tags"))later(350,()=>{
+      const src=document.querySelector(`[data-act="tl-dev-menu"][data-id="${tl.captureDevice}"]`);
+      if(location.search.includes("menu"))tlDeviceMenu(src);else tlCapturePanel(tl.devices.find(d=>d.id===tl.captureDevice),src);
+    });
     if (scene === "reset") later(400, () => ACTIONS["tl-dev-reset"]({ id: "ios-17" }));
+    if (["team-connect", "team-publish", "team-members", "projects"].includes(scene)) later(400, () => ACTIONS[`tl-${scene}`]());
+    if (scene === "team-member") later(400, () => ACTIONS["tl-team-member"]({ back: () => { setTimeout(() => ACTIONS["tl-team-members"](), 0); } }));
   } else if (group === "chat") {
     let s;
     if (scene === "memory") s = tlSession([
@@ -19627,6 +20607,18 @@ if (tlScene()) {
         { id: uid(), type: "say", text: "这个项目只有测试代码。选一下业务 App 的源码目录，之后 demo-shop-tests 里的对话都会沿用。" },
         { id: uid(), type: "tl-project", name: TL_PROJECT, split: true, folder: "" }
       ], "从最新提交跑测试", "从业务源码最新提交构建，双端跑一遍首单券。");
+    }
+    if (scene === "reply") {
+      const dirs = [
+        {name:"sample", branch:"main", head:"283fa27"},
+        {name:"client-ios",platform:"iOS",build:"Client.xcworkspace",branch:"main",head:"814bebd"},
+        {name:"client-android",platform:"Android",build:"app",branch:"main",head:"739532f",target:"release/2.1",commit:"3018ec4"}
+      ];
+      s=tlSession([{id:uid(),type:"tl-project",name:"sample",dirs},
+        {id:uid(),type:"ask",agentQuestion:true,method:"select",title:"这次的列表功能验证只覆盖 Android，还是要同时覆盖 iOS？两个平台的测试分支可以分别指定。",state:"answered",answer:"两个平台都要，iOS 用本地分支。"},
+        {id:uid(),type:"say",text:"两个平台都会检查列表展示。Android 用指定的测试分支，iOS 跟随本地分支。"}],
+        "列表功能验证","Android 用 release/2.1 测试列表功能。");
+      askUser(s,{agentQuestion:true,method:"select",title:"这次要验证哪些操作？",options:["仅查看列表","查看、新增和编辑"],timeout:300000}).then(() => finishTurn(s));
     }
     if (scene === "multi" || scene === "multi-pick") {
       const dirs = tlProject("mall").dirs.map(d => ({ ...d }));
@@ -19739,7 +20731,7 @@ if (tlScene()) {
     if (scene === "fixing") Object.assign(tl, { detailsOpen: true, checksOpen: true, fixing: { id: "agent-device", pct: 41 } });
     tlSession(agentSteps());
     openPage("settings");
-    if (scene === "install") later(300, () => tlInstall());
+    if (scene === "install" || scene === "update") later(300, () => tlInstall());
     else focusAfter(scene === "fixing" ? '[data-act="tl-fix-cancel"]' : ".ex-card[data-ex=\"testlab\"] .nm");
     if (scene === "fixing") {
       const step = () => { if (!tl.fixing || tl.fixing.pct >= 96) return; tl.fixing.pct = Math.min(96, tl.fixing.pct + 9); tlFixProgress(); later(900, step); };
@@ -19747,34 +20739,43 @@ if (tlScene()) {
     }
   }
   function tlInstall() {
+    const updating = scene === "update", action = updating ? "更新" : "安装";
     const cats = Object.entries(TL_CATS).map(([k, [n, ic, what, how]]) => `<span class="tl-cat ${k}">${icon(ic)}${n}<span>${how}</span></span>`).join("");
-    const counts = { read: 11, device: 5, execute: 6, external: 1, destructive: 2 };
+    const counts = { read: 24, device: 5, execute: 19, external: 3, destructive: 5 };
     const source = document.activeElement;
     const { el, close } = overlay(`<section class="dialog pv tl-install" role="dialog" aria-modal="true" aria-labelledby="tl-install-title" tabindex="-1">
-      <h3 id="tl-install-title">${icon("download")}安装插件「Test Lab」</h3>
+      <h3 id="tl-install-title">${icon(updating ? "refresh" : "download")}${action}插件「Test Lab」</h3>
       <div class="pv-body"><div class="field"><label>它会带来什么<span class="aside">装之前先看清楚</span></label>
-        <div class="ex-contents"><div class="ex-pl"><span class="ex-ic amber">${icon("flask")}</span><div><div class="t">Test Lab</div><div class="s">0.1.0 · 本地文件夹 ~/code/dolina-testlab</div></div></div>
+        <div class="ex-contents"><div class="ex-pl"><span class="ex-ic amber">${icon("flask")}</span><div><div class="t">Test Lab</div><div class="s">0.2.6 · 本地插件包 TestLab.dolina</div></div></div>
           <div class="ex-row"><span class="ex-ic">${icon("server")}</span><div class="body"><div class="nm">常驻服务 testlabd<span class="kind warn">${icon("warn")}后台运行</span></div><div class="d">第一次用到时启动，管理设备、运行和报告。Dolina 退出后会跑完进行中的运行再停止，可在插件设置里关闭。</div></div></div>
-          <div class="ex-row"><span class="ex-ic">${icon("wrench")}</span><div class="body"><div class="nm">25 个工具，按类别授权</div><div class="d">只读 ${counts.read} · 设备 ${counts.device} · 执行 ${counts.execute} · 外部 ${counts.external} · 破坏 ${counts.destructive}</div></div></div>
+          <div class="ex-row"><span class="ex-ic">${icon("wrench")}</span><div class="body"><div class="nm">56 个工具，按类别授权</div><div class="d">查询 ${counts.read} · 设备 ${counts.device} · 执行 ${counts.execute} · 外部 ${counts.external} · 破坏 ${counts.destructive}</div></div></div>
           <div class="tl-cats">${cats}</div>
           <div class="ex-row"><span class="ex-ic">${icon("folder")}</span><div class="body"><div class="nm">读取对话所在项目的目录</div><div class="d">插件会收到项目名称、主目录和加入项目的其他目录，用于识别各自的 Git 仓库。</div></div></div>
           <div class="ex-row"><span class="ex-ic">${icon("chat")}</span><div class="body"><div class="nm">识别发起调用的对话</div><div class="d">插件会收到来源对话的标识，方便从运行报告回到发起测试的对话。</div></div></div>
-          <div class="ex-row"><span class="ex-ic">${icon("wand")}</span><div class="body"><div class="nm">技能 test-lab</div><div class="d">教 Agent 怎么设计用例、写代码、读报告和诊断失败</div></div></div>
+          ${updating ? `<div class="ex-row"><span class="ex-ic">${icon("refresh")}</span><div class="body"><div class="nm">替换已安装的版本 0.2.6</div><div class="d">确认后使用新版本</div></div></div>` : ""}
+          <div class="ex-row"><span class="ex-ic">${icon("wand")}</span><div class="body"><div class="nm">技能 testlab</div><div class="d">教 Agent 怎么设计用例、写代码、读报告和诊断失败</div></div></div>
           <div class="ex-row"><span class="ex-ic">${icon("grid")}</span><div class="body"><div class="nm">侧栏页面「测试」· 对话卡片 · 自动化动作</div><div class="d">运行列表和报告、运行与探索卡片、定时「运行测试」</div></div></div>
           <div class="ex-row"><span class="ex-ic">${icon("download")}</span><div class="body"><div class="nm">设备驱动<span class="kind">插件数据目录</span></div><div class="d">按需安装 agent-device，探索和回归共用，不改系统环境</div></div></div>
         </div></div>
-        <div class="ex-warn">${icon("warn")}<span>运行测试会在你的电脑上执行测试仓库的代码，构建会执行 App 仓库的构建脚本。Agent 第一次用到执行类工具时会问你。</span></div>
-        <button type="button" class="ex-ack" role="checkbox" aria-checked="false" data-tl-ack><span class="box2">${icon("check")}</span><span>我知道它会在后台常驻，并在本机运行测试和构建代码</span></button></div>
-      <div class="foot"><span class="grow"></span><button class="b" type="button" data-x="cancel">取消</button><button class="b primary" type="button" data-x="ok" disabled>安装<span class="k">⌘↵</span></button></div></section>`, "m3-review-layer", () => source?.focus?.({ preventScroll: true }));
+        <div class="ex-warn">${icon("warn")}<span>此插件的原生扩展会在 Dolina 进程内运行，拥有与应用相同的权限，可访问应用能读取的文件和数据。请只安装你信任的版本。运行测试会在你的电脑上执行测试仓库的代码，构建会执行 App 仓库的构建脚本。</span></div></div>
+      <div class="review-consent"><button type="button" class="ex-ack" role="checkbox" aria-checked="false" data-tl-ack><span class="box2">${icon("check")}</span><span>我允许原生扩展以 Dolina 的权限在本机运行</span></button></div>
+      <div class="foot"><span class="grow"></span><button class="b" type="button" data-x="cancel">${updating ? "保留旧版" : "取消"}</button><button class="b primary" type="button" data-x="ok" disabled>${action}<span class="k">⌘↵</span></button></div></section>`, "m3-review-layer", () => source?.focus?.({ preventScroll: true }));
     const panel = el.querySelector(".dialog");
     const ok = panel.querySelector('[data-x="ok"]');
     const ack = panel.querySelector("[data-tl-ack]");
     panel.focus({ preventScroll: true });
     ack.addEventListener("click", () => { const on = ack.getAttribute("aria-checked") !== "true"; ack.setAttribute("aria-checked", on); ack.classList.toggle("on", on); ok.disabled = !on; });
-    const submit = () => { if (ok.disabled) return; exS().plugins.unshift(tlPluginCard()); renderPage(); renderSidebar(); close(); toast("已安装 Test Lab · 侧栏出现「测试」，新对话起 Agent 可以用", { icon: "check-circle" }); };
+    const submit = () => { if (ok.disabled) return; if (!updating) exS().plugins.unshift(tlPluginCard()); renderPage(); renderSidebar(); close(); toast(updating ? "已更新 Test Lab" : "已安装 Test Lab · 侧栏出现「测试」，新对话起 Agent 可以用", { icon: "check-circle" }); };
     ok.addEventListener("click", submit);
     panel.querySelector('[data-x="cancel"]').addEventListener("click", close);
-    panel.addEventListener("keydown", ev => { if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); submit(); } });
+    panel.addEventListener("keydown", ev => {
+      if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); submit(); }
+      if (ev.key !== "Tab") return;
+      const stops = [...panel.querySelectorAll("button:not(:disabled)")];
+      ev.preventDefault();
+      const index = stops.indexOf(ev.target);
+      stops[(ev.shiftKey ? (index < 1 ? stops.length : index) - 1 : index + 1) % stops.length].focus();
+    });
   }
 
   const nav = document.createElement("nav");
@@ -19954,7 +20955,7 @@ if (m4tScene()) {
   nav.className = "m4-access-nav";
   nav.setAttribute("aria-label", "M4 禅道与消息卡片审核场景");
   const cases = taskConnectionReview() ? [["connection-other", "另一个插件"]]
-    : [["list","任务列表"],["card","加备注"],["resolve","解决"],["closed","已关闭"],["failed","写回失败"],["conflict","别人已改"],["readonly","只读连接"],["manual","手动发起"],["written","已写回"],["off","插件停用"]];
+    : [["list","任务列表"],["card","加备注"],["resolve","解决"],["closed","已关闭"],["failed","写回失败"],["conflict","别人已改"],["readonly","不能写回的连接"],["manual","手动发起"],["written","已写回"],["off","插件停用"]];
   nav.innerHTML = `<span>${taskConnectionReview() ? "通用连接 · 待审核" : "M4 禅道与消息卡片"}</span>` + cases.map(([key, title]) => {
     const url = new URL(location.href);
     url.searchParams.set("m4zentao", key);
@@ -20098,6 +21099,8 @@ if (location.hash === "#extensions-review") {
       ["待审核 · 统一管理 MCP 服务", "从 Codex 发现 QueryCraft，选择共享给哪些 Agent 和项目，再查看生效情况。", "#settings-mcp"],
       ["待审核 · 共享 QueryCraft", "直接预览单个服务的权限与范围选择。", "#settings-mcp-import"],
       ["技能", "管理来源、启用范围和手动技能。", "#settings-skills"],
+      ["待审核 · 技能", "统一管理与单项开关，关闭后保留原设置。", "#settings-skills-unified"],
+      ["待审核 · MCP 服务", "独立开关统一管理，按服务启停，查看工具与连接状态。", "#settings-mcp-unified"],
       ["待审核 · 只给某个 Agent 的技能", "专属某个 Agent 的记忆做成技能后，只交给这个 Agent；技能行标出「只给 pi」，悬停说明其他 Agent 用不到。", "#settings-skills-agent"],
       ["待审核 · 把专属 Agent 的记忆做成技能", "这条流程只给 pi；点「做成技能」后提示只交给 pi，技能页出现同样标注。", "#settings-memory-skill-agent"],
       ["知识库", "查看资料、索引和检索状态。", "#settings-knowledge"],
@@ -20425,7 +21428,7 @@ if (["#mention-inline", "#mention-inline-dupe"].includes(location.hash)) setTime
   }
 }, 300);
 if (location.hash === "#sidebar-scroll") setTimeout(() => scrollTitle(document.querySelector('.session[data-id="ime"]')), 300);
-if (!ntReview && !location.hash.startsWith("#settings-models") && !agentsPreview && !["#sidebar-command-full", "#running-feedback", "#session-approval", ...commandScenes].includes(location.hash)) continuePool(sessions.find(s => s.id === "pool"));
+if (!ntReview && !location.hash.startsWith("#settings-models") && !agentsPreview && !["#sidebar-command-full", "#running-feedback", "#session-approval", ...commandScenes, ...groupScenes].includes(location.hash)) continuePool(sessions.find(s => s.id === "pool"));
 if (location.hash === "#review") toggleReview();
 if (ISOLATED_SCENES.includes(location.hash) || PARALLEL_SCENES.includes(location.hash)) {
   const parallel = PARALLEL_SCENES.includes(location.hash);
@@ -20710,11 +21713,11 @@ function claudeCompatDialog(kind, source) {
       <div class="hint">命令声明的 allowed-tools 和 model 不沿用，按当前对话的模型和权限运行。</div></div>
     <div class="ex-warn">${icon("warn")}<span>${updating
       ? "本机命令和钩子有变化。确认之前继续用 1.0.0。更新后钩子回到关闭，需要时再打开。"
-      : "/team-review:review 每次发送前会在你的电脑上运行上面的命令。钩子装好后保持关闭，要用时到插件设置里打开。"}</span></div>
-    <button type="button" class="ex-ack" role="checkbox" aria-checked="false" data-claude-ack><span class="box2">${icon("check")}</span><span>我知道它会在我的电脑上运行上面的命令</span></button>`;
+      : "/team-review:review 每次发送前会在你的电脑上运行上面的命令。钩子装好后保持关闭，要用时到插件设置里打开。"}</span></div>`;
   const { el, close } = overlay(`<section class="dialog pv" role="dialog" aria-modal="true" aria-labelledby="claude-compat-title" tabindex="-1">
     <h3 id="claude-compat-title">${icon(enabling ? "zap" : updating ? "refresh" : "download")}${title}</h3>
     <div class="pv-body">${body}</div>
+    ${enabling ? "" : `<div class="review-consent"><button type="button" class="ex-ack" role="checkbox" aria-checked="false" data-claude-ack><span class="box2">${icon("check")}</span><span>我知道它会在我的电脑上运行上面的命令</span></button></div>`}
     <div class="foot"><span class="grow"></span><button class="b" type="button" data-claude-cancel>${updating ? "保留旧版" : "取消"}</button>
       <button class="b primary" type="button" data-claude-confirm ${enabling ? "" : "disabled"}>${enabling ? "打开钩子" : updating ? "更新" : "安装"}<span class="k">⌘↵</span></button></div>
   </section>`, "m3-review-layer", () => {
@@ -20841,7 +21844,7 @@ function demoClaudeCompat(scene) {
     session.items = [
       { id: "claude-user", type: "user", text: "/team-review:review 检查这次提交" },
       { id: "claude-say", type: "say", text: "我让两个子 Agent 分别看规范和测试覆盖。" },
-      { id: "codex-child-approval", type: "approval", cmd: "cargo test -p sync retry", why: "测试需要写 target 目录，超出只读沙箱。",
+      { id: "codex-child-approval", type: "approval", cmd: "cargo test -p sync retry", why: "测试需要写 target 目录，超出当前沙箱允许的范围。",
         native: { kind: "command", decisions: ["allow", "stop"] }, state: "pending", subagent: { ...CLAUDE_AGENTS[2], plugin: "团队审查工具" } }
     ];
     renderPane(paneOf(session));
@@ -20944,14 +21947,14 @@ window.crew = (() => {
     role("代码审查员","braces","orange","codex","从变更中找出异常路径和潜在回归，标注相关代码行。",[1],"retry() 内部生成了新键。请确认持久化时机和重启后的行为。"),
     role("文档编辑","pen","green","pi","把技术变更整理成简洁的用户说明和发布记录。",[0,1],"建议在发布说明中写明退款超时后的处理方式。"),
     role("架构师","columns","slate","claude","梳理模块边界，评估改动对现有接口的影响。",[0,1],"应由退款单保存稳定的请求键，调用层只负责读取。"),
-    {...role("UI 验收员","sparkle","ma-teal","claude","界面改完后，对照统一原型检查布局、文案和交互差异。",[1],"与原型一致，没有发现差异。"),access:"只读快照",tools:"读取并检索指定快照"}
+    {...role("UI 验收员","sparkle","ma-teal","claude","界面改完后，对照统一原型检查布局、文案和交互差异。",[1],"与原型一致，没有发现差异。"),access:"项目快照",tools:"读取并检索指定快照"}
   ];
   const projectAgents = [
     {name:"ui-reviewer",d:"对照 design/dolina-prototype.html 检查界面实现",color:"blue",file:".claude/agents/ui-reviewer.md"},
     {name:"rust-reviewer",d:"检查 unwrap、锁和 UI 线程阻塞",color:"orange",file:".claude/agents/rust-reviewer.md"}
   ];
-  const fromFile = a => ({...role(a.name,"bot",a.color,"claude",a.d,[1],""),model:"Claude Sonnet 4.6",task:a.d+"。\n只读项目，给出结论、证据位置和仍需核实的事项。",access:"只读快照",tools:"读取并检索指定快照",file:a.file,v:1});
-  const tempRole = engine => ({...role("临时 · "+AGENTS[engine].name,"bot","slate",engine,"按这条消息完成一次只读检查。",[0,1],"设置页的主题选项缺少键盘焦点样式，切换时也没有过渡动画。建议对照原型补齐。"),temp:true,auto:false,v:0});
+  const fromFile = a => ({...role(a.name,"bot",a.color,"claude",a.d,[1],""),model:"Claude Sonnet 4.6",task:a.d,access:"跟随主会话",tools:"继承",file:a.file,v:1});
+  const tempRole = engine => ({...role("临时 · "+AGENTS[engine].name,"bot","slate",engine,"按本次任务要求执行。",[0,1],"设置页的主题选项缺少键盘焦点样式，切换时也没有过渡动画。建议对照原型补齐。"),task:"按本次任务要求执行。",access:"跟随主会话",tools:"继承",temp:true,auto:false,v:0});
   const stage = members => ({id:uid(),members:clone(members),condition:false,approval:false,repeat:1,share:false});
   const makeFlow = (name,steps) => ({id:uid(),v:1,name,how:"flow",steps,limit:3,timeout:10,partial:true});
   const teams = [
@@ -21308,7 +22311,7 @@ window.crew = (() => {
     return `<div class="it step ca-step ${it.open?"open":""}" data-item="${it.id}" aria-busy="${running}">
       <button type="button" class="step-head" data-act="crew-call-toggle" data-id="${it.id}" aria-expanded="${!!it.open}">${caMark(m)}${running?runningLine(label):label}${running?`<span class="took">${E(it.took)}</span>`:`<span class="ok took">✓ ${E(it.took)}</span>`}${I("right","s chev")}</button>
       <div class="step-body"><div><div class="step-inner"><div class="ca-task">${E(it.task)}</div>${it.result?`<div class="ca-result">${E(it.result)}</div>`:""}
-      <div class="ca-foot">主 Agent 自动调用 · ${E(revName(m))} · ${E(AGENTS[m.engine].name)} · ${E(m.model)} · 只读</div></div></div></div></div>`;
+      <div class="ca-foot">主 Agent 自动调用 · ${E(revName(m))} · ${E(AGENTS[m.engine].name)} · ${E(m.model)}</div></div></div></div></div>`;
   }
   function draft(p,fill=true) {
     openPage("chat");
@@ -21495,7 +22498,7 @@ window.crew = (() => {
     const j=r.jobs[i];
     if(key==="keep"){
       const m=r.jobs[0].m;
-      return roleEdit({...m,name:"",task:(r.text||"")+"\n只读检查，给出结论、证据位置和仍需核实的事项。",auto:true},false,"存为智能体");
+      return roleEdit({...m,name:"",task:(r.text||"").trim(),temp:false,auto:true},false,"存为智能体");
     }
     if(key==="detail"){r.open=r.open.includes(i)?r.open.filter(x=>x!==i):[...r.open,i];update(r);return}
     if(key==="center"){go(2);expanded=r.id;redraw();return}

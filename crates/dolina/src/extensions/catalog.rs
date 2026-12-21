@@ -34,6 +34,26 @@ pub(crate) struct OwnedEntry {
     pub name: String,
     pub agent: Option<&'static str>,
     pub path: PathBuf,
+    /// The agents that load it from their own folders or configs.
+    pub natives: Vec<&'static str>,
+    pub description: String,
+    pub slash_only: bool,
+}
+
+impl OwnedEntry {
+    pub(crate) fn mcp(name: impl Into<String>, agent: &'static str, path: PathBuf) -> Self {
+        Self { name: name.into(), agent: Some(agent), path, natives: vec![agent], description: String::new(), slash_only: false }
+    }
+
+    /// The agent already loads it itself, so Dolina does not hand it over again.
+    pub(crate) fn native(&self, agent: &str) -> bool {
+        self.natives.contains(&agent)
+    }
+
+    /// The key that remembers whether an agent's skill is shared with the others.
+    pub(crate) fn share_key(&self) -> String {
+        format!("{}:{}", self.agent.unwrap_or("agents"), self.name)
+    }
 }
 
 #[derive(Default)]
@@ -44,6 +64,12 @@ pub(crate) struct Owned {
 }
 
 pub(crate) fn agent_owned() -> Owned {
+    // Unit tests must not pick up the skills and servers of this computer.
+    // Real-agent tests run with an isolated DOLINA_DATA_DIR and still scan.
+    #[cfg(test)]
+    if std::env::var_os("DOLINA_DATA_DIR").is_none() {
+        return Owned::default();
+    }
     let paths = crate::model_config::Paths::detect();
     let mut result = Owned::default();
     let codex = paths.codex_config();
@@ -54,11 +80,7 @@ pub(crate) fn agent_owned() -> Owned {
             .get("mcp_servers")
             .and_then(toml_edit::Item::as_table_like)
     {
-        result.mcp.extend(table.iter().map(|(name, _)| OwnedEntry {
-            name: name.into(),
-            agent: Some("codex"),
-            path: codex.clone(),
-        }));
+        result.mcp.extend(table.iter().map(|(name, _)| OwnedEntry::mcp(name, "codex", codex.clone())));
     }
     let claude = paths
         .claude_settings()
@@ -78,36 +100,91 @@ pub(crate) fn agent_owned() -> Owned {
             && let Some(table) = value[field].get("servers").filter(|_| agent == "opencode")
                 .unwrap_or(&value[field]).as_object()
         {
-            result.mcp.extend(table.keys().map(|name| OwnedEntry {
-                name: name.clone(),
-                agent: Some(agent),
-                path: path.clone(),
-            }));
+            result.mcp.extend(table.keys().map(|name| OwnedEntry::mcp(name.clone(), agent, path.clone())));
         }
     }
-    for (agent, path) in [
-        (None, paths.home.join(".agents/skills")),
-        (Some("codex"), paths.codex.join("skills")),
-        (
-            Some("claude"),
-            paths.claude_settings().with_file_name("skills"),
-        ),
-        (Some("pi"), paths.pi.join("skills")),
+    let gemini_home = std::env::var_os("GEMINI_CLI_HOME").filter(|home| !home.is_empty()).map(PathBuf::from)
+        .unwrap_or_else(|| paths.home.clone());
+    // The folders each agent reads by itself. Agent folders come before the
+    // shared one, so a skill linked from both is labelled with its agent.
+    for (agent, path, natives) in [
+        (Some("codex"), paths.codex.join("skills"), &["codex"][..]),
+        (Some("claude"), paths.claude_settings().with_file_name("skills"), &["claude", "opencode"][..]),
+        (Some("gemini"), gemini_home.join(".gemini/skills"), &["gemini"][..]),
+        (Some("opencode"), paths.opencode_config.join("skills"), &["opencode"][..]),
+        (Some("pi"), paths.pi.join("skills"), &["pi"][..]),
+        (None, paths.home.join(".agents/skills"), &["codex", "gemini", "opencode", "pi"][..]),
     ] {
-        for child in directories(&path).take(512) {
-            if let Ok(skill) = inspect_skill(&child) {
-                if let Some(service) = required_mcp(&skill.description) {
-                    result.requirements.push((agent, service));
-                }
-                result.skills.push(OwnedEntry {
-                    name: skill.name,
-                    agent,
-                    path: child,
-                });
-            }
-        }
+        scan_skills(&mut result, agent, &path, natives);
     }
     result
+}
+
+fn scan_skills(result: &mut Owned, agent: Option<&'static str>, path: &Path, natives: &[&'static str]) {
+    let mut children = directories(path).take(512).collect::<Vec<_>>();
+    children.sort();
+    for child in children {
+        // Magpie's own router. Its skills are listed one by one.
+        if child.file_name().is_some_and(|name| name == "magpie-skills") {
+            continue;
+        }
+        let Ok(skill) = inspect_skill(&child) else { continue };
+        if let Some(found) = result.skills.iter_mut().find(|entry| entry.path.canonicalize().ok() == Some(skill.dir.clone())) {
+            for agent in natives {
+                if !found.natives.contains(agent) {
+                    found.natives.push(agent);
+                }
+            }
+            continue;
+        }
+        if let Some(service) = required_mcp(&skill.description) {
+            for agent in natives {
+                result.requirements.push((Some(agent), service.clone()));
+            }
+        }
+        result.skills.push(OwnedEntry {
+            name: skill.name,
+            agent,
+            path: child,
+            natives: natives.to_vec(),
+            description: skill.description,
+            slash_only: skill.slash_only,
+        });
+    }
+}
+
+/// Same skill text, so two copies are one skill.
+pub(crate) fn same_skill(left: &Path, right: &Path) -> bool {
+    let read = |dir: &Path| fs::read(dir.join("SKILL.md")).ok();
+    left.canonicalize().ok().zip(right.canonicalize().ok()).is_some_and(|(a, b)| a == b)
+        || read(left).zip(read(right)).is_some_and(|(a, b)| a == b)
+}
+
+fn take_skill(root: &Path, id: &str, share: Option<&OwnedEntry>) -> Result<()> {
+    let copies = root.join("library/skills");
+    let removed = Library::update(root, |state| {
+        let index = state.skills.iter().position(|item| item.id == id && item.owner.is_none())
+            .ok_or("技能已变化，请重新打开设置")?;
+        let skill = state.skills.remove(index);
+        if let Some(entry) = share {
+            state.agent_skills.insert(entry.share_key(), super::AgentShare { off: false, agents: skill.agents.clone() });
+        }
+        Ok(skill)
+    })?;
+    if removed.dir.starts_with(&copies) {
+        let _ = fs::remove_dir_all(&removed.dir);
+    }
+    Ok(())
+}
+
+/// Removes a skill from Dolina. A copy Dolina made is deleted, the user's own folder is kept.
+pub(crate) fn remove_skill(root: &Path, id: &str) -> Result<()> {
+    take_skill(root, id, None)
+}
+
+/// Every agent uses the agent's own copy. Dolina's copy goes and the agent's is shared.
+pub(crate) fn adopt_skill(root: &Path, id: &str, entry: &OwnedEntry) -> Result<()> {
+    take_skill(root, id, Some(entry))
 }
 
 /// A dependency hint only. A skill name alone does not establish a
@@ -140,11 +217,52 @@ fn directories(path: &Path) -> impl Iterator<Item = PathBuf> + use<> {
 }
 
 fn text_field(content: &str, name: &str) -> Option<String> {
-    content
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-        .find(|(key, _)| *key == name)
-        .map(|(_, value)| value.trim().trim_matches(['"', '\'']).to_owned())
+    if let Ok(serde_yaml_ng::Value::Mapping(map)) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(content) {
+        if let Some(value) = map.get(name) {
+            return match value {
+                serde_yaml_ng::Value::String(text) => Some(text.trim().to_owned()),
+                serde_yaml_ng::Value::Bool(flag) => Some(flag.to_string()),
+                serde_yaml_ng::Value::Number(number) => Some(number.to_string()),
+                _ => None,
+            };
+        }
+        return None;
+    }
+    // Hand-written front matter is often not valid YAML (an unquoted colon in a
+    // description), so read it line by line, following block scalars.
+    let lines = content.lines().collect::<Vec<_>>();
+    let at = lines.iter().position(|line| line.split_once(':').is_some_and(|(key, _)| key == name))?;
+    let value = lines[at].split_once(':').map(|(_, value)| value.trim())?;
+    let Some(style) = value.chars().next().filter(|c| matches!(c, '>' | '|'))
+        .filter(|_| value.len() <= 2 && value.chars().skip(1).all(|c| matches!(c, '-' | '+')))
+    else {
+        return Some(value.trim_matches(['"', '\'']).to_owned());
+    };
+    let body = lines[at + 1..].iter()
+        .take_while(|line| line.trim().is_empty() || line.starts_with([' ', '\t']))
+        .map(|line| line.trim())
+        .collect::<Vec<_>>();
+    let joined = if style == '|' {
+        body.join("\n")
+    } else {
+        body.split(|line| line.is_empty()).map(|para| para.join(" ")).collect::<Vec<_>>().join("\n")
+    };
+    Some(joined.trim().to_owned())
+}
+
+#[test]
+fn skill_front_matter_reads_folded_and_loose_descriptions() {
+    let folded = "name: cli\ndescription: >-\n  Use the cli for apps.\n  Build and run.\nother: x";
+    assert_eq!(text_field(folded, "description").as_deref(), Some("Use the cli for apps. Build and run."));
+    let literal = "name: cli\ndescription: |\n  one\n  two";
+    assert_eq!(text_field(literal, "description").as_deref(), Some("one\ntwo"));
+    let loose = "name: cli\ndescription: Use when: the user asks: anything\ndisable-model-invocation: true";
+    assert_eq!(text_field(loose, "description").as_deref(), Some("Use when: the user asks: anything"));
+    assert_eq!(text_field(loose, "disable-model-invocation").as_deref(), Some("true"));
+    let loose_folded = "name: cli\ndescription: >\n  Use when: asked.\n  Then go.\nx: 1: 2";
+    assert_eq!(text_field(loose_folded, "description").as_deref(), Some("Use when: asked. Then go."));
+    assert_eq!(text_field("name: \"quoted\"", "name").as_deref(), Some("quoted"));
+    assert_eq!(text_field("name: a", "description"), None);
 }
 
 pub(crate) fn inspect_skill(path: &Path) -> Result<Skill> {
@@ -263,12 +381,16 @@ pub(crate) fn copy_tree(source: &Path, dest: &Path) -> Result<()> {
 
 // Only constructed from a verified package or an exact, retained snapshot.
 // A market name in the saved library alone is not evidence of trust.
+#[derive(Clone)]
 enum Distribution {
     Ordinary,
     SignedMarket,
     Rollback(String),
 }
 
+// Cloning shares the staged files. The review dialog keeps its copy on screen
+// while the install works on another, and a failed install can be retried.
+#[derive(Clone)]
 pub(crate) struct PluginDraft {
     distribution: Distribution,
     pub plugin: Plugin,
@@ -279,7 +401,7 @@ pub(crate) struct PluginDraft {
     pub knowledge: Vec<Base>,
     pub knowledge_urls: std::collections::BTreeMap<String, String>,
     pub ignored: Vec<String>,
-    staged: tempfile::TempDir,
+    staged: std::sync::Arc<tempfile::TempDir>,
     pub worker_review: Option<WorkerReview>,
 }
 
@@ -419,7 +541,7 @@ pub(crate) fn view_change_label(old: Option<&crate::plugins::review::Review>, vi
 }
 
 pub(crate) fn read_plugin(source: &Path) -> Result<PluginDraft> {
-    let staged = tempfile::tempdir().map_err(err)?;
+    let staged = std::sync::Arc::new(tempfile::tempdir().map_err(err)?);
     if source.is_dir() {
         copy_tree(source, staged.path())?;
     } else {
@@ -2173,6 +2295,82 @@ pub(crate) fn resolve_removed_skill(root: &Path, expected: &Skill, remove: bool)
 mod tests {
     #[cfg(unix)]
     #[test]
+    fn agent_skill_folders_merge_links_skip_magpie_and_follow_sharing() {
+        use super::*;
+        use super::super::{AgentShare, shared_skills};
+        let home = tempfile::tempdir().unwrap();
+        let skill = |dir: &Path, name: &str| {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: {name} fixture\n---\n")).unwrap();
+        };
+        let codex = home.path().join("codex/skills");
+        let claude = home.path().join("claude/skills");
+        let shared = home.path().join("agents/skills");
+        skill(&codex.join("linked"), "linked");
+        skill(&claude.join("review"), "review");
+        skill(&shared.join("magpie-skills"), "magpie-skills");
+        fs::create_dir_all(&shared).unwrap();
+        std::os::unix::fs::symlink(codex.join("linked"), shared.join("linked")).unwrap();
+
+        let mut owned = Owned::default();
+        scan_skills(&mut owned, Some("codex"), &codex, &["codex"]);
+        scan_skills(&mut owned, Some("claude"), &claude, &["claude", "opencode"]);
+        scan_skills(&mut owned, None, &shared, &["codex", "gemini", "opencode", "pi"]);
+        let names = owned.skills.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names, ["linked", "review"], "a linked folder is one skill and Magpie's router is skipped");
+        let linked = &owned.skills[0];
+        assert_eq!(linked.agent, Some("codex"));
+        assert!(["codex", "gemini", "opencode", "pi"].iter().all(|agent| linked.native(agent)));
+        assert!(!linked.native("claude"));
+
+        let names = |library: &Library, agent| shared_skills(library, &owned, agent)
+            .into_iter().map(|skill| skill.name).collect::<Vec<_>>();
+        let mut library = Library::default();
+        assert_eq!(names(&library, "claude"), ["linked"]);
+        assert_eq!(names(&library, "gemini"), ["review"]);
+        assert!(names(&library, "opencode").is_empty(), "OpenCode already reads both folders");
+        library.agent_skills.insert("claude:review".into(), AgentShare { off: false, agents: Some(["pi".to_owned()].into()) });
+        assert!(names(&library, "gemini").is_empty());
+        assert_eq!(names(&library, "pi"), ["review"]);
+        library.agent_skills.insert("claude:review".into(), AgentShare { off: true, agents: None });
+        assert!(names(&library, "pi").is_empty());
+    }
+
+    #[test]
+    fn mcp_services_are_merged_into_one_server_by_default() {
+        use super::*;
+        use super::super::{Overrides, resolve};
+        assert!(Library::default().merge_mcp);
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        Library::update(data.path(), |library| {
+            library.add_mcp("fixture", Transport::Stdio { argv: vec!["/bin/true".into()] })
+        }).unwrap();
+        let names = |data: &Path| resolve(data, project.path(), "pi", false, false, &Overrides::default(), "merged", &[])
+            .unwrap().0.mcp.into_iter().map(|server| server.name).collect::<Vec<_>>();
+        let merged = names(data.path());
+        assert!(merged.iter().any(|name| name == "dolina") && !merged.iter().any(|name| name == "fixture"));
+        Library::update(data.path(), |library| { library.merge_mcp = false; Ok(()) }).unwrap();
+        let separate = names(data.path());
+        assert!(separate.iter().any(|name| name == "fixture") && !separate.iter().any(|name| name == "dolina"));
+    }
+
+    #[test]
+    fn managed_gemini_home_turns_off_folder_trust() {
+        use super::super::{Overrides, Resolution, resolve_for};
+        // An untrusted folder makes Gemini skip every MCP server and refuse full access.
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let (set, _) = resolve_for(data.path(), project.path(), "gemini", false, false, &Overrides::default(), "trust", &[],
+            Resolution::Launch { crew: None, delegation: false, interactive: false, managed_gemini: true }).unwrap();
+        let home = set.gemini_home.unwrap();
+        let settings: serde_json::Value = serde_json::from_slice(&fs::read(home.join(".gemini/settings.json")).unwrap()).unwrap();
+        assert_eq!(settings["security"]["folderTrust"]["enabled"], false);
+        assert_eq!(settings["security"]["auth"]["selectedType"], "gemini-api-key");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn git_skills_report_only_changes_inside_their_own_directory() {
         use super::*;
         use std::os::unix::fs::PermissionsExt as _;
@@ -2589,6 +2787,7 @@ mod tests {
 
         let input = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
+        crate::extensions::Library::update(data.path(), |library| { library.merge_mcp = false; Ok(()) }).unwrap();
         let source = input.path();
         fs::create_dir(source.join(".codex-plugin")).unwrap();
         fs::create_dir_all(source.join("skills/ship")).unwrap();

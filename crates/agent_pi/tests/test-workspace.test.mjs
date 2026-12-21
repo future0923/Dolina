@@ -12,20 +12,20 @@ function setup(t, mode = "ask", server = "testlab") {
   process.env.DOLINA_TEST_SERVICE = server;
   process.env.DOLINA_APPROVAL = mode;
   const handlers = {};
-  extension({registerCommand(){}, on(key, fn){handlers[key] = fn;}});
+  extension({registerCommand(key, command){handlers[key] = command.handler;}, on(key, fn){handlers[key] = fn;}});
   const ctx = {cwd, mode:"rpc", ui:{confirm:async () => false}};
   const write = (path, toolName = "write") => handlers.tool_call({toolName,input:{path}},ctx);
   const inspect = (tests=join(cwd,"testlab"), project=cwd, toolName="mcp__testlab__project_inspect", input={}) =>
     handlers.tool_result({toolName,input,content:[{type:"text",text:JSON.stringify({tests,project})}]},ctx);
-  return {write,inspect,ctx,cwd};
+  return {write,inspect,ctx,cwd,setMode:handlers["dolina-approval"]};
 }
 
-for (const mode of ["edits","full"]) test("test scope fences native tests and preserves single explicit exceptions in "+mode, async t => {
-  const {write,inspect,ctx,cwd} = setup(t,mode);
+test("accept edits fences native tests and preserves single explicit exceptions", async t => {
+  const {write,inspect,ctx,cwd} = setup(t,"edits");
   assert.equal((await write("testlab/tests/a.spec.ts")).block,true);
   inspect();
   assert.equal(await write("testlab/tests/a.spec.ts"),undefined);
-  const file="Auth/Auth-Main/src/test/java/CommuteAddressTest.java";
+  const file="Example/Module/src/test/java/ExampleTest.java";
   for (const target of [file,"testlab/../"+file,"testlab2/tests/a.ts",join(cwd,"src","main.java")])
     assert.equal((await write(target,"edit")).block,true);
   ctx.ui.confirm = async () => true;
@@ -40,7 +40,7 @@ for (const mode of ["edits","full"]) test("test scope fences native tests and pr
 });
 
 test("reject sibling, symlink and hard link escapes and respect merged MCP identity", async t => {
-  const {write,inspect,cwd} = setup(t,"full","dolina__testlab");
+  const {write,inspect,cwd} = setup(t,"edits","dolina__testlab");
   const root=join(cwd,"testlab");
   mkdirSync(root);
   symlinkSync(cwd,join(root,"link"),"junction");
@@ -52,6 +52,43 @@ test("reject sibling, symlink and hard link escapes and respect merged MCP ident
   assert.equal(await write("testlab/test.ts"),undefined);
   for (const target of ["testlab/link/new","testlab/copy","testlab/.git/config"])
     assert.equal((await write(target)).block,true);
+});
+
+for (const server of ["", "testlab", "dolina__testlab"]) {
+  test("full access never asks for native writes or edits with " + (server || "no service"), async t => {
+    const {write,inspect,ctx,cwd} = setup(t,"full",server);
+    ctx.ui.confirm = ctx.ui.select = () => assert.fail("unexpected permission prompt");
+    const scratch = join(tmpdir(),"build-probe","init.gradle");
+    assert.equal(await write(scratch),undefined);
+    if (server === "testlab") inspect();
+    if (server === "dolina__testlab")
+      inspect(join(cwd,"testlab"),cwd,"mcp__dolina__tool_call",{name:"testlab.project_inspect"});
+    for (const tool of ["write","edit"]) {
+      for (const target of [scratch, "src/main.java", "testlab/tests/a.spec.ts"])
+        assert.equal(await write(target,tool),undefined);
+    }
+  });
+}
+
+test("changing mode immediately restores the latest inspected scope and read-only rules", async t => {
+  const {write,inspect,ctx,cwd,setMode} = setup(t,"ask");
+  let confirms=0, approvals=0;
+  ctx.ui.confirm=async () => { confirms++; return false; };
+  ctx.ui.select=async () => { approvals++; return "deny"; };
+  const file="src/example.ts";
+  assert.equal((await write(file)).block,true);
+  await setMode("full");
+  inspect(join(cwd,"testlab"));
+  assert.equal(await write(file,"edit"),undefined);
+  await setMode("edits");
+  assert.equal(await write("testlab/example.ts"),undefined);
+  assert.equal((await write(file)).block,true);
+  await setMode("ask");
+  assert.equal((await write("testlab/example.ts")).block,true);
+  await setMode("read");
+  assert.equal((await write(file)).block,true);
+  assert.equal((await write("testlab/example.ts")).block,true);
+  assert.deepEqual([confirms,approvals],[2,1]);
 });
 
 test("read-only still wins and normal development is unchanged", async t => {

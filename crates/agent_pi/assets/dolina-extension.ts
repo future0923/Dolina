@@ -491,15 +491,16 @@ export default function (pi: any) {
   });
 
   pi.on("tool_call", async (event: any, ctx: any) => {
-    if (ctx.mode !== "rpc") return;
+    // Full access applies to native edits even when Test Lab is enabled.
+    // Keep tracking inspections so switching back restores the current scope.
+    if (ctx.mode !== "rpc" || mode === "full") return;
     const tool = event.toolName as string;
     if (withinTests && mode !== "read" && EDIT_TOOLS.has(tool) && !withinTests(ctx.cwd, event.input?.path)) {
       const file = String(event.input?.path ?? "");
       const allowed = file && await ctx.ui.confirm("允许本次修改测试工程以外的文件？", file);
-      if (!allowed) return {block:true, reason:"仅允许在 project_inspect 确认的测试工程内编写用例。业务工程只读，请勿通过命令绕过。"};
+      if (!allowed) return {block:true, reason:"仅允许在 project_inspect 确认的测试工程内编写用例。业务工程不能修改，请勿通过命令绕过。"};
       return;
     }
-    if (mode === "full") return;
     if (READ_ONLY_TOOLS.has(tool) && builtin(tool)) return;
     if (tool === "mcp__dolina_images__view_image" && approvedPrefixes.includes("mcp__dolina_images__")) return;
     // Dolina caps each delegate at the calling session’s permissions.

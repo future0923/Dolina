@@ -313,7 +313,7 @@ impl ReviewPanel {
             .child(format!("「{}」的审查意见", notes.plugin))
             .child(div().text_color(color(theme::FAINT)).child(comments.len().to_string()))
             .child(div().flex_1())
-            .child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child("只读了要提交的改动"))
+            .child(div().text_size(px(12.)).text_color(color(theme::FAINT)).child("只看了要提交的改动"))
             .on_click(cx.listener(|this, _, _, cx| {
                 if let Some(notes) = this.notes.as_mut() {
                     notes.open = !notes.open;
@@ -702,7 +702,7 @@ impl Render for ReviewPanel {
                         menu = menu.label("用哪个插件审查");
                         for offer in reviewers.clone() {
                             let panel = panel.clone();
-                            let detail = format!("来自插件「{}」 · 只读要提交的改动", offer.plugin_name);
+                            let detail = format!("来自插件「{}」 · 只看要提交的改动", offer.plugin_name);
                             let title = offer.title.clone();
                             menu = menu.item(PopupMenuItem::element(move |_, _| h_flex().gap(px(8.)).items_start()
                                     .child(Icon::new(Lucide::ScanEye).size(px(14.)).mt(px(2.)))

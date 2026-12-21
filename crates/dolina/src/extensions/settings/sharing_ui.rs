@@ -15,7 +15,9 @@ use std::collections::BTreeSet;
 #[derive(Clone)]
 pub(super) enum Route {
     Import(Vec<catalog::OwnedEntry>),
+    #[allow(dead_code)]
     Status(String),
+    #[allow(dead_code)]
     Edit(Mcp),
 }
 pub(super) fn agent_name(id: &str) -> String {
@@ -52,89 +54,6 @@ pub(super) fn origin_chip(id: &str) -> Div {
         .child(agent_name(id))
 }
 
-pub(super) fn control(
-    id: String,
-    label: &'static str,
-    route: Route,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    action(id, None, label, false)
-        .on_click(cx.listener(move |w, _, window, cx| open(w, route.clone(), window, cx)))
-        .into_any_element()
-}
-
-pub(super) fn discovered(
-    library: &Library,
-    owned: &catalog::Owned,
-    workspace: &Workspace,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) -> Div {
-    let rows = owned
-        .mcp
-        .iter()
-        .filter(|o| !library.mcp.iter().any(|m| same_server(&m.name, &o.name)))
-        .cloned()
-        .collect::<Vec<_>>();
-    if rows.is_empty() {
-        return div();
-    }
-    let heading = section("从 Agent 发现", Some(rows.len()), "").when(rows.len() > 1, |h| {
-        h.child(control(
-            "mcp-import-batch".into(),
-            "批量纳管",
-            Route::Import(rows.clone()),
-            cx,
-        ))
-    });
-    let mut items = Vec::new();
-    let needs = AgentKind::all().into_iter().map(|kind| {
-        let id = kind.descriptor().id;
-        (id, requirements(owned, library, id, None))
-    }).collect::<Vec<_>>();
-    for (i, o) in rows.iter().enumerate() {
-        let agent = agent_name(o.agent.unwrap_or_default());
-        let info = if let Some((target, _)) = needs.iter().find(|(target, services)| {
-            services.iter().any(|name| same_server(name, &o.name))
-                && !owned.mcp.iter().any(|n| n.agent == Some(*target) && same_server(&n.name, &o.name))
-        }) {
-            format!("{} 已有技能，还缺少对应的 MCP 服务", agent_name(target))
-        } else {
-            format!("{agent} 原生配置 · {}", o.path.display())
-        };
-        let row = row_with_source(
-            Some(IconName::Server),
-            title(&o.name),
-            info,
-            vec![],
-            vec![
-                control(
-                    format!("mcp-found-status-{i}"),
-                    "生效情况",
-                    Route::Status(o.name.clone()),
-                    cx,
-                ),
-                control(
-                    format!("mcp-import-{i}"),
-                    "纳入管理",
-                    Route::Import(vec![o.clone()]),
-                    cx,
-                ),
-            ],
-            Some(origin_chip(o.agent.unwrap_or_default()).into_any_element()),
-        );
-        items.push(navigation::target(
-            workspace,
-            SettingsTab::Mcp,
-            &o.name,
-            row,
-            window,
-            cx,
-        ));
-    }
-    v_flex().child(heading).child(list(items))
-}
-
 pub(super) fn requirements(
     owned: &catalog::Owned, library: &Library, agent: &str,
     scope: Option<(&Path, &crate::extensions::PluginGrants)>,
@@ -145,39 +64,9 @@ pub(super) fn requirements(
     let shared = library.skills.iter().filter(|s| s.on && s.for_agent(agent)
         && scope.is_none_or(|(project, grants)| s.scope.includes(project)
             && library.owner_active(s.owner.as_deref(), project, grants))
-        && !owned.skills.iter().any(|entry| entry.name == s.name
-            && entry.agent.is_none_or(|id| id == agent)))
+        && !owned.skills.iter().any(|entry| entry.name == s.name && entry.native(agent)))
         .filter_map(|s| catalog::required_mcp(&s.description));
     native.chain(shared).collect()
-}
-
-pub(super) fn dependency(
-    library: &Library, owned: &catalog::Owned, agent: &str, cx: &mut Context<Workspace>,
-) -> Div {
-    let services = requirements(owned, library, agent, None);
-    if services.is_empty() { return div(); }
-    let label = agent_name(agent);
-    let mut rows = Vec::new();
-    for name in services {
-        let m = library.mcp.iter().find(|m| same_server(&m.name, &name));
-        let native = owned.mcp.iter().find(|o| o.agent == Some(agent) && same_server(&o.name, &name));
-        let detail = if native.is_some() {
-            format!("{label} 使用自己的 MCP 配置")
-        } else {
-            match m {
-                None => format!("{label} 已有技能，还缺少对应的 MCP 服务"),
-                Some(m) if !m.on => "MCP 服务已停用".into(),
-                Some(m) if m.options.agents.as_ref().is_some_and(|ids| !ids.contains(agent)) =>
-                    format!("尚未共享给 {label}"),
-                _ => format!("已分配给 {label}，实际可用范围取决于项目和对话设置"),
-            }
-        };
-        let service = m.map(|m| &m.name).or_else(|| native.map(|n| &n.name)).unwrap_or(&name);
-        rows.push(row(Some(IconName::WandSparkles), title(service), detail,
-            vec!["MCP 服务".into()], vec![control(format!("{name}-dependency"),
-                "生效情况", Route::Status(service.clone()), cx)]));
-    }
-    v_flex().child(section("技能依赖", None, "")).child(list(rows))
 }
 
 enum Page {
@@ -210,7 +99,7 @@ struct Share {
     busy: bool,
     closed: Arc<AtomicBool>,
 }
-fn open(w: &Workspace, route: Route, window: &mut Window, cx: &mut Context<Workspace>) {
+pub(super) fn open(w: &Workspace, route: Route, window: &mut Window, cx: &mut Context<Workspace>) {
     let projects = w.project_choices();
     let current = w.focused_session(cx);
     let cwd = mcp_card::project(w, cx);
@@ -329,7 +218,7 @@ impl Share {
             .find(|(n, _)| n == &self.name)
             .map(|(_, r)| r.clone());
         self.message = self.available.as_ref().map(|r| match r {
-            Ok(n) => format!("已连接 · {n} 个只读工具，下一轮按范围加载"),
+            Ok(n) => format!("已连接 · {n} 个工具，下一轮按范围加载"),
             Err(e) => e.clone(),
         });
     }
@@ -1029,7 +918,7 @@ impl Render for Share {
                 if add {
                     body = body.child(inline_note(
                         IconName::ShieldCheck,
-                        "仅共享只读工具，不复制密钥。纳管本机命令时会启动该命令。",
+                        "写操作每次调用前确认，不复制密钥。导入本机命令时会启动该命令。",
                         false,
                     ));
                 }
@@ -1094,7 +983,7 @@ impl Render for Share {
                     .enumerate()
                     .map(|(i, (name, r))| {
                         let label = match r {
-                            Ok(n) => format!("已连接 · {n} 个只读工具"),
+                            Ok(n) => format!("已连接 · {n} 个工具"),
                             Err(e) => e.clone(),
                         };
                         let buttons = if r.is_ok() {
@@ -1138,12 +1027,6 @@ impl Render for Share {
                         "显示当前项目的分配情况。原生配置优先，实际加载还取决于对话权限。".into()
                     }),
                 ));
-                if same_server(&self.name, "querycraft")
-                    && self.server.as_ref().is_some_and(|m| !m.ask_writes)
-                {
-                    body = body.child(inline_note(IconName::ShieldCheck,
-                        "当前仅共享只读工具。通用 SQL 工具可执行写操作，如需使用，请在「权限」中开启逐次审批。", false));
-                }
                 if self.server.is_some() || !self.native.is_empty() {
                     foot = foot.child(self.button(
                         "share-probe",

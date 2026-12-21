@@ -37,6 +37,7 @@ mod changes;
 pub(crate) mod command_watch;
 mod message_edit;
 mod turn_detail;
+mod step_groups;
 
 pub(crate) use turn_detail::TurnTail;
 pub(crate) use changes::ChangeScope;
@@ -279,6 +280,7 @@ pub struct Session {
     runner: StageRunner,
     extension_stage: Option<crate::extensions::Stage>,
     pending_instructions: Option<crate::extensions::base_prompt::Snapshot>,
+    extension_dialog: Option<crate::extensions::approval::Dialog>,
     extension_approval: Option<crate::extensions::approval::Prompt>,
     /// When the current Dolina prompt appeared.
     extension_since: Option<Instant>,
@@ -337,6 +339,8 @@ pub struct Session {
     pub(crate) work_target: WorkTarget,
     pub(crate) recall_open: BTreeSet<u64>,
     turn_toggled: Option<(u64, Instant)>,
+    /// Step groups the user opened, by the id of their head row.
+    pub(crate) step_groups: crate::timeline::step_plan::OpenGroups,
     /// The live row, finished turns and whether a wait line shows, as last measured.
     turn_marks: (Option<usize>, usize, bool),
     /// The wait line under the running turn, keyed by its text and the row it follows, and when it appeared.
@@ -438,6 +442,7 @@ impl Session {
             runner: StageRunner::new(agent.adapter().create_driver(options), stage_dir()),
             extension_stage: None,
             pending_instructions: None,
+            extension_dialog: None,
             extension_approval: None,
             extension_since: None,
             mcp_calls: HashMap::new(),
@@ -490,6 +495,7 @@ impl Session {
             work_target: WorkTarget::Direct,
             recall_open: BTreeSet::new(),
             turn_toggled: None,
+            step_groups: Default::default(),
             turn_marks: (None, 0, false),
             wait_since: None,
             appended_rows: 0,
@@ -1346,7 +1352,7 @@ impl Session {
 
     pub fn status(&self) -> Status {
         if let Some(group) = &self.group { return group.status(); }
-        if self.extension_approval.is_some() || !self.member_requests.is_empty() { return Status::NeedsApproval; }
+        if self.extension_dialog.is_some() || self.extension_approval.is_some() || !self.member_requests.is_empty() { return Status::NeedsApproval; }
         if self.scheduled.is_some() || self.pending_launch.is_some() { return Status::Running; }
         match self.runner.driver().activity() {
             Activity::Waiting => Status::NeedsApproval,
@@ -1515,6 +1521,10 @@ impl Session {
         self.sync(cx);
     }
 
+    pub(crate) fn host_dialog(&self, item_id: u64) -> bool {
+        self.extension_dialog.as_ref().is_some_and(|dialog| dialog.id == item_id)
+    }
+
     /// The oldest request still waiting for the user.
     pub fn pending(&self) -> Option<Pending<'_>> {
         self.items.iter().filter(|item| item.id < ARCHIVE_BASE).find_map(|item| match &item.kind {
@@ -1523,7 +1533,9 @@ impl Session {
                 Some(Pending::Dialog { item_id: item.id, question, deadline: item.deadline })
             }
             _ => None,
-        })
+        }).or_else(|| self.extension_dialog.as_ref().map(|d| Pending::Dialog {
+            item_id: d.id, question: &d.question, deadline: Some(d.deadline),
+        }))
     }
 
     /// Number of prompts the user has sent.
@@ -1605,15 +1617,17 @@ impl Session {
     }
 
     pub(crate) fn may_continue_development(&self) -> bool {
-        self.is_running() && self.stop_deadline.is_none() && self.pending_handoff.is_none()
-            && self.supports_development()
+        self.may_delegate() && !matches!(self.mode(), PermissionMode::ReadOnly | PermissionMode::Plan)
     }
 
-    fn supports_development(&self) -> bool {
+    pub(crate) fn may_delegate(&self) -> bool {
+        self.is_running() && self.stop_deadline.is_none() && self.pending_handoff.is_none()
+            && self.supports_delegation()
+    }
+
+    fn supports_delegation(&self) -> bool {
         self.link.is_none() && self.group.is_none() && self.automation_id().is_none()
             && !store::is_chat_dir(&self.cwd) && crate::crew::development::supported(self.agent)
-            && !matches!(self.mode(), PermissionMode::ReadOnly | PermissionMode::Plan)
-            && !self.extension_overrides.task.as_ref().is_some_and(crate::extensions::plugin_task::Binding::tests)
             && !self.extension_overrides.mcp_off.contains(crate::crew::call::SERVER)
     }
 
@@ -2024,6 +2038,9 @@ impl Session {
                 Some(record.id),
                 self.mode() == PermissionMode::Bypass,
             );
+            if self.extension_stage.as_ref().is_some_and(|s| s.questions) {
+                gate.enable_questions();
+            }
         }
         let work = self.extension_stage.as_ref().filter(|s|s.execution && begin
             && !matches!(self.state().mode, PermissionMode::ReadOnly | PermissionMode::Plan));
@@ -2032,7 +2049,7 @@ impl Session {
             if let Some(gate)=gate {
                 gate.enable_work();
                 if let Some(profile) = stage.profile.as_ref()
-                    && let Some(note) = gate.track_work(index.revision_phase(record,0),profile) {
+                    && let Some(note) = gate.track_work(index.revision_phase(record,0),profile,stage.restore_work || handoff.is_some()) {
                     context.push(note);
                 }
             }
@@ -2040,7 +2057,10 @@ impl Session {
                 context.push(note);
             }
             context.extend(stage.preflight.iter().cloned());
-            context.extend(stage.lessons.iter().cloned());
+        }
+        if begin && let Some(stage) = self.extension_stage.as_ref()
+            && let Some(note) = crate::extensions::work_context::plugin_updates(&crate::extensions::root(), &record.id.to_string(), &stage.plugins) {
+            context.insert(0, note);
         }
         let mut instructions = self.pending_instructions.take();
         if let Some(snapshot) = &mut instructions {
@@ -2077,7 +2097,6 @@ impl Session {
             && let Some(stage) = self.extension_stage.as_mut() {
             stage.restore_work=false;
             stage.preflight=None;
-            stage.lessons=None;
         }
         if sent.is_err() && first {
             match index.discard_unsubmitted(record) {
@@ -2221,6 +2240,15 @@ impl Session {
     }
 
     pub fn answer_dialog(&mut self, item_id: u64, answer: QuestionAnswer, cx: &mut Context<Self>) {
+        if self.extension_dialog.as_ref().is_some_and(|d| d.id == item_id)
+            && let Some(gate) = self.extension_stage.as_ref().and_then(|s| s.gate.as_ref())
+        {
+            gate.answer_dialog(item_id, answer);
+            self.extension_dialog = gate.dialog();
+            cx.notify();
+            cx.emit(SessionEvent::Updated);
+            return;
+        }
         if item_id >= ARCHIVE_BASE { return; }
         let request = self.row(item_id).and_then(|item| match &item.kind {
             ItemKind::Question(question) if question.answer.is_none() => Some(question.request_id.clone()),
@@ -2325,7 +2353,8 @@ impl Session {
             item.expanded = !item.expanded;
             item.toggled = Some(started);
         }
-        self.changed_rows.insert(index);
+        // A command inside a step group is drawn, and measured, on the group's head row.
+        self.changed_rows.insert(self.drawn_row(index));
         self.finish_frame(cx);
         cx.notify();
         if !cx.reduce_motion() {
@@ -2336,7 +2365,7 @@ impl Session {
                     let item = &this.items[index];
                     let toggled = if images { item.images_panel.map(|(_, at)| at) } else { item.toggled };
                     if toggled != Some(started) { return false; }
-                    this.changed_rows.insert(index);
+                    this.changed_rows.insert(this.drawn_row(index));
                     this.finish_frame(cx);
                     cx.notify();
                     started.elapsed() < crate::timeline::HANDOFF_EXPAND
@@ -2408,7 +2437,7 @@ impl Session {
             let restricted = matches!(mode, PermissionMode::ReadOnly | PermissionMode::Plan);
             if restricted { self.computer_app = None; }
             if restricted || self.development_job.is_some() {
-                let had_prompt = self.extension_approval.is_some();
+                let had_prompt = self.extension_approval.is_some() || self.extension_dialog.is_some();
                 self.stop_extensions();
                 if had_prompt { cx.emit(SessionEvent::Updated); }
             }
@@ -2534,10 +2563,10 @@ impl Session {
         #[cfg(target_os = "macos")]
         let linked = linked || self.isolated.is_some();
         let resolution = crate::extensions::Resolution::Launch {
-            work: base_prompt::execution_chat(linked, self.record.as_ref())
-                && self.automation_id().is_none() && self.link.is_none() && !read_only,
+            interactive: base_prompt::execution_chat(linked, self.record.as_ref())
+                && self.automation_id().is_none() && self.link.is_none(),
             crew: if self.link.is_none() { crate::crew::call::endpoint() } else { None },
-            development: self.supports_development(),
+            delegation: self.supports_delegation(),
             managed_gemini: self.agent == AgentKind::Gemini && injection.is_some(),
         };
         let (mut extensions, stage) = crate::extensions::resolve_for(&root, &project, self.descriptor().id,
@@ -3110,6 +3139,7 @@ impl Session {
     fn stop_gate(&mut self) {
         if let Some(gate) = self.extension_stage.as_ref().and_then(|stage| stage.gate.as_ref()) { gate.stop(); }
         crate::extensions::computer::badge(self.badge_owner, None);
+        self.extension_dialog = None;
         self.set_extension_approval(None);
     }
 
@@ -3121,6 +3151,7 @@ impl Session {
 
     fn watch_extensions(&mut self, cx: &mut Context<Self>) {
         self.extension_poll = None;
+        self.extension_dialog = None;
         self.set_extension_approval(None);
         if self.extension_stage.as_ref().is_none_or(|stage| stage.gate.is_none()) { return; }
         let badge_owner = self.badge_owner;
@@ -3130,6 +3161,7 @@ impl Session {
                 cx.background_executor().timer(Duration::from_millis(125)).await;
                 if !owner.update(cx, |state, cx| {
                     let Some(gate) = state.extension_stage.as_ref().and_then(|stage| stage.gate.as_ref()) else { return false; };
+                    let dialog = gate.dialog();
                     let prompt = gate.pending();
                     let events = gate.take_events();
                     let operating = gate.operating();
@@ -3137,7 +3169,8 @@ impl Session {
                     let reused = prompt.as_ref().is_some_and(|p| state.present_tests(p, cx));
                     let prompt = prompt.filter(|_| !reused);
                     let tracked = state.track_mcp(prompt.as_ref().filter(|p| p.member_tests.is_none()), events) || reused;
-                    if state.extension_approval != prompt || tracked || state.computer_app != operating {
+                    if state.extension_dialog != dialog || state.extension_approval != prompt || tracked || state.computer_app != operating {
+                        state.extension_dialog = dialog;
                         state.set_extension_approval(prompt);
                         state.computer_app = operating;
                         cx.notify();
@@ -3530,7 +3563,11 @@ impl Session {
         self.append_row(Item { id, sent_at, kind, attachments, markdown, expanded: false, fresh_lines: None, watch: None, deadline, approval_since, born, toggled: None, images_panel: None });
         if is_tool {
             self.sync_command(self.items.len() - 1, born.is_some(), true, cx);
-            self.mark_group_head(self.items.len() - 1);
+        }
+        // The new row may join the group before it, or end it.
+        self.mark_step_group(self.items.len() - 1);
+        if let Some(previous) = self.items.len().checked_sub(2) {
+            self.mark_step_group(previous);
         }
     }
 
@@ -3573,17 +3610,8 @@ impl Session {
         self.changed_rows.insert(index);
         if matches!(item.kind, ItemKind::Tool(_)) {
             self.sync_command(index, live, output_changed, cx);
-            self.mark_group_head(index);
         }
-    }
-
-    /// Consecutive reads and edits are drawn as one step on the first row of the run.
-    fn mark_group_head(&mut self, index: usize) {
-        if let Some(head) = crate::timeline::group_head(&self.items, index)
-            && head != index
-        {
-            self.changed_rows.insert(head);
-        }
+        self.mark_step_group(index);
     }
 
     /// Tell the virtual list what changed.

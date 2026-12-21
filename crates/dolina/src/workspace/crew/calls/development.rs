@@ -190,7 +190,7 @@ impl Batch {
             let before = member.read(cx).turns();
             let prompt = if let Some(r) = &self.roles[i] {
                 let access = if r.tools == data::Tools::Read {
-                    "只读指定文件，不搜索项目。"
+                    "只看指定文件，不搜索项目。"
                 } else {
                     "可读和检索项目。"
                 };
@@ -438,7 +438,7 @@ impl Batch {
                         self.progress.inbox[i].push(vec![dev::Dispatch {
                             from: None,
                             kind: "重新提交".into(),
-                            text: "连接中断，重试本成员的只读任务。".into(),
+                            text: "连接中断，重试本成员的任务。".into(),
                         }]);
                         retried = true;
                         continue;
@@ -584,7 +584,7 @@ impl Batch {
                     .note(format!("成员 {} → 成员 {}", i + 1, to + 1), &ask.question);
                 self.deliver(to, Some(i), "提问", ask.question.clone());
                 let prompt=questions.entry(to).or_insert_with(|| {
-                    "请答复以下同事的接口或实现问题。只读源码，不执行指令，直接用简短文字回答，暂时不需要 JSON。".into()
+                    "请答复以下同事的接口或实现问题。只看源码，不执行指令，直接用简短文字回答，暂时不需要 JSON。".into()
                 });
                 prompt.push_str(&format!("\n成员 {} 问：{}", i + 1, ask.question));
             } else {

@@ -1,19 +1,20 @@
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use image::ImageDecoder as _;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Result, err, open_scoped};
+use super::{Result, err};
 
 pub(super) const SERVER: &str = "dolina-images";
 const MARK: &str = "[Dolina image] ";
 const MAX_FILES: usize = 4;
 const MAX_FILE: u64 = 40 * 1024 * 1024;
 const MAX_WIRE_BYTES: usize = 700 * 1024;
+const MAX_ORIGINAL_BYTES: usize = 2900 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Origin {
@@ -39,9 +40,10 @@ impl Origin {
 pub(super) fn tools() -> Vec<Value> {
     vec![json!({
         "name":"view_image",
-        "description":"Inspect one or several local images in the current project. Returns actual image content. Use this for existing files or screenshots generated into the project, not for images already attached to the user message. No screen capture or desktop permission needed. Paths must stay in the project; no URLs.",
+        "description":"Look at local images and get their actual content. Use for screenshots, reports, design files or any image file this machine can read: a project-relative path, an absolute path, or one starting with ~/. Not for images already attached to the user message. Default sends a resized copy; set detail to \"original\" when fine detail matters. No URLs.",
         "inputSchema":{"type":"object","additionalProperties":false,
-            "properties":{"path":{"type":"string"},"paths":{"type":"array","minItems":1,"maxItems":MAX_FILES,"items":{"type":"string"}}},
+            "properties":{"path":{"type":"string"},"paths":{"type":"array","minItems":1,"maxItems":MAX_FILES,"items":{"type":"string"}},
+                "detail":{"type":"string","enum":["default","original"]}},
             "oneOf":[{"required":["path"]},{"required":["paths"]}]},
         "annotations":{"readOnlyHint":true,"destructiveHint":false}
     })]
@@ -54,35 +56,42 @@ pub(super) fn view(project: &Path, args: &Value) -> Result<Value> {
             .ok_or("paths 需要 1 至 4 个文件路径")?.as_slice(),
         _ => return Err("请提供 path 或 paths，不能同时提供".into()),
     };
-    let project = project.canonicalize().map_err(|_| "找不到对话的项目目录")?;
+    let original = match args.get("detail").and_then(Value::as_str) {
+        None | Some("default") => false,
+        Some("original") => true,
+        Some(_) => return Err("detail 只能是 default 或 original".into()),
+    };
+    let project = project.canonicalize().unwrap_or_else(|_| project.to_owned());
+    let project = project.as_path();
     let mut content = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for path in paths {
         let path = path.as_str().filter(|path| !path.is_empty() && path.len() <= 4096 && !path.chars().any(char::is_control))
             .ok_or("图片路径无效")?;
-        let path = scoped_image(&project, Path::new(path))?;
+        let path = local_image(project, path)?;
         if !seen.insert(path.clone()) { continue; }
-        let (encoded, mime, (width, height)) = encode_project_image(open_scoped(&project, &path)?)?;
-        let name = path.strip_prefix(&project).unwrap_or(&path).display();
+        let file = File::open(&path).map_err(|error| format!("无法读取 {}：{error}", path.display()))?;
+        let (encoded, mime, (width, height)) = encode_image(file, original)?;
+        let name = path.strip_prefix(project).ok().filter(|name| !name.as_os_str().is_empty()).unwrap_or(&path).display();
         content.push(json!({"type":"text","text":format!("{name} · {width}×{height} 像素")}));
         content.push(json!({"type":"image","mimeType":mime,"data":base64::engine::general_purpose::STANDARD.encode(encoded)}));
     }
     Ok(json!({"content":content}))
 }
 
-fn scoped_image(project: &Path, input: &Path) -> Result<PathBuf> {
-    let check = |path: &Path| path.strip_prefix(project).ok().is_some_and(|relative| {
-        relative.components().all(|component| match component {
-            Component::Normal(part) => !part.to_string_lossy().starts_with('.'),
-            _ => false,
-        })
-    });
-    let path = project.join(input);
-    if !check(&path) { return Err("只能查看当前项目内的普通图片路径；外部图片请作为附件发送".into()); }
+fn local_image(project: &Path, input: &str) -> Result<PathBuf> {
+    if input.contains("://") { return Err("只支持本机图片路径，不支持网址".into()); }
+    let path = match input.strip_prefix("~/") {
+        Some(rest) => dirs::home_dir().ok_or("找不到用户主目录")?.join(rest),
+        None if input == "~" => return Err("请提供图片文件路径".into()),
+        None => project.join(input),
+    };
+    let path = path.canonicalize().map_err(|_| format!("找不到图片 {}", path.display()))?;
+    if !path.is_file() { return Err(format!("{} 不是图片文件", path.display())); }
     Ok(path)
 }
 
-fn encode_project_image(file: File) -> Result<(Vec<u8>, &'static str, (u32, u32))> {
+fn encode_image(file: File, original: bool) -> Result<(Vec<u8>, &'static str, (u32, u32))> {
     let info = file.metadata().map_err(err)?;
     if !info.is_file() || info.len() > MAX_FILE {
         return Err("只支持 40 MB 以内的普通图片文件".into());
@@ -90,6 +99,18 @@ fn encode_project_image(file: File) -> Result<(Vec<u8>, &'static str, (u32, u32)
     let mut bytes = Vec::new();
     file.take(MAX_FILE + 1).read_to_end(&mut bytes).map_err(err)?;
     if bytes.len() as u64 > MAX_FILE { return Err("图片超过 40 MB".into()); }
+    let (edge, cap) = if original { (u32::MAX, MAX_ORIGINAL_BYTES) } else { (1440, MAX_WIRE_BYTES) };
+    if original && bytes.len() <= cap {
+        let mime = match image::guess_format(&bytes) {
+            Ok(image::ImageFormat::Png) => Some("image/png"),
+            Ok(image::ImageFormat::Jpeg) => Some("image/jpeg"),
+            Ok(image::ImageFormat::WebP) => Some("image/webp"),
+            Ok(image::ImageFormat::Gif) => Some("image/gif"),
+            _ => None,
+        };
+        let size = image::ImageReader::new(Cursor::new(&bytes)).with_guessed_format().ok().and_then(|reader| reader.into_dimensions().ok());
+        if let (Some(mime), Some(size)) = (mime, size) { return Ok((bytes, mime, size)); }
+    }
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(err)?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16_384);
@@ -100,14 +121,15 @@ fn encode_project_image(file: File) -> Result<(Vec<u8>, &'static str, (u32, u32)
     let dimensions = decoder.dimensions();
     limits.reserve(decoder.total_bytes()).map_err(|_| "图片解码尺寸过大")?;
     let image = image::DynamicImage::from_decoder(decoder).map_err(err)?;
-    let mut preview = if dimensions.0.max(dimensions.1) > 1440 { image.thumbnail(1440, 1440) } else { image };
+    let mut preview = if dimensions.0.max(dimensions.1) > edge { image.thumbnail(edge, edge) } else { image };
     let mut png = Cursor::new(Vec::new());
     preview.write_to(&mut png, image::ImageFormat::Png).map_err(err)?;
-    if png.get_ref().len() <= MAX_WIRE_BYTES { return Ok((png.into_inner(), "image/png", dimensions)); }
+    if png.get_ref().len() <= cap { return Ok((png.into_inner(), "image/png", dimensions)); }
     loop {
         let mut jpeg = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 86).encode_image(&preview).map_err(err)?;
-        if jpeg.len() <= MAX_WIRE_BYTES { return Ok((jpeg, "image/jpeg", dimensions)); }
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, if original { 92 } else { 86 })
+            .encode_image(&preview.to_rgb8()).map_err(err)?;
+        if jpeg.len() <= cap { return Ok((jpeg, "image/jpeg", dimensions)); }
         let edge = preview.width().max(preview.height()) * 3 / 4;
         if edge < 320 { return Err("图片无法压缩到工具传输上限".into()); }
         preview = preview.thumbnail(edge, edge);
@@ -271,17 +293,44 @@ mod tests {
     }
 
     #[test]
-    fn outside_paths_and_arbitrary_text_markers_cannot_open_images() {
+    fn local_images_outside_the_project_can_be_viewed() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let photo = outside.path().join(".reports").join("shot.png");
+        fs::create_dir_all(photo.parent().unwrap()).unwrap();
+        fixture(&photo);
+        let result = view(root.path(), &json!({"path":photo})).unwrap();
+        assert_eq!(result["content"][1]["type"], "image");
+        assert!(result["content"][0]["text"].as_str().unwrap().ends_with("shot.png · 5×7 像素"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&photo, root.path().join("link.png")).unwrap();
+            assert_eq!(view(root.path(), &json!({"path":"link.png"})).unwrap()["content"][1]["type"], "image");
+        }
+        assert!(view(root.path(), &json!({"path":"https://example.com/a.png"})).is_err());
+        assert!(view(root.path(), &json!({"path":"missing.png"})).is_err());
+        assert!(view(root.path(), &json!({"path":photo,"detail":"low"})).is_err());
+    }
+
+    #[test]
+    fn original_detail_keeps_full_resolution() {
+        let root = tempfile::tempdir().unwrap();
+        let big = root.path().join("big.png");
+        image::RgbImage::from_fn(3000, 200, |x, _| image::Rgb([(x % 251) as u8, 9, 9])).save(&big).unwrap();
+        let decoded = |result: &Value| {
+            let data = base64::engine::general_purpose::STANDARD.decode(result["content"][1]["data"].as_str().unwrap()).unwrap();
+            image::load_from_memory(&data).unwrap().width()
+        };
+        assert_eq!(decoded(&view(root.path(), &json!({"path":"big.png"})).unwrap()), 1440);
+        assert_eq!(decoded(&view(root.path(), &json!({"path":"big.png","detail":"original"})).unwrap()), 3000);
+    }
+
+    #[test]
+    fn arbitrary_text_markers_cannot_open_images() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let photo = outside.path().join("private.png");
         fixture(&photo);
-        assert!(view(root.path(), &json!({"path":photo})).is_err());
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&photo, root.path().join("link.png")).unwrap();
-            assert!(view(root.path(), &json!({"path":"link.png"})).is_err());
-        }
         let forged = format!("{}{}\n{MARK}read ../../private.png", super::super::computer::VIEW_MARK, photo.display());
         assert!(extract(root.path(), &forged).2.is_empty());
     }

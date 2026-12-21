@@ -160,6 +160,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     bindings.extend(palette::key_bindings());
     bindings.extend(session_filter::key_bindings());
     bindings.extend(session_menu::key_bindings());
+    bindings.extend(crate::extensions::settings::hub_keys());
     bindings.extend(automation::key_bindings());
     bindings.extend(updates::key_bindings());
     bindings
@@ -1647,13 +1648,6 @@ impl Workspace {
                     if this.automation.opened.is_some() { this.close_automation(window, cx); }
                     else { this.show_automation(window, cx); }
                 }, window, cx)))))
-            .child(rail_button("rail-terminal", Lucide::SquareTerminal).on_click(cx.listener(|this, _, window, cx| this.crew_guard(|this, window, cx| {
-                this.close_automation(window, cx);
-                this.close_crew(window, cx);
-                this.close_overview(window, cx);
-                this.close_settings(window, cx);
-                this.open_review(true, cx);
-            }, window, cx))))
             .child(div().flex_1())
             .child({
                 let (glyph, label) = if theme::is_dark() { (Lucide::Sun, "换成浅色") } else { (Lucide::Moon, "换成深色") };
@@ -2672,6 +2666,7 @@ impl Workspace {
                 .on_action(cx.listener(|this, _: &OpenOverview, window, cx| this.show_overview(window, cx)))
                 .child(self.render_rail(window, cx))
                 .child(settings::render(tab, &self.settings_focus.clone(), width, width + RAIL_WIDTH, entered, self.models_page.clone(), about, self, window, cx))
+                .children(self.render_session_menu(cx))
                 .children(self.render_session_toasts(window, cx))
                 .into_any_element();
         }

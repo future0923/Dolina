@@ -74,8 +74,8 @@ for line in sys.stdin:
         &[],
         crate::extensions::Resolution::Launch {
             crew: None,
-            development: false,
-            work: false,
+            delegation: false,
+            interactive: false,
             managed_gemini: agent == AgentKind::Gemini,
         },
     )
@@ -467,11 +467,7 @@ export default function(pi) {
 }
 
 fn source(path: &Path) -> OwnedEntry {
-    OwnedEntry {
-        name: "qa-shared".into(),
-        agent: Some("codex"),
-        path: path.to_owned(),
-    }
+    OwnedEntry::mcp("qa-shared", "codex", path.to_owned())
 }
 fn inspected_fixture(candidate: Candidate) -> Inspected {
     Inspected {
@@ -494,6 +490,7 @@ fn audience() -> Audience {
 fn import_preserves_native_handles_future_agents_and_revokes() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path();
+    crate::extensions::Library::update(data, |library| { library.merge_mcp = false; Ok(()) }).unwrap();
     let config = data.join("config.toml");
     let text = "[mcp_servers.qa-shared]\nurl='http://127.0.0.1:9000/mcp'\n";
     fs::write(&config, text).unwrap();
@@ -504,7 +501,7 @@ fn import_preserves_native_handles_future_agents_and_revokes() {
     let read = || Library::load(data).unwrap().mcp.remove(0);
     let saved = read();
     assert_eq!(saved.options.imported_from.as_deref(), Some("codex"));
-    assert!(saved.options.agents.is_none() && !saved.ask_writes);
+    assert!(saved.options.agents.is_none() && saved.ask_writes);
     assert!(import(data, list, &audience()).is_err());
     let exposed = |agent, project: &Path, overrides: &Overrides| {
         resolve(data, project, agent, true, false, overrides, "qa", &[])

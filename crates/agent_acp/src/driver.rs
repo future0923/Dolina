@@ -322,6 +322,30 @@ mod detached_tests {
     }
 
     #[test]
+    fn gemini_mcp_calls_are_named_by_their_server() {
+        let servers = ["dolina", "dolina_input", "dolina-knowledge"];
+        let name = |id: &str| gemini_mcp_name(id, servers.iter().copied());
+        assert_eq!(name("mcp_dolina-knowledge_knowledge_search__call_7f9e").as_deref(), Some("mcp__dolina-knowledge__knowledge_search"));
+        assert_eq!(name("mcp_dolina_input_dolina_ask_user__call_1").as_deref(), Some("mcp__dolina_input__dolina_ask_user"));
+        assert_eq!(name("mcp_dolina_tool_search__call_2").as_deref(), Some("mcp__dolina__tool_search"));
+        assert_eq!(name("mcp_other_tool__call_3"), None);
+        assert_eq!(name("read_file__call_4"), None);
+
+        let mut driver = AcpDriver::new(&crate::GEMINI_DIALECT, DriverOptions {
+            title: None, resume: None, mode: PermissionMode::Ask,
+        });
+        driver.configure_extensions(&agent_core::ExtensionSet {
+            mcp: servers.iter().map(|name| agent_core::McpLaunch { name: (*name).into(), command: "/app".into(), args: vec![] }).collect(),
+            ..Default::default()
+        });
+        driver.bootstrap = Bootstrap::Ready;
+        let id = "mcp_dolina-knowledge_knowledge_search__call_7f9e";
+        driver.apply(&Record::In { at: 10, frame: json!({"method":"session/update","params":{"sessionId":"ses","update":{
+            "sessionUpdate":"tool_call","toolCallId":id,"status":"pending","title":"knowledge_search(query: 发布暗号)","kind":"other"}}}) });
+        assert_eq!(driver.tool_at(&format!("tool:{id}")).unwrap().name, "mcp__dolina-knowledge__knowledge_search");
+    }
+
+    #[test]
     fn opencode_code_mode_shows_the_mcp_call_inside_execute() {
         let options = || DriverOptions { title: None, resume: None, mode: PermissionMode::AcceptEdits };
         let mut driver = AcpDriver::new(&crate::OPENCODE_DIALECT, options());
@@ -823,6 +847,11 @@ impl AcpDriver {
         let (name, input) = display(&tool, &raw);
         tool.name = name;
         tool.input = input;
+        if self.dialect.id == "gemini" && raw.name.is_none()
+            && let Some(name) = gemini_mcp_name(&tool.call_id, self.extensions.mcp.iter().map(|server| server.name.as_str()))
+        {
+            tool.name = name;
+        }
         // Gemini 0.72 ACP sends the delegation title, but omits rawInput.
         // A native policy refusal can arrive as the first and only update.
         let refused_agent = (self.dialect.id == "gemini" && update["status"] == "failed")
@@ -896,7 +925,7 @@ impl AcpDriver {
 
     fn check_read_only(&mut self) {
         if self.left_read_only() {
-            let text = format!("{} 自行切换出了只读模式，已停止本轮", self.dialect.name);
+            let text = format!("{} 自行切换了权限模式，已停止本轮", self.dialect.name);
             self.upsert(&format!("read-only:{}", self.turn), ItemKind::Notice { level: Level::Warning, text });
         }
     }
@@ -971,7 +1000,7 @@ impl AcpDriver {
             let outcome = refusal.map_or_else(|| json!({"outcome":"cancelled"}), |(option, _)| json!({"outcome":"selected","optionId":option}));
             self.owed.insert(key, reply(id, json!({"outcome":outcome})));
             tool.status = ToolStatus::Denied;
-            tool.approval = Some(ApprovalOutcome::Denied { reason: "只读模式，Dolina 已拒绝修改文件".into() });
+            tool.approval = Some(ApprovalOutcome::Denied { reason: "当前模式不能改文件，Dolina 已拒绝".into() });
             self.upsert(&row_key, ItemKind::Tool(tool));
             return;
         }
@@ -1652,6 +1681,15 @@ fn display(tool: &Tool, raw: &RawTool) -> (String, Value) {
             (name, input.clone())
         }
     }
+}
+
+/// Gemini sends an MCP call without a name. Its ID reads `mcp_<server>_<tool>__<call>`, and
+/// server names may hold underscores, so only a server of this conversation can match.
+fn gemini_mcp_name<'a>(call_id: &str, servers: impl Iterator<Item = &'a str>) -> Option<String> {
+    let (qualified, _) = call_id.strip_prefix("mcp_")?.rsplit_once("__")?;
+    let server = servers.filter(|server| qualified.strip_prefix(*server).is_some_and(|rest| rest.len() > 1 && rest.starts_with('_')))
+        .max_by_key(|server| server.len())?;
+    Some(format!("mcp__{server}__{}", &qualified[server.len() + 1..]))
 }
 
 /// OpenCode's code mode wraps tool calls in one `execute` script. When the

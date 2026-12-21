@@ -51,7 +51,7 @@ static DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     label: "OpenCode",
     cli: "opencode",
     modes: &[
-        ModeEntry { mode: PermissionMode::ReadOnly, label: "只读", description: "只读文件和搜索，不改文件；运行命令前问你" },
+        ModeEntry { mode: PermissionMode::ReadOnly, label: "仅查看", description: "只看文件和搜索，不改文件，运行命令前问你" },
         ModeEntry { mode: PermissionMode::Ask, label: "请求审批", description: "改文件和运行命令前问你" },
         ModeEntry { mode: PermissionMode::AcceptEdits, label: "自动接受编辑", description: "自动接受编辑，运行命令前问你" },
         ModeEntry { mode: PermissionMode::Bypass, label: "完全访问", description: "不再询问" },

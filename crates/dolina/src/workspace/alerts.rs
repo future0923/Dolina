@@ -302,7 +302,10 @@ impl Workspace {
         if !self.in_front(window) {
             return;
         }
-        if self.settings == Some(SettingsTab::Notifications) {
+        // Returning from System Settings or opening a banner can change the
+        // native badge preference without changing the pending request count.
+        if self.settings == Some(SettingsTab::Notifications)
+            || (cfg!(target_os = "macos") && !self.alerts.requests.is_empty()) {
             self.alerts.check(false)
         }
         if self.chats_visible(window) {
@@ -564,6 +567,56 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "ui-test")]
+    #[gpui_kit::test]
+    fn notification_for_host_question_is_private_and_withdrawn_on_answer(cx: &mut gpui_kit::TestAppContext) {
+        use crate::extensions::approval::Gate;
+        use gpui_kit::WindowVisibility;
+        ui_tests::palette_host(cx);
+        let cwd = tempfile::tempdir().unwrap();
+        let (mut window, workspace) = ui_tests::fixture_window(cx, cwd.path());
+        let (commands, sent) = async_channel::unbounded();
+        let session = window.update(|_, cx| {
+            workspace.update(cx, |ws, _| {
+                ws.alerts.driver = Some(commands);
+                ws.alerts.prefs.enabled = true;
+            });
+            workspace.read(cx).focused_session(cx).unwrap()
+        });
+        window.simulate_visibility_change(WindowVisibility::Hidden);
+        let gate = Gate::listen().unwrap();
+        gate.begin_turn(true, true, Some(uuid::Uuid::new_v4()), false);
+        gate.enable_questions();
+        let answer = gate.question_for_test(serde_json::json!({"question":"private details"}));
+        window.update(|_, cx| session.update(cx, |s,cx| s.attach_gate_for_test(gate, cx)));
+        ui_tests::wait_loopback(&mut window, "waiting for user", |w| {
+            w.update(|_, cx| session.read(cx).pending().is_some())
+        });
+        window.update(|_, cx| session.update(cx, |_,cx| cx.emit(SessionEvent::Updated)));
+        window.run_until_parked();
+        let sent_commands: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+        #[cfg(target_os = "macos")]
+        assert!(sent_commands.iter().any(|cmd| matches!(cmd, Command::Badge(1))));
+        let shows: Vec<_> = sent_commands.into_iter().filter_map(|cmd| match cmd {
+            Command::Show { tag, body, .. } => {
+                assert!(body.contains("等待回答") && !body.contains("private details"));
+                Some(tag)
+            }
+            _ => None,
+        }).collect();
+        assert_eq!(shows.len(), 1);
+        window.update(|_, cx| session.update(cx, |s,cx| {
+            let Some(Pending::Dialog { item_id, .. }) = s.pending() else { panic!() };
+            s.answer_dialog(item_id, agent_core::QuestionAnswer::Skipped, cx);
+        }));
+        window.run_until_parked();
+        let after: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+        assert!(after.iter().any(|cmd| matches!(cmd, Command::Remove(tag) if tag == &shows[0])));
+        #[cfg(target_os = "macos")]
+        assert!(after.iter().any(|cmd| matches!(cmd, Command::Badge(0))));
+        assert_eq!(answer.join().unwrap().unwrap()["userAnswer"]["kind"], "skipped");
+    }
+
     #[test]
     fn notification_cold_start_keeps_only_recent_local_destinations() {
         let dir = tempfile::tempdir().unwrap();
