@@ -214,7 +214,7 @@ M1–M6 已交付插件管理、开发工具、本地 Worker 和对话扩展。�
 
 **P-9 任务来源和第一个外部插件。**
 - 扩展点 `taskSources`：列表、详情、评论、回写，协议形状参考 Antumi v1。
-- 首个任务来源为独立仓库中的[禅道插件](../../dolina-zentao/plugin/)，使用 SDK 开发。
+- 首个任务来源为插件仓库中的[禅道插件](../../dolina-plugins/plugins/zentao/plugin/)，使用 SDK 开发。
 
 **P-10 兼容其他生态。**
 - Claude 插件：`commands/` 转成斜杠命令；`agents/` 转成子 Agent 定义（只对支持的 Agent 生效）；`hooks/` 只在用户确认后，映射到同名钩子。技术设计见 [CLAUDE_PLUGIN_COMPAT.md](CLAUDE_PLUGIN_COMPAT.md)。

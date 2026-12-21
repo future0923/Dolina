@@ -9,7 +9,7 @@
 | 发行方 | 提供已构建的客户端、随包 Node 和 npm、许可证、插件成品及受支持的其他发行包摘要。发布前在没有开发工具的环境验证安装 |
 | 宿主 | 解析插件声明、选择版本、下载校验、并发复用、启动和回收。通过原有授权路径启动 Worker 或本机服务 |
 | 插件 | 声明兼容范围，交付可执行脚本和运行所需的依赖。仍按插件权限和生命周期执行。插件不能指定运行时下载来源 |
-| Test Lab | 用选定的 Node 启动项目服务和 Playwright。项目依赖按工程隔离。agent-device单独锁定，按需授权准备，同一配置档的项目可复用。见[移动端运行](../../dolina-testlab/docs/TEST_LAB_DEVICE.md) |
+| Test Lab | 用选定的 Node 启动项目服务和 Playwright。项目依赖按工程隔离。agent-device单独锁定，按需授权准备，同一配置档的项目可复用。见[移动端运行](../../dolina-plugins/plugins/testlab/docs/TEST_LAB_DEVICE.md) |
 | 用户 | 安装、审核权限，配置业务账号、设备和被测 App 的平台环境。纯接口用例无需 agent-device |
 
 ## 清单
@@ -25,7 +25,7 @@
 - 支持稳定版本。裸写 `24` 匹配 24 系列，`24.2` 匹配 24.2 系列，`24.2.3` 匹配精确版本。可使用 `^`、`~`、`=`、`<`、`<=`、`>`、`>=`。空格或逗号连接的条件取交集。最多 96 字节、4 个条件。
 - 不接受空值、任意路径、URL、额外字段、预发布、通配符、互斥范围或逻辑或。声明式插件至少有一个符合条件的本地服务。用户自行配置的 MCP、项目服务、HTTP、其他程序和绝对路径保持原调用方式。
 - 旧客户端可能拒绝新清单，先升级客户端，再更新插件。未声明运行时的旧 Worker 仍使用显式的 `DOLINA_PLUGIN_NODE`，未设置时按随包、系统路径的顺序查找。旧本机插件服务的 `node` 仍优先选择随包版本。已有 `dolina.runtime` JS 工具协议不变。
-- 参考[版本语法](../crates/dolina_plugin_api/src/runtime.rs)、[清单 schema](schemas/dolina-plugin-v1.json)、[Test Lab 服务](../../dolina-testlab/packages/plugin/dolina-plugin.json)和[禅道 Worker](../../dolina-zentao/plugin/dolina-plugin.json)。
+- 参考[版本语法](../crates/dolina_plugin_api/src/runtime.rs)、[清单 schema](schemas/dolina-plugin-v1.json)、[Test Lab 服务](../../dolina-plugins/plugins/testlab/packages/plugin/dolina-plugin.json)和[禅道 Worker](../../dolina-plugins/plugins/zentao/plugin/dolina-plugin.json)。
 
 ## 安装、激活和离线
 
@@ -55,4 +55,4 @@ cargo test --locked --offline -p dolina -p dolina_plugin_api
 cargo test --locked -p dolina --lib extensions::bridge::runtime_tests -- --ignored --nocapture
 ```
 
-双插件版另执行[版本矩阵](../../dolina-zentao/script/check-runtime-matrix.sh)和[组合打包](../../dolina-zentao/script/package-combined-macos.sh)。当前两份清单均要求 `>=24 <27`，组合包还须满足移动驱动要求。Node 22 可用于其他插件，不能用来制作这份双插件发行包。
+双插件版另执行[版本矩阵](../../dolina-plugins/plugins/zentao/script/check-runtime-matrix.sh)和[组合打包](../../dolina-plugins/plugins/zentao/script/package-combined-macos.sh)。当前两份清单均要求 `>=24 <27`，组合包还须满足移动驱动要求。Node 22 可用于其他插件，不能用来制作这份双插件发行包。

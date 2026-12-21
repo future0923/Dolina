@@ -166,9 +166,9 @@
 
 Worker API 1.8 在 `taskSource` 上新增 `task`，可配置共享连接字段、事项类型别名、交接提示词和写回条件。Worker API 1.9 支持自定义事项类型、普通连接字段、带参数的写回操作及按连接复用 Worker。
 
-**写回授权。** [禅道 0.9.1](../../dolina-zentao/plugin/dolina-plugin.json) 在 API `^1.9` 中声明 `task.writeAuthorization: "perAction"` 和可用操作。连接时只填地址、账号和密码。Agent 可以起草提议，用户在卡片上逐次确认，明确授权本次目标和操作。未知回执进入待核对，不自动重发。[事件工单](../examples/plugins/incident-desk/dolina-plugin.json) 等未声明此模式的可写来源仍需连接开关和编号限制。无操作的来源保持只读。详细约束见[任务来源](PLUGIN_HOST_INTERFACES.md#310-任务来源-tasksource)。
+**写回授权。** [禅道 0.9.1](../../dolina-plugins/plugins/zentao/plugin/dolina-plugin.json) 在 API `^1.9` 中声明 `task.writeAuthorization: "perAction"` 和可用操作。连接时只填地址、账号和密码。Agent 可以起草提议，用户在卡片上逐次确认，明确授权本次目标和操作。未知回执进入待核对，不自动重发。[事件工单](../examples/plugins/incident-desk/dolina-plugin.json) 等未声明此模式的可写来源仍需连接开关和编号限制。无操作的来源保持只读。详细约束见[任务来源](PLUGIN_HOST_INTERFACES.md#310-任务来源-tasksource)。
 
-**请求与凭据。** 纯原生任务来源使用签名模块或静态宿主明确登记的清单。缺少适配器、重复注册或快照指纹不匹配时拒绝请求。只有声明 Worker 且没有配对原生适配器的来源走 Worker。宿主按安装身份、来源、连接修订与授权隔离凭据。正常连接使用系统钥匙串，密码首尾空格保留。禅道网页登录会话仅驻留内存。改连或断开会撤销旧会话并清理对应缓存，已发送到对话的附件保留。参见[登录与清理规则](../../dolina-zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md#44-凭据和会话)。
+**请求与凭据。** 纯原生任务来源使用签名模块或静态宿主明确登记的清单。缺少适配器、重复注册或快照指纹不匹配时拒绝请求。只有声明 Worker 且没有配对原生适配器的来源走 Worker。宿主按安装身份、来源、连接修订与授权隔离凭据。正常连接使用系统钥匙串，密码首尾空格保留。禅道网页登录会话仅驻留内存。改连或断开会撤销旧会话并清理对应缓存，已发送到对话的附件保留。参见[登录与清理规则](../../dolina-plugins/plugins/zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md#44-凭据和会话)。
 
 **格式：** 「档位」指插件至少要哪一档才能用这个扩展点，「首个使用者」是先用它的内置插件，「期」对应 §10。
 

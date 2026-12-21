@@ -4,7 +4,7 @@
 
 §1 说明当前签名模块的导出接口和旧式静态示例。§2–§3 说明依赖、注册和生命周期。§4.3 为已实现的只读接口。标为目标或伪代码的契约仍在开发。
 
-先看 [Test Lab 的调用路径](../../dolina-testlab/docs/TEST_LAB_DESIGN.md#3-总体架构)，再看 [分批交付与回退](PLUGIN_INTEGRATION_REVIEW.md)。原生接口以本文为准，进程安装包格式见 [插件平台](PLUGIN_PLATFORM.md)，调度状态与授权见 [任务协议](PLUGIN_JOBS.md)，视觉以 [统一原型](../design/dolina-prototype.html) 为准。
+先看 [Test Lab 的调用路径](../../dolina-plugins/plugins/testlab/docs/TEST_LAB_DESIGN.md#3-总体架构)，再看 [分批交付与回退](PLUGIN_INTEGRATION_REVIEW.md)。原生接口以本文为准，进程安装包格式见 [插件平台](PLUGIN_PLATFORM.md)，调度状态与授权见 [任务协议](PLUGIN_JOBS.md)，视觉以 [统一原型](../design/dolina-prototype.html) 为准。
 
 | 开发需求 | 使用的能力 | 当前进度 |
 |---|---|---|
@@ -23,8 +23,8 @@
 
 | 构建描述字段 | Rust 类型 | 配对方式 |
 |---|---|---|
-| `surfaces` | `surface::Contribution` | 同包清单中的本地服务。可提供侧栏页面、对话卡片、底栏、设置和导航。见 [Test Lab](../../dolina-testlab/desktop-module.json) |
-| `tasks` | `task::Contribution` | 原生清单或兼容 Worker 清单声明的 `taskSource`，提供事项适配器和 GPUI 布局。见[禅道](../../dolina-zentao/desktop-module.json) |
+| `surfaces` | `surface::Contribution` | 同包清单中的本地服务。可提供侧栏页面、对话卡片、底栏、设置和导航。见 [Test Lab](../../dolina-plugins/plugins/testlab/desktop-module.json) |
+| `tasks` | `task::Contribution` | 原生清单或兼容 Worker 清单声明的 `taskSource`，提供事项适配器和 GPUI 布局。见[禅道](../../dolina-plugins/plugins/zentao/desktop-module.json) |
 
 **信任要求。** 原生扩展与应用同进程，拥有应用的完整权限，无法用 Worker 沙箱约束。签名确认发行者和包内容，不能保证模块行为安全。发行方须审核代码、依赖和权限，用户须明确批准原生扩展。适合隔离执行的第三方逻辑可使用[进程页面协议](PLUGIN_UI_ARCHITECTURE.md)。
 
@@ -93,7 +93,7 @@ impl Render for Notes {
 
 ### 1.1 给已安装的服务提供原生视图
 
-[服务视图接口](../crates/dolina_gpui/src/surface.rs)使用已安装的服务、项目范围和权限。签名模块将视图导出到 `surfaces`。例如 [Test Lab 视图](../../dolina-testlab/crates/testlab-ui/src/lib.rs)提供 `testlab_ui::SURFACE`，其 `plugin`、`server`、`page` 分别是 `testlab.mobile`、`testlab`、`reports`。模块中每个服务名及页面 ID 必须唯一。启用时，宿主核对同包清单并执行 `accepts` 检查。签名安装包声明的视图集完整覆盖此安装的服务视图，避免旧静态回调补回新版已移除的入口。
+[服务视图接口](../crates/dolina_gpui/src/surface.rs)使用已安装的服务、项目范围和权限。签名模块将视图导出到 `surfaces`。例如 [Test Lab 视图](../../dolina-plugins/plugins/testlab/crates/testlab-ui/src/lib.rs)提供 `testlab_ui::SURFACE`，其 `plugin`、`server`、`page` 分别是 `testlab.mobile`、`testlab`、`reports`。模块中每个服务名及页面 ID 必须唯一。启用时，宿主核对同包清单并执行 `accepts` 检查。签名安装包声明的视图集完整覆盖此安装的服务视图，避免旧静态回调补回新版已移除的入口。
 
 1. [配对与挂载](../crates/dolina/src/workspace/linked_surface.rs) 按插件 ID 和服务名精确匹配。一个配对提供一个侧栏入口，同一插件内页面 ID 唯一。未安装、已停用、手动服务、项目不匹配及 `accepts` 拒绝的配对不会发布页面。进程页面和原生入口的插件、服务、页面 ID 三者相同，则仅显示原生入口。
 2. [服务适配器](../crates/dolina/src/workspace/plugin_backend.rs) 向 `accepts` 传入按本服务筛选的 `{ server, tools, ui, jobs }`。旧 `testReports` 服务仍传入该声明的原始字段，不泄漏其他服务的传输配置、凭据和命令。页面打开时再次读安装库，核对快照目录、声明与权限。
@@ -110,7 +110,7 @@ impl Render for Notes {
 | `user_actions: &'static [&'static str]` | 受信任视图实现的按钮工具名列表。每一项还需在同一插件同一服务的已审核清单中声明 `userAction: true`。建议在 `accepts` 中校验工具名、类别和条件，避免挂载不兼容的页面 |
 | `progress: Option<(&'static str, &'static str)>` | 与计划回执共用进度时填 `Some(("build", "phase"))`。前者必须对应一个可执行页面任务，后者必须为不含破坏性分支的纯只读工具。未配对时普通任务可使用分别缓存的只读查询 |
 
-接口可参照 [Reader 离线测试](../crates/dolina/src/workspace/linked_surface.rs)。旧式 [Test Lab 组合入口](../../dolina-testlab/desktop/src/main.rs)使用 `dolina::run_with_surfaces(&[], &[my_ui::SURFACE])` 静态登记，第一组为普通原生插件，第二组为服务视图。独立插件包由宿主加载模块，无需向客户端入口添加业务依赖。
+接口可参照 [Reader 离线测试](../crates/dolina/src/workspace/linked_surface.rs)。旧式 [Test Lab 组合入口](../../dolina-plugins/plugins/testlab/desktop/src/main.rs)使用 `dolina::run_with_surfaces(&[], &[my_ui::SURFACE])` 静态登记，第一组为普通原生插件，第二组为服务视图。独立插件包由宿主加载模块，无需向客户端入口添加业务依赖。
 
 #### 只读请求断线恢复
 
@@ -158,13 +158,13 @@ impl Render for Notes {
 
 ### 1.3 已审核事项来源的适配器与 GPUI 布局
 
-[事项 SDK](../crates/dolina_plugin_sdk/src/tasks.rs)负责请求和会话接口。[GPUI SDK](../crates/dolina_gpui/src/task.rs)的 `task::Contribution` 将 `adapter: Registration` 与 `layout: &'static dyn Layout` 配对。签名模块导出 `tasks`，例如 [`dolina_zentao_ui::LAYOUT`](../../dolina-zentao/ui/src/lib.rs)。模块的插件 ID、来源 ID 必须与清单相符。快照指纹包含模块文件，宿主会在验签并复核快照后用实际获批的指纹填充 `Registration.fingerprints`，避免循环计算。无窗口 MCP 辅助进程只为本次绑定的事项来源激活对应的签名模块。
+[事项 SDK](../crates/dolina_plugin_sdk/src/tasks.rs)负责请求和会话接口。[GPUI SDK](../crates/dolina_gpui/src/task.rs)的 `task::Contribution` 将 `adapter: Registration` 与 `layout: &'static dyn Layout` 配对。签名模块导出 `tasks`，例如 [`dolina_zentao_ui::LAYOUT`](../../dolina-plugins/plugins/zentao/ui/src/lib.rs)。模块的插件 ID、来源 ID 必须与清单相符。快照指纹包含模块文件，宿主会在验签并复核快照后用实际获批的指纹填充 `Registration.fingerprints`，避免循环计算。无窗口 MCP 辅助进程只为本次绑定的事项来源激活对应的签名模块。
 
 **纯 Rust 任务来源。** 参考[禅道清单](../../dolina-plugins/plugins/zentao/plugin/dolina-plugin.json)。使用 `manifestVersion: 1`、`api: "^1.9"`、`execution: "native"`、`capabilities: ["network"]` 和空的 `files`。省略 `main` 与 `runtime`。在 `contributes.views` 中声明至少一个带 `task` 与 `sharedPassword` 的 `taskSource`，可通过 `composerSource.taskSource` 引用同包来源。每个任务来源都须对应一个模块导出项。此模式不接收 Worker 命令、脚本、进程钩子或额外的 MCP 映射。
 
 构建时可用 `--plugin-worker-dev validate` 检查源码声明。`sourceOnly` 仅表示声明校验通过。签发后包内只有 `dolina-plugin.json`、`native/desktop.dylib` 和 `native/desktop.json`。通用客户端要求整个包验签通过，仍需用户确认原生权限、网络和入口。安装记录中的 `native_tasks` 与 `worker` 分开存放，共用快照、授权代次和连接存储标识。原生来源不会准备 Node 或启动 Worker。已有 `execution: "worker"` 包继续使用原入口和协议。
 
-**旧式静态组合示例。** [禅道和 Test Lab 的组合](../../dolina-zentao/tests/combined/src/main.rs)将布局及适配器分别静态登记，须预先提供获批的快照指纹。
+**旧式静态组合示例。** [禅道和 Test Lab 的组合](../../dolina-plugins/plugins/zentao/tests/combined/src/main.rs)将布局及适配器分别静态登记，须预先提供获批的快照指纹。
 
 ```rust
 fn main() {
@@ -179,7 +179,7 @@ fn main() {
 4. 对逐次授权的来源，事项 API `^1.9` 的 `task.writeAuthorization` 填 `perAction`，同时声明非空 `operations`。连接不含写入开关和固定编号。保留老式开关的来源继续按既有范围限制。没有操作的来源只读。
 5. 通过 [宿主确认流程](../crates/dolina/src/task_sources/writeback.rs) 才能提交。Agent 仅能制作草稿。用户确认后复验当前项目、连接、事项和操作，只有该次写入拿到临时范围。失效、撤权、内容冲突或已消费的确认均不可提交。结果未知时保留待核对状态，不自动重试。
 
-[独立示例与回归命令](../../dolina-zentao/README.md)包含同一个来源在两个实现之间的转换、与另一来源共存以及逐次授权的异常流程。
+[独立示例与回归命令](../../dolina-plugins/plugins/zentao/README.md)包含同一个来源在两个实现之间的转换、与另一来源共存以及逐次授权的异常流程。
 
 ### 1.4 无窗口原生命令与计划任务
 
@@ -490,7 +490,7 @@ Git 接口返回独立的 `rootId/repositoryId/head/branch?/tags/dirty`。工作
 
 ### 7.3 请求与会话
 
-连接修订变更时清除旧会话、登录合并任务与缓存。登录状态按配置档、插件、连接、目标和修订隔离。凭据从系统服务临时取用，连接页面只显示已配置状态。默认校验 HTTPS 证书，限制连接、总耗时、响应大小和重定向。日志只记来源、操作、状态、耗时与关联号，禁止记录认证头、Cookie、裸请求体及未脱敏附件。具体策略见 [禅道迁移](../../dolina-zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md)。
+连接修订变更时清除旧会话、登录合并任务与缓存。登录状态按配置档、插件、连接、目标和修订隔离。凭据从系统服务临时取用，连接页面只显示已配置状态。默认校验 HTTPS 证书，限制连接、总耗时、响应大小和重定向。日志只记来源、操作、状态、耗时与关联号，禁止记录认证头、Cookie、裸请求体及未脱敏附件。具体策略见 [禅道迁移](../../dolina-plugins/plugins/zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md)。
 
 ## 8. 事件、跨插件协作与任务
 

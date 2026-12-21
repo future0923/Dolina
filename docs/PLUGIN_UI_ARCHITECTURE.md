@@ -42,8 +42,8 @@
 | 已有 | Worker 登记侧栏页，宿主向它请求组件树，点击后 Worker 返回新树 | [接口定义](../crates/dolina_plugin_api/src/ui.rs)、[页面进程](../crates/dolina/src/plugins/worker_pages.rs)、[原生渲染器](../crates/dolina/src/workspace/plugin_surface.rs) |
 | 已有 | 对话消息块、状态栏、输入框入口、事项来源各有注册与授权流程 | [M4 说明](PLUGIN_UI_M4.md)、[事项协议](../crates/dolina_plugin_api/src/task_spec.rs) |
 | 工作区可用 | 独立客户端加载发行方签名的原生扩展。服务视图与事项布局按安装快照注册，切换版本无需重启 | [宿主加载器](../crates/dolina/src/plugins/desktop.rs)、[模块入口](../crates/dolina_gpui/src/desktop.rs)、[安装快照](../crates/dolina/src/extensions/catalog.rs) |
-| 已有 | Test Lab 通过 `surface::Contribution` 提供报告树、设备、对比、卡片和设置。任务走已授权的本机服务 | [报告入口](../../dolina-testlab/crates/testlab-ui/src/lib.rs)、[对比页](../../dolina-testlab/crates/testlab-ui/src/comparison.rs) |
-| 已有 | 禅道通过 `task::Contribution` 将原生适配器和布局绑定到审核过的 Worker 事项来源。普通 Worker 可使用通用事项页面 | [禅道清单](../../dolina-zentao/plugin/dolina-plugin.json)、[插件布局](../../dolina-zentao/ui/src/lib.rs)、[通用事项页](../crates/dolina/src/workspace/task_page.rs) |
+| 已有 | Test Lab 通过 `surface::Contribution` 提供报告树、设备、对比、卡片和设置。任务走已授权的本机服务 | [报告入口](../../dolina-plugins/plugins/testlab/crates/testlab-ui/src/lib.rs)、[对比页](../../dolina-plugins/plugins/testlab/crates/testlab-ui/src/comparison.rs) |
+| 已有 | 禅道通过 `task::Contribution` 将原生适配器和布局绑定到审核过的 Worker 事项来源。普通 Worker 可使用通用事项页面 | [禅道清单](../../dolina-plugins/plugins/zentao/plugin/dolina-plugin.json)、[插件布局](../../dolina-plugins/plugins/zentao/ui/src/lib.rs)、[通用事项页](../crates/dolina/src/workspace/task_page.rs) |
 | 本地工作区 | 在 Worker 组件树中加入 `panel`、`columns`、`tabs`、`table`，配套 [TypeScript 类型](../sdk/typescript/index.d.ts) 和 [独立样例](../examples/plugins/scheduled-check/main.mjs) | 这是本文设计的一个小切片。尚未形成新版发布协议 |
 | 旧式静态示例 | 独立页面通过 `Registration::from_pages` 静态登记，GPUI 事件与视图状态留在插件内 | [原生页面](../examples/rust/native-project/src/lib.rs) |
 | 工作区可用 | 进程页面的分栏、树、指标、带版本的快照和节点替换，支持本机服务页面 | [Rust 服务](../examples/rust/project-lens/src/main.rs) |
@@ -225,7 +225,7 @@ flowchart LR
 ### 5.1 Rust + GPUI 原生页面
 
 1. 服务插件在自己的 Rust crate 中定义 `surface::Contribution`。`accepts` 检查服务声明，`mount` 用 `cx.new` 创建 GPUI 实体，返回 `AnyView`。可附加对话卡片、底栏指示器和设置内容。事项插件用 `task::Contribution` 配对 `Layout` 与适配器，宿主持有连接输入框和写回确认。
-2. 在仓库根的 `desktop-module.json` 声明 crate 依赖和导出的 `surfaces` 或 `tasks`。使用发行方导出的 SDK 预编译模块，发行方审核后与服务目录一起签发。示例见 [Test Lab](../../dolina-testlab/desktop-module.json) 和[禅道](../../dolina-zentao/desktop-module.json)。
+2. 在仓库根的 `desktop-module.json` 声明 crate 依赖和导出的 `surfaces` 或 `tasks`。使用发行方导出的 SDK 预编译模块，发行方审核后与服务目录一起签发。示例见 [Test Lab](../../dolina-plugins/plugins/testlab/desktop-module.json) 和[禅道](../../dolina-plugins/plugins/zentao/desktop-module.json)。
 3. 用户选择成品并审核。启用后，服务页从挂载参数读取焦点、内容宽度、路由及项目上下文。调整窗口大小和普通重绘复用同一实体，插件通过 `cx.listener` 与 `cx.notify()` 处理局部状态。初始焦点留在容器，按钮获得焦点后由 GPUI 处理 Enter 和空格。
 4. 关闭页面、停用插件或项目上下文失效时，宿主释放页面引用。后台返回的数据先校验当前页面和安装快照。换包时允许重新挂载，不能假定旧实体、草稿或任务会自动迁移。
 
@@ -490,7 +490,7 @@ sequenceDiagram
 
 连接表单由插件声明字段。账号与凭据分开保存，插件页面只显示掩码和连接状态。会话缓存按安装身份、规范站点、账号和共享范围隔离。共享账号必须显式声明并经确认，不能因为项目名称相同而复用。过期时合并并发重登，断开后清除引用、会话和缓存。
 
-读取请求允许有界重试。新增缺陷、修改事项、附件上传等写操作，遇到超时先按回执或幂等键查询；没有可确认结果时显示待核对，不能直接再写一次。涉及跨域重定向时不得携带原站令牌。日志和页面事件不得包含密码、Cookie、令牌或带敏感参数的 URL。是否已满足这些条件需逐条按 [禅道实现记录](../../dolina-zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md) 验证。
+读取请求允许有界重试。新增缺陷、修改事项、附件上传等写操作，遇到超时先按回执或幂等键查询；没有可确认结果时显示待核对，不能直接再写一次。涉及跨域重定向时不得携带原站令牌。日志和页面事件不得包含密码、Cookie、令牌或带敏感参数的 URL。是否已满足这些条件需逐条按 [禅道实现记录](../../dolina-plugins/plugins/zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md) 验证。
 
 ## 10. 渲染性能、故障与可观察性（提案）
 
@@ -514,10 +514,10 @@ sequenceDiagram
 
 | 插件模块 | 插件仓库维护 | 主应用提供 |
 |---|---|---|
-| [运行概览](../../dolina-testlab/crates/testlab-ui/src/dashboard.rs)、规则与菜单 | 平台筛选、通过率、重跑条件、列表与规则文案 | 标签、表格、统计图、菜单、通用执行接口 |
-| [设备页](../../dolina-testlab/crates/testlab-ui/src/fleet.rs)和探索卡 | 设备来源、租约、平台能力、选择与重置流程 | 响应式网格、图片、叠加标记、倒计时、宿主确认 |
-| [报告页](../../dolina-testlab/crates/testlab-ui/src/lib.rs)、证据与对比 | 断言树、失败定位、跨端配对、差异判断、附件保留策略 | 树、分栏、对比、图片、日志、代码定位、历史导航 |
-| [运行卡](../../dolina-testlab/crates/testlab-ui/src/run_card.rs)与底栏 | 业务进度分组、状态文案、可用操作 | 消息容器、通用状态订阅、通知、运行引用 |
+| [运行概览](../../dolina-plugins/plugins/testlab/crates/testlab-ui/src/dashboard.rs)、规则与菜单 | 平台筛选、通过率、重跑条件、列表与规则文案 | 标签、表格、统计图、菜单、通用执行接口 |
+| [设备页](../../dolina-plugins/plugins/testlab/crates/testlab-ui/src/fleet.rs)和探索卡 | 设备来源、租约、平台能力、选择与重置流程 | 响应式网格、图片、叠加标记、倒计时、宿主确认 |
+| [报告页](../../dolina-plugins/plugins/testlab/crates/testlab-ui/src/lib.rs)、证据与对比 | 断言树、失败定位、跨端配对、差异判断、附件保留策略 | 树、分栏、对比、图片、日志、代码定位、历史导航 |
+| [运行卡](../../dolina-plugins/plugins/testlab/crates/testlab-ui/src/run_card.rs)与底栏 | 业务进度分组、状态文案、可用操作 | 消息容器、通用状态订阅、通知、运行引用 |
 | 测试设置和工程选择 | 环境检查项、平台识别、工程映射 | 配置容器、授权、凭据、目录选择、项目上下文 |
 
 迁移使用原有运行数据库和报告 ID。先给插件提供新路由，再将旧引用交给兼容适配器。一次安装只显示一个入口。对比读取两条独立引用，基准和本次各带项目、插件、运行、用例、尝试、步骤与证据 ID。点击「问 Agent 这一步」将两项引用放回正确对话的草稿，用户确认后才发送。
@@ -548,7 +548,7 @@ Dolina
   tests/                          组件快照、动作序列、业务与迁移测试
 ```
 
-上图表示职责划分。实际目录见 [Test Lab](../../dolina-testlab/README.md) 与[禅道](../../dolina-zentao/README.md) 两个独立仓库。服务源码分别位于 [packages/plugin](../../dolina-testlab/packages/plugin/) 和 [plugin](../../dolina-zentao/plugin/)。签发时将各自的预编译视图、业务文件和清单组成独立安装包。执行器、报告迁移与插件市场分发可以分别上线。
+上图表示职责划分。实际目录见 [Test Lab](../../dolina-plugins/plugins/testlab/README.md) 与[禅道](../../dolina-plugins/plugins/zentao/README.md) 两个插件目录。服务源码分别位于 [packages/plugin](../../dolina-plugins/plugins/testlab/packages/plugin/) 和 [plugin](../../dolina-plugins/plugins/zentao/plugin/)。签发时将各自的预编译视图、业务文件和清单组成独立安装包。执行器、报告迁移与插件市场分发可以分别上线。
 
 ## 12. 实施次序与退出条件
 
@@ -572,7 +572,7 @@ Dolina
 
 - 开发模式计划提供组件检查器，显示节点 ID、组件来源、布局约束、最近补丁和可用动作。文件变化后只重载目标插件，开发目录与正式安装隔离。生产模式不提供自动执行未审核代码的文件监听。
 - 静态测试覆盖缺组件、未知字段、超深树、超大图、恶意路径、重复动作、已禁用操作和跨窗口消息。协议回放覆盖乱序、撤权、超时、失联、同名插件、进程重启和旧数据。
-- 原生验收在同一隔离窗口切换宽窄尺寸、明暗主题、减少动效、键盘和鼠标。逐一记录场景、触发、期望、实际、截图或录屏。既有 Test Lab 场景清单见 [UI 验收记录](../../dolina-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md)。不能用组件树测试替代实机验收。
+- 原生验收在同一隔离窗口切换宽窄尺寸、明暗主题、减少动效、键盘和鼠标。逐一记录场景、触发、期望、实际、截图或录屏。既有 Test Lab 场景清单见 [UI 验收记录](../../dolina-plugins/plugins/testlab/docs/TEST_LAB_UI_ACCEPTANCE.md)。不能用组件树测试替代实机验收。
 - 验证独立发布时固定宿主构建摘要，修改插件页的列顺序与动作，更新安装包并打开，记录前后宿主摘要一致。升级途中分别模拟未保存表单、测试运行、凭据到期、进程崩溃与数据库迁移失败。
 - 真实设备或模拟器覆盖 iOS 和 Android。真实模型只用于确认对话选工具、跨轮引用和诊断。调度、页面回放、组件校验和故障注入优先离线。禅道写入使用模拟服务，真实写入另经用户确认。
 

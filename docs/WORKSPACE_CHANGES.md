@@ -295,7 +295,7 @@ stateDiagram-v2
 
 回执要求 `requestId, providerInstance, runId, status, actualTargets[], planDigest, reportRef, reportDigest`，每个实际目标记录检出版本、源码清单或可追溯构建产物摘要。宿主核对请求与实测对象，禁止回显传入摘要冒充实测。请求键绑定候选、验证计划、环境和尝试。不明确的结果沿用原请求查询。用户明确要求重测生成新尝试，并废止旧交付批准。
 
-**当前兼容性。** Test Lab 0.2.6 的[清单](../../dolina-testlab/packages/plugin/dolina-plugin.json)已有 `run` 作业以及 `run_start / run_status / run_report / run_cancel`。其[源码解析](../../dolina-testlab/packages/plugin/dist/source-config.mjs)在已绑定仓库中按 revision 解析 iOS 或 Android 构建，多仓中有的仓库可能使用自己的 HEAD。[构建执行器](../../dolina-testlab/packages/plugin/dist/source-run.mjs)检出确定的提交并记录每端构建来源。私有补丁、宿主临时路径和只在私有仓库存在的提交不能直接作为插件已绑定源码。
+**当前兼容性。** Test Lab 0.2.6 的[清单](../../dolina-plugins/plugins/testlab/packages/plugin/dolina-plugin.json)已有 `run` 作业以及 `run_start / run_status / run_report / run_cancel`。其[源码解析](../../dolina-plugins/plugins/testlab/packages/plugin/dist/source-config.mjs)在已绑定仓库中按 revision 解析 iOS 或 Android 构建，多仓中有的仓库可能使用自己的 HEAD。[构建执行器](../../dolina-plugins/plugins/testlab/packages/plugin/dist/source-run.mjs)检出确定的提交并记录每端构建来源。私有补丁、宿主临时路径和只在私有仓库存在的提交不能直接作为插件已绑定源码。
 
 1. 先接现有路径。测试已登记的确切版本时逐端核对实际提交与被测树。只有环境接口测试且无法证明部署版本时，显示“环境验证通过，候选版本未核对”。不得据此解除候选必测项。
 2. 独立副本联调增加可选的按候选验证能力。宿主发布只读、限时、限定插件和任务的产物句柄。在独立构建目录按已审清单重建，验证源码树，再构建、记录产物及安装回执。拒绝外部任意路径和脚本。每端都需要匹配，任一端回退或缺失即保留缺口。
@@ -314,7 +314,7 @@ stateDiagram-v2
 | 交付 | 用户确认导出或接回，记录回执及适用版本 | 仅导出可生成备注草稿，不将 Bug 标记为已解决 |
 | 写回 | 显示事项、操作、说明、已验证版本和报告。用户可修改或跳过，按次确认 | 重新取事项核对。发生变化需重审，回执不明不得自动补发 |
 
-沿用[禅道适配器](../../dolina-zentao/README.md)与宿主 `begin_write → Confirmation → commit` 的受控流程。用户修改说明后按最终内容重新生成指纹。项目、站点、插件切换或授权过期，旧批准失效。没有团队可访问的报告地址时只传脱敏摘要，禁止上传本地路径、完整源码或凭据。实际解决动作需符合项目的交付条件，不能由模型或测试结果自动触发。
+沿用[禅道适配器](../../dolina-plugins/plugins/zentao/README.md)与宿主 `begin_write → Confirmation → commit` 的受控流程。用户修改说明后按最终内容重新生成指纹。项目、站点、插件切换或授权过期，旧批准失效。没有团队可访问的报告地址时只传脱敏摘要，禁止上传本地路径、完整源码或凭据。实际解决动作需符合项目的交付条件，不能由模型或测试结果自动触发。
 
 画布将上述步骤保存为有版本的声明式团队模板。限定步骤类型、允许传递字段和前置条件。建议最多两次自动返工，达到上限转人工，同一候选失败时不自动重测。只有显式授权且预算可用的步骤可自动推进。没有成本数据时只按次数、时限和并发约束，不能承诺金额上限。重启后从已证实完成的步骤恢复，节点定义变化生成新模板版本。
 

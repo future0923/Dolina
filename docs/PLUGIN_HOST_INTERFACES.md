@@ -2,9 +2,9 @@
 
 2026-12-12 · 本文用于把旧宿主接口逐项映射到 [原生 SDK](PLUGIN_NATIVE_SDK.md)。§2 保留历史问题编号，§3 记录进程兼容方案。原生插件可以直接绘制 GPUI，受控业务操作统一走宿主接口。
 
-[Test Lab](../../dolina-testlab/README.md) 和[禅道](../../dolina-zentao/README.md) 已分别迁至独立源码仓库。本文按三个仓库并列放置给出相对路径，命令从 Dolina 根目录执行。两者需要的宿主服务必须公开给所有符合版本、能力和授权范围的提供方。声明式包只能使用已开放的进程接口。
+[Test Lab](../../dolina-plugins/plugins/testlab/README.md) 和[禅道](../../dolina-plugins/plugins/zentao/README.md) 在同一个插件仓库维护。本文按 `Dolina` 和 `dolina-plugins` 并列放置给出相对路径，命令从 Dolina 根目录执行。两者需要的宿主服务必须公开给所有符合版本、能力和授权范围的提供方。声明式包只能使用已开放的进程接口。
 
-相关文档：[插件平台](PLUGIN_PLATFORM.md)、[Test Lab 总体设计](../../dolina-testlab/docs/TEST_LAB_DESIGN.md)、[Test Lab 实施规格](../../dolina-testlab/docs/TEST_LAB_IMPLEMENTATION.md)。
+相关文档：[插件平台](PLUGIN_PLATFORM.md)、[Test Lab 总体设计](../../dolina-plugins/plugins/testlab/docs/TEST_LAB_DESIGN.md)、[Test Lab 实施规格](../../dolina-plugins/plugins/testlab/docs/TEST_LAB_IMPLEMENTATION.md)。
 
 ## 实现进度（2026-12-12）
 
@@ -81,7 +81,7 @@
 
 ### 2.2 禅道（任务来源）
 
-下表记录改造前的专用逻辑。现在 [禅道](../../dolina-zentao/plugin) 和 [事件工单](../examples/plugins/incident-desk) 共用 `taskSource` 声明与宿主确认流程。禅道使用逐次确认，事件工单保留连接级编号限制。当前接口与兼容规则见 §3.10。
+下表记录改造前的专用逻辑。现在 [禅道](../../dolina-plugins/plugins/zentao/plugin) 和 [事件工单](../examples/plugins/incident-desk) 共用 `taskSource` 声明与宿主确认流程。禅道使用逐次确认，事件工单保留连接级编号限制。当前接口与兼容规则见 §3.10。
 
 | # | 位置 | 改造前写死的内容 | 改成 | 接口 |
 |---|---|---|---|---|
@@ -271,7 +271,7 @@
 
 Worker `^1.8` 的任务来源声明 `taskConnection: "sharedPassword"` 和 `task`。它允许给既有类型、连接字段和操作配置名称、编号前缀、状态限制及提示词。Worker `^1.9` 进一步支持自定义类型、字段、操作和可选的会话复用。低版本清单使用扩展字段会被拒绝。
 
-[禅道](../../dolina-zentao/plugin/dolina-plugin.json) 使用纯 Rust 任务来源，遵循[原生清单校验](../crates/dolina/src/plugins/review.rs)。Worker 示例见[离线事件工单](../examples/plugins/incident-desk/dolina-plugin.json)和 [Worker Schema](../sdk/typescript/worker-manifest.schema.json)。两类都使用[事项字段校验](../crates/dolina_plugin_api/src/task_spec.rs)。
+[禅道](../../dolina-plugins/plugins/zentao/plugin/dolina-plugin.json) 使用纯 Rust 任务来源，遵循[原生清单校验](../crates/dolina/src/plugins/review.rs)。Worker 示例见[离线事件工单](../examples/plugins/incident-desk/dolina-plugin.json)和 [Worker Schema](../sdk/typescript/worker-manifest.schema.json)。两类都使用[事项字段校验](../crates/dolina_plugin_api/src/task_spec.rs)。
 
 | 声明 | 宿主与任务来源分工 |
 |---|---|
@@ -297,7 +297,7 @@ Worker `^1.8` 的任务来源声明 `taskConnection: "sharedPassword"` 和 `task
 
 同一来源只选择一条请求路径。未注册静态适配器时，获授权的 Worker 通过本机标准输入接收凭据。桌面组合可以静态链接 Rust 适配器，按插件 ID 和来源 ID 注册，绑定允许的安装快照指纹。重复注册、版本不匹配和无效注册会拒绝请求。切换适配器、快照或入口授权代次不能直接认领旧凭据。授权、凭据和最终确认由宿主执行，业务提交和回执核验由选中的实现负责。
 
-密码首尾空格保留，持久化使用系统钥匙串。测试文件凭据仅用于显式隔离的本机模拟环境。变更连接先验证再替换。断开会撤权、关闭旧会话、清除活动缓存，保留历史对话中已发送的副本。系统凭据删除失败会留下无密码的待处理记录，后续保存或断开时按当前修订复核。详细规则见[凭据和会话](../../dolina-zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md#44-凭据和会话)。
+密码首尾空格保留，持久化使用系统钥匙串。测试文件凭据仅用于显式隔离的本机模拟环境。变更连接先验证再替换。断开会撤权、关闭旧会话、清除活动缓存，保留历史对话中已发送的副本。系统凭据删除失败会留下无密码的待处理记录，后续保存或断开时按当前修订复核。详细规则见[凭据和会话](../../dolina-plugins/plugins/zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md#44-凭据和会话)。
 
 ## 4. Test Lab 插件侧
 
@@ -338,7 +338,7 @@ Worker `^1.8` 的任务来源声明 `taskConnection: "sharedPassword"` 和 `task
 | 实际宿主界面，离线数据 | 设置页忘记 `suite`，测试页在 `mall` 和 `single-app` 之间切换 | 首次 Enter 没有代选，取消保留数据。确认后只删除目标项目绑定。支持鼠标切换、方向键选中再回车、Esc 取消 |
 | 实际宿主和真实 Codex 对话 | 安装 `example.project-check`，核对两项上下文权限，执行类工具允许一次 | 单次工具调用检查 5 个目录，运行卡片显示 5/5。打开报告可查看目录名和来源对话 |
 | 实际宿主和本机模拟服务 | 连接禅道，查看待办和截图，输入 `t-311`，升级 0.8.0 后输入「研发需求 58」 | 显示正确任务、需求。更新后重新审核变动的任务入口，保留原输入框授权。结束后已断开模拟连接 |
-| 离线自动化 | `cargo test -p dolina -p dolina_plugin_api`、`npm --prefix ../dolina-testlab test`、`node --test ../dolina-zentao/plugin/worker.test.mjs` | Rust 222 + 11 项通过，23 项忽略。Test Lab 5 组、禅道 2 组通过。三个示例清单均通过对应的 JSON Schema 校验 |
+| 离线自动化 | `cargo test -p dolina -p dolina_plugin_api`、`npm --prefix ../dolina-plugins/plugins/testlab test`、`node --test ../dolina-plugins/plugins/zentao/tests/legacy-worker/worker.test.mjs` | Rust 222 + 11 项通过，23 项忽略。Test Lab 5 组、禅道 2 组通过。三个示例清单均通过对应的 JSON Schema 校验 |
 
 **边界**  本轮未跑真实 iOS、Android 构建和探索全链路，没有重新验收全部测试报告场景或逐帧核验动画，没有向真实禅道提交数据。项目切换只调整报告页上下文，重新从侧栏进入仍按对话项目定位。非当前项目展示上次识别的摘要，打开该项目后再刷新。源码识别只扫描本机项目已选目录，不自动克隆远程仓库。Git 识别成功与具备完整构建配置是两个独立条件。
 
@@ -347,9 +347,9 @@ Worker `^1.8` 的任务来源声明 `taskConnection: "sharedPassword"` 和 `task
 以下记录对应禅道 0.9.0 和当时的隔离安装。使用独立数据目录、虚构口令和回环服务，没有调用模型，没有连接或写入真实禅道。0.9.1 的逐次授权另行验证。
 
 - [事件工单](../examples/plugins/incident-desk)在宿主中完成安装、连接、列表、按别名读取、自定义操作草稿、校验接手人工号、模拟回执和断开。Agent 工具通过协议直接调用，未向模型发送事项。
-- 禅道 0.9.0 通过宿主连接测试。当前版本的复验入口见[原生联测](../../dolina-zentao/script/check-sources.sh)。仅测试连接不保存，保存时重新验证一次。保存后的列表、详情、同号查询和图片读取未增加登录次数。模拟失效后下一次读取仅增加一次登录，输错口令不覆盖已保存连接，断开后禁止继续读取。宿主测试写入次数为零。
+- 禅道 0.9.0 通过宿主连接测试。当前版本的复验入口见[原生联测](../../dolina-plugins/plugins/zentao/script/check-sources.sh)。仅测试连接不保存，保存时重新验证一次。保存后的列表、详情、同号查询和图片读取未增加登录次数。模拟失效后下一次读取仅增加一次登录，输错口令不覆盖已保存连接，断开后禁止继续读取。宿主测试写入次数为零。
 - Worker 独立模拟服务测试覆盖登录后 Cookie 轮换、并发读取、模拟时钟超过五分钟、换账号、403、服务离线、写回前失效和提交后丢失回执。丢失回执用例只收到一次提交。测试用例中写入仅发生在本地模拟服务内。
-- 两个 Worker 示例均通过 CLI 和生成的 JSON Schema 校验。Rust 默认测试宿主 223 项和插件 API 11 项通过，26 项默认忽略。另行运行了上述两项隔离 Worker 集成测试和 [Test Lab 回归](../../dolina-testlab/docs/TEST_LAB_UI_ACCEPTANCE.md)。凭据和请求边界见[禅道实现](../../dolina-zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md#44-凭据和会话)。
+- 两个 Worker 示例均通过 CLI 和生成的 JSON Schema 校验。Rust 默认测试宿主 223 项和插件 API 11 项通过，26 项默认忽略。另行运行了上述两项隔离 Worker 集成测试和 [Test Lab 回归](../../dolina-plugins/plugins/testlab/docs/TEST_LAB_UI_ACCEPTANCE.md)。凭据和请求边界见[禅道实现](../../dolina-plugins/plugins/zentao/docs/ZENTAO_PLUGIN_IMPLEMENTATION.md#44-凭据和会话)。
 
 ### 6.3 逐次确认的清单校验（2026-12-12）
 

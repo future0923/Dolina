@@ -5,7 +5,7 @@ description: 创建、修改、迁移、调试和打包 Dolina 插件，或改�
 
 # 开发 Dolina 插件
 
-先定位用户实际使用的仓库和包。读取 `dolina-plugin.json`、构建入口及本次相关的测试。下文命令从 Dolina 主仓根目录运行。相邻的 `../dolina-plugins/plugins/<插件>` 是官方分发源码，独立开发仓可能更早或更新。当前两款插件与宿主一起开发，变更接口时同步更新实现、模板、示例和测试，不为未发布的旧写法添加兼容分支。先比较差异，需要同步时只移植对应改动。安装快照、市场归档和开发源码分别核实。
+先定位用户实际使用的仓库和包。读取 `dolina-plugin.json`、构建入口及本次相关的测试。下文命令从 Dolina 主仓根目录运行。两款官方插件只在相邻仓库 `../dolina-plugins/plugins/` 下开发，测试和发行直接使用同一份源码。只改插件时在 `dolina-plugins` 提交。宿主接口有变化时，同时核对两边的实现、模板、示例和测试。安装快照、市场归档和当前源码分别核实。
 
 通用插件的提示词、技能、工具说明、脚手架和默认规则只使用中性示例。不得嵌入真实项目名、业务约束、标识或设备信息。普通能力咨询不读取项目历史，不从历史推断用户当前需求。按明确任务查询经验，验证无条件预检、无关查询和跨项目隔离。
 
@@ -18,7 +18,7 @@ description: 创建、修改、迁移、调试和打包 Dolina 插件，或改�
 | 添加技能、菜单、模型、Agent、快捷键、草稿命令 | 查 [注册表](../../../crates/dolina/src/plugins/registry.rs) 和 [声明式清单](../../../docs/schemas/dolina-plugin-v1.json)。参考 [Release Kit](../../../examples/plugins/release-kit)。草稿命令只填入输入框。 |
 | 提供 Agent 可调用的工具、项目服务或运行报告 | 用 `execution: declarative` 配合 `mcpServers` 和 `tools`。对照 [项目检查](../../../examples/plugins/project-check) 和 [宿主接口](../../../docs/PLUGIN_HOST_INTERFACES.md)。[Project Lens](../../../examples/rust/project-lens) 展示 Rust 子进程。Test Lab 使用 Node 服务配合 Rust 界面。 |
 | 执行命令、观察发送前事件、贡献受控视图或自动化扩展点 | 采用 [Worker 开发指南](../../../docs/PLUGIN_WORKER_DEV.md)、[Worker Schema](../../../sdk/typescript/worker-manifest.schema.json) 和 [SDK 类型](../../../sdk/typescript/index.d.ts)。示例见 [计数器](../../../examples/plugins/trusted-worker)、[侧栏](../../../examples/plugins/project-board)、[输入框](../../../examples/plugins/screenshot)。 |
-| 用 Rust 实现待办、登录、写回与相关输入入口 | 核对 [原生任务清单校验](../../../crates/dolina/src/plugins/review.rs)、[任务接口](../../../crates/dolina_gpui/src/task.rs) 和 [原生任务适配](../../../crates/dolina/src/task_sources/native.rs)。可参考官方分发仓的禅道。 |
+| 用 Rust 实现待办、登录、写回与相关输入入口 | 核对 [原生任务清单校验](../../../crates/dolina/src/plugins/review.rs)、[任务接口](../../../crates/dolina_gpui/src/task.rs) 和 [原生任务适配](../../../crates/dolina/src/task_sources/native.rs)。可参考官方插件仓库的禅道。 |
 | 自定义原生窗口内容、页面、消息卡或事项布局 | 查 [桌面导出](../../../crates/dolina_gpui/src/desktop.rs)、[服务视图](../../../crates/dolina_gpui/src/surface.rs)、[原生 SDK](../../../docs/PLUGIN_NATIVE_SDK.md) 和 [构建流程](../../../sdk/desktop/BUILD.md)。核对 `desktop-module.json` 的 `surfaces`、`tasks` 与实际导出。 |
 | 计划、后台执行、取消与找回 | 查 [任务协议](../../../docs/PLUGIN_JOBS.md) 和 [Worker 任务示例](../../../examples/plugins/scheduled-check)。验证去重、重启找回、取消、终态与授权失效。后台执行不得等待对话回答。 |
 
@@ -50,20 +50,27 @@ cargo test --locked -p dolina_plugin_api -p dolina_plugin_sdk
 
 ### 两款插件的验证入口
 
-- 禅道开发仓是 `../dolina-zentao`，分发源码在 `../dolina-plugins/plugins/zentao`。核对 `src`、`ui/src` 和 `plugin/dolina-plugin.json`。运行 `(cd ../dolina-zentao && bash script/check-sources.sh)`，覆盖本地模拟登录、读取、写回逐次确认、撤权及无 Node 环境。
-- Test Lab 开发仓是 `../dolina-testlab`，分发源码在 `../dolina-plugins/plugins/testlab`。核对 `packages/plugin` 中的 MCP 服务、技能与工程模板，以及开发仓的 `packages/testlab`。同步两份技能的编写流程和实际工具能力，保留各仓独有的服务说明。验证项目预检、弹窗规则、设备复用、数据恢复、经验隔离及调试和正式回归的验收边界。自动化编写先做只读预检。目标明确且权限足够时直接写入和调试，只有范围、验收或数据影响需要用户决定时才提一次方案，并沿用已确认的决定。验证取消后文件不变、通过后生成可复跑的清单、调试不进入首页与正式统计、双端必验项不能互相补齐，以及数据恢复失败阻止下一次写入。用例清单和主动发现只属于插件，宿主不解释业务名或执行项目脚本。开发源的 MySQL 驱动须用 stage-native.mjs 装配为自包含文件后再同步分发，避免安装时依赖开发目录。
-- 从开发仓分别验证源码与分发目录，验证设备代理时先用 release 构建 testlab-capture，检查服务包内代理和 writer 的平台、可执行权限及摘要。用隔离的回环地址执行 test/network.test.mjs，覆盖显式启动、项目和团队隔离、脱敏及步骤归属。用 test/run.test.mjs 验证全程截图、lab.sensitive 片段和日志，禁止自动修改日用代理和设备信任。完整的桌面和写入交接验证见该仓 `script/check-desktop.sh`。
+- 禅道位于 `../dolina-plugins/plugins/zentao`。核对 `src`、`ui/src` 和 `plugin/dolina-plugin.json`。运行 `script/check-sources.sh`，覆盖本地模拟登录、读取、写回逐次确认、撤权及无 Node 环境。需要回归 Worker 时运行 `script/check-worker.sh`，其中的历史样本只在测试中使用。
+- Test Lab 位于 `../dolina-plugins/plugins/testlab`。核对 `packages/plugin` 中的 MCP 服务、技能与工程模板。工作区 `@dolina/testlab` 直接使用 `packages/plugin/templates/project/kit`。验证项目预检、弹窗规则、设备复用、数据恢复、经验隔离及调试和正式回归的验收边界。自动化编写先做只读预检。目标明确且权限足够时直接写入和调试，只有范围、验收或数据影响需要用户决定时才提一次方案，并沿用已确认的决定。验证取消后文件不变、通过后生成可复跑的清单、调试不进入首页与正式统计、双端必验项不能互相补齐，以及数据恢复失败阻止下一次写入。用例清单和主动发现只属于插件，宿主不解释业务名或执行项目脚本。团队代码在 `team/`。打包与签名前校验都通过 `script/bundle-driver.mjs` 生成自包含驱动，勿把生成文件写回源码。
+- 分别验证源码与临时装配的服务目录，验证设备代理时先用 release 构建 testlab-capture，检查服务包内代理和 writer 的平台、可执行权限及摘要。用隔离的回环地址执行 test/network.test.mjs，覆盖显式启动、项目和团队隔离、脱敏及步骤归属。用 test/run.test.mjs 验证全程截图、lab.sensitive 片段和日志，禁止自动修改日用代理和设备信任。完整的桌面和写入交接验证见该仓 `script/check-desktop.sh`。
+
+以下联测使用 Node 24–26 和本机已缓存的 Rust 依赖。首次开发或依赖锁变化时先在 Test Lab 目录执行 `npm ci` 和 `npm ci --prefix team --include=dev`。MySQL 集成测试只使用独立的临时本机数据库，运行前核实测试配置。
 
 ```sh
 (
-  cd ../dolina-testlab || exit 1
-  node --test test/user-input.test.mjs test/run.test.mjs test/workflow.test.mjs &&
-  TESTLAB_STAGED_PLUGIN=../dolina-plugins/plugins/testlab/packages/plugin \
-    node --test --test-name-pattern='workflow|verified project lesson|Playwright manual|manual login|manual signals|ordinary completion' test/user-input.test.mjs test/run.test.mjs &&
-  TESTLAB_STAGED_PLUGIN=../dolina-plugins/plugins/testlab/packages/plugin node --test test/workflow.test.mjs &&
-  TESTLAB_QA_NODE_MODULES="$PWD/node_modules" python3 script/test-plugin-compat.py ../dolina-plugins/plugins/testlab/packages/plugin
+  set -e
+  export CARGO_TARGET_DIR="$PWD/target"
+  cd ../dolina-plugins/plugins/zentao
+  bash script/check-sources.sh
+  bash script/check-worker.sh
+  cd ../testlab
+  npm test
+  bash script/check-desktop.sh
+  bash script/check-package.sh
 )
 ```
+
+构建独立服务包时在 Test Lab 目录执行 `node script/build-native.mjs`，然后执行 `node script/stage-native.mjs <新目录>`。用 `TESTLAB_STAGED_PLUGIN` 指向该目录运行回归，交接用例还要指定 `TESTLAB_HANDOFF_BIN`。不要把 `packages/plugin` 当作已打包的服务。
 
 ### 其他检查
 

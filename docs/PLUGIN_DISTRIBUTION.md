@@ -40,15 +40,15 @@
 
 ### Test Lab
 
-完整发行包同时携带[测试视图](../../dolina-testlab/crates/testlab-ui/README.md)、[服务文件](../../dolina-testlab/packages/plugin/)、技能和 `bin/testlab-writer`。安装后按项目范围启用，即可使用工作区、对话卡片、设备和报告。只安装旧服务目录能提供它声明的工具，缺少原生页面模块。
+完整发行包同时携带[测试视图](../../dolina-plugins/plugins/testlab/crates/testlab-ui/README.md)、[服务文件](../../dolina-plugins/plugins/testlab/packages/plugin/)、技能和 `bin/testlab-writer`。安装后按项目范围启用，即可使用工作区、对话卡片、设备和报告。只安装旧服务目录能提供它声明的工具，缺少原生页面模块。
 
-服务使用[宿主管理的 Node](PLUGIN_NODE_RUNTIME.md)，测试工程提供 Playwright 等依赖。首次移动端测试可让 Agent 调用 `agent_device_prepare`，用户授权后由插件安装锁定的 agent-device。需要能访问依赖源或已有离线缓存。接口用例不需要安装驱动。详见[移动设备运行](../../dolina-testlab/docs/TEST_LAB_DEVICE.md)。构建被测 App 时仍可能运行 Xcode 或 Gradle 工具链。安装插件本身无需用户编译 Rust。已经切换到 Rust 写入进程的项目要用带 `bin/testlab-writer` 的完整服务包。更新插件不会自动迁移项目数据库。
+服务使用[宿主管理的 Node](PLUGIN_NODE_RUNTIME.md)，测试工程提供 Playwright 等依赖。首次移动端测试可让 Agent 调用 `agent_device_prepare`，用户授权后由插件安装锁定的 agent-device。需要能访问依赖源或已有离线缓存。接口用例不需要安装驱动。详见[移动设备运行](../../dolina-plugins/plugins/testlab/docs/TEST_LAB_DEVICE.md)。构建被测 App 时仍可能运行 Xcode 或 Gradle 工具链。安装插件本身无需用户编译 Rust。已经切换到 Rust 写入进程的项目要用带 `bin/testlab-writer` 的完整服务包。更新插件不会自动迁移项目数据库。
 
-启用[团队 MySQL 共享](../../dolina-testlab/docs/TEST_LAB_MYSQL.md)时，由管理员部署服务并使用插件包中的 `dist/admin.mjs` 和宿主提供的 Node 绑定项目。成员在对话中查询、取回和运行。取回代码、准备依赖、执行与发布各自检查授权。首次准备需要能访问依赖源或已有缓存。
+启用[团队 MySQL 共享](../../dolina-plugins/plugins/testlab/docs/TEST_LAB_MYSQL.md)时，在「测试」页按项目连接 MySQL，管理员在团队页开通成员账号。成员可在测试页更新、运行和发布用例。取回代码、准备依赖、执行与发布各自检查授权。首次准备需要能访问依赖源或已有缓存。
 
 ### 禅道
 
-[禅道](../../dolina-zentao/plugin/dolina-plugin.json) 使用纯 Rust 原生任务来源。发行包只包含清单、原生模块与签名。登录、读取、写回和 GPUI 布局均由 Rust 实现，无需 Node.js。安装时确认原生权限、网络和所需入口，使用专用连接表单填写站点与凭据。写回前逐次确认，普通问答不能代替确认。缺少适配器或审核快照不匹配时拒绝访问。
+[禅道](../../dolina-plugins/plugins/zentao/plugin/dolina-plugin.json) 使用纯 Rust 原生任务来源。发行包只包含清单、原生模块与签名。登录、读取、写回和 GPUI 布局均由 Rust 实现，无需 Node.js。安装时确认原生权限、网络和所需入口，使用专用连接表单填写站点与凭据。写回前逐次确认，普通问答不能代替确认。缺少适配器或审核快照不匹配时拒绝访问。
 
 ## 3. 更新、换目录与回退
 
@@ -83,9 +83,9 @@ Test Lab 和禅道声明 `runtime.node` 为 `>=24 <27`。为兼容移动测试�
 
 ### 按插件单独编译与签发
 
-以下供开发和发布使用。独立仓库分别提供 [Test Lab 发布脚本](../../dolina-testlab/script/package-desktop.sh) 和 [禅道发布脚本](../../dolina-zentao/script/package-desktop.sh)，可由发行方在受控构建机上执行。每个脚本均接收同次导出的 SDK 目录、客户端路径、发行私钥文件路径和新的 `.dolina` 输出路径。发布方应审核脚本和源码后再使用签名环境，限制私钥访问。
+以下供开发和发布使用。首次构建 Test Lab 时，在 `dolina-plugins/plugins/testlab` 执行 `npm ci --prefix team --include=dev`。插件仓库提供 [Test Lab 发布脚本](../../dolina-plugins/plugins/testlab/script/package-desktop.sh) 和 [禅道发布脚本](../../dolina-plugins/plugins/zentao/script/package-desktop.sh)，可由发行方在受控构建机上执行。每个脚本均接收同次导出的 SDK 目录、客户端路径、发行私钥文件路径和新的 `.dolina` 输出路径。发布方应审核脚本和源码后再使用签名环境，限制私钥访问。
 
-如需分离编译与签名，插件作者使用[模块构建器](../sdk/desktop/module.mjs)。以下以禅道为例，在它的独立仓库根目录执行。
+如需分离编译与签名，插件作者使用[模块构建器](../sdk/desktop/module.mjs)。以下以禅道为例，在 `dolina-plugins/plugins/zentao` 目录执行。
 
 ```bash
 release="/path/to/desktop-release"
@@ -102,7 +102,7 @@ node "$release/sdk/pack.mjs" --client "$release/Dolina.app" \
   --key "$publisher_key" --out "$build/zentao.dolina"
 ```
 
-Test Lab 的 `--service` 指向[组装脚本](../../dolina-testlab/script/stage-native.mjs)生成的完整服务目录，内含目标平台的写入程序及摘要。辅助程序需先完成平台签名再生成摘要。每个插件分别出包，改变页面布局或业务逻辑时仅需重新发布该插件。客户端切换 ABI 时，应同步准备适用的插件版本。
+Test Lab 的 `--service` 指向[组装脚本](../../dolina-plugins/plugins/testlab/script/stage-native.mjs)生成的完整服务目录，内含目标平台的写入程序及摘要。辅助程序需先完成平台签名再生成摘要。每个插件分别出包，改变页面布局或业务逻辑时仅需重新发布该插件。客户端切换 ABI 时，应同步准备适用的插件版本。
 
 ### 文件和信任检查
 
@@ -122,7 +122,7 @@ Test Lab 的 `--service` 指向[组装脚本](../../dolina-testlab/script/stage-
 
 ### 旧式静态组合
 
-旧的[双插件发行脚本](../../dolina-zentao/script/package-combined-macos.sh)将业务库链接进客户端，另交付进程包 `testlab.tar` 和 `zentao.tar`。它用 `DOLINA_PACKAGED_PLUGINS` 指定随包目录，配套[成品预检](../../dolina-zentao/script/check-distribution.mjs)和[历史试装记录](PLUGIN_INTEGRATION_REVIEW.md#2026-12-12-成品安装与团队使用验收)仅覆盖该方案。此类客户端更新静态代码仍需重新构建、安装并启动新版。普通进程包更新本身无法更换静态页面。
+旧的[双插件发行脚本](../../dolina-plugins/plugins/zentao/script/package-combined-macos.sh)将业务库链接进客户端，另交付进程包 `testlab.tar` 和 `zentao.tar`。它用 `DOLINA_PACKAGED_PLUGINS` 指定随包目录，配套[成品预检](../../dolina-plugins/plugins/zentao/script/check-distribution.mjs)和[历史试装记录](PLUGIN_INTEGRATION_REVIEW.md#2026-12-12-成品安装与团队使用验收)仅覆盖该方案。此类客户端更新静态代码仍需重新构建、安装并启动新版。普通进程包更新本身无法更换静态页面。
 
 ### 签名桌面包市场
 

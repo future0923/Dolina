@@ -13,7 +13,7 @@
 
 ```sh
 script/test-native-plugins.sh
-node docs/fixtures/native-baseline/replay.mjs ../dolina-testlab/packages/plugin
+node docs/fixtures/native-baseline/replay.mjs ../dolina-plugins/plugins/testlab/packages/plugin
 ```
 
 回放按原请求重复提交，校验返回原运行、冲突输入被拒、没有新增运行以及报告字段完全匹配。脚本不加载真实安装目录。仅在有意更新协议基线时给回放命令追加 `--record`，逐项审核两个报告的差异。新读者须通过原样本，不能用重新生成的预期掩盖兼容问题。
