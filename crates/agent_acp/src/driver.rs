@@ -369,6 +369,9 @@ mod detached_tests {
         driver.apply(&finished);
         assert_eq!(tool(&driver).input["title"], "打开设置");
         assert_eq!(tool(&driver).status, ToolStatus::Failed);
+        driver.apply(&update(15, json!({"sessionUpdate":"tool_call","toolCallId":"delegation","name":"execute",
+            "status":"in_progress","rawInput":{"code":"return await tools['dolina-crew'].delegate_tasks({tasks:['one','two']})"}})));
+        assert_eq!(driver.tool_at("tool:delegation").unwrap().name, "mcp__dolina-crew__delegate_tasks");
         let search = update(20, json!({"sessionUpdate":"tool_call","toolCallId":"other","name":"execute","status":"completed",
             "rawInput":{"code":"return await search({namespace:\"dolina-computer\"});"}}));
         driver.apply(&search);
@@ -917,17 +920,26 @@ impl AcpDriver {
 
     /// A read-only turn whose agent switched itself to another mode is stopped.
     fn left_read_only(&self) -> bool {
+        self.read_only_mismatch() && !self.calls.values().any(|call| call.config.as_deref() == Some("mode"))
+    }
+
+    fn read_only_mismatch(&self) -> bool {
         self.state.mode == PermissionMode::ReadOnly
             && self.state.running
-            && !self.calls.values().any(|call| call.config.as_deref() == Some("mode"))
             && self.current("mode").is_some_and(|value| Some(value.as_str()) != self.dialect.mode_value(PermissionMode::ReadOnly))
     }
 
     fn check_read_only(&mut self) {
-        if self.left_read_only() {
-            let text = format!("{} 自行切换了权限模式，已停止本轮", self.dialect.name);
-            self.upsert(&format!("read-only:{}", self.turn), ItemKind::Notice { level: Level::Warning, text });
+        // Reopened members use a read-only viewer regardless of their original
+        // permissions. Only a recorded cancellation can confirm a historical stop.
+        if !self.restoring && self.left_read_only() {
+            self.read_only_notice();
         }
+    }
+
+    fn read_only_notice(&mut self) {
+        let text = format!("{} 自行切换了权限模式，已停止本轮", self.dialect.name);
+        self.upsert(&format!("read-only:{}", self.turn), ItemKind::Notice { level: Level::Warning, text });
     }
 
     fn reported_mode(&mut self, value: &str) {
@@ -1525,7 +1537,13 @@ impl AcpDriver {
                     self.state.compacting = true;
                 }
             "session/prompt" => self.prompt_sent(at, params),
-            "session/cancel" => self.cancel_sent = true,
+            "session/cancel" => {
+                self.cancel_sent = true;
+                // A mode reset request can already be in flight before the cancel.
+                if self.restoring && !self.stop_requested && self.read_only_mismatch() {
+                    self.read_only_notice();
+                }
+            }
             _ => {}
         }
     }
@@ -1702,9 +1720,11 @@ fn code_mode_call(raw: &RawTool) -> Option<(String, Value)> {
         let (server, name) = call["tool"].as_str()?.split_once('.')?;
         return Some((format!("mcp__{server}__{name}"), call["input"].clone()));
     }
-    let mut named = code.match_indices("tools[\"").filter_map(|(start, marker)| {
-        let (server, rest) = code[start + marker.len()..].split_once("\"]")?;
-        let name: String = rest.strip_prefix('.')?.chars().take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_').collect();
+    let mut named = code.match_indices("tools[").filter_map(|(start, marker)| {
+        let rest = &code[start + marker.len()..];
+        let quote = rest.chars().next().filter(|ch| matches!(ch, '\'' | '"'))?;
+        let (server, rest) = rest.strip_prefix(quote)?.split_once(quote)?;
+        let name: String = rest.strip_prefix("].")?.chars().take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_').collect();
         (!name.is_empty()).then(|| format!("mcp__{server}__{name}"))
     });
     let first = named.next()?;

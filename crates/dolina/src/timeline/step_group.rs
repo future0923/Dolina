@@ -94,6 +94,7 @@ fn classify(session: &Session, index: usize, item: &Item, tool: &Tool) -> Option
     if item.watch.is_some()
         || answered_question(tool).is_some()
         || crew_call(tool).is_some()
+        || subagents::team_call(item).is_some()
         || subagent(tool)
         || crate::extensions::images::has_records(&tool.output)
         || image_panel(tool)
@@ -105,7 +106,7 @@ fn classify(session: &Session, index: usize, item: &Item, tool: &Tool) -> Option
         let closing = match card_display(session.project(), &session.items, index) {
             CardDisplay::Default => false,
             CardDisplay::Append => true,
-            CardDisplay::Replace | CardDisplay::Covered => return None,
+            CardDisplay::Group(_) | CardDisplay::Replace | CardDisplay::Covered => return None,
         };
         let kind = if name == "view_image" && image_server(server) { Member::Image } else { Member::Mcp };
         return Some(Call { kind, closing, note });

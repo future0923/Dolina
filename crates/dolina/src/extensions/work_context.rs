@@ -5,7 +5,7 @@ use agent_core::{ItemKind, ToolStatus};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-pub(crate) const MEMBER: &str = "围绕分配给你的目标，在已有权限、材料和目录内自主排查。先核对前置条件、备选方案和验收方法，解除阻塞后回到分配的目标。失败时核实首个错误，换有依据的方法验证，别原样重试。交付前逐项核对，按要求的格式返回已完成、验证证据、未完成项和需主智能体判断的问题。不要自行扩权、委派或替用户批准。";
+pub(crate) const MEMBER: &str = "围绕分配给你的目标，沿用主会话传达的有效授权和限制，范围内直接执行、核验并清理本次残留。新增决定或审批交回主智能体。先核对前置条件、备选方案和验收方法，解除阻塞后回到分配的目标。失败时核实首个错误，换有依据的方法验证，别原样重试。交付前逐项核对，按要求的格式返回已完成、验证证据、未完成项和需主智能体判断的问题。不要自行扩权、委派或替用户批准。";
 
 pub(crate) fn member_rules(binding: Option<&super::plugin_task::Binding>) -> String {
     match binding {
@@ -495,9 +495,18 @@ mod tests {
                 placeholder: String::new(),
             },
         };
+        let mut general = task.clone();
+        general.spec.scope = Scope::Plugin;
+        let plugin_rules = member_rules(Some(&general));
+        assert!(plugin_rules.contains("不因操作类型另加确认"));
+        assert!(!plugin_rules.contains("业务代码"));
         let rules = member_rules(Some(&task));
         assert!(rules.contains(MEMBER) && rules.contains("业务代码") && rules.contains("fixture"));
         assert_eq!(member_rules(None), MEMBER);
+        for text in [rules.as_str(), plugin_rules.as_str(), MEMBER] {
+            assert!(text.contains("主会话传达的有效授权和限制"));
+            assert!(text.contains("审批交回主智能体"));
+        }
     }
 
     #[test]

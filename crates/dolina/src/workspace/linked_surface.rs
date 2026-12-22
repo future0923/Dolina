@@ -225,6 +225,7 @@ pub(crate) fn card_display<'a>(
     server: &str,
     call: ToolCall<'a>,
     previous: &mut dyn Iterator<Item = ToolCall<'a>>,
+    following: &mut dyn Iterator<Item = ToolCall<'a>>,
 ) -> CardDisplay {
     if call.state == CallState::Failed {
         return CardDisplay::Default;
@@ -240,7 +241,7 @@ pub(crate) fn card_display<'a>(
         return CardDisplay::Default;
     };
     surface.card_policy.map_or(CardDisplay::Append, |policy| {
-        policy(provider, call, previous)
+        policy(provider, call, previous, following)
     })
 }
 
@@ -384,6 +385,9 @@ fn navigate(provider: &Provider, action: Navigation, window: &mut Window, cx: &m
             return;
         }
         match action {
+            Navigation::Gallery { images, index, origin } => {
+                crate::attachments::preview_images(images, index, origin, window, cx);
+            }
             Navigation::Page { project, route } => {
                 ws.open_linked_page(
                     &provider.plugin,

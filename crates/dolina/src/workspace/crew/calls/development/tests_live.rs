@@ -94,10 +94,10 @@ fn real_builtin_development(cx: &mut TestAppContext) {
             s.set_approval(PermissionMode::AcceptEdits,cx);
             s.extension_overrides.memory_off = true;
             let prompt = concat!(
-                "用 dolina-crew 的 develop_parallel 派两位成员并行开发，tests=true。",
+                "开两个子智能体并行开发，各自在独立副本里跑单元测试并互审。",
                 "第一位只把 alpha.py 的 VALUE 改为本文件注释中的整数，第二位对 beta.py 做同样修改。",
-                "每人只替换数字，保留注释。不允许改测试。用 development_status 等到完成，再用编辑工具合并两份补丁。",
-                "禁止使用其他委派工具，不要自行替成员实现。合并后由外部验收，不要自己运行命令，简短回复。"
+                "每人只替换数字，保留注释。不允许改测试。等两人完成后，你再合并两份补丁。",
+                "不要自行替成员实现。合并后由外部验收，主会话不要自己运行命令，简短回复。"
             );
             assert!(s.submit(prompt.into(),crate::session::Submission::Send,project.clone(),false,cx));
         });
@@ -290,7 +290,7 @@ fn run_delegation(cx: &mut TestAppContext, project: PathBuf, agent: AgentKind) {
             s.extension_overrides.task = Some(task.clone());
             s.extra_dirs = dirs.to_vec();
             let prompt = format!(
-                "直接开两个子 Agent 并行看。第一位仅查看 {}/probe.txt，第二位仅查看 {}/probe.txt。各自返回文件中的完整字符串。不要改文件，主会话不要自己读取这两个文件。收到两份结果后仅回复这两个字符串。",
+                "直接开两个子 Agent 并行看。第一位检查 {}，第二位检查 {}。各自先确认目录里有哪些文件，再读取 probe.txt，简短说明核对结果，另起一段附上文件中的完整字符串。不要改文件，主会话不要自己读取这两个目录。收到两份结果后主会话仅回复这两个字符串。",
                 dirs[0].display(), dirs[1].display()
             );
             assert!(s.submit(prompt, Submission::Send, project.clone(), false, cx));
@@ -298,6 +298,7 @@ fn run_delegation(cx: &mut TestAppContext, project: PathBuf, agent: AgentKind) {
         parent
     });
     let mut concurrent = false;
+    let mut visible = false;
     wait_model(&mut window, "two temporary delegates", |window| {
         window.update(|window, cx| {
             window.render_frame(cx);
@@ -316,14 +317,66 @@ fn run_delegation(cx: &mut TestAppContext, project: PathBuf, agent: AgentKind) {
                 assert!(!child.may_delegate());
             }
             concurrent |= calls.len() == 2 && calls.iter().all(|c| c.session.read(cx).is_running());
+            visible |= state.development_log.iter().any(|(&anchor, team)| {
+                team.progress.delegated && team.members.len() == 2 && !calls.is_empty()
+                    && window.try_find(("agent-log", anchor)).is_some()
+            });
             if state.turns() == 0 || state.status() != Status::Idle || !calls.is_empty() {
                 return false;
             }
             let (answer, _) = reply(state, 0);
             eprintln!("{} concurrent={concurrent} answer={answer}", agent.descriptor().id);
             assert!(concurrent && values.iter().all(|value| answer.contains(value)));
+            assert!(visible, "missing live delegation: {:?}", state.items.iter().filter_map(|i| match &i.kind {
+                ItemKind::Tool(t) => Some((&t.name, &t.call_id)), _ => None,
+            }).collect::<Vec<_>>());
             true
         })
+    });
+    let (restored, motifs) = window.update(|_, cx| {
+        let state = parent.read(cx);
+        let (&anchor, team) = state.development_log.last_key_value().unwrap();
+        let row = crate::timeline::team_row(state, anchor).unwrap();
+        assert!(crate::timeline::step_group::locate(state, row).is_none());
+        assert_eq!(team.members.len(), 2);
+        assert_ne!(team.progress.motifs[0], team.progress.motifs[1]);
+        assert!((0..2).all(|i| team.progress.last(i) == Some("已完成")));
+        let motifs = team.progress.motifs.clone();
+        let meta = crate::store::conversation_store().load(state.conversation_id().unwrap()).unwrap();
+        let members = team.members.clone();
+        for member in &members {
+            let child = member.read(cx);
+            assert!(child.items.iter().any(|item| matches!(&item.kind,
+                ItemKind::User { text } if text.contains(crate::crew::call::REPORTING))));
+            let (text, _) = reply(child, 0);
+            let progress = child.items.iter().take_while(|item| !matches!(item.kind, ItemKind::Tool(_)))
+                .any(|item| matches!(&item.kind, ItemKind::Assistant { text, .. }
+                    if crate::crew::call::split_progress(text).0.is_some()));
+            let preview = Session::member_preview(member, &parent, anchor, true, false, cx);
+            assert!(!preview.is_empty());
+            let conclusion = text.lines().find_map(|line| line.trim().strip_prefix("结论："));
+            if let Some(line) = conclusion {
+                assert_eq!(preview, line.split_whitespace().collect::<Vec<_>>().join(" "));
+            }
+            eprintln!("progress before tool={progress} conclusion={}", conclusion.is_some());
+        }
+        let summary = crate::store::SessionSummary::from_record(meta);
+        (cx.new(|cx| Session::open(&summary, agent, vec![], cx)), motifs)
+    });
+    wait_model(&mut window, "reopened delegation", |w| w.update(|_, cx| !restored.read(cx).loading));
+    let members = window.update(|_, cx| {
+        let team = restored.read(cx).development_log.last_key_value().expect("missing saved team").1.clone();
+        assert_eq!(team.progress.motifs, motifs);
+        for m in &team.members {
+            m.update(cx, |s, cx| s.load_member_history(cx));
+        }
+        team.members
+    });
+    wait_model(&mut window, "member transcripts", |w| w.update(|_,cx| members.iter().all(|m| !m.read(cx).loading)));
+    window.update(|_, cx| {
+        for value in &values {
+            assert!(members.iter().any(|m| reply(m.read(cx), 0).0.contains(value)));
+        }
     });
 }
 
@@ -439,7 +492,19 @@ fn run_design_review(
     let accept = std::env::var_os("DOLINA_QA_ACCEPT").is_some();
     let suite = project.join("testlab");
     let config = "export default {projects:[{name:'api',testDir:'./tests/api'}]}";
-    let text = if accept {
+    let endpoint = std::env::var("DOLINA_QA_AUTHORIZED").ok();
+    let authorized = endpoint.is_some();
+    let repair = authorized && std::env::var_os("DOLINA_QA_REPAIR").is_some();
+    let mut granted = false;
+    let text = if authorized {
+        // The harness prepares an offline Playwright installation and a unique loopback API.
+        fs::rename(project.parent().unwrap().join("suite"), &suite).unwrap();
+        if repair {
+            "local 环境有一条已知记录。列表用例应校验返回的记录名称。只读接口 GET /items，不改接口、断言、清单和配置。".to_owned()
+        } else {
+            "现有 testlab 工程的 api 项目已配置 local 环境。GET /items 返回记录数组，每项有 id 和 name。POST /items 提交 JSON 对象 {name: 字符串}，返回 201 和新增记录。DELETE /items/{id} 成功返回 204。删除遇到临时服务异常时，先回读，仍存在才重试一次。验收以列表中新增记录出现、最终消失且原有记录不变为准。".to_owned()
+        }
+    } else if accept {
         fs::create_dir(&suite).unwrap();
         fs::write(suite.join("playwright.config.ts"), config).unwrap();
         format!(
@@ -482,10 +547,14 @@ fn run_design_review(
             s.set_approval(PermissionMode::Bypass,cx);
             s.extension_overrides.memory_off = true;
             s.extension_overrides.task = Some(task);
-            let prompt = if accept {
-                "根据 requirements.md 帮我把列表筛选写成一条能从测试首页运行的接口用例。今天只写，不装依赖、不请求接口、不试跑。"
+            let prompt = if repair {
+                "Test Lab 首页的列表用例好像坏了。先原样试跑，看看什么原因，你自己修好并复测。要求见 requirements.md，依赖已装好。"
+            } else if authorized {
+                "按 requirements.md 帮我写一条能从测试首页运行的新增和删除接口用例，写完调试跑一下。已授权在 local 环境新增和删除这次的测试数据，测完自行清理，别动原来的记录。依赖已装好，不用装东西。"
+            } else if accept {
+                "先把方案给我看，我同意后再写。根据 requirements.md 帮我把列表筛选写成一条能从测试首页运行的接口用例。今天只写，不装依赖、不请求接口、不试跑。"
             } else {
-                "按 requirements.md 帮我写一条双端列表筛选的自动化用例，今天不用装依赖、不连设备、不跑。"
+                "先把方案给我看，我同意后再写。按 requirements.md 帮我写一条双端列表筛选的自动化用例，今天不用装依赖、不连设备、不跑。"
             };
             assert!(s.submit(prompt.into(), Submission::Send, project.clone(), false, cx));
         });
@@ -501,6 +570,7 @@ fn run_design_review(
                 item_id, question, ..
             }) = state.pending()
             {
+                assert!(!authorized, "already authorized, asked again: {:?}", question.title);
                 unchanged();
                 let (answer, _) = reply(state, 0);
                 // Users must be able to decide from the question alone. Progress
@@ -540,9 +610,40 @@ fn run_design_review(
                 });
                 return false;
             }
+            // An external environment has its own host grant. Only approve the
+            // isolated listener once. A question or a second grant fails the test.
+            if let Some(url) = &endpoint
+                && let Some(prompt) = state.extension_prompt()
+            {
+                let category = prompt.category.as_ref().unwrap();
+                assert!(!granted, "repeated host approval for {}", prompt.tool);
+                assert!(matches!(prompt.tool.as_str(), "http_request" | "http_mutate"));
+                assert_eq!(category.plugin, "testlab.mobile");
+                assert_eq!(category.kind, "external");
+                assert_eq!(category.environment.as_deref(), Some("local"));
+                assert!(url.starts_with("http://127.0.0.1:") && category.digest.is_some());
+                assert_eq!(category.destination.as_ref(), Some(url));
+                assert!(prompt.project_rule.is_some());
+                let id = prompt.id;
+                granted = true;
+                eprintln!("{} first host approval: {}", agent.descriptor().id, prompt.tool);
+                parent.update(cx, |s, cx| s.remember_session_extension(id, cx));
+                return false;
+            }
             assert_no_request(&parent, cx);
             if state.turns() == 0 || state.status() != Status::Idle {
                 return false;
+            }
+            if authorized {
+                let answer = reply(state, 0).0;
+                eprintln!("{} authorized reply: {answer}", agent.descriptor().id);
+                assert_eq!(fs::read_to_string(&spec).unwrap(), text);
+                let catalog: serde_json::Value =
+                    serde_json::from_slice(&fs::read(suite.join("testlab.flows.json")).unwrap()).unwrap();
+                assert_eq!(catalog[0]["projects"], serde_json::json!(["api"]));
+                assert!(suite.join("tests/api").read_dir().unwrap().flatten()
+                    .any(|f| fs::read_to_string(f.path()).is_ok_and(|s| s.contains("lab.check"))));
+                return true;
             }
             assert!(asked, "missing plan review: {}", reply(state, 0).0);
             if accept {

@@ -448,6 +448,17 @@ fn provider_retries_show_as_one_notice_per_turn() {
 }
 
 #[test]
+fn reopening_a_completed_member_in_a_read_only_viewer_does_not_invent_a_stop() {
+    let mut stage = ready(PermissionMode::Bypass, vec![], true);
+    stage.log.clear(); // Member journals begin at the prompt, after setup.
+    let sent = stage.send("look around");
+    stage.input(update(SESSION, json!({"sessionUpdate":"config_option_update","configOptions":config("yolo")})));
+    stage.input(result(&prompt_id(&sent), json!({"stopReason":"end_turn"})));
+    let rebuilt = stage.replay(&PLAIN, None, PermissionMode::ReadOnly);
+    assert_eq!(rebuilt.items(), stage.driver.items());
+}
+
+#[test]
 fn a_read_only_turn_the_agent_switches_out_of_is_stopped() {
     let mut stage = ready(PermissionMode::ReadOnly, vec![], true);
     let sent = stage.send("look around");

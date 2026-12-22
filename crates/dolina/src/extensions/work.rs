@@ -225,7 +225,7 @@ impl Progress {
         let (action, guidance) = if c.next == Next::User {
             (
                 "ask",
-                "先完成独立步骤。只问用户必须补充的信息或操作，用 dolina_ask_user（若有）等待。重大选择给推荐与理由，收到回答后继续原任务。权限单独审批。",
+                "先在授权范围内代办并复查前置条件，完成独立步骤。只问仍需用户补充的信息、决定或操作，用 dolina_ask_user（若有）等待。重大选择给推荐与理由，收到回答后继续原任务。权限单独审批。",
             )
         } else if c.next == Next::External {
             (
@@ -489,9 +489,16 @@ mod tests {
                 assert!(!ext.instructions.as_deref().unwrap_or_default().contains("离线构建通过"));
                 let instructions = ext.instructions.unwrap();
                 assert!(instructions.contains("业务代码"));
+                assert!(instructions.contains("测试数据按用户授权范围执行增删改"));
+                assert!(instructions.contains("不因操作类型另加确认"));
+                assert!(!instructions.contains("保留人工确认"));
                 assert_eq!(instructions.matches(plugin_task::CONTINUITY).count(), 1);
                 assert_eq!(instructions.matches("不在提问前预告或复述方案").count(), 1);
                 assert_eq!(instructions.contains(plugin_task::DISTRIBUTE), cooperate);
+                assert_eq!(instructions.contains("预计能节省时间就直接委派"), cooperate);
+                assert_eq!(instructions.contains("任何阶段都可按需分工"), cooperate);
+                assert_eq!(instructions.contains("失败重试前重新判断分工"), cooperate);
+                assert!(!instructions.contains("必须在首次编辑前"));
                 assert_eq!(ext.mcp.iter().any(|s| s.name == crate::crew::call::SERVER), cooperate);
                 assert!(ext.test_service.unwrap().ends_with("lab"));
             }
@@ -542,7 +549,7 @@ mod tests {
             assert!(!text.contains(super::super::plugin_task::CONTINUITY));
             assert!(!text.contains("不在提问前预告或复述方案"));
             assert!(!text.contains(super::super::plugin_task::DISTRIBUTE));
-            for rule in ["简单问题一两句", "不主动举例", "追问承接", "主动排查", "不修改、安装或操作设备", "不重复问"] {
+            for rule in ["简单问题一两句", "不主动举例", "追问承接", "主动排查", "不修改、安装或操作设备", "沿用有效授权，不重复问，不替代审批", "清理本次残留"] {
                 assert_eq!(text.matches(rule).count(), 1, "{agent} {rule}");
             }
             assert_eq!(text.matches(base_prompt::INTERACTION.trim()).count(), 1);

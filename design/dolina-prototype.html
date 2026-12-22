@@ -902,23 +902,32 @@
   }
   .agent-marks .agent-mark, .dtab .agent-mark { width: 14px; height: 14px; }
   .agent-summary .agent-mark:only-child { width: 16px; height: 16px; }
-  .agent-summary .agent-name { color: var(--text-2); font-weight: 500; margin-right: 6px; }
-  .agent-summary { min-width: 0; color: var(--muted); font-size: 14px; text-align: left; min-height: 25px; }
-  .agent-summary .chev { flex: none; transition: transform .2s var(--ease); }
+  .agent-heading { justify-content: space-between; }
+  .agent-summary { min-width: 0; color: var(--text-2); font-size: 14px; text-align: left; min-height: 28px; }
+  .agent-summary .chev { flex: none; color: var(--muted); transition: transform .2s var(--ease); }
   .agent-summary[aria-expanded="true"] .chev { transform: rotate(90deg); }
-  .agent-summary:hover, .agent-event:hover, .agent-overview:hover { color: var(--text); }
-  .agent-overview { display: none; flex: none; font-size: 12.5px; color: var(--muted); padding: 4px 7px; border-radius: 6px; }
+  .agent-summary[aria-expanded="true"] .agent-fold-names { display: none; }
+  .agent-fold-names { color: var(--muted); overflow-wrap: anywhere; }
+  .agent-summary:hover, .agent-overview:hover { color: var(--text); }
+  .agent-overview { flex: none; font-size: 13px; color: var(--text-2); padding: 4px 8px; border-radius: 6px; }
   .agent-overview:hover, .agent-event:hover, .agent-row:hover { background: var(--hover); }
-  @container pane (max-width: 1180px) { .agent-overview { display: block; } }
-  .app.reviewing .agent-overview { display: block; }
-  .agent-log { margin: 4px 0 2px; }
-  .agent-event { position: relative; min-height: 28px; padding: 3px 8px 3px 0; max-width: 100%; text-align: left; font-size: 13px; border-radius: 6px; color: var(--muted); }
-  .agent-event:not(:last-child)::after { content: ""; position: absolute; left: 7.5px; top: calc(50% + 7px); height: calc(100% - 14px); width: 1px; background: var(--line); }
-  .agent-node { display: grid; place-items: center; width: 16px; height: 16px; flex: none; color: var(--green); }
-  .agent-node:empty::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--faint); }
-  .agent-node.live::before { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
-  .agent-node .i { stroke-width: 2.4; }
-  .agent-event .agent-name { color: var(--text-2); margin-right: 6px; }
+  .agent-log { margin: 6px 0 4px 7px; border-left: 1px solid var(--line); padding-left: 10px; }
+  .agent-event { display: grid; grid-template-columns: 18px minmax(0,1fr) auto; gap: 4px 10px; width: 100%; padding: 10px 8px; text-align: left; border-radius: 9px; transition: background .15s; }
+  .agent-event + .agent-event { margin-top: 3px; }
+  .agent-event .agent-mark { width: 18px; height: 18px; }
+  .agent-event .agent-name { font-size: 14.5px; line-height: 22px; font-weight: 550; color: var(--text); overflow-wrap: anywhere; }
+  .agent-state { display: inline-flex; align-items: center; gap: 6px; color: var(--green); font-size: 12.5px; white-space: nowrap; }
+  .agent-state.running { color: var(--accent-text); }
+  .agent-state.failed, .agent-group .failed { color: var(--red); }
+  .agent-state .i { width: 14px; height: 14px; stroke-width: 2.3; }
+  .agent-note { grid-column: 2 / -1; color: var(--text-2); font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .agent-heading button:focus-visible, .agent-event:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  @container pane (max-width: 520px) {
+    .agent-fold-names { display: none; }
+    .agent-log { padding-left: 4px; }
+    .agent-event { column-gap: 7px; padding: 9px 4px; }
+    .agent-note { grid-column: 1 / -1; }
+  }
   .agent-list, .agent-chat { max-width: 760px; margin: 0 auto; padding: 22px clamp(16px, 2vw, 32px) 40px; }
   .agent-group { margin-bottom: 28px; }
   .agent-group h3, .agent-empty { margin: 0 0 6px; color: var(--muted); font-size: 13px; font-weight: 400; }
@@ -1139,7 +1148,7 @@
   .lb-top { position: absolute; top: 0; left: 0; right: 0; height: 52px; display: flex; align-items: center; gap: 10px; padding: 0 12px 0 20px; color: #ececee; font-size: 13px; }
   .lb-top .i { color: #8d8d95; }
   .lb-top .nm { max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .lb-top .meta { color: #8d8d95; font-size: 12px; white-space: nowrap; }
+  .lb-top .meta { overflow: hidden; text-overflow: ellipsis; color: #8d8d95; font-size: 12px; white-space: nowrap; }
   .lb-top .count { margin-left: auto; color: #8d8d95; font: 12px "Plex Mono", monospace; }
   .lb .icon-btn { color: #c9c9ce; }
   .lb .icon-btn:hover, .lb .icon-btn:focus-visible { background: rgba(255,255,255,.1); color: #fff; outline: none; }
@@ -1152,6 +1161,7 @@
   .lb-frame img { display: block; max-width: calc(100vw - 152px); max-height: calc(100vh - 96px); border-radius: 8px; box-shadow: 0 24px 70px rgba(0,0,0,.55); }
   .lb-frame.video img { max-height: calc(100vh - 150px); }
   .lb-nav { position: absolute; top: 50%; width: 40px; height: 40px; margin-top: -20px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.08); color: #ececee; transition: background .15s, opacity .15s; }
+  .lb-nav[hidden] { display:none; }
   .lb-nav:hover { background: rgba(255,255,255,.16); }
   .lb-nav:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .lb-nav:disabled { opacity: .2; pointer-events: none; }
@@ -1842,11 +1852,71 @@
   .tl-step .du { color:var(--faint); font:11px "Plex Mono", monospace; }
   .tl-step.nested { padding-left:56px; }
   .tl-step.nested::before,.tl-step.nested::after { left:35px; }
-  .tl-capture { display:flex; flex-direction:column; padding:16px; gap:10px; background:var(--raised); border:1px solid var(--line); border-radius:14px; margin-bottom:16px; font-size:13px; }
-  .tl-capture .fields { display:flex; gap:10px; flex-wrap:wrap; }
-  .tl-capture label { flex:1 1 180px; color:var(--muted); font-size:12px; }
-  .tl-capture input { display:block; margin-top:5px; color:var(--text); width:100%; height:34px; border-radius:8px; border:1px solid var(--line); padding:0 9px; background:var(--lane); }
-  .tl-capture input:focus { outline:1px solid var(--accent); }
+  .tl-capture { width:min(540px,calc(100vw - 32px)); max-height:calc(100dvh - 36px); overflow:auto; display:flex; flex-direction:column; gap:18px; padding:22px; background:var(--raised); border:1px solid var(--line); border-radius:16px; font-size:13px; line-height:1.55; box-shadow:0 24px 90px #0004; outline:none; }
+  .tl-capture > * { flex:none }
+  .tl-capture header,.tl-capture footer,.tl-net-row,.tl-net-search,.tl-net-bar { display:flex; align-items:center; gap:10px }
+  .tl-capture header { align-items:flex-start }
+  .tl-capture h2 { font-size:17px; font-weight:600; margin-bottom:3px }
+  .tl-capture h3 { font-size:14px; font-weight:550; margin-bottom:4px }
+  .tl-capture .sub,.tl-net-bar { color:var(--muted); font-size:12.5px }
+  .tl-capture header button { display:grid;place-items:center;width:26px;height:26px;border-radius:7px;color:var(--muted);margin-right:-4px }
+  .tl-capture header button:hover { background:var(--raised-2);color:var(--text) }
+  .tl-capture footer { padding-top:16px; border-top:1px solid var(--line); flex-wrap:wrap }
+  .tl-net-steps { display:flex; align-items:center; gap:9px; font-size:12.5px; color:var(--muted) }
+  .tl-net-steps span { display:flex; align-items:center; gap:7px }
+  .tl-net-steps i { display:grid; place-items:center; width:21px; height:21px; font:500 12px Geist,sans-serif; border-radius:50%; background:var(--raised-2) }
+  .tl-net-steps b { flex:1; height:1px; background:var(--track) }
+  .tl-net-steps .current { color:var(--text) }
+  .tl-net-steps .current i { background:var(--accent);color:var(--accent-ink) }
+  .tl-net-steps .done i { background:var(--add-bg);color:var(--green) }
+  .tl-capture main { display:grid; gap:15px; animation:pvIn .18s var(--ease) }
+  .tl-capture .fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px }
+  .tl-capture label { color:var(--text-2);font-size:13px;min-width:0 }
+  .tl-capture label small { float:right;font-size:12px;color:var(--muted) }
+  .tl-capture :is(input,select),.tl-net-search :is(input,select) { color:var(--text);width:100%;min-width:0; height:36px; border-radius:8px; border:1px solid var(--line); padding:0 10px; background:var(--lane); font:13px Geist,"PingFang SC",sans-serif; user-select:text }
+  .tl-capture :is(input,select) { display:block;margin-top:5px; }
+  .tl-capture :is(button,summary,input,select):focus-visible,.tl-net-search :focus-visible,.tl-net-bar button:focus-visible { outline:2px solid var(--accent);outline-offset:1px }
+  .tl-capture summary,.tl-net-link { cursor:pointer; font-size:12.5px; color:var(--accent-text) }
+  .tl-capture summary:hover,.tl-net-link:hover { text-decoration:underline }
+  .tl-capture details p { margin-top:6px; color:var(--text-2) }
+  .tl-net-note { display:flex;align-items:flex-start;gap:9px;color:var(--text-2);background:var(--lane);border-radius:10px;padding:12px 14px;font-size:12.5px;line-height:1.65 }
+  .tl-net-note > svg { flex:none;color:var(--muted);margin-top:3px }
+  .tl-net-note.warn { background:color-mix(in srgb,var(--accent) 8%,transparent) }
+  .tl-net-note.warn > svg { color:var(--accent-text) }
+  .tl-net-qr { display:grid;grid-template-columns:132px minmax(0,1fr);gap:18px;align-items:center }
+  .tl-net-mobile { width:min(390px,100%);padding:24px;background:var(--main);color:var(--text);line-height:1.6;overflow:auto;max-height:94dvh;border-radius:20px;border:1px solid var(--line);font-size:14px;outline:none }
+  .tl-net-mobile h2 { margin:8px 0 0;font-size:20px }
+  .tl-net-mobile h3 { font-size:15px;margin-bottom:5px }
+  .tl-net-mobile small { color:var(--muted);font-size:13px }
+  .tl-net-mobile article { margin-top:16px;padding-top:16px;border-top:1px solid var(--line);color:var(--text-2) }
+  .tl-net-mobile article .b { width:100%;height:40px;justify-content:center;margin-top:10px }
+  .tl-net-mobile code { display:block;font-size:13px;overflow-wrap:anywhere;user-select:all;background:var(--raised);border-radius:8px;padding:9px;margin-bottom:6px }
+  .tl-net-qr img { width:100%;border-radius:10px;display:block }
+  .tl-net-qr ol { padding-left:19px;color:var(--text-2);line-height:1.65 }
+  .tl-net-qr li+li { margin-top:5px }
+  .tl-capture code { user-select:all;font:12px/1.6 "Plex Mono",monospace;overflow-wrap:anywhere;color:var(--text-2) }
+  .tl-net-check { display:grid;gap:6px }
+  .tl-net-check > div { display:flex; gap:9px; align-items:center; min-height:32px }
+  .tl-net-check svg { color:var(--green) }
+  .tl-net-check .wait svg { color:var(--accent-text) }
+  .tl-net-check small { font-size:12px; color:var(--muted);margin-left:auto;text-align:right }
+  .tl-net-bar { flex-wrap:wrap; margin-bottom:12px }
+  .tl-net-search { flex-wrap:wrap; margin-bottom:12px;gap:8px }
+  .tl-net-search label { flex:1 1 150px;min-width:0;position:relative }
+  .tl-net-search label svg { position:absolute;top:9px;left:10px;color:var(--muted) }
+  .tl-net-search input { padding-left:32px }
+  .tl-net-search select { width:auto;max-width:100%; cursor:pointer }
+  .tl-net-search :is(input,select) { background:var(--raised);height:32px;font-size:12.5px }
+  .tl-net-meta { padding:10px 12px; border-top:1px solid var(--line); font:12px/1.75 "Plex Mono",monospace; overflow-wrap:anywhere;user-select:text;color:var(--text-2) }
+  .tl-net-meta small {color:var(--muted);font:12px/1.6 Geist,sans-serif;display:inline-block;min-width:74px}
+  .tl-req .c.bad {color:var(--red)}
+  @media(max-width:520px) {
+    .tl-capture { padding:16px; gap:14px }
+    .tl-capture .fields,.tl-net-qr { grid-template-columns:1fr }
+    .tl-net-qr img { width:120px;margin:auto }
+    .tl-net-steps,.tl-net-steps span { gap:4px; font-size:12px }
+  }
+
   .tl-step.failed { color:var(--text); }
   .tl-step.skipped .t { color:var(--faint); }
   .tl-step.cleanup .t { font-style:normal; }
@@ -4578,6 +4648,9 @@
 <div class="toasts" id="toasts"></div>
 
 <script src="./testlab/first-order/reports.js"></script>
+<link rel="stylesheet" href="./image-example.css">
+<link rel="stylesheet" href="./testlab/storage.css">
+<script src="./testlab/storage.js"></script>
 <script>
 /* ---------- helpers ---------- */
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -5733,6 +5806,8 @@ const TL_SCENES = [
   ["compare", "两次对比", "ws"], ["rules", "按规则", "ws"], ["purged", "附件已清理", "ws"], ["narrow", "窄窗", "ws"],
   ["devices", "设备", "ws"], ["reset", "重置确认", "ws"],
   ["team", "团队用例", "ws"], ["team-connect", "连接团队", "ws"], ["team-publish", "发布到团队", "ws"], ["team-members", "成员管理", "ws"], ["team-member", "创建成员", "ws"], ["projects", "管理项目", "ws"],
+  ["storage", "存储与清理", "ws"],
+  ["replay", "工具与报告动态演示", "chat"],
   ["run", "运行卡片 · 实时", "chat"], ["cards", "运行卡片 · 各状态", "chat"], ["explore", "探索", "chat"], ["expiring", "探索快到期", "chat"], ["explored", "探索已结束", "chat"],
   ["approve", "审批 · 执行", "chat"], ["approve-ext", "审批 · 外部", "chat"], ["approve-destroy", "审批 · 破坏", "chat"], ["ask", "从步骤追问", "chat"], ["sent", "引用已发送", "chat"],
   ["write", "写用例 · 行内引用", "chat"], ["project", "首次在项目里测试", "chat"], ["source", "分仓 · 关联源码", "chat"], ["reply", "分支与主动提问", "chat"], ["multi", "多目录项目", "chat"], ["multi-pick", "多目录 · 选工程", "chat"], ["install", "安装审核", "set"], ["update", "更新审核", "set"], ["plugin", "插件卡片与授权", "set"], ["fixing", "环境修复中", "set"],
@@ -5810,15 +5885,16 @@ const TL_STEPS = [
   { id: "s8", title: "清理数据", sub: "删除用户 u_7f3a", dur: "0.3s", state: "passed", cleanup: true, reqs: [4] },
 ];
 const TL_REQS = [
-  { scheme: "https", m: "POST", p: "/test-support/users", c: 201, ms: "38ms", tr: "4a1e07",
-    req: '{\n  "type": "new",\n  "tag": "run-104/coupon-new"\n}', res: '{\n  "id": "u_7f3a",\n  "phone": "13800000001",\n  "token": "••••"\n}' },
-  { scheme: "http", m: "PUT", p: "/test-support/users/u_7f3a/cart", c: 200, ms: "22ms", tr: "4a1e09",
-    req: '{\n  "items": [{ "sku": "SKU-1024", "qty": 1 }]\n}', res: '{\n  "subtotalCents": 6800\n}' },
+  { scheme: "https", m: "POST", p: "/api/users", c: 201, ms: "38ms", tr: "4a1e07",
+    req: '{\n  "type": "•••"\n}', res: '{\n  "success": true\n}' },
+  { scheme: "http", m: "PUT", p: "/api/users/:id/cart", c: 200, ms: "22ms", tr: "4a1e09",
+    req: '{\n  "count": 1\n}', res: '{\n  "subtotalCents": 6800\n}' },
   { scheme: "https", m: "POST", p: "/auth/login", c: 200, ms: "82ms", tr: "7b30c2",
-    req: '{\n  "phone": "13800000001",\n  "code": "••••••"\n}', res: '{\n  "token": "••••",\n  "isNew": true\n}' },
-  { scheme: "https", m: "POST", p: "/orders/quote", c: 200, ms: "41ms", tr: "9c2e41", hl: 3,
-    req: '{\n  "userId": "u_7f3a",\n  "cart": "current"\n}', res: '{\n  "subtotalCents": 6800,\n  "coupon": "COUPON-001",\n  "discountCents": 1000,\n  "payableCents": 5800\n}' },
-  { scheme: "https", m: "DELETE", p: "/test-support/users/u_7f3a", c: 204, ms: "17ms", tr: "d0f4a8", req: "（无请求体）", res: "（无响应体）" },
+    req: '{\n  "phone": "•••",\n  "code": "•••"\n}', res: '{\n  "token": "•••",\n  "success": true\n}' },
+  { scheme: "https", m: "POST", p: "/orders/quote", c: 200, ms: "41ms", tr: "9c2e41",
+    req: '{\n  "userId": "•••",\n  "count": 1\n}', res: '{\n  "subtotalCents": 6800,\n  "discountCents": 1000,\n  "payableCents": 5800\n}' },
+  { scheme: "https", m: "DELETE", p: "/api/users/:id", c: 204, ms: "17ms", tr: "d0f4a8", req: "无请求体", res: "无响应体" },
+  { scheme: "https", m: "GET", p: "/api/v1/status", c: 503, ms: "310ms", tr: "2bbac9", req: "无请求体", res: '{\n  "success": false\n}' },
 ];
 const TL_LOG = [
   ["10:26:38.102", "info", "4a1e07", "POST /test-support/users type=new tag=run-104/coupon-new → u_7f3a"],
@@ -6015,7 +6091,7 @@ function tlLaunchHtml(){
 }
 function tlTabsHtml() {
   const failing = TL_RULES.filter(r => Object.values(r.cells).includes("f")).length;
-  const tabs = [["library", "用例", tl.empty ? 0 : tlItems().length], ["runs", "运行记录", tl.empty ? 0 : TL_RUNS.length], ["rules", "规则", tl.empty ? 0 : TL_RULES.length - 1, tl.empty ? 0 : failing], ["devices", "设备", tl.devices.length], ["experience", "项目经验", tl.empty ? 0 : tlVisibleMemos().length]];
+  const tabs = [["library", "用例", tl.empty ? 0 : tlItems().length], ["runs", "运行记录", tl.empty ? 0 : tlStorage.visible().length], ["rules", "规则", tl.empty ? 0 : TL_RULES.length - 1, tl.empty ? 0 : failing], ["devices", "设备", tl.devices.length], ["experience", "项目经验", tl.empty ? 0 : tlVisibleMemos().length]];
   return `<div class="tl-bar"><span class="seg-pick" role="tablist" aria-label="测试工作区">${tabs.map(([k, l, n, bad]) =>
     `<button type="button" role="tab" id="tl-tab-${k}" aria-selected="${tl.tab === k}" tabindex="${tl.tab === k ? 0 : -1}" class="${tl.tab === k ? "on" : ""}" data-act="tl-tab" data-k="${k}">${l}<span class="n">${n}</span>${bad ? `<span class="n bad-n">${bad} 失败</span>` : ""}</button>`).join("")}</span>
     ${tl.tab==="library"?'<input class="tl-launch-query" placeholder="搜索用例" aria-label="搜索用例" oninput="tlLaunchSearch(this.value)">':""}
@@ -6031,9 +6107,9 @@ function tlRunsHtml() {
     <div class="acts"><button type="button" class="b primary" data-act="tl-agent">${icon("bot", "s")}让 Agent 写用例</button><button type="button" class="b" data-act="tl-tab" data-k="devices">${icon("monitor", "s")}看设备</button></div>
     <div class="steps"><span><span class="n">1</span>梳理场景</span><span><span class="n">2</span>确认方案</span><span><span class="n">3</span>编写用例</span></div></div>`;
   if (tl.loading) return `<div class="tl-runs" aria-busy="true"><div class="tl-loading-note" role="status"><span class="cx-spin"></span>正在从 testlabd 读取运行记录…</div>${Array.from({ length: 5 }, () => `<div class="tl-skel"><i></i><div style="display:grid;gap:7px"><i class="w2"></i><i style="width:40%"></i></div><i></i><i></i></div>`).join("")}</div>`;
-  const runs = TL_RUNS.filter(r => tl.filter === "all" || (tl.filter === "failed" ? ["failed", "error"].includes(r.status) : r.status === "running"));
+  const runs = tlStorage.visible().filter(r => tl.filter === "all" || (tl.filter === "failed" ? ["failed", "error"].includes(r.status) : r.status === "running"));
   const trend = TL_TREND.map(([pct, bad = 0], i) => `<i style="--i:${i};height:${Math.max(22, pct)}%" class="${i === TL_TREND.length - 1 ? "now" : ""}" title="${bad ? bad + " 项失败" : "全部通过"}"><b style="height:${pct}%"></b>${bad ? `<em style="height:${100 - pct || 100}%"></em>` : ""}</i>`).join("");
-  const counts = { all: TL_RUNS.length, failed: TL_RUNS.filter(r => ["failed", "error"].includes(r.status)).length, running: 1 };
+  const counts = { all: tlStorage.visible().length, failed: tlStorage.visible().filter(r => ["failed", "error"].includes(r.status)).length, running: 1 };
   return `<section class="tl-pulse" aria-label="最近运行概况">
       <div class="tl-stat"><span class="k">通过率 · 近 14 次</span><b>86%</b><span class="d">比上周 +4%</span></div>
       <div class="tl-stat"><span class="k">平均用时</span><b>3m 51s</b><span class="d">首单券回归</span></div>
@@ -6041,12 +6117,12 @@ function tlRunsHtml() {
       <div class="tl-trend"><div class="k"><span>最近 14 次</span><span>今天</span></div><div class="tl-bars" role="img" aria-label="最近 14 次运行，2 次有失败，1 次出错">${trend}</div></div>
     </section>
     <div class="m4t-filter" role="group" aria-label="筛选运行">${[["all", "全部"], ["failed", "有失败"], ["running", "进行中"]].map(([k, l]) => `<button type="button" data-act="tl-filter" data-k="${k}" aria-pressed="${tl.filter === k}">${l}<span class="n">${counts[k]}</span></button>`).join("")}
-      <span class="when">保留 30 天 · 附件保留 14 天</span></div>
+      ${tlStorage.entry()}</div>
     <div class="tl-runs" role="list">${runs.map(r => {
       const fails = tlCount(r.res, "f");
       const tag = r.status==="error" ? '<span class="tl-tag warn">环境阻塞</span>' : r.status==="failed" ? '<span class="tl-tag bad">断言失败</span>' : r.flaky ? `<span class="tl-tag warn">${r.flaky} 项不稳定</span>` : r.note ? `<span class="tl-tag bad">${esc(r.note)}</span>` : "";
       return `<button type="button" class="tl-run" role="listitem" data-act="tl-open" data-id="${r.id}" aria-label="${esc(r.title)} ${r.id}，${TL_STATUS[r.status]}${fails ? `，${fails} 项失败` : ""}">${tlGlyph(r.status)}
-        <span class="main"><span class="t"><span>${esc(r.title)}</span><span class="id">${r.id}</span>${tag}</span><span class="d">${icon(r.by[0])}<span>${esc(r.by[1])} · ${r.commit}</span></span></span>
+        <span class="main"><span class="t"><span>${esc(r.title)}</span><span class="id">${r.id}</span>${tlStorage.row(r.id)?.keep?'<span class="tl-tag">已保留</span>':""}${tag}</span><span class="d">${icon(r.by[0])}<span>${esc(r.by[1])} · ${r.commit}</span></span></span>
         <span class="plats">${Object.entries(r.res).map(([p, res]) => tlPlatPill(p, res)).join("")}</span>
         <span class="tl-strip" aria-hidden="true">${tlStrip(r.res)}</span>
         <span class="when">${r.when}<span class="mono">${r.dur}</span></span></button>`;
@@ -6096,7 +6172,7 @@ function tlChkRows(rows, head = true) {
     `<div class="tl-chk">${icon(ok ? "check" : "x", ok ? "ok" : "no")}<span class="lbl">${esc(label)}<small>${esc(from)}</small></span><span class="v">${esc(exp)}</span><span class="v ${ok ? "" : "bad"}">${esc(act)}</span></div>`).join("");
 }
 function tlShotHtml(step) {
-  if (tl.purged) return `<div class="tl-gone">${icon("archive", "s")}<div><b>截图已按保留策略清理</b>附件保留 14 天，这次运行在 11-27 之前。结论、期望和实际值仍在「对比」里。</div></div>`;
+  if (tl.purged || tlStorage.row(tl.run)?.purged) return `<div class="tl-gone">${icon("archive", "s")}<div><b>截图已按保留策略清理</b>附件保留 ${tlStorage.data().policy.files} 天。结论、期望和实际值仍在「对比」里。</div></div>`;
   if (!step.shot) return `<div class="tl-gone">${icon("image", "s")}<div><b>这一步没有截图</b>只调用了接口，记录在「接口」里。</div></div>`;
   const film = [["login", "登录", "s2"], ["home", "首页", "s2"], ["checkout", "结算 · 失败时", "s5"]];
   const failed = step.state === "failed";
@@ -6106,17 +6182,50 @@ function tlShotHtml(step) {
       ${step.plain ? "" : `<div><div class="tl-kv" style="margin-bottom:6px"><dt>本用例</dt><dd>3 张截图 · ←→ 切换</dd></div><div class="tl-film" role="group" aria-label="本用例的截图">${film.map(([scr, label]) => `<button type="button" data-act="tl-film" data-shot="${scr}" aria-pressed="${tl.shot === scr}">${tlPhone(scr)}${label}</button>`).join("")}</div></div>`}</div></div>`;
 }
 function tlReqsHtml(step) {
-  const list = step.plain ? [] : step.reqs || [];
-  if (!list.length) return `<div class="tl-gone">${icon("server", "s")}<div><b>${step.plain ? "未开启网络采集" : "此步骤未发现请求"}</b></div></div>`;
-  return `<div class="hint" style="margin-bottom:10px">设备代理 · ${step.parent ? "所属步骤 · " : ""}按时间关联 · 已脱敏</div><div class="tl-reqs">${list.map(i => {
-    const r = TL_REQS[i], open = tl.reqOpen === i;
-    const res = r.hl ? r.res.split("\n").map((line, n) => n === r.hl ? `<span class="hl">${esc(line)}</span>` : esc(line)).join("\n") : esc(r.res);
-    return `<button type="button" class="tl-req" data-act="tl-req" data-i="${i}" aria-expanded="${open}"><span class="m ${r.m.toLowerCase()}">${r.m}</span><span class="p">${r.scheme.toUpperCase()} · api.demo.test${esc(r.p)}</span><span class="c">${r.c}</span><span class="ms">${r.ms}</span><span class="tr">${r.tr}</span>${icon("down", "chev")}</button>
-      ${open ? `<div class="tl-req-body"><div><div class="k"><span>请求</span><span>x-trace-id ${r.tr}</span></div><pre>${esc(r.req)}</pre></div><div><div class="k"><span>响应 · ${r.c}</span><span>${r.ms}</span></div><pre>${res}</pre></div></div>` : ""}`;
-  }).join("")}</div>`;
+  const ids=tl.reqAll&&!step.plain?TL_REQS.map((_,i)=>i):step.reqs||[];
+  const q=(tl.reqQ||"").trim().toLowerCase();
+  const list=ids.filter(i=>{
+    const r=TL_REQS[i];
+    return [r.m,r.scheme,"api.demo.test",r.p,r.c,r.tr].join(" ").toLowerCase().includes(q)
+      && (!tl.reqFilter || (tl.reqFilter==="error" ? r.c>=400||!r.c : r.m===tl.reqFilter));
+  });
+  if(step.plain)return `<div class="tl-gone">${icon("server","s")}未开启网络采集</div>`;
+  const html=list.map(i=>{
+    const r=TL_REQS[i],open=tl.reqOpen===i;
+    return `<button type="button" class="tl-req" data-act="tl-req" data-i="${i}" aria-expanded="${open}"><span class="m ${r.m.toLowerCase()}">${r.m}</span><span class="p">${r.scheme.toUpperCase()} · api.demo.test${esc(r.p)}</span><span class="c ${r.c>=400?"bad":""}">${r.c}</span><span class="ms">${r.ms}</span><span class="tr">${r.tr}</span>${icon("down","chev")}</button>
+      ${open?`<div class="tl-net-meta"><div><small>请求地址</small>${r.scheme}://api.demo.test${esc(r.p)}</div><div><small>请求头</small>${r.m==="DELETE"||r.m==="GET"?"无可展示字段":"Content-Type　application/json"}</div><div><small>响应头</small>X-Trace-Id　${r.tr}</div></div>
+       <div class="tl-req-body"><div><div class="k">请求参数</div><pre>${esc(r.req)}</pre></div><div><div class="k"><span>响应内容 · ${r.c}</span><span>${r.ms}</span></div><pre>${esc(r.res)}</pre></div></div>`:""}`;
+  }).join("");
+  return `<div class="tl-net-bar"><button class="tl-net-link" data-net-scope aria-pressed="${!!tl.reqAll}">${tl.reqAll?"返回当前步骤":"查看本次运行"}</button><span class="grow"></span><span role="status">${tl.reqAll?"本次运行":"当前步骤"} · ${list.length} / ${ids.length} 条</span></div>
+    <div class="tl-net-search"><label>${icon("search","s")}<input id="tl-req-q" aria-label="搜索接口" placeholder="域名、路径、状态码或追踪 ID" value="${esc(tl.reqQ||"")}"></label>
+    <select id="tl-req-filter" aria-label="筛选接口">${[["","全部请求"],["error","仅异常"],...Array.from(new Set(ids.map(i=>TL_REQS[i].m))).map(m=>[m,m])].map(([v,t])=>`<option value="${v}" ${tl.reqFilter===v?"selected":""}>${t}</option>`).join("")}</select></div>
+    ${html?`<div class="tl-reqs">${html}</div>`:`<div class="tl-gone">${icon("search","s")}${ids.length?"没有匹配的请求":"此步骤未发现请求"}${ids.length?'<button class="tl-net-link" data-net-reset>清除筛选</button>':""}</div>`}
+    <div class="tl-net-bar" style="margin-top:12px">${icon("shield","s")}设备代理 · 按时间关联 · 仅展示脱敏字段</div>`;
+}
+function tlBindRequests(){
+  const q=document.querySelector("#tl-req-q");
+  if(!q)return;
+  function update(focus){
+    const panel=document.querySelector("#tl-panel");
+    panel.innerHTML=tlReqsHtml(tlCurrent().step);
+    tlBindRequests();
+    panel.querySelector(focus)?.focus({preventScroll:true});
+  }
+  q.oninput=e=>{
+    if(e.isComposing)return;
+    tl.reqQ=q.value;
+    const temp=document.createElement("template");
+    temp.innerHTML=tlReqsHtml(tlCurrent().step);
+    const bar=q.closest(".tl-net-search");
+    bar.previousElementSibling.querySelector("[role=status]").textContent=temp.content.querySelector("[role=status]").textContent;
+    bar.nextElementSibling.replaceWith(temp.content.querySelector(".tl-net-search").nextElementSibling);
+  };
+  document.querySelector("#tl-req-filter").onchange=e=>{tl.reqFilter=e.target.value;update("#tl-req-filter")};
+  document.querySelector("[data-net-scope]").onclick=()=>{tl.reqAll=!tl.reqAll;tl.reqFilter="";update("[data-net-scope]")};
+  document.querySelector("#tl-panel").onclick=e=>{if(e.target.closest("[data-net-reset]")){tl.reqQ=tl.reqFilter="";update("#tl-req-q")}};
 }
 function tlLogHtml() {
-  if (tl.purged) return `<div class="tl-gone">${icon("archive", "s")}<div><b>日志已按保留策略清理</b>需要排查时，可以让 Agent 用 traceId 9c2e41 去 Splunk 查后端日志。</div></div>`;
+  if (tl.purged || tlStorage.row(tl.run)?.purged) return `<div class="tl-gone">${icon("archive", "s")}<div><b>日志已按保留策略清理</b>需要排查时，可以让 Agent 用 traceId 9c2e41 去 Splunk 查后端日志。</div></div>`;
   const q = tl.logQ.trim().toLowerCase();
   let seen = 0;
   const rows = TL_LOG.map(([tm, lv, tr, text], i) => {
@@ -6148,12 +6257,13 @@ function tlEvHtml() {
 }
 function tlReportHtml() {
   const run = tlRun(tl.run);
+  if (tlStorage.row(run.id)?.gone) return `<div class="tl-crumb"><button class="b sm" data-act="tl-back">返回运行记录</button></div><div class="ts-gone">${icon("archive")}详细记录已清理。原对话中的测试结论仍可查看。${tlStorage.entry()}</div>`;
   const total = tlTotal(run.res), fails = tlCount(run.res, "f");
   const done = Object.values(run.res).join("").replace(/[^pf]/g, "").length;
   const chip = run.status === "running" ? `<span class="st warn">运行中 · ${done}/${total}</span>` : run.status === "error" ? `<span class="st bad">出错 · 没有执行用例</span>`
     : run.status === "cancelled" ? `<span class="st off">已取消 · 完成 ${done}/${total}</span>` : fails ? `<span class="st bad">${fails} 项失败</span>` : `<span class="st ok">全部通过${run.flaky ? ` · ${run.flaky} 项重试后通过` : ""}</span>`;
   const diag = tl.diag.length && run.id === "run-104" ? `<button type="button" class="b sm ghost tl-diag-link" data-act="tl-diags" aria-haspopup="dialog">${icon("bot","s")}Agent 诊断 ${tl.diag.length}</button>` : "";
-  return `<div class="tl-crumb"><button type="button" class="b sm ghost" data-act="${run.cases ? "tl-compare" : "tl-back"}">${icon("left", "s")}${run.cases ? "两次对比" : "运行"}</button><span>/</span><span class="mono">${run.id}</span>${diag}</div>
+  return `<div class="tl-crumb"><button type="button" class="b sm ghost" data-act="${run.cases ? "tl-compare" : "tl-back"}">${icon("left", "s")}${run.cases ? "两次对比" : "运行"}</button><span>/</span><span class="mono">${run.id}</span>${tlStorage.pin(run.id)}${diag}</div>
     <section class="tl-hero ${fails || run.status === "error" ? "" : "passed"}">${tlRing(run.res)}
       <div><div class="top"><h2>${esc(run.title)}</h2>${chip}</div>
         <div class="meta"><span>${icon("clock")}${run.when} · 用时 ${run.dur}</span><span>${icon(run.by[0])}${esc(run.by[1])}</span>${run.cases ? "<span>local</span>" : `<span>${icon("branch")}demo-shop ${run.commit}</span>`}<span>${icon("zap")}不调用模型</span></div>
@@ -6244,27 +6354,104 @@ function tlDeviceShot(d) {
     : d.capture ? `<div class="tl-phone"><div class="tl-scr"><img src="./testlab/first-order/${d.capture}" alt=""></div></div>` : tlPhone(d.screen || "home");
   return active ? `<button type="button" class="tl-dev-shot${d.unavailable ? " retry" : ""}" data-act="tl-dev-shot" data-id="${d.id}" aria-label="${d.unavailable ? "重试截图" : "放大截图"} · ${esc(d.name)}">${shot}</button>` : shot;
 }
-function tlCapturePanel(d,source) {
-  const {el,close}=overlay("", "", ()=>source?.focus({preventScroll:true}));
-  function draw() {
-    const active=tl.captureActive===d.id;
-    el.innerHTML=`<section role="dialog" aria-modal="true" class="tl-capture" style="width:min(468px,calc(100vw - 36px));max-height:88vh;overflow:auto;gap:14px;padding:20px" tabindex="-1">
-    <div style="display:flex;align-items:center;gap:10px"><b style="font-size:16px">网络采集</b><span class="st ${active?"ok":"off"}">${active?tl.netChecked?"检查通过":"等待设备":"未开启"}</span><span class="grow"></span><button class="b sm" data-close>关闭</button></div>
-    <div style="display:flex;flex-direction:column;gap:4px"><b>${esc(d.name)} · ${esc(d.os)}</b><span class="hint">仅在 ${esc(TL_PROJECT)} 使用这台设备运行测试时记录</span></div>
-    ${active?`<div>1　将这台设备的 Wi-Fi 代理设为自动</div><div class="mono">http://192.168.1.10:8879/proxy.pac</div>
-      <div>2　在测试设备上安装并信任本次测试证书</div><div class="mono">http://192.168.1.10:8879/ca.cer</div>
-      ${d.os.startsWith("iOS")?'<div class="hint">iOS 安装后，前往「设置 → 通用 → 关于本机 → 证书信任设置」，核对指纹后仅对本次证书开启完全信任。重启代理后证书会更换。</div>':""}
-      <div class="hint mono" style="overflow-wrap:anywhere">SHA-256　8b6c9a21ac142b7c6561ba52d3b540e8<br>e877694ec261eb05ff44c2ff7ec5137f</div>
-      <div>3　在设备浏览器访问以下地址，再检查连接</div><div class="mono">https://check.testlab.test/</div>
-      <div class="hint">仅采集 api.demo.test · 结束后恢复原代理并移除证书</div>`:
-      `<div class="fields">${["电脑 IP","设备 IP","测试域名（逗号分隔）"].map((k,i)=>`<label style="flex-basis:${i===2?400:155}px">${k}<input placeholder="${["192.168.1.10","192.168.1.20","api.demo.test"][i]}" value="${["192.168.1.10","192.168.1.20","api.demo.test"][i]}"></label>`).join("")}</div>
-      <div class="hint">两端连接同一网络。只采集指定域名的脱敏摘要，下一步将引导你配置代理和证书。仅用于已授权的测试设备。</div>`}
-    <div style="display:flex;justify-content:flex-end;gap:8px"><button class="b sm ${active?"":"primary"}" data-toggle>${active?"停止采集":"启动代理"}</button>${active?'<button class="b sm primary" data-check>检查连接</button>':""}</div></section>`;
-    el.querySelector("section").focus();
-    el.querySelector("[data-close]").onclick=close;
-    el.querySelector("[data-toggle]").onclick=()=>{d.netConfigured=true;tl.captureActive=active?null:d.id;tl.netChecked=false;tlRedrawDevice(d);draw()};
-    if(active)el.querySelector("[data-check]").onclick=()=>{tl.netChecked=true;tlRedrawDevice(d);draw()};
+function tlCapturePanel(d,source,onReady) {
+  const {el,close}=overlay("", "", ()=> (document.querySelector(`[data-act="tl-dev-menu"][data-id="${d.id}"]`) || source)?.focus({preventScroll:true}));
+  const ios=d.os.startsWith("iOS"), demo=new URLSearchParams(location.search).get("capture");
+  const cfg={bind:"192.168.1.133",peer:demo==="manual"?"":"192.168.1.20",domains:"api.demo.test",...d.netSaved};
+  const address=()=>`http://${cfg.bind}:8879`;
+  const hint=ios?"在 iPhone 打开「设置 → 无线局域网」，点当前网络右边的 ⓘ，找到「IPv4 地址」下的「IP 地址」。":"在手机打开「设置 → WLAN」，点当前网络，在网络详情中找到 IP 地址。";
+  const wifi=ios?"「设置 → 无线局域网 → ⓘ → 配置代理」选「自动」":"当前 Wi-Fi 的高级选项中选择「代理自动配置」";
+  let mobile=demo==="mobile";
+  let stage=tl.captureActive===d.id?(tl.netChecked?2:1):0, issue="", pending=false;
+  if(["diagnose","ready","preflight","mobile"].includes(demo)) {
+    tl.captureActive=d.id; d.netConfigured=true; tl.netChecked=demo==="ready"; stage=2;
+    if(!tl.netChecked)issue=demo==="preflight"?"网络已变化，请重新确认电脑和手机地址。":"手机未信任测试证书。请返回上一步，核对指纹和信任设置。";
   }
+  const btn=(op,title,cls="")=>`<button type="button" data-net="${op}" class="b ${cls}" ${pending?"disabled":""}>${title}</button>`;
+  const note=(msg,warn=false)=>`<div class="tl-net-note ${warn?"warn":""}">${icon(warn?"warn":"shield","s")}<div>${msg}</div></div>`;
+  function draw(){
+    if(mobile){
+      el.innerHTML=`<section class="tl-net-mobile" role="dialog" aria-modal="true" tabindex="-1" aria-label="手机配置页">
+        <div class="tl-net-row"><small class="grow">Test Lab　/　手机端预览</small>${btn("desktop","返回电脑","sm ghost")}</div>
+        <h2>配置测试手机</h2><small>请保持手机和电脑在同一网络</small>
+        <article><h3>1　设置自动代理</h3><code>${address()}/proxy.pac</code>长按上方地址复制，记下原来的代理设置。在${wifi}，粘贴地址并保存。</article>
+        <article><h3>2　安装测试证书</h3>已安装且指纹一致，直接验证连接。首次安装请核对电脑上的 SHA-256 指纹。${ios?"在「设置 → 通用 → VPN 与设备管理」安装，然后在「设置 → 通用 → 关于本机 → 证书信任设置」开启完全信任。":"在设置中搜索「安装证书」或「凭据存储」，选择「CA 证书」。测试应用需信任用户证书。"}${btn("cert","下载测试证书")}</article>
+        <article><h3>3　验证连接</h3>看到「代理已连接」后，回到电脑检查连接。${btn("validate","验证连接","primary")}</article>
+        <article><small>测试后恢复原代理。不再使用时移除测试证书。</small></article></section>`;
+      el.querySelector("section").focus();
+      el.querySelector('[data-net="desktop"]').onclick=()=>{mobile=false;draw()};
+      el.querySelector('[data-net="cert"]').onclick=()=>toast("原型演示，不下载证书");
+      el.querySelector('[data-net="validate"]').onclick=()=>toast("原型演示 · 代理已连接");
+      return;
+    }
+    const ready=tl.netChecked&&stage===2;
+    const setup=`<div class="tl-net-row"><h3 class="grow">确认设备和电脑在同一网络</h3>${btn("scan",pending?"正在识别…":icon("refresh","s")+"重新识别","sm ghost")}</div>
+      <div class="fields">
+        <label>电脑 IP<small>自动匹配</small><select name="bind">${["192.168.1.133","192.168.0.105"].map((ip,i)=>`<option value="${ip}" ${ip===cfg.bind?"selected":""}>${ip} · ${i?"以太网":"Wi-Fi"}</option>`).join("")}</select></label>
+        <label>手机 IP<small>${!cfg.peer?"需要填写":d.netSaved?"上次使用":"已识别"}</small><input name="peer" inputmode="decimal" placeholder="填写手机的 IPv4 地址" value="${esc(cfg.peer)}"></label>
+      </div>
+      <details ${cfg.peer?"":"open"}><summary>在哪里看手机 IP？</summary><p>${hint} 填好后会自动匹配电脑地址。</p></details>
+      <div><label>测试域名<small>${d.netSaved?"上次使用":"来自项目环境 · staging"}</small><input name="domains" value="${esc(cfg.domains)}" placeholder="例如 api.demo.test"></label>
+      <div class="sub" style="margin-top:6px">只填域名，多个用逗号分隔。启动后会记住这台设备的配置。</div></div>
+      ${issue?note(esc(issue),true):note("仅在本项目使用这台设备运行自动化时，采集指定域名的脱敏接口数据。")}`;
+    const phone=`<div class="tl-net-qr"><div><img src="./testlab/setup-demo.svg" alt="演示二维码"><button type="button" class="tl-net-link" style="width:100%;margin-top:6px" data-net="mobile">预览手机配置页</button></div>
+       <div><h3>用测试手机扫码打开配置页</h3><ol>
+       <li>复制页面里的代理地址，在${wifi}，粘贴地址并保存。</li>
+       <li>首次使用时，下载测试证书，核对指纹后安装${ios?"并开启完全信任":"到测试设备"}。</li>
+       <li>在手机配置页点「验证连接」。</li></ol></div></div>
+       <div class="tl-net-note"><div><b>${ios?"iPhone":"Android"} 证书设置</b><br>${ios?"设置 → 通用 → VPN 与设备管理 → 安装描述文件<br>设置 → 通用 → 关于本机 → 证书信任设置":"在设置中搜索「安装证书」或「凭据存储」，选择「CA 证书」。测试应用需信任用户证书。"}<br><span class="sub">同一台电脑、同一系统用户可复用证书。重启后 SHA-256 指纹一致就不用重装。</span><br><code>8b6c9a21ac142b7c6561ba52d3b540e8<br>e877694ec261eb05ff44c2ff7ec5137f</code></div></div>
+       <details><summary>不能扫码？查看手动配置地址</summary><p>代理地址　<code>${address()}/proxy.pac</code><br>证书下载　<code>${address()}/ca.cer</code><br>验证连接　<code>https://check.testlab.test/</code></p></details>`;
+    const check=`<h3 role="status">${pending?"正在检查连接…":ready?"设备已连接，可以运行自动化":onReady?"运行前检查发现网络采集未就绪":"需要完成设备配置"}</h3>
+      <div class="tl-net-check">${[["电脑代理",cfg.bind+" · 8879"],["手机访问",cfg.peer],["HTTPS 验证",ready?"检查通过":pending?"检查中":"待验证"]].map(([k,v],i)=>{
+        const ok=ready || i < (onReady||pending?1:2);
+        return `<div class="${ok?"":"wait"}">${icon(ok?"check-circle":"warn","s")}${k}<small>${esc(v)}</small></div>`;
+      }).join("")}</div>
+      ${note(ready?"测试结束后，打开「运行记录 → 用例步骤 → 接口」查看结果。应用需使用系统代理并信任测试证书。":issue||"请用手机打开验证地址，再点「重新检查」。",!ready)}
+      <div class="sub">采集范围　${esc(cfg.domains)}<br>测试后恢复手机原代理。不再使用时移除测试证书。</div>`;
+    el.innerHTML=`<section class="tl-capture" role="dialog" aria-modal="true" aria-labelledby="tl-net-title" tabindex="-1">
+      <header><div class="grow"><h2 id="tl-net-title">网络采集</h2><div class="sub">${esc(d.name)} · ${esc(d.os)}　/　${esc(tl.project)}</div></div><button type="button" data-net="close" aria-label="关闭">${icon("x")}</button></header>
+      <div class="tl-net-steps">${["确认网络","配置手机","检查连接"].map((label,i)=>`${i?"<b></b>":""}<span class="${stage===i?"current":i<stage?"done":""}"><i>${i<stage?icon("check","xs"):i+1}</i>${label}</span>`).join("")}</div>
+      <main>${[setup,phone,check][stage]}</main>
+      <footer>${stage?btn("stop","停止采集","ghost danger"):""}<span class="grow"></span>
+      ${stage===0?btn("close","取消")+btn("start","启动代理","primary"):stage===1?btn("verify","检查连接","primary"):ready?btn("verify","重新检查")+btn("finish",onReady?"继续运行":"完成","primary"):(onReady?btn("skip","仅运行测试"):"")+btn("back","返回配置")+btn("verify",pending?"检查中…":"重新检查","primary")}</footer></section>`;
+    el.querySelector("section").focus({preventScroll:true});
+    el.querySelectorAll("[name]").forEach(field=>field.oninput=()=>{
+      cfg[field.name]=field.value.trim();
+      if(field.name==="peer"){
+        const match=[...el.querySelector("select").options].find(o=>o.value.split(".").slice(0,3).join(".")===cfg.peer.split(".").slice(0,3).join("."));
+        if(match)el.querySelector("select").value=cfg.bind=match.value;
+      }
+    });
+    el.querySelectorAll("[data-net]").forEach(b=>b.onclick=()=>{
+      const op=b.dataset.net;
+      if(op==="close")return close();
+      if(op==="mobile")mobile=true;
+      if(op==="finish"||op==="skip"){close();onReady?.();return}
+      if(op==="stop"){tl.captureActive=null;tl.netChecked=false;tlRedrawDevice(d);close();toast("已停止采集，请恢复手机原代理。不再使用时移除测试证书");return}
+      if(op==="start"){
+        if(!/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(cfg.peer)||cfg.peer.split(".").length!==4||cfg.peer.split(".").some(x=>!/^\d{1,3}$/.test(x)||Number(x)>255)||cfg.peer===cfg.bind)issue="请填写手机连接当前 Wi-Fi 后获得的局域网 IPv4 地址。";
+        else if(cfg.domains.split(/[,，]/).some(x=>!/^([\w-]+\.)+[a-z]{2,}$/i.test(x.trim())))issue="请填写完整域名，去掉协议、端口和路径。";
+        else{d.netSaved={...cfg};d.netConfigured=true;tl.captureActive=d.id;tl.netChecked=false;stage=1;issue="";tlRedrawDevice(d)}
+      }
+      if(op==="back"){stage=onReady?0:1;issue="";if(!stage)tl.captureActive=null}
+      if(op==="scan"||op==="verify"){
+        pending=true;issue="";if(op==="verify")stage=2;
+        setTimeout(()=>{
+          if(!el.isConnected||el.inert)return;
+          if(op==="scan"){cfg.peer="192.168.1.20";cfg.bind="192.168.1.133"}
+          else{tl.netChecked=true;tlRedrawDevice(d)}
+          pending=false;draw();
+        },650);
+      }
+      draw();
+    });
+  }
+  el.addEventListener("keydown",e=>{
+    if(e.key!=="Tab")return;
+    const stops=[...el.querySelectorAll('button:not(:disabled),input,select,summary')];
+    const next=stops.indexOf(e.target)+(e.shiftKey?-1:1);
+    if(next<0||next>=stops.length){e.preventDefault();stops[next<0?stops.length-1:0]?.focus()}
+  });
   draw();
 }
 function tlDeviceMenu(source,point) {
@@ -6274,6 +6461,7 @@ function tlDeviceMenu(source,point) {
   if(["idle","busy"].includes(d.state))entries.push({label:"刷新截图",op:"refresh",icon:"refresh"});
   if(d.state==="offline")entries.push({label:"重新检测",op:"probe",icon:"refresh"});
   entries.push({label:"网络采集…",op:"network",icon:"server"});
+  if(d.physical&&["idle","offline"].includes(d.state))entries.push({sep:true},{label:"移除真机",op:"unregister",icon:"trash",danger:true});
   if(!d.physical&&d.os.startsWith("iOS")&&d.managed!==false&&["idle","offline"].includes(d.state))entries.push({sep:true},{label:"重置",op:"reset",icon:"refresh"},{label:"删除模拟器",op:"delete",icon:"trash",danger:true});
   showMenu(source,entries,e=>e.op==="network"?tlCapturePanel(d,source):ACTIONS["tl-dev-"+e.op](d,source),false,point,"end");
 }
@@ -6343,6 +6531,7 @@ function tlSwapEv(focus) {
   if (focus) requestAnimationFrame(() => document.querySelector(focus)?.focus({ preventScroll: true }));
 }
 function tlBindEv() {
+  tlBindRequests();
   const form = document.querySelector("#tl-log-form");
   if (!form) return;
   const input = form.querySelector("input");
@@ -6436,6 +6625,10 @@ function tlRunCardHtml(it) {
     if (st === "cancelling") foot = `<button type="button" class="b sm" disabled>正在取消…</button>`;
     if (st === "failed") foot = `${open}<button type="button" class="b sm" data-act="tl-card-retry" data-id="${it.id}">${icon("refresh", "s")}重跑失败</button>`;
     if (["passed", "cancelled", "interrupted"].includes(st)) foot = `${open}${st === "passed" ? "" : `<button type="button" class="b sm" data-act="tl-card-retry" data-id="${it.id}">${icon("refresh", "s")}重新运行</button>`}`;
+  }
+  if (tlStorage.row(it.run)?.gone) {
+    body = `<div class="tl-sum">${total} 项检查 · ${done-fails} 项通过 · ${fails} 项失败</div>`;
+    foot = `<span class="ts-gone">${icon("archive","s")}详细记录已清理，保留当时的结论。${tlStorage.entry()}</span>`;
   }
   const clock = it.clock ? `<span class="mono">${it.clock}</span>` : "";
   return `<section class="it pcard tl-card" data-item="${it.id}" tabindex="-1" aria-label="Test Lab 运行 ${it.run}，${head[1]}"><header class="pc-hd">${icon("flask", "s")}<span class="pc-src">Test Lab</span><span class="pc-t">运行 ${it.run} · ${esc(it.title || "首单券回归")}</span><span class="grow"></span>
@@ -8051,6 +8244,8 @@ function renderAskLine(it) {
 }
 
 function renderItem(it, s) {
+  if (it.type === "image-example") return `<div class="it" data-item="${it.id}"><button class="iv-source" data-example="${it.group}">${icon("image")}<span>${esc(it.text)}</span>${icon("right","xs")}</button></div>`;
+  if (it.type === "tl-replay") return `<tl-replay data-item="${it.id}"></tl-replay>`;
   if (it.type === "collaboration") return renderTeamLog(it, s);
   if (it.type === "isolated-result") return renderIsolatedRun(it);
   if (it.type === "crew") return window.crew.runCard(it);
@@ -8718,7 +8913,14 @@ function textPreview(file, opts = {}) {
 // Images and videos of one message (or the draft) form a gallery. The picture grows out of its
 // thumbnail and shrinks back into it on close, so it is clear which attachment is being viewed.
 function lightbox(scope, startIndex) {
-  const gallery = attFiles(scope).map((file, index) => ({ file, index })).filter(g => g.file.kind === "image" || g.file.kind === "video");
+  return mediaGallery(attFiles(scope), startIndex, {
+    tile: index => document.querySelector(`.att[data-scope="${scope}"][data-index="${index}"]`)
+  });
+}
+
+// Tool results and attachments use the same gallery, including its keyboard controls.
+function mediaGallery(files, startIndex, {tile, onNavigate, onClose} = {}) {
+  const gallery = files.map((file, index) => ({ file, index })).filter(g => g.file.kind === "image" || g.file.kind === "video");
   let at = gallery.findIndex(g => g.index === startIndex);
   if (at < 0) return;
   let timer = null, pos = 0;
@@ -8729,7 +8931,7 @@ function lightbox(scope, startIndex) {
   el.setAttribute("role", "dialog");
   el.setAttribute("aria-label", "预览附件");
   const top = el.querySelector(".lb-top"), stage = el.querySelector(".lb-stage");
-  const tileOf = () => document.querySelector(`.att[data-scope="${scope}"][data-index="${gallery[at].index}"]`);
+  const tileOf = () => tile?.(gallery[at].index);
   const fly = (img, reverse) => {
     const tile = tileOf();
     if (!motionEnabled() || !tile || !img) return null;
@@ -8770,7 +8972,7 @@ function lightbox(scope, startIndex) {
     stop();
     pos = 0;
     const file = gallery[at].file;
-    const meta = [file.dims, file.kind === "video" ? fmtDur(file.dur) : null, file.size, attSendNote(file)].filter(Boolean).join(" · ");
+    const meta = [file.dims, file.kind === "video" ? fmtDur(file.dur) : null, file.size, file.source || attSendNote(file), file.detail].filter(Boolean).map(esc).join(" · ");
     top.innerHTML = `${icon(file.kind === "video" ? "film" : "image")}<span class="nm">${esc(file.name)}</span><span class="meta">${meta}</span><span class="count">${gallery.length > 1 ? `${at + 1} / ${gallery.length}` : ""}</span><button class="icon-btn" data-x="close" title="关闭 Esc" aria-label="关闭">${icon("x")}</button>`;
     stage.innerHTML = file.kind === "video"
       ? `<div class="lb-frame video"><img src="${file.src}" alt="${esc(file.name)}"><button class="lb-big-play" data-x="play" aria-label="播放">${icon("play")}</button><div class="lb-ctrl"><button class="icon-btn" data-x="play" aria-label="播放 空格">${icon("play")}</button><div class="lb-track" data-x="seek"><span></span></div><span class="t"></span></div></div>`
@@ -8782,17 +8984,26 @@ function lightbox(scope, startIndex) {
     el.querySelector(".lb-nav.next").disabled = at === gallery.length - 1;
     paint();
   };
-  const go = dir => {
-    const next = at + dir;
-    if (next < 0 || next >= gallery.length) return;
+  const select = next => {
+    if (next === at || !gallery[next]) return;
+    const dir = next - at;
     at = next;
     render(dir);
   };
-  const close = () => {
+  const go = dir => {
+    onNavigate?.();
+    select(at + dir);
+  };
+  const dismiss = () => {
     stop();
     window.removeEventListener("keydown", onKey, true);
     fly(stage.querySelector("img"), true);
     fadeOut();
+  };
+  const close = () => {
+    dismiss();
+    onClose?.();
+    tileOf()?.focus({preventScroll:true});
   };
   const onKey = ev => {
     if (ev.key === "Escape") close();
@@ -8822,6 +9033,7 @@ function lightbox(scope, startIndex) {
   render(0);
   el.focus();
   requestAnimationFrame(() => fly(stage.querySelector("img"), false));
+  return {select, dismiss};
 }
 
 document.addEventListener("input", ev => {
@@ -9468,39 +9680,46 @@ function teamMemberIcon(member) {
   return `<svg class="agent-mark" viewBox="0 0 24 24" aria-hidden="true">${teamMotifs[member.memberIcon] ?? teamMotifs.orbit}</svg>`;
 }
 function teamStatus(s) {
-  const active = s.team.filter(member => member.status === "running").length;
-  const done = s.team.length - active;
-  return [active && `${active} 活跃`, done && `${done} 完成`].filter(Boolean).join(" · ");
+  const count = status => s.team.filter(m => m.status === status).length;
+  const active = count("running"), failed = count("failed"), done = s.team.length - active - failed;
+  return [active && `${active} 活跃`, done && `${done} 完成`, failed && `${failed} 失败`].filter(Boolean).join(" · ");
+}
+function memberState(member) {
+  return member.status === "failed" ? "失败" : member.status === "running" ? "运行中" : "已完成";
 }
 function agentMarks(s) {
   return `<span class="agent-marks">${s.team.map(teamMemberIcon).join("")}</span>`;
 }
 function renderTeamLog(it, s) {
   const names = s.team.map(member => member.title);
-  const label = names.length > 4 ? `${names.length} 个子智能体` : new Intl.ListFormat("zh-CN").format(names);
-  const summary = s.team.some(member => member.status === "running") ? teamStatus(s) : "已完成";
-  const events = s.events.map(([id, action], index) => {
-    const member = s.team.find(entry => entry.id === id);
-    const live = member.status === "running" && index === s.events.findLastIndex(([key]) => key === id);
-    return `<button class="agent-event" data-act="team-open" data-sub="${id}" aria-label="${esc(member.title)} ${esc(action)}">
-      <span class="agent-node${live ? " live" : ""}" aria-hidden="true">${action === "已完成" ? icon("check","s") : ""}</span>
-      <span>${names.length > 1 ? `<span class="agent-name">${esc(member.title)}</span>` : ""}${esc(action)}</span></button>`;
+  const n = names.length;
+  const summary = s.team.every(m => m.status === "done") ? `${n} 个子智能体已完成`
+    : s.team.every(m => m.status === "running") ? `${n} 个子智能体正在工作`
+    : `${n} 个子智能体 · ${teamStatus(s)}`;
+  const folded = n <= 3 ? `<span class="agent-fold-names"> · ${esc(names.join("、"))}</span>` : "";
+  const rows = s.team.map(m => {
+    const note = m.items.findLast(x => x.kind === "report" || x.type === "say")?.text || m.action || m.items[0]?.text;
+    const mark = m.status === "running" ? '<span class="cx-spin" aria-hidden="true"></span>' : icon(m.status === "failed" ? "x" : "check","s");
+    return `<button class="agent-event" data-act="team-open" data-sub="${m.id}" aria-label="${esc(m.title)} · ${memberState(m)}，查看完整工作记录">
+      ${teamMemberIcon(m)}<span class="agent-name">${esc(m.title)}</span>
+      <span class="agent-state ${m.status}">${mark}${memberState(m)}</span>
+      ${note ? `<span class="agent-note">${esc(note)}</span>` : ""}</button>`;
   }).join("");
   return `<div class="it step ${it.open ? "open" : ""}" data-item="${it.id}">
     <div class="agent-heading">
       <button class="agent-summary" data-act="toggle-step" data-id="${it.id}" aria-expanded="${it.open}">
-        ${agentMarks(s)}<span aria-live="polite"><span class="agent-name">${esc(label)}</span> ${summary}</span>${icon("right","xs chev")}
+        ${agentMarks(s)}<span aria-live="polite">${esc(summary)}${folded}</span>${icon("right","xs chev")}
       </button>
       <button class="agent-overview" data-act="team-progress" aria-label="子智能体总览">总览</button>
     </div>
-    <div class="step-body" ${it.open ? "" : "inert"}><div><div class="agent-log">${events}</div></div></div>
+    <div class="step-body" ${it.open ? "" : "inert"}><div><div class="agent-log">${rows}</div></div></div>
   </div>`;
 }
 function renderTeamProgress(s) {
   const group = (title, active) => {
     const members = s.team.filter(member => (member.status === "running") === active);
     const rows = members.map(member => `<button class="agent-row" data-act="team-open" data-sub="${member.id}">
-      ${teamMemberIcon(member)}${esc(member.title)}<small class="${active ? "active" : ""}">${active ? esc(member.action) : "刚刚"}</small>
+      ${teamMemberIcon(member)}${esc(member.title)}<small class="${active ? "active" : member.status}">${active ? esc(member.action) : memberState(member)}</small>
     </button>`).join("");
     return `<section class="agent-group"><h3>${title} · ${members.length}</h3>
       ${rows || `<p class="agent-empty">${active ? "没有运行中的子智能体" : "还没有结束的子智能体"}</p>`}</section>`;
@@ -9519,7 +9738,7 @@ function openTeamMember(id) {
 function renderMember(member) {
   return `<div class="agent-meta">
     <button class="icon-btn" data-act="team-progress" aria-label="返回子智能体总览">${icon("left","s")}</button>
-    ${teamMemberIcon(member)}${esc(member.title)}<small>${member.status === "running" ? esc(member.action) : "已完成"} · DeepSeek-Flash</small>
+    ${teamMemberIcon(member)}${esc(member.title)}<small>${member.status === "running" ? esc(member.action) : memberState(member)} · DeepSeek-Flash</small>
   </div><div class="agent-chat" data-member="${member.id}">${member.items.map(item => renderItem(item,member)).join("")}</div>`;
 }
 function renderSourceReview(s) {
@@ -20265,6 +20484,11 @@ if (tlScene()) {
       run:()=>{tlClearedProjects.add(tl.project);tlRender();toast("已清空项目经验");}}),
     "tl-reconnect": () => { if (tl.offline) { tl.offline = false; tlRender("#tl-title"); } },
     "tl-tab": d => { tl.tab = d.k; tl.view = "runs"; tlRender(`#tl-tab-${d.k}`); },
+    "tl-storage": () => tlStorage.open(),
+    "tl-keep": d => {
+      const message=tlStorage.toggle(d.id);
+      if (message) { toast(message); tlRender('[data-act="tl-keep"]'); }
+    },
     "tl-filter": d => { tl.filter = d.k; tlRender(`[data-act="tl-filter"][data-k="${d.k}"]`); },
     "tl-open": d => tlOpenRun(d.id),
     "tl-back": () => { tl.view = "runs"; tl.tab = "runs"; tlRender(`.tl-run[data-id="${tl.run}"]`); },
@@ -20299,7 +20523,7 @@ if (tlScene()) {
         control.setAttribute("aria-expanded", String(!list.hidden));
       }
     },
-    "tl-cmp-pick": (d, target) => showMenu(target, [{ header: "和哪次比" }, ...TL_RUNS.filter(r => r.id !== tl.run && r.status === "passed").map(r => ({ label: `${r.id} ${r.title}`, desc: `${r.when} · ${r.commit}`, checked: r.id === "run-103" }))], () => toast("原型只演示和 run-103 的对比"), true),
+    "tl-cmp-pick": (d, target) => showMenu(target, [{ header: "和哪次比" }, ...tlStorage.visible().filter(r => r.id !== tl.run && r.status === "passed").map(r => ({ label: `${r.id} ${r.title}`, desc: `${r.when} · ${r.commit}`, checked: r.id === "run-103" }))], () => toast("原型只演示和 run-103 的对比"), true),
     "tl-group": (d, target) => { tl.groups[d.plat] = !tl.groups[d.plat]; tlFold(target, tl.groups[d.plat]); },
     "tl-case": (d, target) => { const k = `${d.plat}:${d.key}`; tl.cases[k] = !tl.cases[k]; tlFold(target, tl.cases[k]); },
     "tl-only": d => { tl.only = d.k; if (d.k === "failed") Object.keys(tl.groups).forEach(p => { tl.groups[p] = true; }); tlRender(`[data-act="tl-only"][data-k="${d.k}"]`); },
@@ -20389,7 +20613,11 @@ if (tlScene()) {
        },true,null,"end");
     },
     "tl-launch-now": d => {
-       const item=tlItems()[d.i];toast("已开始「"+item.title+"」 · "+(item.choice||item.platforms.join(" + "))+(tlTeam()&&!item.edited&&!item.draft?" · 团队 v"+tlTeam().version:"")+"，在「运行记录」里看进度",{icon:"play"});
+       const item=tlItems()[d.i];
+       const start=()=>toast("已开始「"+item.title+"」 · "+(item.choice||item.platforms.join(" + "))+(tlTeam()&&!item.edited&&!item.draft?" · 团队 v"+tlTeam().version:"")+"，在「运行记录」里看进度",{icon:"play"});
+       const dev=tl.devices.find(dev=>dev.id===tl.captureActive);
+       if(dev&&!tl.netChecked&&(item.choice||item.platforms.join(" + ")).includes(dev.os.split(" ")[0]))tlCapturePanel(dev,null,start);
+       else start();
     },
     "tl-run-menu": (d, target) => {
       const items = tlItems(), api = items.filter(i => i.platforms.includes("接口")).length, t = tlTeam();
@@ -20435,6 +20663,19 @@ if (tlScene()) {
       const panel = el.querySelector("section"), button = panel.querySelector("button");
       panel.focus(); button.addEventListener("click", close);
       panel.addEventListener("keydown", ev => { if (ev.key === "Tab") { ev.preventDefault(); button.focus(); } });
+    },
+    "tl-dev-unregister": d => {
+      const dev = tl.devices.find(x => x.id === d.id);
+      if(!dev?.physical || !["idle","offline"].includes(dev.state))return;
+      tlConfirm({ title: `移除真机 ${esc(dev.name)}？`, iconName:"trash", ok:"移除真机",
+        body: '<p class="sub">仅从当前项目移除这台真机，保留手机上的应用、数据和历史测试报告。其他项目不受影响，之后可重新登记。</p>',
+        back: () => document.querySelector(`[data-act="tl-dev-menu"][data-id="${dev.id}"]`) || document.getElementById("tl-tab-devices"),
+        run: () => {
+          if(tl.captureActive===dev.id){toast("请先停止这台真机的网络采集");return;}
+          tl.devices = tl.devices.filter(item => item !== dev);
+          tlRender("#tl-tab-devices");
+          toast("已从当前项目移除真机");
+        } });
     },
     "tl-dev-delete": d => {
       const dev = tl.devices.find(x => x.id === d.id);
@@ -20575,26 +20816,53 @@ if (tlScene()) {
     if (scene === "devices" && new URLSearchParams(location.search).has("retry")) tl.devices[0].unavailable = true;
     if (["report", "purged", "narrow"].includes(scene)) Object.assign(tl, { view: "report", picked: scene === "narrow" });
     if (new URLSearchParams(location.search).has("capture")) {
-      if (scene==="devices") {tl.captureDevice=tl.devices.find(d=>d.state==="idle").id;if(location.search.includes("setup")||location.search.includes("tags")){tl.captureActive=tl.captureDevice;tl.devices.find(d=>d.id===tl.captureDevice).netConfigured=true;}
+      if (scene==="devices") {if(location.search.includes("android"))Object.assign(tl.devices.find(d=>d.state==="idle"),{name:"OPPO PECM30",os:"Android 12 · 真机",physical:true});
+        tl.captureDevice=tl.devices.find(d=>d.state==="idle").id;if(location.search.includes("setup")||location.search.includes("tags")){tl.captureActive=tl.captureDevice;tl.devices.find(d=>d.id===tl.captureDevice).netConfigured=true;}
       if(location.search.includes("tags")){tl.netChecked=true;tl.devices.find(d=>d.state==="offline").netConfigured=true;}}
-      else Object.assign(tl,{ev:"api",picked:true,...(location.search.includes("protocol")?{step:"s1",reqOpen:-1}:{})});
+      else Object.assign(tl,{ev:"api",picked:true,reqAll:location.search.includes("requests"),...(location.search.includes("protocol")?{step:"s1",reqOpen:-1}:{})});
     }
+    if (scene === "report" && location.search.includes("capture=requests")) requestAnimationFrame(()=>document.querySelector(".tl-ev")?.scrollIntoView({block:"center",behavior:"instant"}));
     if (scene === "purged") Object.assign(tl, { purged: true, ev: "shot" });
     if (scene === "compare") tl.view = "compare";
     if (scene === "narrow") document.documentElement.classList.add("tl-narrow-demo");
     tlSession([...agentSteps(), { id: uid(), type: "tl-run", state: "failed", run: "run-104", clock: "3:42", res: { ios: "fppppp", android: "pppppp", api: "pppppppp" } }]);
     tlOpen();
-    if (scene !== "empty") focusAfter(tl.view === "report" ? (tl.picked ? "#tl-ev-title" : '.tl-step[aria-current="true"]') : tl.view === "compare" ? ".tl-cmp-row" : `#tl-tab-${tl.tab}`);
+    if (scene === "storage") {
+      document.title = "Test Lab · 存储与清理";
+      const session=findSession("tl-chat");
+      session.items.push({id:uid(),type:"say",text:"首单券回归完成。20 项检查中 19 项通过。iOS 结算页少减了 1 元，Android 和接口均通过。"});
+      renderThread(session);
+      tlStorage.open();
+    }
+    else if (scene !== "empty") focusAfter(tl.view === "report" ? (tl.picked ? "#tl-ev-title" : '.tl-step[aria-current="true"]') : tl.view === "compare" ? ".tl-cmp-row" : `#tl-tab-${tl.tab}`);
     if (scene === "loading") later(2600, () => { tl.loading = false; if (state.view === "tl") renderPage(); });
     if(scene==="devices"&&tl.captureDevice&&!location.search.includes("tags"))later(350,()=>{
       const src=document.querySelector(`[data-act="tl-dev-menu"][data-id="${tl.captureDevice}"]`);
-      if(location.search.includes("menu"))tlDeviceMenu(src);else tlCapturePanel(tl.devices.find(d=>d.id===tl.captureDevice),src);
+      if(location.search.includes("menu"))tlDeviceMenu(src);
+      else tlCapturePanel(tl.devices.find(d=>d.id===tl.captureDevice),src,location.search.includes("preflight")?()=>toast("已开始运行测试"):null);
+    });
+    if (scene === "devices" && new URLSearchParams(location.search).has("unregister")) later(350, () => {
+      const src=document.querySelector('[data-act="tl-dev-menu"][data-id="s25"]');
+      src.scrollIntoView({block:"center",behavior:"instant"});
+      tlDeviceMenu(src);
     });
     if (scene === "reset") later(400, () => ACTIONS["tl-dev-reset"]({ id: "ios-17" }));
     if (["team-connect", "team-publish", "team-members", "projects"].includes(scene)) later(400, () => ACTIONS[`tl-${scene}`]());
     if (scene === "team-member") later(400, () => ACTIONS["tl-team-member"]({ back: () => { setTimeout(() => ACTIONS["tl-team-members"](), 0); } }));
   } else if (group === "chat") {
     let s;
+    if (scene === "replay") {
+      document.title = "Dolina · 工具与运行报告演示";
+      const sheet = document.createElement("link");
+      sheet.rel = "stylesheet";
+      sheet.href = "./testlab/replay.css";
+      document.head.append(sheet);
+      const demo = document.createElement("script");
+      demo.src = "./testlab/replay.js";
+      document.head.append(demo);
+      s = tlSession([{ id: uid(), type: "tl-replay" }], "调试双端通勤地址",
+        "帮我在 iOS 和 Android 上测一下房源详情里的通勤地址，覆盖新房、二手房和租房。只检查空状态，别写入地址。");
+    }
     if (scene === "memory") s = tlSession([
       step("call", "调用了", { tool: "记忆 · 按标签查看项目记忆", out: ["没有符合条件的项目记忆。"] }),
       step("call", "调用了", { tool: "记忆 · 查看全局记忆", out: ["暂无全局记忆。"] }),
@@ -20795,7 +21063,7 @@ if (tlScene()) {
     ev.preventDefault();
     location.assign(link.href);
   });
-  document.body.appendChild(nav);
+  if (!["replay","storage"].includes(scene)) document.body.appendChild(nav);
 }
 
 if (m4tScene()) {
@@ -21428,7 +21696,7 @@ if (["#mention-inline", "#mention-inline-dupe"].includes(location.hash)) setTime
   }
 }, 300);
 if (location.hash === "#sidebar-scroll") setTimeout(() => scrollTitle(document.querySelector('.session[data-id="ime"]')), 300);
-if (!ntReview && !location.hash.startsWith("#settings-models") && !agentsPreview && !["#sidebar-command-full", "#running-feedback", "#session-approval", ...commandScenes, ...groupScenes].includes(location.hash)) continuePool(sessions.find(s => s.id === "pool"));
+if (!ntReview && !location.hash.startsWith("#settings-models") && !agentsPreview && !["#image-viewer", "#testlab-replay", "#testlab-storage", "#sidebar-command-full", "#running-feedback", "#session-approval", ...commandScenes, ...groupScenes].includes(location.hash)) continuePool(sessions.find(s => s.id === "pool"));
 if (location.hash === "#review") toggleReview();
 if (ISOLATED_SCENES.includes(location.hash) || PARALLEL_SCENES.includes(location.hash)) {
   const parallel = PARALLEL_SCENES.includes(location.hash);
@@ -21459,7 +21727,7 @@ if (["#review-turns", "#review-overall", "#review-dock", "#review-turn-dock"].in
   if (location.hash === "#review-turn-dock") showReviewSource("t2");
   if (location.hash === "#review-turns") showReviewSource("t2");
 }
-const teamScenes = ["#team-chat", "#team-progress", "#team-complete", "#team-overview", "#team-sub", "#team-icons", "#team-solo"];
+const teamScenes = ["#team-research", "#team-research-live", "#team-research-failed", "#team-chat", "#team-progress", "#team-complete", "#team-overview", "#team-sub", "#team-icons", "#team-solo"];
 window.addEventListener("hashchange", () => {
   if (teamScenes.includes(location.hash)) location.reload();
 });
@@ -21565,6 +21833,31 @@ if (!location.hash || teamScenes.includes(location.hash)) {
     session.events = session.team.map(member => [member.id, "已完成"]);
     session.items[0].text = "修好分页和名称匹配，再安排各个方向的子智能体一起做交付检查。";
     session.items[1].text = "我把修复和检查分给了 12 个子智能体。";
+  }
+  if (location.hash.startsWith("#team-research")) {
+    const running = location.hash === "#team-research-live";
+    const failed = location.hash === "#team-research-failed";
+    const request = "帮我看看 iOS 和 Android 的通勤地址设置流程有什么不同，先调研，不改代码。";
+    function researcher(id, platform, memberIcon, files, progress, conclusion) {
+      const blocked = failed && platform === "Android";
+      const items = [assignment(`只读调研 ${platform} 端的通勤地址设置，核对入口、选址和保存流程，说明需要覆盖的测试场景。`)];
+      if (!blocked) items.push(step("read", "浏览了 2 个文件", {chips:files, files}), say(progress));
+      if (blocked) items.push(say("未找到 Android 工程目录，暂时无法核对保存流程。请检查项目关联的源码目录。"));
+      else if (!running) items.push(say(conclusion), report("主智能体", platform + " 端调研结果", conclusion));
+      return { id, title:platform + " 端调研", memberIcon, status:blocked ? "failed" : running ? "running" : "done", action:"正在查看材料", items };
+    }
+    const team = [
+      researcher("sub-ios","iOS","frost",["CommuteSettings.swift","AddressPicker.swift"],
+        "已找到个人中心的通勤地址入口，正在核对选点后什么时候保存地址。",
+        "选好地点后会返回设置页，点「保存」才会更新地址。直接返回会保留原地址。"),
+      researcher("sub-android","Android","honey",["CommuteActivity.kt","LocationPicker.kt"],
+        "已定位地图选点页面，正在检查确认按钮和返回键分别会触发哪些操作。",
+        "在地图页点「确认」就会保存地址，并返回个人中心。取消选点时不会提交更改。")
+    ];
+    Object.assign(session, {title:"对比两端的通勤地址设置", team, teamRuns:[], events:[], files:[], net:[], reviewTurns:[],
+      items:[{id:uid(),type:"user",text:request}, log]});
+    if (!running) session.items.push(say(failed ? "iOS 的保存流程已确认。Android 还缺少源码，暂时无法比较两端。" :
+      "两端的区别在保存时机。iOS 要回到设置页再点「保存」，Android 在地图页确认时就已保存。"));
   }
   sessions.splice(2, 0, session);
   ensureReviewTab(session, "session").label = "代码变动";
@@ -22733,5 +23026,6 @@ if (location.hash === "#magpie-icon") {
     </main>`;
 }
 </script>
+<script src="./image-example.js"></script>
 </body>
 </html>

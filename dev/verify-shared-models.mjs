@@ -19,12 +19,18 @@ const roles = process.argv.includes("--roles");
 // --review asks a tests-scoped plugin for a new automation and declines
 // its design. The isolated project must be unchanged before and after.
 const accept = process.argv.includes("--review-accept");
-const review = accept || process.argv.includes("--review");
+// --authorized uses the same plugin, a disposable API and real Playwright.
+// --repair requires a real failed report, an autonomous edit and a passing rerun.
+const repair = process.argv.includes("--repair");
+const authorizedRun = repair || process.argv.includes("--authorized");
+const review = authorizedRun || accept || process.argv.includes("--review");
+if (repair && process.argv.includes("--authorized")) throw Error("Select one Test Lab scenario");
+if (authorizedRun && (accept || process.argv.includes("--review"))) throw Error("Select one authorization scenario");
 if (review && !process.env.TESTLAB_QA_PACKAGE) throw Error("Provide TESTLAB_QA_PACKAGE (staged plugin)");
 const development = review || roles || delegation || process.argv.includes("--development");
 if (development && (!live || process.platform !== "darwin")) throw Error("Crew verification requires --live and macOS");
 const all = ["pi", "codex", "claude", "opencode", "gemini"];
-const engines = process.argv.slice(2).filter(x => x !== "--live" && x !== "--development" && x !== "--delegation" && x !== "--roles" && x !== "--review" && x !== "--review-accept");
+const engines = process.argv.slice(2).filter(x => x !== "--live" && x !== "--development" && x !== "--delegation" && x !== "--roles" && x !== "--review" && x !== "--review-accept" && x !== "--authorized" && x !== "--repair");
 if (!engines.length) engines.push(...all);
 if (!engines.every(k => all.includes(k))) throw Error("Unknown CLI");
 const repo = fileURLToPath(new URL("../", import.meta.url));
@@ -99,6 +105,7 @@ for (const engine of engines) {
       res.end();
     } catch { res.destroy(); }
   });
+  let suite;
   try {
     server.listen(0,"127.0.0.1");
     await once(server,"listening");
@@ -106,6 +113,13 @@ for (const engine of engines) {
     const home = dir("home"),data = dir("data"),cwd = dir("project");
     const extra = {};
     if (development) {
+      if (authorizedRun) {
+        const { authorizedSuite } = await import("./authorized-testlab.mjs");
+        suite = await authorizedSuite(root, process.env.TESTLAB_QA_PACKAGE,
+          join(repo, "../dolina-plugins/plugins/testlab/node_modules"), {repair});
+        if (repair) extra.DOLINA_QA_REPAIR = "1";
+        extra.DOLINA_QA_AUTHORIZED = suite.url;
+      }
       if (accept) extra.DOLINA_QA_ACCEPT = "1";
       if (review) extra.DOLINA_QA_REVIEW = process.env.TESTLAB_QA_PACKAGE;
       else if (roles) extra.DOLINA_QA_ROLES = "1";
@@ -140,10 +154,12 @@ for (const engine of engines) {
     const [code] = await once(child,"close");
     const verified = development ? hits[1] >= 3 && streams[1] > 0
       : resumed && hits.every(n=>n>0) && (!live || streams.every(n=>n>0));
-    if(code!==0 || !verified) {
+    const restored = suite?.verify() ?? true;
+    if(code!==0 || !verified || !restored) {
       console.error(engine,"failed",hits,streams);process.exitCode=1;
     }else console.log(engine,"passed",hits,streams);
   } finally {
+    suite?.close();
     server.closeAllConnections();
     server.close();
     rmSync(root,{recursive:true,force:true});

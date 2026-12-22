@@ -192,7 +192,7 @@ impl Tools for Backend {
         let library = Library::load(&self.root)?;
         let (plugin, server) = self.authorize(&library)?;
         self.check_read(plugin, server, tool)?;
-        ReadMcp::open(&self.root, &self.project, server.clone())?.call_once(
+        ReadMcp::open_projection(&self.root, &self.project, server.clone(), self.binding.progress.is_some())?.call_once(
             &self.binding.service, tool, args,
         )
     }
@@ -278,7 +278,7 @@ impl Tools for Backend {
             version,
         };
         key.read(|cursor| {
-            ReadMcp::open(&self.root, &self.project, server.clone())?.call(
+            ReadMcp::open_projection(&self.root, &self.project, server.clone(), self.binding.progress.is_some())?.call(
                 &self.binding.service,
                 tool,
                 &json!({"runId":id,"afterSeq":cursor,"waitFor":"progress"}),

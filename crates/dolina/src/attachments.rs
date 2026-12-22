@@ -32,6 +32,8 @@ use crate::{
     widgets::{entrance, icon_button},
 };
 
+use dolina_gpui::surface::GalleryImage;
+
 const TEXT_LIMIT: usize = 256 * 1024;
 const IMAGE_LIMIT: u64 = 32 * 1024 * 1024;
 const MARKER: &str = "\n\n[Dolina attachment bundle: ";
@@ -1043,6 +1045,10 @@ fn preview_gallery(
         .filter(|file| matches!(file.meta.kind, Kind::Image | Kind::Video))
         .collect();
     let view = cx.new(|cx| Gallery::new(gallery, at, origin, tool_images, cx));
+    show_gallery(view, window, cx);
+}
+
+fn show_gallery(view: gpui_kit::Entity<Gallery>, window: &mut Window, cx: &mut App) {
     let focus = view.read(cx).focus.clone();
     let close = view.downgrade();
     window.open_dialog(cx, move |dialog, window, _| {
@@ -1070,19 +1076,32 @@ fn preview_gallery(
     focus.focus(window, cx);
 }
 
-/// Opens images saved on disk in the gallery, at `index`; ones that can no
-/// longer be read are left out.
+/// Open immediately. Slow, removed or unreadable frames never delay their neighbours.
+pub(crate) fn preview_images(images: Vec<GalleryImage>, index: usize, origin: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    if index >= images.len() { return; }
+    let files = images.iter().map(|frame| {
+        let mut meta = Metadata::file(PathBuf::new(), 0);
+        meta.name = frame.name.clone();
+        meta.kind = Kind::Image;
+        Attachment { meta: Arc::new(meta), thumbnail: None, image: None, cache: None, born: None }
+    }).collect();
+    let view = cx.new(|cx| {
+        let mut gallery = Gallery::new(files, index, origin, false, cx);
+        gallery.frames = images;
+        gallery.read_current(cx);
+        gallery
+    });
+    show_gallery(view, window, cx);
+}
+
 pub fn preview_paths(paths: Vec<PathBuf>, index: usize, origin: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-    window.spawn(cx, async move |cx| {
-        let target = paths.get(index).cloned();
-        let loaded = cx.background_executor().spawn(async move {
-            paths.into_iter().filter_map(|path| load(path.clone()).ok().map(|file| (path, file))).collect::<Vec<_>>()
-        }).await;
-        let at = loaded.iter().position(|(path, _)| Some(path) == target.as_ref()).unwrap_or(0);
-        let files: Vec<Attachment> = loaded.into_iter().map(|(_, file)| file).collect();
-        if files.is_empty() { return; }
-        cx.update(|window, cx| preview_gallery(files, at, origin, true, window, cx)).ok();
-    }).detach();
+    let frames = paths.into_iter().enumerate().map(|(i, path)| GalleryImage {
+        name: format!("图像 {}", i+1),
+        detail: "工具图像".into(),
+        actions: vec![],
+        load: Arc::new(move || load(path.clone())?.image.ok_or_else(|| "图像已不可用".into())),
+    }).collect();
+    preview_images(frames, index, origin, window, cx);
 }
 
 pub fn preview_reference(path: PathBuf, origin: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
@@ -1232,6 +1251,12 @@ impl Render for TextPreview {
 }
 
 struct Gallery {
+    frames: Vec<GalleryImage>,
+    error: Option<String>,
+    generation: u64,
+    scale: f32,
+    pan: gpui_kit::Point<Pixels>,
+    drag: Option<gpui_kit::Point<Pixels>>,
     files: Vec<Attachment>,
     tool_images: bool,
     at: usize,
@@ -1261,6 +1286,7 @@ impl Gallery {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
+            frames: vec![], error: None, generation: 0, scale: 1., pan: Default::default(), drag: None,
             files,
             tool_images,
             at,
@@ -1281,6 +1307,53 @@ impl Gallery {
             closing: None,
         }
     }
+    fn read_current(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        self.error = None;
+        self.zoom(1., cx);
+        let at = self.at;
+        let Some(frame) = self.frames.get(at) else { return };
+        let load = frame.load.clone();
+        // Keep at most the current picture and its immediate neighbours in memory.
+        for (i,file) in self.files.iter_mut().enumerate() {
+            if i.abs_diff(at)>1 { file.image = None; }
+        }
+        if self.files[at].image.is_some() { return; }
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move {
+                let bytes = load()?;
+                if bytes.bytes.len() as u64 > IMAGE_LIMIT { return Err("图像过大".to_owned()); }
+                let dimensions = image::ImageReader::new(Cursor::new(&bytes.bytes))
+                    .with_guessed_format().map_err(|e|e.to_string())?
+                    .into_dimensions().map_err(|e|e.to_string())?;
+                if dimensions.0.max(dimensions.1) > 16384 || u64::from(dimensions.0)*u64::from(dimensions.1)>32*1024*1024 {
+                    return Err("图像尺寸过大".into());
+                }
+                Ok((bytes,dimensions))
+            }).await;
+            let _ = this.update(cx, |s,cx| {
+                if s.generation != generation {return;}
+                match result {
+                    Ok((image,dims)) => {
+                        let file = &mut s.files[at];
+                        let meta = Arc::make_mut(&mut file.meta);
+                        meta.dimensions = Some(dims);
+                        meta.size = image.bytes.len() as u64;
+                        file.image = Some(image);
+                    }
+                    Err(error)=>s.error=Some(error),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+    fn zoom(&mut self, scale: f32, cx: &mut Context<Self>) {
+        self.scale = scale.clamp(1., 6.);
+        self.pan = Default::default();
+        self.drag = None;
+        cx.notify();
+    }
     fn release(&mut self, cx: &mut Context<Self>) {
         self.video.take();
         self.tick.take();
@@ -1298,6 +1371,7 @@ impl Gallery {
         {
             self.release(cx);
             self.at = index;
+            self.read_current(cx);
             self.motion = Instant::now();
             self.direction = direction as f32;
             cx.notify();
@@ -1438,9 +1512,19 @@ impl Render for Gallery {
                 .clone()
                 .map(ImageSource::Render)
                 .or_else(|| file.source()),
-            if video { ObjectFit::Contain } else { ObjectFit::ScaleDown },
+            if video || self.scale > 1. || !self.frames.is_empty() { ObjectFit::Contain } else { ObjectFit::ScaleDown },
         );
-        let media_view = if travel < 1. && stage.size.width > px(0.) {
+        let media_view = if !self.frames.is_empty() && file.image.is_none() {
+            h_flex().size_full().justify_center().gap(px(10.)).text_size(px(13.))
+                .child(self.error.clone().unwrap_or_else(|| "正在读取图像…".into()))
+                .when(self.error.is_some(), |row| row.child(Button::new("gallery-retry").label("重新读取")
+                    .on_click(cx.listener(|s,_,_,cx| s.read_current(cx))))).into_any_element()
+        } else if self.scale > 1. && !video {
+            div().absolute().w(stage.size.width*self.scale).h(stage.size.height*self.scale)
+                .left(stage.size.width*((1.-self.scale)/2.)+self.pan.x)
+                .top(stage.size.height*((1.-self.scale)/2.)+self.pan.y)
+                .child(media_view).into_any_element()
+        } else if travel < 1. && stage.size.width > px(0.) {
             let interpolate = |start, end| start + (end - start) * travel;
             div()
                 .absolute()
@@ -1471,6 +1555,9 @@ impl Render for Gallery {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "escape" => this.close(window, cx),
+                    "+" | "=" if this.files[this.at].kind()==Kind::Image => this.zoom(this.scale*1.25, cx),
+                    "-" if this.files[this.at].kind()==Kind::Image => this.zoom(this.scale/1.25, cx),
+                    "0" => this.zoom(1., cx),
                     "left" => this.go(-1, cx),
                     "right" => this.go(1, cx),
                     "space" if this.focus.is_focused(window) => this.toggle(cx),
@@ -1502,9 +1589,22 @@ impl Render for Gallery {
                                 "{}{} · {}",
                                 file.size(),
                                 dimensions,
-                                if self.tool_images { "工具图像" } else { file.send_note() }
+                                self.frames.get(self.at).map(|f| f.detail.as_str()).unwrap_or_else(||file.send_note())
                             )),
                     )
+                    .when_some(self.frames.get(self.at).zip(file.image.clone()), |row,(frame, image)| {
+                        row.children(frame.actions.iter().enumerate().map(|(n, action)| {
+                            let invoke = action.invoke.clone();
+                            let image = image.clone();
+                            div().id(("gallery-action",n)).cursor_pointer().text_size(px(12.)).child(action.label.clone())
+                                .on_click(move |_,w,cx|invoke(image.clone(),w,cx))
+                        }))
+                    })
+                    .when(!video, |row|row
+                        .child(icon_button("gallery-minus", Lucide::Minus, 26.).on_click(cx.listener(|s,_,_,cx|s.zoom(s.scale/1.25,cx))))
+                        .child(div().id("gallery-reset").cursor_pointer().text_size(px(12.)).child(format!("{:.0}%",self.scale*100.))
+                            .on_click(cx.listener(|s,_,_,cx|s.zoom(1.,cx))))
+                        .child(icon_button("gallery-plus", Lucide::Plus, 26.).on_click(cx.listener(|s,_,_,cx|s.zoom(s.scale*1.25,cx)))))
                     .child(div().text_size(px(12.)).child(count))
                     .child(
                         icon_button("close-attachment-preview", Lucide::X, 28.)
@@ -1533,6 +1633,19 @@ impl Render for Gallery {
                         div()
                             .id("attachment-stage")
                             .track_scroll(&self.stage)
+                            .when(self.scale>1.,|el|el.cursor_pointer()
+                                .on_mouse_down(gpui_kit::MouseButton::Left,cx.listener(|s,e:&gpui_kit::MouseDownEvent,_,_|s.drag=Some(e.position-s.pan)))
+                                .on_mouse_move(cx.listener(|s,e:&gpui_kit::MouseMoveEvent,_,cx|{
+                                    if !e.dragging() {s.drag=None; return;}
+                                    if let Some(start)=s.drag {
+                                        let size=s.stage.bounds().size;
+                                        let limit=(s.scale-1.)/2.;
+                                        let d=e.position-start;
+                                        s.pan.x=d.x.clamp(-size.width*limit,size.width*limit);
+                                        s.pan.y=d.y.clamp(-size.height*limit,size.height*limit);
+                                        cx.notify();
+                                    }
+                                })))
                             .relative()
                             .flex_1()
                             .min_w_0()

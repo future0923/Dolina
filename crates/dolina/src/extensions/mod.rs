@@ -241,11 +241,14 @@ pub(crate) struct ReadMcp(approval::Gate);
 
 impl ReadMcp {
     pub(crate) fn open(root: &Path, project: &Path, server: Mcp) -> Result<Self> {
+        Self::open_projection(root, project, server, false)
+    }
+    pub(crate) fn open_projection(root: &Path, project: &Path, server: Mcp, independent: bool) -> Result<Self> {
         let session = PathBuf::from(agent_core::ConversationId::new_v4().to_string());
         let broker = bridge::Broker::new(
             root, project, &session, &session.to_string_lossy(), vec![server], true,
         )
-        .host_read();
+        .host_read().projection(independent);
         let gate = approval::Gate::with_broker(Some(broker))?;
         gate.begin_with_project_rules(false, false);
         Ok(Self(gate))

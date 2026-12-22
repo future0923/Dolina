@@ -18,11 +18,32 @@ use super::Role;
 
 pub const SERVER: &str = "dolina-crew";
 pub const DELEGATE: &str = "delegate_tasks";
+pub const REPORTING: &str = concat!(
+    "主对话会展示你的一句话汇报。需要用工具时，在首次调用工具的同一条回复中，先输出一行公开文字「进展：正在核对的具体事项」，再立即调用工具。不要只调用工具或停下等待。\n",
+    "之后仅在关键发现或阶段变化时更新一次，写「进展：已查明什么，正在核实什么」。每次尽量在 40 字内，不写敏感信息或思考过程。不要把进展写入工具参数、文件或最终答复。\n"
+);
+
+/// Some engines join consecutive public updates and the final reply. Only
+/// consume standalone leading updates, never lines inside the result or edits.
+pub fn split_progress(text: &str) -> (Option<&str>, &str) {
+    let mut rest = text.trim();
+    let mut latest = None;
+    while let Some(line) = rest.strip_prefix("进展：").or_else(|| rest.strip_prefix("进展:")) {
+        let (update, body) = line.split_once('\n').unwrap_or((line, ""));
+        if !update.trim().is_empty() {
+            latest = Some(update.trim());
+        }
+        rest = body.trim_start();
+    }
+    (latest, rest)
+}
+
 pub const DELEGATION: &str = concat!(
-    "用户要求开子智能体时，直接用 dolina-crew 的 delegate_tasks 在当前项目分工，无需预设角色或 Git。",
+    "用户明确要求或禁止委派时照办。其余情况由主智能体随时判断，计入分工、等待和整合成本后，预计能节省时间就直接委派，否则自己做。任务变化时可重新判断。无需另问用户。",
+    "普通任务和插件任务用 dolina-crew 的 delegate_tasks 在当前项目分工，无需预设角色或 Git。",
     "把 1–3 项任务和必要上下文写成 tasks 字符串数组，一次并发派出，结果按原顺序返回。",
     "沿用主会话的模型、权限和插件范围，审批回到主会话。把用户的操作限制写进每项分工。",
-    "主会话协调共享文件、账号和设备的修改，避免并发冲突。用户禁止委派时自行处理。"
+    "主会话协调共享文件、账号和设备的修改，避免并发冲突。"
 );
 
 #[derive(Deserialize)]
@@ -38,9 +59,11 @@ pub fn delegate(endpoint: &Endpoint, conversation: &str, args: &Value) -> Result
     if !(1..=3).contains(&tasks.len()) || tasks.iter().any(|task| task.trim().is_empty()) {
         return Err("请在 tasks 中提供 1–3 项非空任务。".into());
     }
+    // Private correlation only. Neither the model nor a role chooses a batch.
+    let batch = uuid::Uuid::new_v4();
     std::thread::scope(|scope| {
         let calls = tasks.iter().enumerate().map(|(i, task)| {
-            let args = serde_json::json!({"index":i+1, "task":task});
+            let args = serde_json::json!({"index":i+1, "task":task, "batch":batch, "count":tasks.len()});
             std::thread::Builder::new().spawn_scoped(scope, move || call(endpoint, conversation, DELEGATE, &args))
         }).collect::<Vec<_>>();
         let results = calls.into_iter().enumerate().map(|(i, handle)| {
@@ -241,6 +264,9 @@ mod tests {
             else { std::thread::sleep(Duration::from_millis(5)); }
         }
         assert_eq!(pending.len(), 2);
+        assert!(pending[0].args["batch"].is_string());
+        assert_eq!(pending[0].args["batch"], pending[1].args["batch"]);
+        assert_eq!(pending[0].args["count"], 2);
         pending.sort_by_key(|r| r.args["index"].as_u64());
         for r in pending.iter().rev() {
             assert_eq!(r.tool, DELEGATE);

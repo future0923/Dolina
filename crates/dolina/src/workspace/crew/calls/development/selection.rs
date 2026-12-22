@@ -4,7 +4,7 @@ use agent_core::{ModelInfo, NativeResume};
 fn history(s: &Session, cx: &App) -> Vec<(String, u64, usize)> {
     let mut rows = vec![];
     for (&turn, team) in s.development_log.iter().rev() {
-        if Some(turn) == user_id(s) {
+        if team.progress.delegated || Some(turn) == user_id(s) {
             continue;
         }
         for (i, m) in team.members.iter().enumerate() {

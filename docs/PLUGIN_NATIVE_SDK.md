@@ -99,16 +99,17 @@ impl Render for Notes {
 2. [服务适配器](../crates/dolina/src/workspace/plugin_backend.rs) 向 `accepts` 传入按本服务筛选的 `{ server, tools, ui, jobs }`。旧 `testReports` 服务仍传入该声明的原始字段，不泄漏其他服务的传输配置、凭据和命令。页面打开时再次读安装库，核对快照目录、声明与权限。
 3. `mount` 创建 GPUI 实体。宿主提供容器焦点、可用内容宽度、项目名和目录、入口路由、主题及[菜单](../crates/dolina_gpui/src/menu.rs)。当前页面的子菜单在容器上接焦点，只有主动导航后 Enter 才确认。旧页面关闭、切换或失效后，菜单的弱回调失效，页面的旧服务句柄拒绝新读取和操作。
 4. `Provider.backend` 通过宿主代理工作。`read` 返回只读工具的 JSON 数据。`call` 返回原 MCP 包，只能执行声明的界面操作或已有项目批准的任务。普通任务详见 §1.2。环境设置及旧清单的显式按钮沿用单次点击授权。`progress` 复用已绑定任务的进度缓存，`revision` 传递同一项目与服务的更新标记。除内存更新标记外，服务调用在后台执行。
-5. `card_policy` 接收本次调用和本轮同一服务之前的调用。可保留原行、替换、追加或由已显示卡片覆盖。宿主保留失败和拒绝的工具行。普通服务没有策略时默认追加，卡片工厂返回空值时保留原行。插件还可挂载 `indicator` 和 `settings`，分别提供底栏状态和已安装插件卡片里的内容。
-6. `Navigation::Page` 在自己的服务中打开指定项目和路由。`Conversation` 检查同项目和会话上下文授权。`Draft` 只填草稿并附上 `Image` 或 `Reference`，不会自动发送。引用对象带 `plugin`、`project`、`title`、`summary` 和自定义路由字段。宿主核对身份并保留服务名，回跳时移除内部的 `_service` 键。旧记录没有服务名时，仅在能够唯一确定页面时打开。当前兼容附件格式与 §6 的目标路由分开管理。
-7. 可选的 `review` 回调根据当前服务声明返回 `Review { summary, details }`。安装预览仅查询已激活的注册项，不加载候选模块获取文案。首次安装的权限说明应写入清单。回调只负责显示说明，禁止在审批前启动服务。
+5. `card_policy` 接收本次调用和本轮同一服务的两个迭代器。之前的调用按从近到远排列，之后的调用按时间顺序排列。回调不做 I/O。可保留原行、替换、追加或由其他卡片覆盖。`CardDisplay::Group(String)` 将插件生成的摘要传给卡片工厂，只影响显示，不改变模型历史。宿主保留失败和拒绝的工具行。普通服务没有策略时默认追加，卡片工厂返回空值时保留原行。插件还可挂载 `indicator` 和 `settings`，分别提供底栏状态和已安装插件卡片里的内容。
+6. `Navigation::Gallery { images, index, origin }` 复用宿主图片弹框。索引从零开始，来源位置用窗口坐标。`GalleryImage.load` 在后台按需读取并返回 `Arc<Image>`。仅点击时执行当前帧的 `GalleryAction.invoke`。切换或关闭后丢弃过期结果。
+7. `Navigation::Page` 在自己的服务中打开指定项目和路由。`Conversation` 检查同项目和会话上下文授权。`Draft` 只填草稿并附上 `Image` 或 `Reference`，不会自动发送。引用对象带 `plugin`、`project`、`title`、`summary` 和自定义路由字段。宿主核对身份并保留服务名，回跳时移除内部的 `_service` 键。旧记录没有服务名时，仅在能够唯一确定页面时打开。当前兼容附件格式与 §6 的目标路由分开管理。
+8. 可选的 `review` 回调根据当前服务声明返回 `Review { summary, details }`。安装预览仅查询已激活的注册项，不加载候选模块获取文案。首次安装的权限说明应写入清单。回调只负责显示说明，禁止在审批前启动服务。
 
 服务视图的 `surface::Contribution` 还有两个字段。未使用时填 `user_actions: &[]` 和 `progress: None`。
 
 | 字段 | 配对要求 |
 |---|---|
 | `user_actions: &'static [&'static str]` | 受信任视图实现的按钮工具名列表。每一项还需在同一插件同一服务的已审核清单中声明 `userAction: true`。建议在 `accepts` 中校验工具名、类别和条件，避免挂载不兼容的页面 |
-| `progress: Option<(&'static str, &'static str)>` | 与计划回执共用进度时填 `Some(("build", "phase"))`。前者必须对应一个可执行页面任务，后者必须为不含破坏性分支的纯只读工具。未配对时普通任务可使用分别缓存的只读查询 |
+| `progress: Option<(&'static str, &'static str)>` | 与计划回执共用进度时填 `Some(("build", "phase"))`。前者必须对应一个可执行页面任务，后者必须为不含破坏性分支的纯只读工具。配对后的 stdio 服务要能让额外的界面只读连接访问相同任务，避免长调用阻塞界面。未配对时普通任务可使用分别缓存的只读查询 |
 
 接口可参照 [Reader 离线测试](../crates/dolina/src/workspace/linked_surface.rs)。旧式 [Test Lab 组合入口](../../dolina-plugins/plugins/testlab/desktop/src/main.rs)使用 `dolina::run_with_surfaces(&[], &[my_ui::SURFACE])` 静态登记，第一组为普通原生插件，第二组为服务视图。独立插件包由宿主加载模块，无需向客户端入口添加业务依赖。
 

@@ -200,6 +200,116 @@ fn dispatch(prompt: &str, i: usize, n: usize) -> Option<Vec<Dispatch>> {
     }])
 }
 
+// Before general delegations were indexed, the task and the member's original
+// assignment were still recorded. Never infer a link from timing or list order.
+pub(super) fn delegates(
+    store: &ConversationStore,
+    room: ConversationId,
+    calls: Vec<(String, Vec<String>)>,
+    linked: BTreeSet<ConversationId>,
+) -> Vec<SavedTeam> {
+    let Ok(catalog) = store.list() else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    for meta in catalog.conversations {
+        if linked.contains(&meta.id) || meta.group != Some(GroupLink::Member { room }) {
+            continue;
+        }
+        let Some(agent) = AgentKind::from_id(&meta.agent) else {
+            continue;
+        };
+        let stages = StageLog::read_stages(&store.active_stages(&meta));
+        let mut driver = agent.adapter().create_driver(DriverOptions {
+            title: None,
+            resume: None,
+            mode: PermissionMode::ReadOnly,
+        });
+        driver.restore(None, &stages);
+        let mut users = driver.items().iter().filter_map(|item| match &item.kind {
+            ItemKind::User { text } => Some(text.as_str()),
+            _ => None,
+        });
+        let Some(prompt) = users.next() else { continue };
+        if users.next().is_some() {
+            continue;
+        }
+        let Some((prefix, task)) = prompt.split_once("## 主 Agent 的任务\n") else {
+            continue;
+        };
+        let mut indices = prefix.lines().filter_map(|line| {
+            line.strip_prefix("你是「临时成员 ")?
+                .split_once("」。")?
+                .0
+                .parse::<usize>()
+                .ok()
+        });
+        let Some(index) = indices.next() else {
+            continue;
+        };
+        if indices.next().is_some() {
+            continue;
+        }
+        let task = task.split("\n\n## 要求\n").next().unwrap().trim();
+        if !driver.items().iter().any(|item| matches!(&item.kind, ItemKind::Assistant { text, streaming: false } if !text.trim().is_empty())) {
+            continue;
+        }
+        candidates.push((task.to_owned(), index, meta, agent));
+    }
+    let mut teams = Vec::new();
+    for (call, tasks) in &calls {
+        let mut members = Vec::new();
+        let mut progress = Progress {
+            delegated: true,
+            initial_count: tasks.len(),
+            tasks: tasks.clone(),
+            ..Default::default()
+        };
+        for (i, task) in tasks.iter().enumerate() {
+            if calls
+                .iter()
+                .filter(|(_, list)| list.get(i) == Some(task))
+                .count()
+                != 1
+            {
+                break;
+            }
+            let mut matching = candidates
+                .iter()
+                .filter(|(text, index, _, _)| text == task && *index == i + 1);
+            let Some((_, _, meta, agent)) = matching.next() else {
+                break;
+            };
+            if matching.next().is_some() {
+                break;
+            }
+            progress.inbox.push(vec![vec![Dispatch {
+                from: None,
+                kind: "派发任务".into(),
+                text: task.clone(),
+            }]]);
+            progress
+                .events
+                .push((i, "开始工作".into(), meta.created_at));
+            progress.events.push((i, "已完成".into(), meta.updated_at));
+            members.push(History {
+                meta: meta.clone(),
+                agent: *agent,
+                stages: Vec::new(),
+            });
+        }
+        if members.len() == tasks.len() {
+            progress.events.sort_by_key(|e| e.2);
+            teams.push(SavedTeam {
+                call: call.clone(),
+                progress,
+                members,
+            });
+        }
+    }
+    teams
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,5 +366,65 @@ mod tests {
             frame: json!({"type":"tool_execution_start","toolName":"mcp__dolina_crew__develop_parallel","toolCallId":"c","args":{"goal":"test","tasks":["other","two"]}}),
         };
         assert!(load(&store, room, &stages).is_empty());
+    }
+
+    #[test]
+    fn only_unique_unlinked_delegates_with_a_reply_are_recovered() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::new(dir.path());
+        let room = ConversationId::new_v4();
+        let mut meta = ConversationMeta::new(
+            "old".into(),
+            dir.path().into(),
+            dir.path().into(),
+            "pi".into(),
+            2,
+        );
+        meta.group = Some(GroupLink::Member { room });
+        store.create(&meta).unwrap();
+        let mut log = StageLog::create(&store.active_stages(&meta)).unwrap();
+        let prompt =
+            "你是「临时成员 1」。在主会话授权范围内完成分工。\n## 主 Agent 的任务\n检查接口";
+        let call = ("call".to_owned(), vec!["检查接口".to_owned()]);
+        let recover = |room, calls, linked| delegates(&store, room, calls, linked);
+        log.append(&Record::Out {
+            at: 3,
+            frame: json!({"type":"prompt","message":prompt}),
+        })
+        .unwrap();
+        let input = |frame| Record::In { at: 4, frame };
+        log.append(&input(json!({"type":"agent_start"}))).unwrap();
+        log.append(&input(json!({"type":"message_start","message":{"role":"user","content":[{"type":"text","text":prompt}],"timestamp":3}}))).unwrap();
+        assert!(recover(room, vec![call.clone()], BTreeSet::new()).is_empty());
+        log.append(&input(
+            json!({"type":"message_start","message":{"role":"assistant","content":[]}}),
+        ))
+        .unwrap();
+        log.append(&input(json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"ok"}]}}))).unwrap();
+        log.append(&input(json!({"type":"agent_end","messages":[]})))
+            .unwrap();
+        drop(log);
+        let teams = recover(room, vec![call.clone()], BTreeSet::new());
+        assert_eq!(teams.len(), 1);
+        assert_eq!(teams[0].members[0].meta.id, meta.id);
+        assert!(teams[0].progress.delegated);
+        assert_eq!(teams[0].progress.last(0), Some("已完成"));
+        assert!(recover(room, vec![call.clone()], BTreeSet::from([meta.id])).is_empty());
+        assert!(
+            recover(
+                ConversationId::new_v4(),
+                vec![call.clone()],
+                BTreeSet::new()
+            )
+            .is_empty()
+        );
+        assert!(
+            recover(
+                room,
+                vec![call.clone(), ("other".into(), call.1)],
+                BTreeSet::new()
+            )
+            .is_empty()
+        );
     }
 }

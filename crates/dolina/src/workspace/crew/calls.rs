@@ -23,6 +23,7 @@ struct Live {
     name: String,
     parent_mode: PermissionMode,
     parent_agent: AgentKind,
+    temporary: bool,
     session: Entity<Session>,
     reply: std::sync::mpsc::Sender<Result<String, String>>,
     users_before: usize,
@@ -64,15 +65,20 @@ impl Calls {
 
 impl Workspace {
     pub(in crate::workspace) fn crew_call(&mut self, request: Request, cx: &mut Context<Self>) {
-        let answer = self.crew_call_start(&request, cx);
-        if let Some(answer) = answer { let _ = request.reply.send(answer); }
+        let Some(origin) = self.open_sessions.iter().find(|session| format!("{:?}", session.entity_id()) == request.conversation).cloned() else {
+            let _ = request.reply.send(Err("找不到发起调用的对话。".into()));
+            return;
+        };
+        if let Some(answer) = self.crew_call_start(origin.clone(), &request, cx) {
+            if request.tool == call::DELEGATE {
+                origin.update(cx, |s, cx| s.track_delegate(&request.args, None, cx));
+            }
+            let _ = request.reply.send(answer);
+        }
     }
 
     /// Starts a call, or answers it right away.
-    fn crew_call_start(&mut self, request: &Request, cx: &mut Context<Self>) -> Option<Result<String, String>> {
-        let Some(origin) = self.open_sessions.iter().find(|session| format!("{:?}", session.entity_id()) == request.conversation).cloned() else {
-            return Some(Err("找不到发起调用的对话。".into()));
-        };
+    fn crew_call_start(&mut self, origin: Entity<Session>, request: &Request, cx: &mut Context<Self>) -> Option<Result<String, String>> {
         if matches!(request.tool.as_str(), crate::crew::development::TOOL | crate::crew::development::FOLLOW_UP) {
             return Some(self.start_development(origin, request, cx));
         }
@@ -163,7 +169,7 @@ impl Workspace {
                 .map(|call| call.session.clone()).collect();
             for child in invalid { this.crew_call_changed(child, cx); }
         });
-        self.crew.calls.live.push(Live { origin: origin.downgrade(), agent, name: role.name.clone(), parent_mode, parent_agent, session: session.clone(), reply: request.reply.clone(), users_before,
+        self.crew.calls.live.push(Live { origin: origin.downgrade(), agent, name: role.name.clone(), parent_mode, parent_agent, temporary, session: session.clone(), reply: request.reply.clone(), users_before,
             started: Instant::now(), seen_busy: false, notice: None, _subscriptions: [observe, events, watch] });
         let sent = session.update(cx, |session, cx| session.submit(prompt, Submission::Send, project, false, cx));
         if !sent {
@@ -171,6 +177,10 @@ impl Workspace {
             let live = self.crew.calls.live.remove(index);
             let note = live.notice.or_else(|| session.read(cx).last_error()).unwrap_or_else(|| "没有发出去".into());
             return Some(Err(format!("「{}」没有启动：{note}", role.name)));
+        }
+        if temporary {
+            origin.update(cx, |s, cx| s.track_delegate(&request.args, Some(session), cx));
+            cx.notify();
         }
         None
     }
@@ -181,17 +191,32 @@ impl Workspace {
         let origin = live.origin.upgrade();
         let abandoned = origin.as_ref().is_none_or(|origin| !live.valid(origin.read(cx), cx))
             || live.started.elapsed() > call::LIMIT;
-        if let Some(parent) = origin {
+        if let Some(parent) = &origin {
             let pending = !abandoned && member.read(cx).has_request();
             parent.update(cx, |s, cx| s.relay_request(&member, &live.name, pending, cx));
         }
         let session = member.read(cx);
         let status = session.status();
         if status != Status::Idle { live.seen_busy = true; }
-        let (text, _) = reply(session, live.users_before);
+        let (mut text, activity) = reply(session, live.users_before);
         let settled = status == Status::Idle && !session.loading && (live.seen_busy || !text.is_empty());
+        // A public progress update followed by an interrupted tool is not a result.
+        if live.temporary && settled && call::split_progress(&text).1.is_empty()
+            && (live.notice.is_some() || session.last_error_for_turn().is_some()
+                || matches!(session.items.last().map(|item| &item.kind), Some(ItemKind::Tool(_))))
+        {
+            text.clear();
+        }
+        if live.temporary && let Some(parent) = origin {
+            let phase = if abandoned { "已停止" }
+                else if settled && text.trim().is_empty() { "未完成" }
+                else if settled { "已完成" }
+                else if session.has_request() { "等待确认" }
+                else { activity };
+            parent.update(cx, |s, cx| s.delegate_phase(&member, phase, cx));
+        }
         if !settled && !abandoned { return; }
-        let error = live.notice.take().or_else(|| session.last_error()).unwrap_or_else(|| "没有给出回答".into());
+        let error = live.notice.take().or_else(|| member.read(cx).last_error()).unwrap_or_else(|| "没有给出回答".into());
         let live = self.crew.calls.live.remove(index);
         if !settled { live.session.update(cx, |session, cx| session.stop(cx)); }
         live.session.update(cx, |session, cx| session.release_if_idle(cx));

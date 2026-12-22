@@ -888,6 +888,7 @@ pub(super) struct Broker {
     project_reviews: BTreeMap<String, super::project_sources::Review>,
     read_only: bool,
     caller: CallerMode,
+    projection: bool,
     extra_dirs: Vec<PathBuf>,
     /// Display name of the project in Dolina's sidebar.
     project_name: String,
@@ -934,6 +935,7 @@ impl Broker {
             project_reviews: BTreeMap::new(),
             read_only,
             caller: CallerMode::Agent,
+            projection: false,
             extra_dirs: Vec::new(),
             project_name,
             leases: Mutex::new(BTreeMap::new()),
@@ -944,6 +946,13 @@ impl Broker {
     pub(super) fn host_read(mut self) -> Self {
         self.read_only = true;
         self.caller = CallerMode::HostRead;
+        self
+    }
+
+    // Job-backed projections use a second stdio client to the same service.
+    // A long-running tools/call owns its wire until its response arrives.
+    pub(super) fn projection(mut self, enabled: bool) -> Self {
+        self.projection = enabled && self.caller == CallerMode::HostRead;
         self
     }
 
@@ -1102,6 +1111,8 @@ impl Broker {
             &server.secret_name,
             &server.options.secret_bundle,
             &server.oauth_client,
+            self.projection && server.owner.is_some() && !project_source
+                && matches!(server.transport, Transport::Stdio { .. }),
             server.per_session,
             server.idle_minutes,
             self.project_reviews.get(&server.name),
@@ -1280,17 +1291,40 @@ impl Broker {
     ) -> Result<Value> {
         // Release the upstream lease before displaying a question. A probe must
         // revalidate the same declared read, without inheriting write access.
-        let mut scope = None;
-        let reply = self.invoke_tool(state, epoch, name, tool, args, &mut scope, None)?;
+        let mut scope;
+        // Keep the model out of idle wait cycles. Between event subscriptions
+        // release the wire, then recheck the turn, installation and read policy.
+        let mut waiting = None;
+        let deadline = Instant::now() + Duration::from_secs(270);
+        let mut remaining = 27;
+        let reply = loop {
+            scope = None;
+            let mut value = self.invoke_tool(state, epoch, name, tool, args, &mut scope, None, &mut waiting)?;
+            let pending = value.get_mut("_meta").and_then(Value::as_object_mut)
+                .and_then(|meta| meta.remove("dolina/pending")) == Some(Value::Bool(true));
+            remaining -= 1;
+            if !pending || waiting.is_none() || value["isError"] == true
+                || !value["_meta"]["dolina/userInput"].is_null()
+                || remaining == 0 || Instant::now() >= deadline {
+                break value;
+            }
+            stream.set_read_timeout(Some(Duration::from_millis(5))).map_err(err)?;
+            match stream.peek(&mut [0]) {
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+                _ => return Err("任务等待已断开".into()),
+            }
+            state.check(epoch)?;
+        };
         let Some(owner) = scope else { return Ok(reply) };
         state.plugin_question(epoch, stream, name, tool, reply, |signal| {
-            self.invoke_tool(state, epoch, name, tool, args, &mut Some(owner.clone()), signal)
+            self.invoke_tool(state, epoch, name, tool, args, &mut Some(owner.clone()), signal, &mut None)
         })
     }
 
     fn invoke_tool(
         &self, state: &super::approval::Shared, epoch: u64, name: &str, tool: &str,
         args: &Value, scope: &mut Option<String>, signal: Option<Value>,
+        waiting: &mut Option<(String, PathBuf)>,
     ) -> Result<Value> {
         let started = Instant::now();
         let result = (|| {
@@ -1342,6 +1376,16 @@ impl Broker {
                     && spec.destructive_when.is_empty() && descriptor["annotations"]["destructiveHint"] != true,
                 None => read_only_tool(&descriptor),
             };
+            let subscription = plugin.as_ref().filter(|p| {
+                !probe && self.caller == CallerMode::Agent && reads && declared.is_some()
+                    && descriptor["annotations"]["dolina"]["completionWait"] == true
+                    && p.declarations.wants(crate::plugins::declarative::CallContext::Conversation)
+                    && state.source_conversation(epoch).is_some()
+            }).map(|p| (p.id.clone(), p.dir.clone()));
+            if waiting.is_some() && *waiting != subscription {
+                return Err("等待期间工具或安装已变化".into());
+            }
+            *waiting = subscription;
             let interaction = if self.caller == CallerMode::Agent && reads && declared.is_some()
                 && descriptor["annotations"]["dolina"]["userInput"] == true
                 && let Some(owner) = plugin.as_ref().filter(|p| p.declarations.wants(crate::plugins::declarative::CallContext::Conversation))
@@ -1472,6 +1516,7 @@ impl Broker {
                     let wants = |context| plugin.declarations.wants(context);
                     if wants(CallContext::Conversation) && let Some(id) = state.source_conversation(epoch) {
                         params["_meta"]["dolina/sourceConversation"] = json!(id);
+                        if waiting.is_some() { params["_meta"]["dolina/completionWaitMs"] = json!(10000); }
                         if let Some(meta) = &interaction { params["_meta"]["dolina/userInput"] = meta.clone(); }
                     }
                     if wants(CallContext::Project) {
@@ -2560,6 +2605,21 @@ mod tests {
             let mut bridge = Bridge { config, connections: BTreeMap::new(), computer: Default::default() };
             let tools = bridge.tools().unwrap();
             for entry in &tools {
+                let description = entry["description"].as_str().unwrap_or_default();
+                match entry["name"].as_str() {
+                    Some(crate::crew::call::DELEGATE) => {
+                        assert!(description.contains("预计能节省时间就直接委派"));
+                        assert!(description.contains("要求或禁止委派"));
+                    }
+                    Some(TOOL) => {
+                        assert!(description.contains("任务中途也可发起"));
+                        assert!(!description.contains("必须在首次编辑前"));
+                    }
+                    Some(crate::crew::development::FOLLOW_UP) => {
+                        assert!(!description.contains("必须先 action=repair"));
+                    }
+                    _ => {}
+                }
                 if matches!(entry["name"].as_str(), Some("call_agent" | crate::crew::call::DELEGATE)) {
                     assert!(entry["inputSchema"]["properties"].get("read_only").is_none());
                 }
@@ -2609,7 +2669,10 @@ while IFS= read -r msg; do
   [ -n "$id" ] || continue
   case "$msg" in
     *'"method":"initialize"'*) result='{"protocolVersion":"2025-03-26"}' ;;
-    *'"method":"tools/list"'*) result='{"tools":[{"name":"status","annotations":{"readOnlyHint":true,"dolina":{"userInput":true}},"inputSchema":{"type":"object"}}]}' ;;
+    *'"method":"tools/list"'*) result='{"tools":[{"name":"status","annotations":{"readOnlyHint":true,"dolina":{"userInput":true,"completionWait":true}},"inputSchema":{"type":"object"}}]}' ;;
+    *'"follow":true'*'"dolina/completionWaitMs":10000'*|*'"dolina/completionWaitMs":10000'*'"follow":true'*)
+      if [ -z "$seen" ]; then seen=1; result='{"content":[],"_meta":{"dolina/pending":true}}'
+      else result='{"content":[{"type":"text","text":"done"}]}'; fi ;;
     *'"action":"recheck"'*) result='{"content":[{"type":"text","text":"rechecked"}]}' ;;
     *'"probe":true'*) result='{"content":[{"type":"text","text":"completed"}]}' ;;
     *'"dolina/userInput"'*) result='{"content":[{"type":"text","text":"running"}],"_meta":{"dolina/userInput":{"id":"first","question":"请完成操作","paused":false,"deadlineAt":4102444800000}}}' ;;
@@ -2634,6 +2697,7 @@ done"#;
         gate.begin_turn(true, true, Some(uuid::Uuid::new_v4()), false);
         let read = |client: super::super::approval::Client| client.call("example","status", &json!({})).unwrap();
         assert_eq!(read(gate.client())["content"][0]["text"], "background");
+        assert_eq!(gate.client().call("example","status",&json!({"follow":true})).unwrap()["content"][0]["text"], "done");
         gate.enable_questions();
         assert_eq!(read(gate.client())["content"][0]["text"], "completed");
         assert!(gate.dialog().is_none());
@@ -3433,6 +3497,13 @@ child.on("error", () => process.exit(3));
         let primary = broker(first.path());
         let secondary = broker(other.path());
         let old = primary.lease(&library.mcp[0]).unwrap();
+        let view = broker(first.path()).host_read().projection(true);
+        let separate = view.lease(&library.mcp[0]).unwrap();
+        let held = old.upstream.lock().unwrap();
+        assert!(separate.upstream.try_lock().is_ok());
+        assert!(Arc::ptr_eq(&separate, &broker(first.path()).host_read().projection(true).lease(&library.mcp[0]).unwrap()));
+        assert!(Arc::ptr_eq(&old, &broker(first.path()).host_read().lease(&library.mcp[0]).unwrap()));
+        drop(held);
         let unrelated = primary.lease(&library.mcp[1]).unwrap();
         let ordinary = primary.lease(&library.mcp[2]).unwrap();
         let untouched = secondary.lease(&library.mcp[0]).unwrap();
@@ -3442,6 +3513,7 @@ child.on("error", () => process.exit(3));
         let in_flight = old.upstream.lock().unwrap();
         retire_replaced_stdio(first.path(), &current);
         assert!(old.retired.load(Ordering::Acquire));
+        assert!(separate.retired.load(Ordering::Acquire));
         drop(in_flight);
         for connection in [&unrelated, &ordinary, &untouched, &new] {
             assert!(!connection.retired.load(Ordering::Acquire));

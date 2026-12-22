@@ -39,7 +39,7 @@ pub(crate) fn marks<'a>(teams: impl Iterator<Item = &'a Team>) -> impl IntoEleme
     )
 }
 
-fn active(progress: &Progress, index: usize) -> bool {
+pub(crate) fn active(progress: &Progress, index: usize) -> bool {
     !matches!(progress.last(index), Some("已完成" | "未完成" | "已停止"))
 }
 
@@ -55,7 +55,7 @@ pub(crate) fn status(progress: &Progress) -> String {
     }
     counts
         .into_iter()
-        .zip(["活跃", "完成", "未完成", "已停止"])
+        .zip(["活跃", "完成", "失败", "已停止"])
         .filter(|(n, _)| *n > 0)
         .map(|(n, state)| format!("{n} {state}"))
         .collect::<Vec<_>>()
@@ -460,21 +460,7 @@ impl Workspace {
                     }
                     let phase = progress.last(index).unwrap_or("运行中");
                     let state = match phase {
-                        "已完成" => {
-                            let secs = progress
-                                .events
-                                .iter()
-                                .rev()
-                                .find(|event| event.0 == index)
-                                .map_or(0, |event| {
-                                    agent_core::now_ms().saturating_sub(event.2) / 1000
-                                });
-                            match secs {
-                                0..60 => "刚刚".into(),
-                                60..3600 => format!("{} 分钟前", secs / 60),
-                                _ => format!("{} 小时前", secs / 3600),
-                            }
-                        }
+                        "未完成" => "失败".into(),
                         "开始工作" => "运行中".to_owned(),
                         other => other.to_owned(),
                     };
@@ -509,7 +495,9 @@ impl Workspace {
                                 div()
                                     .text_size(px(12.))
                                     .text_color(color(if live {
-                                        theme::ACCENT
+                                        theme::ACCENT_TEXT
+                                    } else if phase == "未完成" {
+                                        theme::RED
                                     } else {
                                         theme::MUTED
                                     }))
@@ -573,6 +561,7 @@ impl Workspace {
             .unwrap_or_default();
         let phase = match progress.last(index) {
             Some("开始工作") | None => "运行中",
+            Some("未完成") => "失败",
             Some(value) => value,
         };
         let head = h_flex()
@@ -610,7 +599,7 @@ impl Workspace {
                     .whitespace_nowrap()
                     .text_color(color(theme::MUTED))
                     .text_size(px(12.))
-                    .child(format!("{phase} · {model}")),
+                    .child(if model.is_empty() { phase.to_owned() } else { format!("{phase} · {model}") }),
             );
         let mut rows = Transcript::default();
         let mut round = 0;
@@ -707,10 +696,15 @@ impl Workspace {
                     round += 1;
                 }
                 ItemKind::Assistant { text, .. } if text.trim().is_empty() => continue,
+                ItemKind::Assistant { .. } if progress.delegated => {
+                    if let Some(node) = timeline::member_row(member, row, width < 520., window, cx) {
+                        rows.message(node);
+                    }
+                }
                 ItemKind::Assistant { text, streaming } => {
                     let parsed = Proposal::parse(text);
-                    let structured = text.trim_start().starts_with('{')
-                        || text.trim_start().starts_with("```json");
+                    let (_, body) = crate::crew::call::split_progress(text);
+                    let structured = body.starts_with('{') || body.starts_with("```json");
                     if let Ok(proposal) = parsed {
                         if let Some(ask) = proposal.ask.as_ref()
                             && let Ok(to) = ask.recipient(index, team.members.len())
@@ -938,7 +932,7 @@ fn grouped_reads_leave_one_transcript_gap(cx: &mut gpui_kit::TestAppContext) {
         for i in 0..=count {
             let id = format!("{count}-{i}");
             let (name, args) = if i == count {
-                ("bash", json!({"command":"echo test"}))
+                ("Task", json!({"subagent_type":"审查","prompt":"检查"}))
             } else {
                 ("read", json!({"path":format!("{i}.py")}))
             };
@@ -991,9 +985,9 @@ fn grouped_reads_leave_one_transcript_gap(cx: &mut gpui_kit::TestAppContext) {
     window.update(|window, cx| {
         window.render_frame(cx);
         for (first, next) in [(0, 2), (3, 7)] {
-            let reads = window.find(("step", ids[first])).bounds();
-            let command = window.find(("step", ids[next])).bounds();
-            assert_eq!(command.top() - reads.bottom(), px(9.));
+            let reads = window.find(("step-group", ids[first])).bounds();
+            let next_step = window.find(("subagent-step", ids[next])).bounds();
+            assert_eq!(next_step.top() - reads.bottom(), px(9.));
         }
     });
 }
@@ -1127,5 +1121,104 @@ fn report_folds_are_independent_and_survive_tab_switches(cx: &mut gpui_kit::Test
         window.render_frame(cx);
         assert!(window.try_find(detail).is_none());
         assert!(window.find(check).visible());
+    });
+}
+
+#[cfg(all(test, feature = "ui-test"))]
+#[gpui_kit::test]
+fn delegation_rows_survive_grouping_and_open_their_own_members(cx: &mut gpui_kit::TestAppContext) {
+    use super::ui_tests::{fixture_window, palette_host};
+    use agent_core::Record;
+    use gpui_kit::test::TestWindowExt as _;
+    use serde_json::json;
+
+    palette_host(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let cwd = tempfile::tempdir().unwrap();
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.simulate_resize(gpui_kit::size(px(1100.), px(980.)));
+    let tool = |id: &str, name: &str, args| Record::In {
+        at: 2,
+        frame: json!({"type":"tool_execution_start","toolCallId":id,"toolName":name,"args":args}),
+    };
+    let (first, second) = window.update(|_, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        let members = ["A", "B", "C"].map(|_| {
+            cx.new(|cx| Session::delegate(cwd.path().into(), AgentKind::Pi, None, cx))
+        });
+        session.update(cx, |s, cx| {
+            let batch = uuid::Uuid::new_v4();
+            // Reversed arrival, before the provider reports the tool row.
+            for i in [1, 0] {
+                s.track_delegate(&json!({"batch":batch,"count":2,"index":i+1,"task":(["接口","界面"][i])}),
+                    Some(members[i].clone()), cx);
+            }
+            s.apply_records_for_test(&[
+                Record::Out { at:1, frame:json!({"type":"prompt","message":"检查项目"}) },
+                Record::In { at:1, frame:json!({"type":"agent_start"}) },
+                tool("read", "read", json!({"path":"README"})),
+                tool("first", "mcp__dolina_crew__delegate_tasks", json!({"tasks":["接口","界面"]})),
+                tool("shell", "bash", json!({"command":"ls"})),
+                tool("second", "mcp__dolina-crew__delegate_tasks", json!({"tasks":["复核"]})),
+            ], false, cx);
+            s.track_delegate(&json!({"batch":uuid::Uuid::new_v4(),"count":1,"index":1,"task":"复核"}),
+                Some(members[2].clone()), cx);
+            for phase in ["正在启动", "正在回答", "正在查看材料", "正在回答"] {
+                s.delegate_phase(&members[0], phase, cx);
+            }
+            s.delegate_phase(&members[0], "已完成", cx);
+            s.delegate_phase(&members[1], "等待确认", cx);
+            s.delegate_phase(&members[2], "已停止", cx);
+            assert_eq!(s.development_log.len(), 2);
+            let (&first, team) = s.development_log.first_key_value().unwrap();
+            assert_eq!(team.members, members[..2]);
+            assert_eq!(team.progress.last(1), Some("等待确认"));
+            assert_ne!(team.progress.motifs[0], team.progress.motifs[1]);
+            let (&second, solo) = s.development_log.last_key_value().unwrap();
+            assert!(solo.progress.failed);
+            assert_eq!(solo.members, members[2..]);
+            for id in [first, second] {
+                assert!(timeline::step_group::locate(s, s.index_of(id).unwrap()).is_none());
+            }
+            (first, second)
+        })
+    });
+    window.run_until_parked();
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(w.find(("agent-event", 1usize)).visible());
+        assert!(w.try_find(("agent-event", 2usize)).is_none());
+        assert!(w.find(("agent-note", 1usize)).visible());
+        w.click(("agent-log", first), cx);
+        w.render_frame(cx);
+        assert!(w.try_find(("agent-events", first)).is_none());
+        assert!(w.find(("agent-events", second)).visible());
+        w.click(("agent-overview", first), cx);
+    });
+    window.run_until_parked();
+    for (id, i) in [(first, 1), (second, 0)] {
+        window.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.find("agents-overview").visible());
+            w.click(format!("agent-{id}-{i}"), cx);
+            w.render_frame(cx);
+            assert!(w.find("agent-transcript").visible());
+            assert!(w.find(format!("review-tab-{id}-{i}")).visible());
+            w.click("agent-back", cx);
+        });
+        window.run_until_parked();
+    }
+    window.update(|w, cx| w.click("close-review", cx));
+    window.simulate_resize(gpui_kit::size(px(1720.), px(980.)));
+    window.run_until_parked();
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(w.find(("agent-overview", first)).visible());
+        w.click("card-subagents", cx);
+    });
+    window.run_until_parked();
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("agents-overview").visible());
     });
 }

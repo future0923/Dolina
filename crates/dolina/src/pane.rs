@@ -2148,7 +2148,6 @@ impl Pane {
         let probe_owner = self.workspace.clone();
         let pane = cx.entity().downgrade();
         let pane_width = self.width;
-        let agent_shortcut = self.review_open || !self.is_last || pane_width <= 1180.;
         let height = self.group_ui.thread_height.clone();
         let measured = height.clone();
         let resize_owner = pane.clone();
@@ -2194,7 +2193,7 @@ impl Pane {
                             render_gate(&render_session, &probe_owner, &pane, cx)
                         } else {
                             let narrow = pane_width - side_inset - 2. * f32::from(gutter) <= 500.;
-                            let row = timeline::team_step(&render_session, index, agent_shortcut, cx)
+                            let row = timeline::team_step(&render_session, index, pane_width - side_inset <= 520., cx)
                                 .unwrap_or_else(||timeline::render_row(&render_session, index, narrow, window, cx));
                             let task = crate::task_card::render(&render_session, &probe_owner, index, window, cx);
                             let blocks = crate::message_blocks::render(&render_session, &probe_owner, index, cx);

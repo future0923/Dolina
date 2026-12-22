@@ -42,7 +42,26 @@ pub enum File {
     Image(Image, String),
     Reference { resource: Value, text: String },
 }
+/// The host reads only the selected frame on its background executor. Actions
+/// receive that frame's original bytes on the UI thread, on explicit click.
+#[derive(Clone)]
+pub struct GalleryImage {
+    pub name: String,
+    pub detail: String,
+    pub load: Arc<dyn Fn() -> Result<Arc<Image>, String> + Send + Sync>,
+    pub actions: Vec<GalleryAction>,
+}
+#[derive(Clone)]
+pub struct GalleryAction {
+    pub label: String,
+    pub invoke: std::rc::Rc<dyn Fn(Arc<Image>, &mut Window, &mut App)>,
+}
 pub enum Navigation {
+    Gallery {
+        images: Vec<GalleryImage>,
+        index: usize,
+        origin: gpui_kit::Bounds<gpui_kit::Pixels>,
+    },
     Page {
         project: PathBuf,
         route: Value,
@@ -91,13 +110,15 @@ pub struct ToolCall<'a> {
     pub state: CallState,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum CardDisplay {
     /// Render the ordinary tool row.
     #[default]
     Default,
     /// For a completed call, replace the row if the card renders.
     Replace,
+    /// Replace with a plugin-composed receipt. Never changes the model transcript.
+    Group(String),
     /// Keep the ordinary row and append a card.
     Append,
     /// A previous card already represents this call. Failed calls stay visible.
@@ -105,9 +126,10 @@ pub enum CardDisplay {
 }
 
 /// Pure rendering decision. Earlier calls are restricted to this service and
-/// turn, newest first. Do not perform I/O inside the callback.
+/// turn, newest first. Later calls follow in chronological order under the same
+/// restrictions. Do not perform I/O inside the callback.
 pub type CardPolicy =
-    for<'a> fn(&Provider, ToolCall<'a>, &mut dyn Iterator<Item = ToolCall<'a>>) -> CardDisplay;
+    for<'a> fn(&Provider, ToolCall<'a>, &mut dyn Iterator<Item = ToolCall<'a>>, &mut dyn Iterator<Item = ToolCall<'a>>) -> CardDisplay;
 
 /// Display metadata only. Access is always checked against the installed manifest.
 pub struct Review {
@@ -127,7 +149,8 @@ pub struct Contribution {
     /// from an automatic refresh, an agent message or a render callback.
     pub user_actions: &'static [&'static str],
     /// An optional (job command, read-only projection) pair whose progress
-    /// has the same representation as the scheduler's job receipt.
+    /// has the same representation as the scheduler's job receipt. Stdio job
+    /// services must support a second client for independent UI reads.
     pub progress: Option<(&'static str, &'static str)>,
     /// Reject incompatible service manifests before exposing a page, card or indicator.
     pub accepts: fn(&Value) -> bool,

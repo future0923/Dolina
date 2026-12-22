@@ -160,13 +160,7 @@ impl Batch {
                 let team = s.development_log.entry(self.user).or_default();
                 team.progress = std::rc::Rc::new(self.progress.clone());
                 team.members.clone_from(&self.members);
-                self.pending_save = !s.save_team(self.user, cx);
-                if let Some(index) = crate::timeline::team_row(s, self.user) {
-                    s.scroller.update(cx, |scroll, cx| {
-                        scroll.remeasure_items(index..index + 1, cx)
-                    });
-                }
-                cx.notify();
+                self.pending_save = !s.publish_team(self.user, cx);
             });
         }
     }
@@ -195,7 +189,7 @@ impl Batch {
                     "可读和检索项目。"
                 };
                 format!(
-                    "你的身份是「{}」，角色指令：{}。{access} 本次使用开发协议，所有回答遵守本轮指定格式。\n{prompt}",
+                    "你的身份是「{}」，角色指令：{}。{access} 本次使用开发协议，最终回答遵守本轮指定格式。\n{prompt}",
                     r.name, r.task
                 )
             } else {
@@ -204,7 +198,11 @@ impl Batch {
             let origin = self.origin.upgrade().ok_or("主会话已关闭")?;
             let binding = origin.read(cx).extension_overrides.task.clone();
             let rules = crate::extensions::work_context::member_rules(binding.as_ref());
-            let prompt = format!("{rules}\n{prompt}");
+            let prompt = if self.answering {
+                format!("{rules}\n{prompt}")
+            } else {
+                format!("{rules}\n{}\n{prompt}", crate::crew::call::REPORTING)
+            };
             self.prompts.insert(i, prompt.clone());
             let sent = member.update(cx, |s, cx| {
                 if !s.inherited && self.roles[i].as_ref().is_none_or(|role| role.access == data::Access::Inherit) {
@@ -406,9 +404,10 @@ impl Batch {
             let stamp = s.development_activity();
             if self.activity.insert(i, stamp) != Some(stamp) {
                 self.quiet_since.insert(i, Instant::now());
+                origin.update(cx, |parent, cx| parent.refresh_team(self.user, cx));
             }
-            let pending = s.has_request();
             let member = &self.members[i];
+            let pending = member.read(cx).has_request();
             let name = self.progress.name(i);
             origin.update(cx, |parent, cx| parent.relay_request(member, &name, pending, cx));
             if pending {

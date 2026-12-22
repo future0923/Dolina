@@ -624,15 +624,20 @@ pub fn prompt(run: &Run, index: usize) -> String {
 
 /// The message a member receives when the main agent calls it while it works.
 pub fn call_prompt(role: &Role, task: &str) -> String {
+    let reporting = if role.temp {
+        format!("{}最终回复首行单独写「结论：一句具体结果或阻塞原因」，尽量在 40 字内。另起一段给出完整答复、证据和限制。若任务要求严格输出格式或只返回指定内容，按任务要求原样回答，省略上述汇报。\n", crate::crew::call::REPORTING)
+    } else {
+        String::new()
+    };
     if role.access == Access::Inherit {
-        return format!("{}\n你是「{}」。在主会话授权范围内完成分工，必要时使用工具、执行命令并等待主会话审批。不得再次委派。\n## 角色指令\n{}\n## 主 Agent 的任务\n{}",
+        return format!("{}\n你是「{}」。在主会话授权范围内完成分工，必要时使用工具、执行命令并等待主会话审批。不得再次委派。\n{reporting}## 角色指令\n{}\n## 主 Agent 的任务\n{}",
             crate::extensions::work_context::MEMBER, role.name, role.task.trim(), task.trim());
     }
     let scope = match role.access {
         Access::Input => "只依据下面的任务作答，不要浏览任务里没有提到的文件。",
         Access::Snapshot | Access::Inherit => "可以查看当前项目，不要修改任何东西。",
     };
-    format!("{}\n你是「{}」。主 Agent 正在工作，它把一项查看类子任务交给你，你的回答会原样交还给它。\n\n## 角色指令\n{}\n\n## 主 Agent 的任务\n{}\n\n\
+    format!("{}\n你是「{}」。主 Agent 正在工作，它把一项查看类子任务交给你，你的回答会原样交还给它。\n\n{reporting}## 角色指令\n{}\n\n## 主 Agent 的任务\n{}\n\n\
         ## 要求\n- {scope}\n- 不写入文件，不运行会改变状态的命令，不再委派给其他智能体。\n- 直接给出结论、证据位置和仍需核实的事项，简洁回答。\n",
         crate::extensions::work_context::MEMBER, role.name, role.task.trim(), task.trim())
 }
@@ -900,6 +905,19 @@ mod tests {
     }
 
     fn run(plan: Plan) -> Run { Run::new(plan, "审查退款重试".into(), vec![], PathBuf::from("/tmp"), None, 0, 1) }
+
+    #[test]
+    fn temporary_reports_keep_task_and_scope_intact() {
+        for access in [Access::Inherit, Access::Snapshot] {
+            let mut member = Role { access, temp: true, ..role("临时成员 1", "pi") };
+            let prompt = call_prompt(&member, "核对入口");
+            assert!(prompt.contains("进展：") && prompt.contains("结论："));
+            assert!(prompt.contains("## 主 Agent 的任务\n核对入口"));
+            assert_eq!(prompt.contains("不写入文件"), access == Access::Snapshot);
+            member.temp = false;
+            assert!(!call_prompt(&member, "核对入口").contains(crate::crew::call::REPORTING));
+        }
+    }
 
     #[test]
     fn delegated_prompts_retain_goal_and_scope() {

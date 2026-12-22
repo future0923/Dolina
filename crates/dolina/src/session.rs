@@ -32,6 +32,7 @@ pub(crate) mod approval;
 pub(crate) mod command_rule;
 pub(crate) mod handoff_context;
 mod delegation;
+mod delegated_teams;
 mod team_history;
 mod changes;
 pub(crate) mod command_watch;
@@ -230,6 +231,7 @@ pub struct Session {
     pub modified: Option<SystemTime>,
     pub loading: bool,
     member_history: Option<PathBuf>,
+    archived_preview: Option<String>,
     pub(crate) message_edit: Option<MessageEdit>,
     /// Waiting for the agent to report the saved model and usage of a reopened session.
     pub reading_state: bool,
@@ -258,6 +260,8 @@ pub struct Session {
     member_requests: VecDeque<delegation::MemberRequest>,
     pub(crate) inherited: bool,
     pub(crate) development_members: Vec<Entity<Session>>,
+    pending_delegations: HashMap<uuid::Uuid, delegated_teams::Batch>,
+    // Development teams use the user row. Each general delegation owns its tool row.
     pub(crate) development_log: std::collections::BTreeMap<u64, crate::workspace::subagents::Team>,
     /// Written into the record when this conversation first registers.
     pub(crate) link: Option<agent_core::GroupLink>,
@@ -403,6 +407,7 @@ impl Session {
             modified: None,
             loading: false,
             member_history: None,
+            archived_preview: None,
             message_edit: None,
             reading_state: false,
             draft: InputContent::new(""),
@@ -420,6 +425,7 @@ impl Session {
             inherited: false,
             development_members: Vec::new(),
             development_log: Default::default(),
+            pending_delegations: Default::default(),
             task_field_editors: Default::default(),
             task_duplicate_editor: None,
             task_card_editor: None,
@@ -2946,6 +2952,9 @@ impl Session {
         self.confirm_handoff_delivery();
         self.sync_metadata(cx);
         self.sync_rows(Some(Instant::now()), cx);
+        if finished || self.status() == Status::Idle {
+            self.pending_delegations.clear();
+        }
         if finished {
             if let Some(id) = self.development_job
                 && self.development_result.as_ref().is_some_and(|r| r.0 == id) {
@@ -3475,6 +3484,7 @@ impl Session {
         }
         self.mark_turn_rows();
         self.finish_frame(cx);
+        self.bind_delegates(cx);
     }
 
     fn archive_plan(&mut self, born: Option<Instant>) {
@@ -3581,6 +3591,10 @@ impl Session {
         let (Some(index), Some(chat)) = (self.index_of(id), self.runner.driver().item(id)) else {
             return;
         };
+        // ACP can identify a crew call after its generic wrapper joined a group.
+        if matches!((&self.items[index].kind, &chat.kind), (ItemKind::Tool(a), ItemKind::Tool(b)) if a.name != b.name) {
+            self.changed_rows.insert(self.drawn_row(index));
+        }
         let item = &mut self.items[index];
         let output_changed = matches!((&item.kind, &chat.kind), (ItemKind::Tool(a), ItemKind::Tool(b)) if a.output != b.output);
         match (&item.kind, &chat.kind) {

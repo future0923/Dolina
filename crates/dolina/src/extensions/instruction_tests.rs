@@ -154,12 +154,21 @@ fn recorded_prompt_stays_frozen_and_untrusted_preferences_stay_out_of_system() {
     save(root, None, 1, "GLOBAL_B").unwrap();
     let old = load(root, id).unwrap().unwrap();
     assert_eq!(old.parts[4], "GLOBAL_A");
-    let mut restored = ExtensionSet::default();
+    // Resume keeps saved preferences but re-resolves the current plugin rules.
+    let mut restored = ExtensionSet {
+        instructions: Some("PLUGIN_UPDATED".into()),
+        ..Default::default()
+    };
     old.apply(&mut restored, false);
+    let resumed = restored.instructions.as_deref().unwrap();
+    assert!(!resumed.contains("PLUGIN_A"));
+    assert_eq!(resumed.matches("PLUGIN_UPDATED").count(), 1);
+    assert_eq!(resumed.matches(INTERACTION.trim()).count(), 1);
     assert!(restored.user_preferences.is_none());
     let current = Snapshot::build(root, "pi", None, PermissionMode::Ask, &Default::default()).unwrap();
     assert!(current.parts[3].is_empty() && current.parts[5].is_empty());
     assert_eq!(current.parts[4], "GLOBAL_B");
+    let mut restored = ExtensionSet::default();
     current.apply(&mut restored, false);
     assert!(restored.user_preferences.unwrap().contains("GLOBAL_B"));
     let mut bad = old;

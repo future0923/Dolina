@@ -8,7 +8,7 @@ mod command_watch;
 pub(crate) mod step_group;
 pub(crate) mod step_plan;
 mod subagents;
-pub(crate) use subagents::{team_row, team_step, proposal_row, member_row, relay_row, Relay};
+pub(crate) use subagents::{delegation, team_row, team_step, proposal_row, member_row, relay_row, Relay};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -272,7 +272,14 @@ fn card_display(project: &std::path::Path, items: &[Item], index: usize) -> Card
             let (service, data) = service_call(prior)?;
             crate::extensions::same_server(service, server).then_some(data)
         });
-    crate::workspace::plugin_surface::card_display(project, server, call, &mut previous)
+    let mut following = items[index+1..].iter()
+        .take_while(|item| !matches!(item.kind, ItemKind::User { .. }))
+        .filter_map(|item| {
+            let ItemKind::Tool(next) = &item.kind else { return None };
+            let (service, data) = service_call(next)?;
+            crate::extensions::same_server(service, server).then_some(data)
+        });
+    crate::workspace::plugin_surface::card_display(project, server, call, &mut previous, &mut following)
 }
 
 fn render_recall(session: &Entity<Session>, index: usize, cx: &App) -> Option<AnyElement> {
@@ -575,11 +582,15 @@ fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, na
                 return message_bubble(id, answer, vec![], session, false, Some((question, at)), window, cx);
             }
             let expand = StepLayout { expanded: item.expanded, fresh_lines: item.fresh_lines, narrow };
-            if matches!(display, CardDisplay::Append | CardDisplay::Replace)
+            if matches!(display, CardDisplay::Append | CardDisplay::Replace | CardDisplay::Group(_))
                 && tool.status == ToolStatus::Done
                 && let Some((server, method, _)) = mcp_identity(tool)
             {
-                let (server, method, output) = (server.to_owned(), method.to_owned(), tool.output.clone());
+                let (server, method) = (server.to_owned(), method.to_owned());
+                let output = match &display {
+                    CardDisplay::Group(group) => group.clone(),
+                    _ => tool.output.clone(),
+                };
                 let project = session_ref.project().to_owned();
                 let tool = tool.clone();
                 if let Some(card) = crate::workspace::plugin_surface::conversation_card(format!("plugin-card-{:?}-{id}", session.entity_id()), &project, &server, &method, &output, window, cx) {
