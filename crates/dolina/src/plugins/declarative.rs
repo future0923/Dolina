@@ -724,13 +724,13 @@ fn active<'a>(library: &'a Library, project: &'a Path, grants: &'a PluginGrants)
 }
 
 pub(crate) fn commands(root: &Path, project: &Path, grants: &PluginGrants) -> Vec<CommandRow> {
-    command_rows(root, project, grants, None)
+    let Ok(library) = Library::load(root) else { return vec![]; };
+    command_rows(&library, project, grants, None)
 }
 
-fn command_rows(root: &Path, project: &Path, grants: &PluginGrants, location: Option<MenuLocation>) -> Vec<CommandRow> {
-    let Ok(library) = Library::load(root) else { return vec![]; };
+fn command_rows(library: &Library, project: &Path, grants: &PluginGrants, location: Option<MenuLocation>) -> Vec<CommandRow> {
     let project = extensions::canonical(project);
-    let mut rows: Vec<_> = active(&library, &project, grants).flat_map(|plugin| {
+    let mut rows: Vec<_> = active(library, &project, grants).flat_map(|plugin| {
         plugin.declarations.commands.iter().filter(move |command| location.is_none_or(|place| {
             plugin.declarations.menus.iter().any(|menu| menu.location == place && menu.command == command.id)
         })).map(move |command| CommandRow {
@@ -755,7 +755,8 @@ pub(crate) fn menu_rows(session: &crate::session::Session, place: MenuLocation, 
     if session.group.is_some() || session.link.is_some() || session.archived() {
         return vec![];
     }
-    command_rows(&extensions::root(), session.project(), &session.extension_overrides.plugin_on, Some(place))
+    let Ok(library) = Library::for_display(&extensions::root()) else { return vec![]; };
+    command_rows(&library, session.project(), &session.extension_overrides.plugin_on, Some(place))
         .into_iter().filter(|row| !crate::slash::native(session, &row.alias, cx)).take(8).collect()
 }
 
@@ -776,18 +777,27 @@ const MANUAL_SKILL_PREFIX: &str = "skill:pg-";
 /// Built-in manual skills and plugin prompts expose one host slash surface.
 /// Skills keep their reserved names and never become automatically injected.
 pub(crate) fn slash_entries(root: &Path, project: &Path, grants: &PluginGrants) -> Vec<AgentCommand> {
-    let mut entries: Vec<_> = extensions::manual_skills(root, project, grants).into_iter().map(|skill| AgentCommand {
+    let Ok(library) = Library::load(root) else { return vec![]; };
+    let project = extensions::canonical(project);
+    let mut entries: Vec<_> = extensions::manual_skills_in(root, &library, &project, grants).into_iter().map(|skill| AgentCommand {
         name: format!("{MANUAL_SKILL_PREFIX}{}", skill.id), description: skill.description,
         hint: Some("输入要用这个技能做的任务".into()),
     }).collect();
-    if let Ok(library) = Library::load(root) {
-        let project = extensions::canonical(project);
-        entries.extend(active(&library, &project, grants).flat_map(|plugin| &plugin.declarations.slash_commands).map(|item| AgentCommand {
-            name: item.name.clone(), description: item.description.clone(), hint: Some("可补充任务说明，确认后发送".into()),
-        }));
-        entries.extend(claude_commands::entries(&library, &project, grants));
-    }
+    entries.extend(active(&library, &project, grants).flat_map(|plugin| &plugin.declarations.slash_commands).map(|item| AgentCommand {
+        name: item.name.clone(), description: item.description.clone(), hint: Some("可补充任务说明，确认后发送".into()),
+    }));
+    entries.extend(claude_commands::entries(&library, &project, grants));
     entries
+}
+
+/// The composer only needs to know whether to offer the slash menu. Stop
+/// at the first visible declaration instead of building every command.
+pub(crate) fn offers_slash(root: &Path, project: &Path, grants: &PluginGrants) -> bool {
+    let Ok(library) = Library::for_display(root) else { return false };
+    let project = extensions::canonical(project);
+    active(&library, &project, grants).any(|plugin| !plugin.declarations.slash_commands.is_empty())
+        || !extensions::manual_skills_in(root, &library, &project, grants).is_empty()
+        || !claude_commands::entries(&library, &project, grants).is_empty()
 }
 
 pub(crate) fn resolve_slash(root: &Path, project: &Path, grants: &PluginGrants, name: &str, args: &str) -> Result<Option<String>> {
@@ -870,6 +880,8 @@ mod tests {
             root: project.path().canonicalize().unwrap(),
         }).unwrap();
         let grants = PluginGrants::new();
+        assert!(offers_slash(data.path(), project.path(), &grants));
+        assert!(!offers_slash(data.path(), other.path(), &grants));
         let names = slash_entries(data.path(), project.path(), &grants);
         assert_eq!(names[0].name, "skill:pg-checklist");
         let prompt = resolve_slash(data.path(), project.path(), &grants, &names[0].name, "QA").unwrap().unwrap();

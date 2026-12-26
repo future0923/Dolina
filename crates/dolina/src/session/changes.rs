@@ -164,7 +164,7 @@ impl SessionChanges {
     pub(super) fn load(id: ConversationId) -> Self {
         let history = fs::File::open(directory(id).join("history.json"))
             .ok()
-            .and_then(|file| serde_json::from_reader(file).ok())
+            .and_then(|file| serde_json::from_reader(io::BufReader::new(file)).ok())
             .unwrap_or_default();
         Self {
             history: Arc::new(history),

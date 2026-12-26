@@ -76,6 +76,8 @@ enum Action {
         server: String,
         tool: String,
         args: Value,
+        #[serde(default)]
+        wait_mode: WaitMode,
     },
     Approve {
         epoch: u64,
@@ -95,11 +97,39 @@ enum Action {
     },
 }
 
+// Private bridge protocol. Legacy clients only receive the final frame.
+#[derive(Default, Serialize, Deserialize)]
+pub(super) enum WaitMode {
+    #[default]
+    Sync,
+    Defer,
+    AtCapacity,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Reply {
     epoch: Option<u64>,
     allowed: bool,
     result: Option<Result<Value>>,
+    #[serde(default)]
+    waiting: bool,
+}
+
+pub(super) enum ToolCall {
+    Ready(Value),
+    Waiting(BufReader<TcpStream>),
+}
+
+impl ToolCall {
+    pub(super) fn finish(self) -> Result<Value> {
+        match self {
+            Self::Ready(value) => Ok(value),
+            Self::Waiting(mut stream) => {
+                let reply: Reply = parse_reader(&mut stream, MAX_REPLY)?;
+                reply.result.ok_or("MCP 运行时未返回调用结果")?
+            }
+        }
+    }
 }
 
 struct Request {
@@ -128,8 +158,10 @@ pub(crate) struct Event {
 
 #[derive(Default)]
 struct Runtime {
+    receipts: super::turn_receipt::Tracker,
     progress: super::work::Progress,
     work_enabled: bool,
+    delegation_advice: bool,
     // Owned by this process's gate, never shared with another chat or saved.
     delivery: BTreeMap<String, Delivery>,
     closed: bool,
@@ -139,6 +171,7 @@ struct Runtime {
     project_rules: bool,
     full_access: bool,
     source_conversation: Option<agent_core::ConversationId>,
+    source_turn: Option<uuid::Uuid>,
     questions_enabled: bool,
     handled: BTreeMap<(String, String), BTreeSet<String>>,
     dialog: Option<Dialog>,
@@ -300,8 +333,12 @@ fn render_preview(preview: &crate::plugins::declarative::Preview, args: &Value, 
 }
 
 fn parse<T: serde::de::DeserializeOwned>(stream: &TcpStream, limit: u64) -> Result<T> {
+    parse_reader(&mut BufReader::new(stream), limit)
+}
+
+fn parse_reader<T: serde::de::DeserializeOwned>(reader: &mut impl BufRead, limit: u64) -> Result<T> {
     let mut line = String::new();
-    BufReader::new(stream)
+    reader
         .take(limit + 1)
         .read_line(&mut line)
         .map_err(err)?;
@@ -409,7 +446,12 @@ impl Gate {
             state.sequence += 1;
             state.epoch = Some(state.sequence);
             state.progress = Default::default();
+            if state.delegation_advice && allow_writes && source.is_some() {
+                state.progress.advice = super::work::Advice::Ready;
+            }
             state.source_conversation = source;
+            state.source_turn = source.map(|_| uuid::Uuid::new_v4());
+            state.receipts = Default::default();
             state.allow_writes = allow_writes;
             state.project_rules = allow_writes && project_rules;
             state.work_enabled = state.project_rules;
@@ -425,6 +467,19 @@ impl Gate {
             state.operating_window = None;
             state.computer_stopped = false;
             self.shared.wake.notify_all();
+        }
+    }
+
+    // Only activated after exposing the delegation tools on this launch.
+    pub(super) fn enable_delegation_advice(&self) {
+        if let Ok(mut state) = self.shared.state.lock() {
+            state.delegation_advice = true;
+        }
+    }
+
+    pub(crate) fn member_started(&self) {
+        if let Ok(mut state) = self.shared.state.lock() {
+            state.progress.advice = super::work::Advice::Off;
         }
     }
 
@@ -474,6 +529,8 @@ impl Gate {
     pub(crate) fn stop(&self) {
         if let Ok(mut state) = self.shared.state.lock() {
             state.epoch = None;
+            state.source_turn = None;
+            state.receipts = Default::default();
             state.progress = Default::default();
             state.questions_enabled = false;
             state.handled.clear();
@@ -483,6 +540,31 @@ impl Gate {
             state.operating_window = None;
             self.shared.wake.notify_all();
         }
+    }
+
+    pub(crate) fn set_review_route(&self, route: Option<String>) {
+        if let Ok(mut state) = self.shared.state.lock() {
+            state.receipts.route = route;
+        }
+    }
+    pub(crate) fn check_review_route(&self, route: Option<String>) {
+        if let Ok(mut state) = self.shared.state.lock()
+            && state.receipts.route != route
+        {
+            state.receipts.route = None;
+        }
+    }
+
+    pub(crate) fn note_input(&self) {
+        if let Ok(mut state) = self.shared.state.lock() {
+            state.receipts.intervened = true;
+        }
+    }
+
+    pub(crate) fn take_receipts(&self) -> Option<super::turn_receipt::Tracker> {
+        let mut state = self.shared.state.lock().ok()?;
+        if state.receipts.is_empty() { return None; }
+        Some(std::mem::take(&mut state.receipts))
     }
 
     /// The app the agent is operating right now, if any.
@@ -521,6 +603,11 @@ impl Gate {
             .map(|item| item.prompt.clone())
     }
 
+    #[cfg(test)]
+    pub(super) fn clients_for_test(&self) -> usize {
+        self.shared.clients.load(Ordering::Acquire)
+    }
+
     /// Decisions made since the last call, oldest first.
     pub(crate) fn take_events(&self) -> Vec<Event> {
         self.shared.state.lock().map(|mut state| std::mem::take(&mut state.events)).unwrap_or_default()
@@ -533,7 +620,7 @@ impl Gate {
         Some(Box::new(move |commands| {
             if commands.is_empty() { return false; }
             matches!(shared.ask_about(epoch, crate::crew::call::SERVER.into(), "子智能体独立测试".into(),
-                Value::Null, None, None, None, Some(commands)), Ok(Decision::Once))
+                Value::Null, None, None, None, Some(commands), None), Ok(Decision::Once))
         }))
     }
 
@@ -543,7 +630,7 @@ impl Gate {
         let shared = self.shared.clone();
         let epoch = shared.state.lock().ok().and_then(|state| state.epoch).expect("begin the gate first");
         let (server, tool) = (server.to_owned(), tool.to_owned());
-        std::thread::spawn(move || match shared.ask_about(epoch, server, tool, serde_json::json!({"text":"本次验收记录"}), project, None, None, None) {
+        std::thread::spawn(move || match shared.ask_about(epoch, server, tool, serde_json::json!({"text":"本次验收记录"}), project, None, None, None, None) {
             Ok(Decision::Once) => Outcome::Once,
             Ok(Decision::Project) => Outcome::Project,
             _ => Outcome::Denied,
@@ -631,7 +718,8 @@ fn handle(
         Action::Checkpoint { epoch: expected, args } => {
             let mut state = shared.state.lock().map_err(err)?;
             result = Some(if state.epoch == Some(expected) && state.work_enabled && state.source_conversation.is_some() {
-                let assessed = state.progress.assess(args);
+                let can_continue = state.dialog.is_none() && state.pending.is_empty();
+                let assessed = state.progress.assess(args, can_continue);
                 // Project fingerprinting and memory locking must not stall the
                 // approval channel. Revalidate the turn inside the memory transaction.
                 drop(state);
@@ -655,7 +743,7 @@ fn handle(
             server,
             tool,
             args,
-        } => shared.approve(expected, server, tool, args)?,
+        } => shared.ask(expected, server, tool, args, None, None, &stream)? == Decision::Once,
         Action::App {
             epoch: expected,
             tool,
@@ -687,11 +775,18 @@ fn handle(
             server,
             tool,
             args,
+            wait_mode,
         } => {
             result = Some(
                 broker
                     .ok_or("没有 MCP 运行时")?
-                    .call(shared, epoch, &server, &tool, &args, &stream),
+                    .call(shared, epoch, &server, &tool, &args, &stream, &|| match wait_mode {
+                        WaitMode::Sync => Ok(()),
+                        WaitMode::AtCapacity => Err("同时等待的任务过多，请先接收已有结果".into()),
+                        WaitMode::Defer => send(&stream, &Reply {
+                            epoch: Some(epoch), allowed: true, result: None, waiting: true,
+                        }),
+                    }),
             );
             if let Some(Ok(value)) = &mut result
                 && let Ok(mut state) = shared.state.lock()
@@ -715,14 +810,34 @@ fn handle(
             epoch,
             allowed,
             result,
+            waiting: false,
         },
     )
 }
 
 impl Shared {
-    pub(super) fn source_conversation(&self, epoch: u64) -> Option<agent_core::ConversationId> {
+    pub(super) fn delegation_advice(&self, epoch: u64, signal: &str) -> Option<&'static str> {
+        let mut state = self.state.lock().ok()?;
+        if state.epoch != Some(epoch) || !state.work_enabled || state.source_conversation.is_none()
+            || state.dialog.is_some() || !state.pending.is_empty()
+        {
+            return None;
+        }
+        state.progress.advice.take(signal)
+    }
+
+    pub(super) fn track_receipt(&self, epoch: u64, plugin: &str, reads: bool, request: Value) {
+        if let Ok(mut state) = self.state.lock()
+            && state.epoch == Some(epoch)
+            && let Some((owner, turn)) = state.source_conversation.zip(state.source_turn)
+        {
+            state.receipts.observe(plugin, owner, turn, reads, request);
+        }
+    }
+
+    pub(super) fn source_turn(&self, epoch: u64) -> Option<(agent_core::ConversationId, uuid::Uuid)> {
         let state = self.state.lock().ok()?;
-        state.source_conversation.filter(|_| state.epoch == Some(epoch))
+        state.source_conversation.zip(state.source_turn).filter(|_| state.epoch == Some(epoch))
     }
 
     pub(super) fn check(&self, epoch: u64) -> Result<()> {
@@ -730,16 +845,6 @@ impl Shared {
             return Err("本轮已停止".into());
         }
         Ok(())
-    }
-
-    pub(super) fn approve(
-        &self,
-        expected: u64,
-        server: String,
-        tool: String,
-        args: Value,
-    ) -> Result<bool> {
-        Ok(self.ask(expected, server, tool, args, None,None)? == Decision::Once)
     }
 
     /// Whether the agent may operate `app` now; `Ok(true)` means the user
@@ -764,7 +869,7 @@ impl Shared {
         }
         let name = app.name.clone();
         let bundle = app.bundle_id.clone();
-        let decision = self.ask_about(expected, super::computer::SERVER.into(), tool, Value::Null, None, Some(app), None, None)?;
+        let decision = self.ask_about(expected, super::computer::SERVER.into(), tool, Value::Null, None, Some(app), None, None, None)?;
         let mut state = self.state.lock().map_err(err)?;
         match decision {
             _ if state.computer_stopped || state.epoch != Some(expected) => Err("用户已停止电脑控制".into()),
@@ -818,8 +923,10 @@ impl Shared {
         args: Value,
         candidate: Option<&Rule>,
         category:Option<super::mcp_rules::Category>,
+        caller: &TcpStream,
     ) -> Result<Decision> {
-        self.ask_about(expected, server, tool, args, candidate.map(|candidate| candidate.project.to_string_lossy().into_owned()), None, category, None)
+        caller.set_read_timeout(Some(Duration::from_millis(5))).map_err(err)?;
+        self.ask_about(expected, server, tool, args, candidate.map(|candidate| candidate.project.to_string_lossy().into_owned()), None, category, None, Some(caller))
     }
 
     fn ask_about(
@@ -832,6 +939,7 @@ impl Shared {
         app: Option<super::computer::App>,
         category:Option<super::mcp_rules::Category>,
         member_tests: Option<Vec<MemberTest>>,
+        caller: Option<&TcpStream>,
     ) -> Result<Decision> {
         let mut state = self.state.lock().map_err(err)?;
         if state.epoch != Some(expected) || !state.allow_writes || state.pending.len() >= 8 {
@@ -850,6 +958,7 @@ impl Shared {
             (title, detail.chars().take(3500).collect())
         };
         let id = NEXT_PROMPT.fetch_add(1, Ordering::Relaxed);
+        state.receipts.intervened = true;
         state.pending.insert(
             id,
             Request {
@@ -869,20 +978,35 @@ impl Shared {
             },
         );
         let until = Instant::now() + APPROVAL_TIMEOUT;
-        let (next, _) = self
-            .wake
-            .wait_timeout_while(state, APPROVAL_TIMEOUT, |state| {
-                state.epoch == Some(expected)
-                    && state
-                        .pending
-                        .get(&id)
-                        .is_some_and(|item| item.decided.is_none())
-            })
-            .map_err(err)?;
-        state = next;
+        // An MCP request owns one connection. A caller can exit while its
+        // turn stays alive, so epoch checks alone cannot retire its prompt.
+        // Recheck after a decision too, before recording or using any grant.
+        let connected = loop {
+            let remaining = until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || state.epoch != Some(expected) || !state.pending.contains_key(&id) {
+                break false;
+            }
+            let decided = state.pending[&id].decided.is_some();
+            let interval = if let Some(stream) = caller {
+                drop(state);
+                let alive = matches!(stream.peek(&mut [0]), Err(e) if matches!(
+                    e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ));
+                state = self.state.lock().map_err(err)?;
+                if !alive { break false; }
+                remaining.min(Duration::from_millis(250))
+            } else {
+                remaining
+            };
+            if decided { break true; }
+            // A decision may have arrived while the lock was released.
+            state = self.wake.wait_timeout_while(state, interval, |state| {
+                state.epoch == Some(expected) && state.pending.get(&id).is_some_and(|r| r.decided.is_none())
+            }).map_err(err)?.0;
+        };
         let request = state.pending.remove(&id);
         let decision = request.as_ref().and_then(|item| item.decided);
-        let current = state.epoch == Some(expected) && Instant::now() < until;
+        let current = connected && state.epoch == Some(expected) && Instant::now() < until;
         if let (true, Some(decision), Some(request)) = (current, decision, request)
             && request.prompt.member_tests.is_none()
             && state.events.len() < 64
@@ -907,6 +1031,10 @@ impl Shared {
 
 impl Client {
     fn request(&self, action: Action, timeout: Duration) -> Result<Reply> {
+        parse(&self.open_request(action, timeout)?, MAX_REPLY)
+    }
+
+    fn open_request(&self, action: Action, timeout: Duration) -> Result<TcpStream> {
         if !self.address.ip().is_loopback() {
             return Err("审批监听地址必须位于本机".into());
         }
@@ -920,7 +1048,7 @@ impl Client {
                 action,
             },
         )?;
-        parse(&stream, MAX_REPLY)
+        Ok(stream)
     }
 
     pub(super) fn pooled(&self) -> bool {
@@ -945,18 +1073,29 @@ impl Client {
     }
 
     pub(super) fn call(&self, server: &str, tool: &str, args: &Value) -> Result<Value> {
-        let reply = self.request(
+        self.start_call(server, tool, args, WaitMode::Sync)?.finish()
+    }
+
+    pub(super) fn start_call(
+        &self, server: &str, tool: &str, args: &Value, wait_mode: WaitMode,
+    ) -> Result<ToolCall> {
+        let stream = self.open_request(
             Action::Call {
                 epoch: self.epoch()?,
                 server: server.into(),
                 tool: tool.into(),
                 args: args.clone(),
+                wait_mode,
             },
             APPROVAL_TIMEOUT + Duration::from_secs(240),
         )?;
-        reply
-            .result
-            .ok_or_else(|| "MCP 运行时未返回调用结果".to_owned())?
+        // Preserve buffered bytes if the acknowledgement and final result arrive together.
+        let mut reader = BufReader::new(stream);
+        let reply: Reply = parse_reader(&mut reader, MAX_REPLY)?;
+        if reply.waiting {
+            return Ok(ToolCall::Waiting(reader));
+        }
+        reply.result.ok_or("MCP 运行时未返回调用结果")?.map(ToolCall::Ready)
     }
 
     pub(super) fn checkpoint(&self, args: &Value) -> Result<Value> {
@@ -977,6 +1116,17 @@ impl Client {
             return Err("本轮已停止".into());
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_call_for_test(&self, server: &str, tool: &str, args: Value) -> Result<TcpStream> {
+        self.open_request(Action::Call {
+            epoch: self.epoch()?,
+            server: server.into(),
+            tool: tool.into(),
+            args,
+            wait_mode: WaitMode::Sync,
+        }, IO_TIMEOUT)
     }
 
     #[cfg(test)]
@@ -1010,6 +1160,31 @@ impl Client {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn source_turn_is_bound_to_the_active_epoch() {
+        let gate = Gate::listen().unwrap();
+        let client = gate.client();
+        let source = agent_core::ConversationId::new_v4();
+        gate.begin_turn(false, false, Some(source), false);
+        let first = client.epoch().unwrap();
+        let (conversation, turn) = gate.shared.source_turn(first).unwrap();
+        assert_eq!(conversation, source);
+        assert_eq!(turn.get_version_num(), 4);
+        assert_eq!(gate.shared.source_turn(first), Some((source, turn)));
+        assert!(!gate.shared.full_access(first));
+
+        gate.begin_turn(true, true, Some(source), true);
+        let second = client.epoch().unwrap();
+        assert_eq!(gate.shared.source_turn(first), None);
+        let (conversation, next) = gate.shared.source_turn(second).unwrap();
+        assert_eq!(conversation, source);
+        assert_ne!(turn, next);
+        gate.stop();
+        assert_eq!(gate.shared.source_turn(second), None);
+        gate.begin(true);
+        assert_eq!(gate.shared.source_turn(client.epoch().unwrap()), None);
+    }
 
     #[test]
     fn delivery_is_scoped_to_one_agent_process_and_tracks_reloads() {
@@ -1115,6 +1290,42 @@ mod tests {
         let asked = gate.ask_app_for_test(crate::extensions::computer::App { bundle_id: "com.apple.TextEdit".into(), name: "文本编辑".into(), path: None }, false);
         assert!(gate.decide(wait_prompt(&gate).id, false));
         assert!(asked.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn disconnected_approval_and_late_replies_do_not_cross_turns() {
+        let gate = Gate::listen().unwrap();
+        let client = gate.client();
+        let source = agent_core::ConversationId::new_v4();
+        gate.begin_turn(true, true, Some(source), false);
+        let epoch = client.epoch().unwrap();
+        let open = || {
+            client.open_request(Action::Approve {
+                epoch,
+                server: "fixture".into(),
+                tool: "save".into(),
+                args: json!({}),
+            }, IO_TIMEOUT).unwrap()
+        };
+        let abandoned = open();
+        let prompt = wait_prompt(&gate);
+        drop(abandoned);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while gate.pending().is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!gate.decide(prompt.id, true), "disconnected approval must expire");
+        assert!(gate.pending().is_none() && gate.take_events().is_empty());
+        assert!(client.check(epoch).is_ok(), "disconnect must not stop unrelated work");
+
+        let stopped = open();
+        let other = wait_prompt(&gate);
+        gate.stop();
+        gate.begin_turn(true, true, Some(source), false);
+        assert!(!gate.decide(other.id, true));
+        assert!(!parse::<Reply>(&stopped, MAX_REPLY).unwrap().allowed);
+        assert!(client.check(epoch).is_err());
+        assert!(gate.pending().is_none() && gate.take_events().is_empty());
     }
 
     #[test]

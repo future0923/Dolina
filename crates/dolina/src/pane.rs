@@ -2151,6 +2151,7 @@ impl Pane {
         let height = self.group_ui.thread_height.clone();
         let measured = height.clone();
         let resize_owner = pane.clone();
+        let mut plan = timeline::step_group::Plan::default();
         div()
             .relative()
             .flex_1()
@@ -2194,7 +2195,7 @@ impl Pane {
                         } else {
                             let narrow = pane_width - side_inset - 2. * f32::from(gutter) <= 500.;
                             let row = timeline::team_step(&render_session, index, pane_width - side_inset <= 520., cx)
-                                .unwrap_or_else(||timeline::render_row(&render_session, index, narrow, window, cx));
+                                .unwrap_or_else(||timeline::render_row(&render_session, index, narrow, &mut plan, window, cx));
                             let task = crate::task_card::render(&render_session, &probe_owner, index, window, cx);
                             let blocks = crate::message_blocks::render(&render_session, &probe_owner, index, cx);
                             let before = crate::workspace::crew_cards(&probe_owner, &render_session, index, true, cx);
@@ -2513,7 +2514,7 @@ impl Pane {
             }).into_any_element()
     }
 
-    fn render_composer(&self, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_composer(&self, session: &Entity<Session>, offers_slash: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         use gpui_kit::TestSupportExt as _;
 
         let state = session.read(cx);
@@ -2666,7 +2667,6 @@ impl Pane {
             None => (agent_picker, mode_picker.into_any_element(), model_picker),
         };
         let (plugin_bar, plugin_menu) = composer_plugins::entries(self, state, cx);
-        let offers_slash = !group && slash::available(state, cx);
         let attach = Button::new("attach")
             .custom(picker_variant(color(theme::MUTED), cx))
             .size(px(28.))
@@ -4242,7 +4242,7 @@ impl Render for Pane {
                 div().w(relative(scale)).max_w(px(CHAT_WIDTH * scale)).mx_auto()
                     .relative().top(px((1. - shown) * 10. + leaving * 6.)).opacity(shown * (1. - leaving)).child(dock)
             }))
-            .when(!asking && session.read(cx).automation_id().is_none(), |this| this.child(self.render_composer(&session, window, cx)))
+            .when(!asking && session.read(cx).automation_id().is_none(), |this| this.child(self.render_composer(&session, offers_slash, window, cx)))
             .when(!empty, |this| this.child(self.render_status(&session, window, cx)));
 
         let body = if empty {

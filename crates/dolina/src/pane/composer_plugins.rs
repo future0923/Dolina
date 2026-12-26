@@ -49,8 +49,10 @@ pub(super) fn entries(pane: &Pane, session: &Session, cx: &App) -> (Vec<Entry>, 
     let mut bar = Vec::new();
     let mut menu = Vec::new();
     let narrow = pane.width <= 480.;
-    if session.group.is_none() && session.automation_id().is_none() {
-        for target in pages::composer_targets(&root, &project(pane, session, cx), &session.extension_overrides.plugin_on) {
+    if session.group.is_none() && session.automation_id().is_none()
+        && let Ok(library) = crate::extensions::Library::for_display(&root)
+    {
+        for target in pages::composer_targets_in(&library, &project(pane, session, cx), &session.extension_overrides.plugin_on) {
             let items = if !narrow && bar.len() < BAR_LIMIT && target.view.surface == Surface::ComposerButton { &mut bar } else { &mut menu };
             items.push(Entry::Worker(target));
         }

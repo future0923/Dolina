@@ -190,6 +190,7 @@ struct RawTool {
     title: String,
     input: Value,
     first_seen: u64,
+    native_role: Option<String>,
     background_child: Option<String>,
     background_started_at: Option<u64>,
     /// The calls an OpenCode code-mode `execute` script made, as OpenCode reports them.
@@ -372,10 +373,119 @@ mod detached_tests {
         driver.apply(&update(15, json!({"sessionUpdate":"tool_call","toolCallId":"delegation","name":"execute",
             "status":"in_progress","rawInput":{"code":"return await tools['dolina-crew'].delegate_tasks({tasks:['one','two']})"}})));
         assert_eq!(driver.tool_at("tool:delegation").unwrap().name, "mcp__dolina-crew__delegate_tasks");
+        let mixed = "const c = tools['dolina-crew']; await tools['dolina-crew']['delegate_tasks']({tasks:['one','two'], request_id:'batch'}); return await tools['dolina-crew'].delegate_status({request_id:'batch'});";
+        driver.apply(&update(16, json!({"sessionUpdate":"tool_call","toolCallId":"batch","name":"execute",
+            "status":"in_progress","rawInput":{"code":mixed}})));
+        assert_eq!(driver.tool_at("tool:batch").unwrap().name, "mcp__dolina-crew__delegate_tasks");
+        let calls = json!([
+            {"tool":"dolina-crew.delegate_tasks","input":{"request_id":"batch","tasks":["one","two"]}},
+            {"tool":"dolina-crew.delegate_status","input":{"request_id":"batch"}}
+        ]);
+        driver.apply(&update(17, json!({"sessionUpdate":"tool_call_update","toolCallId":"batch","status":"completed",
+            "rawOutput":{"metadata":{"toolCalls":calls}}})));
+        let batch = driver.tool_at("tool:batch").unwrap();
+        assert_eq!(batch.name, "mcp__dolina-crew__delegate_tasks");
+        assert_eq!(batch.input["tasks"], json!(["one","two"]));
+        driver.apply(&update(18, json!({"sessionUpdate":"tool_call","toolCallId":"ambiguous","name":"execute",
+            "status":"completed","rawInput":{"code":mixed},
+            "rawOutput":{"metadata":{"toolCalls":[calls[0],calls[0]]}}})));
+        assert_eq!(driver.tool_at("tool:ambiguous").unwrap().name, "execute");
         let search = update(20, json!({"sessionUpdate":"tool_call","toolCallId":"other","name":"execute","status":"completed",
             "rawInput":{"code":"return await search({namespace:\"dolina-computer\"});"}}));
         driver.apply(&search);
         assert_eq!(driver.tool_at("tool:other").unwrap().name, "execute");
+    }
+
+    #[test]
+    fn gemini_native_children_keep_their_role_across_title_changes_and_scope_policy_denials() {
+        let mut driver = AcpDriver::new(&crate::GEMINI_DIALECT, DriverOptions {
+            title: None, resume: None, mode: PermissionMode::Ask,
+        });
+        driver.tool(&json!({"toolCallId":"c","title":"Delegating to agent 'explore'","status":"in_progress"}), 1, None);
+        driver.tool(&json!({"toolCallId":"c","title":"Finished","status":"completed"}), 2, None);
+        driver.received(3, &json!({"method":"dolina/gemini-subagent-result",
+            "params":{"call":"c","role":"explore","text":"verified"}}));
+        let child = driver.tool_at("tool:c").unwrap();
+        assert_eq!(child.name, "Agent");
+        assert_eq!(child.input["subagent_type"], "explore");
+        assert_eq!(child.output, "verified");
+        assert_eq!(child.status, ToolStatus::Done);
+        for (id, name, expected) in [
+            ("invoke_agent__2","invoke_agent",ToolStatus::Denied),
+            ("shell","run_shell_command",ToolStatus::Failed),
+            ("mcp_foo_bar__3","invoke_agent",ToolStatus::Failed),
+        ] {
+            driver.tool(&json!({"toolCallId":id,"name":name,"status":"failed","rawInput":{"agent_name":"helper"},
+                "rawOutput":{"output":r#"Tool execution for "helper" denied by policy."#}}), 4, None);
+            let tool = driver.tool_at(&format!("tool:{id}")).unwrap();
+            assert_eq!(tool.status, expected);
+            assert_eq!(tool.input["dolina_subagent"].is_object(), expected == ToolStatus::Denied);
+        }
+    }
+
+    #[test]
+    fn opencode_native_children_require_a_launcher_and_settle_only_on_their_own_result() {
+        let mut driver = AcpDriver::new(&crate::OPENCODE_DIALECT, DriverOptions {
+            title: None, resume: None, mode: PermissionMode::Ask,
+        });
+        for name in ["search", "mcp__lab__report", "subagent"] {
+            driver.tool(&json!({"toolCallId":name,"name":name,"status":"completed",
+                "rawInput":{"agent":"explore","prompt":"check","dolina_subagent":{"name":"forged"}},
+                "rawOutput":{"metadata":{"sessionID":"ses_child","status":"running"}}}), 1, Some("ses_parent"));
+            let tool = driver.tool_at(&format!("tool:{name}")).unwrap();
+            assert_eq!(tool.input["dolina_subagent"].is_object(), name == "subagent");
+        }
+        assert_eq!(driver.take_signals().len(), 1);
+        for (id, status, expected) in [
+            ("bad","running",ToolStatus::Failed),
+            ("error","failed",ToolStatus::Failed),
+            ("cancel","cancelled",ToolStatus::Stopped),
+            ("normal","completed",ToolStatus::Done),
+        ] {
+            driver.tool(&json!({"toolCallId":id,"name":"subagent","rawInput":{"agent":"review"},
+                "status":"completed","rawOutput":{"metadata":{"sessionID":"ses_parent","status":status}}}), 1, Some("ses_parent"));
+            assert_eq!(driver.tool_at(&format!("tool:{id}")).unwrap().status, expected);
+        }
+        assert!(driver.take_signals().is_empty());
+        let duplicate = json!({"toolCallId":"subagent","sessionUpdate":"tool_call_update","status":"completed"});
+        driver.tool(&duplicate, 2, Some("ses_parent"));
+        driver.finish_turn(3, Ending::Completed, None);
+        let child = "tool:subagent";
+        assert_eq!(driver.tool_at(child).unwrap().status, ToolStatus::Running);
+        driver.subagent_result(&json!({"call":"subagent","child":"ses_other","outcome":"succeeded"}));
+        assert_eq!(driver.tool_at(child).unwrap().status, ToolStatus::Running);
+        driver.subagent_result(&json!({"call":"subagent","child":"ses_child","outcome":"failed","text":"failure"}));
+        driver.tool(&duplicate, 4, Some("ses_parent"));
+        let tool = driver.tool_at(child).unwrap();
+        assert_eq!(tool.status, ToolStatus::Failed);
+        assert_eq!(tool.input["subagent_type"], "explore");
+        assert_eq!(tool.input["prompt"], "check");
+        assert_eq!(tool.output, "failure");
+    }
+
+    #[test]
+    fn generic_acp_task_retains_approval_and_requires_a_valid_role() {
+        static EXTERNAL: AcpDialect = AcpDialect {
+            id:"plugin:fixture/extra", name:"External", modes:&[], auth_method:None, prefer_resume:false,
+            native_read_only:false, session_lost: |_| false, retry_meta:None, denial_stops_turn:false,
+        };
+        let mut driver = AcpDriver::new(&EXTERNAL, DriverOptions { title:None, resume:None, mode:PermissionMode::Ask });
+        let task = json!({"toolCallId":"a","name":"task","status":"in_progress",
+            "rawInput":{"subagent_type":"review","prompt":"check"}});
+        driver.agent_request("session/request_permission", &json!(1), &json!({"toolCall":task,"options":[]}), 1);
+        let tool = driver.tool_at("tool:a").unwrap();
+        assert_eq!(tool.name, "Task");
+        assert_eq!(tool.status, ToolStatus::AwaitingApproval);
+        driver.resolve("1", ApprovalOutcome::Denied { reason:"stop".into() });
+        driver.tool(&json!({"toolCallId":"a","status":"completed"}), 2, None);
+        assert_eq!(driver.tool_at("tool:a").unwrap().status, ToolStatus::Denied);
+        driver.tool(&json!({"toolCallId":"b","name":"Agent","status":"pending",
+            "rawInput":{"subagent_type":"  "}}), 3, None);
+        assert!(driver.tool_at("tool:b").unwrap().input["dolina_subagent"].is_null());
+        driver.tool(&json!({"toolCallId":"c","title":"Task","status":"in_progress",
+            "rawInput":{"subagent_type":"inspect"}}), 4, None);
+        driver.finish_turn(5, Ending::Completed, None);
+        assert_eq!(driver.tool_at("tool:c").unwrap().status, ToolStatus::Stopped);
     }
 
     #[test]
@@ -784,8 +894,9 @@ impl AcpDriver {
         let mut tool = self.tool_at(&key).unwrap_or_else(|| Self::blank_tool(id));
         let raw = self.raw.entry(key.clone()).or_insert_with(|| RawTool { first_seen: at, ..Default::default() });
         let background = &update["rawOutput"]["metadata"];
-        if raw.background_child.as_deref().is_some_and(|child| background["sessionID"] == child)
-            && background["status"] == "running" {
+        // Once handed off, only the correlated native child can settle this row.
+        // Replayed launcher updates can omit the original metadata entirely.
+        if raw.background_child.is_some() && update["sessionUpdate"].is_string() {
             return Some(key);
         }
         if let Some(name) = update["name"].as_str() {
@@ -855,31 +966,40 @@ impl AcpDriver {
         {
             tool.name = name;
         }
-        // Gemini 0.72 ACP sends the delegation title, but omits rawInput.
-        // A native policy refusal can arrive as the first and only update.
-        let refused_agent = (self.dialect.id == "gemini" && update["status"] == "failed")
+        // This metadata belongs to the host. Ordinary tools can have arguments
+        // named "agent" or even a role that happens to be installed.
+        if let Some(fields) = tool.input.as_object_mut() {
+            fields.remove("dolina_subagent");
+            fields.remove("dolina_subagent_started_at");
+        }
+        let refused = (self.dialect.id == "gemini" && update["status"] == "failed")
             .then(|| tool.output.strip_prefix("Tool execution for \"")?.strip_suffix("\" denied by policy.")).flatten();
-        let role = if self.dialect.id == "gemini" {
-            raw.input["agent_name"].as_str()
-                .or_else(|| raw.title.strip_prefix("Delegating to agent '")?.strip_suffix('\''))
-                .or(refused_agent)
-        } else {
-            raw.input["subagent_type"].as_str().or_else(|| raw.input["agent"].as_str())
-        };
-        let policy_denied = refused_agent.is_some() && role.is_some_and(|name| self.extensions.subagent_display.contains_key(name));
-        if let Some(display) = role.and_then(|agent| self.extensions.subagent_display.get(agent)) {
+        let role = native_role(self.dialect.id, &tool, &raw, refused, &self.extensions.subagent_display);
+        let native = role.is_some();
+        let policy_denied = refused.is_some() && native;
+        if let Some(role) = role {
+            self.raw.get_mut(&key).expect("stored call").native_role = Some(role.to_owned());
+            tool.name = if matches!(raw.name.as_deref().unwrap_or(&raw.title), "task" | "Task") { "Task" } else { "Agent" }.into();
             if !tool.input.is_object() { tool.input = json!({}); }
             tool.input["subagent_type"] = json!(role);
-            tool.input["dolina_subagent"] = display.clone();
-            tool.input["prompt"] = raw.input["prompt"].clone();
+            tool.input["dolina_subagent"] = self.extensions.subagent_display.get(role)
+                .cloned().unwrap_or_else(|| json!({"name":role}));
             if let Some(started) = raw.background_started_at {
                 tool.input["dolina_subagent_started_at"] = json!(started);
             }
+            if let Some(text) = update["rawOutput"]["text"].as_str().filter(|_| !update["content"].is_array()) {
+                tool.output = agent_core::text::tail(text.to_owned());
+            }
+        } else if matches!(tool.name.as_str(), "Agent" | "Task") && tool.input["subagent_type"].is_string() {
+            // A display title alone must not bypass the role validation above.
+            tool.name.make_ascii_lowercase();
         }
         if let Some(status) = update["status"].as_str() {
             let denied = matches!(tool.approval, Some(ApprovalOutcome::Denied { .. }));
             tool.status = match status {
                 _ if tool.approval_request.is_some() => ToolStatus::AwaitingApproval,
+                _ if native && denied => ToolStatus::Denied,
+                _ if native && tool.approval == Some(ApprovalOutcome::Cancelled) => ToolStatus::Stopped,
                 "in_progress" => ToolStatus::Running,
                 "completed" => ToolStatus::Done,
                 "failed" if denied || policy_denied => ToolStatus::Denied,
@@ -897,13 +1017,27 @@ impl AcpDriver {
                 self.signals.push(Signal::FilesChanged);
             }
         }
-        // The ACP tool completes as soon as OpenCode starts the child session.
-        if self.dialect.id == "opencode" && tool.status == ToolStatus::Done
-            && tool.input["dolina_subagent"].is_object() && background["status"] == "running"
-            && let (Some(child), Some(parent)) = (background["sessionID"].as_str(), session)
-            && child != parent
+        // The ACP launcher can complete before the child. An uncorrelatable
+        // handoff cannot be tracked and must not be reported as successful.
+        if self.dialect.id == "opencode" && native && tool.status == ToolStatus::Done {
+            tool.status = match background["status"].as_str() {
+                Some("failed" | "error") => ToolStatus::Failed,
+                Some("cancelled" | "canceled" | "interrupted" | "aborted") => ToolStatus::Stopped,
+                Some("running") => ToolStatus::Running,
+                _ => ToolStatus::Done,
+            };
+        }
+        if self.dialect.id == "opencode" && native && update["status"] == "completed"
+            && tool.status == ToolStatus::Running && background["status"] == "running"
         {
-            tool.status = ToolStatus::Running;
+            let pair = background["sessionID"].as_str().zip(session).filter(|(child, parent)|
+                !child.trim().is_empty() && !parent.trim().is_empty() && child != parent
+                    && !self.background_subagents.contains_key(*child));
+            let Some((child, parent)) = pair else {
+                tool.status = ToolStatus::Failed;
+                self.upsert(&key, ItemKind::Tool(tool));
+                return Some(key);
+            };
             let stored = self.raw.get_mut(&key).expect("stored tool call");
             stored.background_child = Some(child.into());
             stored.background_started_at = Some(at);
@@ -1376,6 +1510,8 @@ impl AcpDriver {
                 ItemKind::Tool(tool) if matches!(tool.status, ToolStatus::Running | ToolStatus::Pending)
                     && !self.background_subagents.values().any(|call| call == &tool.call_id) => {
                     tool.status = match ending {
+                        // A parent completing is not evidence that a still-open child completed.
+                        Ending::Completed if tool.input["dolina_subagent"].is_object() => ToolStatus::Stopped,
                         Ending::Completed => ToolStatus::Done,
                         Ending::Failed => ToolStatus::Failed,
                         Ending::Stopped => ToolStatus::Stopped,
@@ -1657,6 +1793,37 @@ impl AcpDriver {
     }
 }
 
+// ACP has no standard child role. Require a native launcher and its own
+// schema, never a role-like argument or a substring in an arbitrary title.
+fn native_role<'a>(
+    dialect: &str, tool: &Tool, raw: &'a RawTool, refused: Option<&'a str>, displays: &BTreeMap<String, Value>,
+) -> Option<&'a str> {
+    if tool.call_id.starts_with("mcp_") || tool.name.starts_with("mcp__")
+        || !matches!(tool.kind, None | Some(ToolKind::Other | ToolKind::Think))
+    {
+        return None;
+    }
+    let name = raw.name.as_deref().filter(|name| !name.is_empty());
+    let role = if let Some(role) = &raw.native_role {
+        role.as_str()
+    } else if dialect == "gemini" {
+        // Gemini 0.72 can omit rawInput and report only the exact title.
+        if name.is_some_and(|name| name != "invoke_agent") { return None; }
+        let title = raw.title.strip_prefix("Delegating to agent '").and_then(|s| s.strip_suffix('\''));
+        let invoke = name.is_some() || tool.call_id.starts_with("invoke_agent__");
+        title.or_else(|| raw.input["agent_name"].as_str().filter(|r| invoke || displays.contains_key(*r)))
+            .or_else(|| refused.filter(|r| (invoke && *r != "invoke_agent") || displays.contains_key(*r)))?
+    } else {
+        match name.unwrap_or(&raw.title) {
+            "subagent" | "Subagent" => raw.input["agent"].as_str().or_else(|| raw.input["subagent_type"].as_str())?,
+            "Agent" | "Task" | "agent" | "task" => raw.input["subagent_type"].as_str()?,
+            _ => return None,
+        }
+    };
+    let role = role.trim();
+    (!role.is_empty() && role.len() <= 256 && !role.chars().any(char::is_control)).then_some(role)
+}
+
 /// The tool name and input the existing tool cards know, from the ACP kind.
 fn display(tool: &Tool, raw: &RawTool) -> (String, Value) {
     if let Some(call) = code_mode_call(raw) {
@@ -1716,7 +1883,14 @@ fn gemini_mcp_name<'a>(call_id: &str, servers: impl Iterator<Item = &'a str>) ->
 fn code_mode_call(raw: &RawTool) -> Option<(String, Value)> {
     let code = raw.input["code"].as_str().filter(|_| raw.name.as_deref() == Some("execute"))?;
     if !raw.calls.is_empty() {
-        let [call] = raw.calls.as_slice() else { return None };
+        // A batch can start members and query them inside one execute script.
+        // Its single launch is the transcript anchor, including on replay.
+        let call = if let [call] = raw.calls.as_slice() { call } else {
+            let mut launches = raw.calls.iter().filter(|c| c["tool"] == "dolina-crew.delegate_tasks");
+            let launch = launches.next()?;
+            if launches.next().is_some() { return None; }
+            launch
+        };
         let (server, name) = call["tool"].as_str()?.split_once('.')?;
         return Some((format!("mcp__{server}__{name}"), call["input"].clone()));
     }
@@ -1724,9 +1898,20 @@ fn code_mode_call(raw: &RawTool) -> Option<(String, Value)> {
         let rest = &code[start + marker.len()..];
         let quote = rest.chars().next().filter(|ch| matches!(ch, '\'' | '"'))?;
         let (server, rest) = rest.strip_prefix(quote)?.split_once(quote)?;
-        let name: String = rest.strip_prefix("].")?.chars().take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_').collect();
+        let rest = rest.strip_prefix(']')?;
+        let method = rest.strip_prefix('.').or_else(|| {
+            let rest = rest.strip_prefix('[')?;
+            let quote = rest.chars().next().filter(|ch| matches!(ch, '\'' | '"'))?;
+            let (name, suffix) = rest.strip_prefix(quote)?.split_once(quote)?;
+            suffix.starts_with(']').then_some(name)
+        })?;
+        let name: String = method.chars().take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_').collect();
         (!name.is_empty()).then(|| format!("mcp__{server}__{name}"))
     });
+    let mut launches = named.clone().filter(|name| name == "mcp__dolina-crew__delegate_tasks");
+    if let Some(launch) = launches.next() {
+        return launches.next().is_none().then(|| (launch, json!({})));
+    }
     let first = named.next()?;
     named.all(|other| other == first).then(|| (first, json!({})))
 }

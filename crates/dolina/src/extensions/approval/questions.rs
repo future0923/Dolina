@@ -125,6 +125,7 @@ impl Gate {
             _ => return false,
         }
         q.answer = Some(answer);
+        state.receipts.intervened = true;
         self.shared.wake.notify_all();
         true
     }

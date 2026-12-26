@@ -343,6 +343,7 @@ pub struct Session {
     pub(crate) work_target: WorkTarget,
     pub(crate) recall_open: BTreeSet<u64>,
     turn_toggled: Option<(u64, Instant)>,
+    pub(crate) card_cache: std::cell::RefCell<crate::timeline::CardCache>,
     /// Step groups the user opened, by the id of their head row.
     pub(crate) step_groups: crate::timeline::step_plan::OpenGroups,
     /// The live row, finished turns and whether a wait line shows, as last measured.
@@ -501,6 +502,7 @@ impl Session {
             work_target: WorkTarget::Direct,
             recall_open: BTreeSet::new(),
             turn_toggled: None,
+            card_cache: Default::default(),
             step_groups: Default::default(),
             turn_marks: (None, 0, false),
             wait_since: None,
@@ -689,6 +691,7 @@ impl Session {
         self.model_bridges.clear();
         self.runner = StageRunner::new(agent.adapter().create_driver(DriverOptions { title:None, resume:None, mode }), stage_dir());
         self.grants = Default::default();
+        self.card_cache.get_mut().clear();
         self.items.clear();
         self.rows.clear();
         self.plan = None;
@@ -1204,6 +1207,7 @@ impl Session {
     }
 
     fn archive_phase(&mut self, phase: usize, born: Option<Instant>, _: &mut Context<Self>) {
+        self.card_cache.get_mut().clear();
         let base = (phase as u64 + 1) * ARCHIVE_BASE;
         for failure in self.failures.iter_mut().filter(|failure| failure.row < ARCHIVE_BASE) {
             failure.row += base;
@@ -1622,8 +1626,15 @@ impl Session {
             self.state().live.as_ref().map_or(0, |live| live.output_tokens()))
     }
 
+    pub(crate) fn member_started(&self) {
+        if let Some(gate) = self.extension_stage.as_ref().and_then(|stage| stage.gate.as_ref()) {
+            gate.member_started();
+        }
+    }
+
     pub(crate) fn may_continue_development(&self) -> bool {
-        self.may_delegate() && !matches!(self.mode(), PermissionMode::ReadOnly | PermissionMode::Plan)
+        self.may_delegate() && crate::crew::development::supported(self.agent)
+            && !matches!(self.mode(), PermissionMode::ReadOnly | PermissionMode::Plan)
     }
 
     pub(crate) fn may_delegate(&self) -> bool {
@@ -1633,7 +1644,8 @@ impl Session {
 
     fn supports_delegation(&self) -> bool {
         self.link.is_none() && self.group.is_none() && self.automation_id().is_none()
-            && !store::is_chat_dir(&self.cwd) && crate::crew::development::supported(self.agent)
+            && !store::is_chat_dir(&self.cwd) && self.agent.delegation_available()
+            && self.descriptor().mode(self.mode()).is_some()
             && !self.extension_overrides.mcp_off.contains(crate::crew::call::SERVER)
     }
 
@@ -2033,6 +2045,7 @@ impl Session {
         let record = self.record.as_ref().expect("record registered before send");
         let gate = self.extension_stage.as_ref().and_then(|stage| stage.gate.as_ref());
         let begin = self.runner.driver().activity() == Activity::Idle;
+        if !begin && let Some(gate) = gate { gate.note_input(); }
         let review_start = begin.then(|| self.start_changes(record.id)).flatten();
         if begin && let Some(gate) = gate {
             let allow_writes = (self.link.is_none() || self.inherited) && self.group.is_none() && self.automation_id().is_none()
@@ -2044,6 +2057,7 @@ impl Session {
                 Some(record.id),
                 self.mode() == PermissionMode::Bypass,
             );
+            gate.set_review_route(crate::extensions::turn_receipt::route(self.descriptor().id.as_ref(), self.model(cx)));
             if self.extension_stage.as_ref().is_some_and(|s| s.questions) {
                 gate.enable_questions();
             }
@@ -2394,8 +2408,8 @@ impl Session {
         let unified=model.provider.starts_with("pg-");
         let explicit=unified||model.provider.starts_with("native:");
         let mut wire=model.clone();
-        if let Some(native)=model.provider.strip_prefix("native:"){
-            wire.provider=native.split_once(':').ok_or("原生模型不可用")?.1.into();
+        if !unified && explicit {
+            wire.provider=self.agent.native_provider(&model.provider).ok_or("原生模型不可用")?.into();
         }
         if unified {
             match self.agent{
@@ -2867,6 +2881,14 @@ impl Session {
                 Signal::Finished => {
                     finished = true;
                     refresh_usage = true;
+                    if let Some(audit) = self.extension_stage.as_ref().and_then(|s| s.gate.as_ref())
+                        .and_then(|gate| gate.take_receipts())
+                    {
+                        let route = crate::extensions::turn_receipt::route(self.descriptor().id.as_ref(), self.model(cx));
+                        let results = audit.finish(self.runner.driver().items(), route);
+                        let root = crate::extensions::root();
+                        cx.background_spawn(async move { results.save(&root); }).detach();
+                    }
                     if self.development_job.is_some() && self.last_error_for_turn().is_none() {
                         self.stop_gate();
                     } else {
@@ -2883,6 +2905,9 @@ impl Session {
                 }
                 Signal::ModelConfirmed => {
                     self.note_confirmed_model(cx);
+                    if let Some(gate) = self.extension_stage.as_ref().and_then(|s| s.gate.as_ref()) {
+                        gate.check_review_route(crate::extensions::turn_receipt::route(self.descriptor().id.as_ref(), self.model(cx)));
+                    }
                     continue;
                 }
                 Signal::Compacted { before, after, auto } => {
@@ -3461,11 +3486,18 @@ impl Session {
 
     /// `born` is when new rows appeared, or None for history.
     fn sync_rows(&mut self, born: Option<Instant>, cx: &mut Context<Self>) {
+        let first_added = self.items.len();
         for change in self.runner.driver_mut().take_changes() {
             match change {
                 ItemChange::Added(id) => self.add_row(id, born, cx),
                 ItemChange::Updated(id) => self.update_row(id, born.is_some(), cx),
             }
+        }
+        // Splice already measures the whole new suffix. During history
+        // replay only its boundary with existing rows needs remeasurement.
+        if first_added > 0 && self.items.len() > first_added {
+            self.mark_step_group(first_added - 1);
+            self.mark_step_group(first_added);
         }
         if !self.is_running() {
             self.archive_plan(born);
@@ -3506,6 +3538,9 @@ impl Session {
 
     fn append_row(&mut self, item: Item) {
         self.rows.insert(item.id, self.items.len());
+        if matches!(item.kind, ItemKind::Tool(_) | ItemKind::User { .. }) {
+            self.card_cache.get_mut().clear();
+        }
         self.items.push(item);
         self.appended_rows += 1;
     }
@@ -3568,16 +3603,14 @@ impl Session {
             _ => None,
         };
         let is_tool = matches!(kind, ItemKind::Tool(_));
+        if born.is_some() && active_native_member(&kind) {
+            self.member_started();
+        }
         let approval_since = is_awaiting_approval(&kind).then(Instant::now);
         let attachments = extract_attachments(&mut kind);
         self.append_row(Item { id, sent_at, kind, attachments, markdown, expanded: false, fresh_lines: None, watch: None, deadline, approval_since, born, toggled: None, images_panel: None });
         if is_tool {
             self.sync_command(self.items.len() - 1, born.is_some(), true, cx);
-        }
-        // The new row may join the group before it, or end it.
-        self.mark_step_group(self.items.len() - 1);
-        if let Some(previous) = self.items.len().checked_sub(2) {
-            self.mark_step_group(previous);
         }
     }
 
@@ -3591,8 +3624,12 @@ impl Session {
         let (Some(index), Some(chat)) = (self.index_of(id), self.runner.driver().item(id)) else {
             return;
         };
-        // ACP can identify a crew call after its generic wrapper joined a group.
-        if matches!((&self.items[index].kind, &chat.kind), (ItemKind::Tool(a), ItemKind::Tool(b)) if a.name != b.name) {
+        if live && active_native_member(&chat.kind) && !active_native_member(&self.items[index].kind) {
+            self.member_started();
+        }
+        // A later delta can identify the child without changing the tool name.
+        if matches!((&self.items[index].kind, &chat.kind), (ItemKind::Tool(a), ItemKind::Tool(b))
+            if a.name != b.name || native_member_name(a).is_some() != native_member_name(b).is_some()) {
             self.changed_rows.insert(self.drawn_row(index));
         }
         let item = &mut self.items[index];
@@ -3616,6 +3653,11 @@ impl Session {
             item.approval_since.get_or_insert_with(Instant::now);
         } else {
             item.approval_since = None;
+        }
+        if matches!(item.kind, ItemKind::Tool(_) | ItemKind::User { .. })
+            || matches!(chat.kind, ItemKind::Tool(_) | ItemKind::User { .. })
+        {
+            self.card_cache.get_mut().clear();
         }
         item.kind = chat.kind.clone();
         if matches!(item.kind, ItemKind::User { .. }) {
@@ -3673,6 +3715,35 @@ impl Session {
 
 fn is_shell_command(tool: &Tool) -> bool {
     tool.name == "bash" || tool.kind == Some(agent_core::ToolKind::Execute)
+}
+
+pub(crate) fn native_member_name(tool: &Tool) -> Option<&str> {
+    tool.input["dolina_subagent"]["name"].as_str()
+        .or_else(|| matches!(tool.name.as_str(), "Agent" | "Task")
+            .then(|| tool.input["subagent_type"].as_str()).flatten())
+}
+
+fn active_native_member(kind: &ItemKind) -> bool {
+    matches!(kind, ItemKind::Tool(tool)
+        if matches!(tool.status, ToolStatus::Running | ToolStatus::Done)
+            && native_member_name(tool).is_some())
+}
+
+#[test]
+fn native_member_requires_a_recognized_call_and_an_actual_start() {
+    let member = |name: &str, status| ItemKind::Tool(Tool {
+        call_id: "task".into(), name: name.into(), status, input: serde_json::json!({"subagent_type":"check"}),
+        output: String::new(), duration_ms: None, kind: None, locations: vec![], diffs: vec![],
+        approval_request: None, approval_prompt: None, approval: None,
+    });
+    for name in ["Task", "Agent"] {
+        assert!(active_native_member(&member(name, ToolStatus::Running)));
+        assert!(active_native_member(&member(name, ToolStatus::Done)));
+        for status in [ToolStatus::Pending, ToolStatus::AwaitingApproval, ToolStatus::Denied, ToolStatus::Failed] {
+            assert!(!active_native_member(&member(name, status)));
+        }
+    }
+    assert!(!active_native_member(&member("read", ToolStatus::Running)));
 }
 
 fn is_awaiting_approval(kind: &ItemKind) -> bool {

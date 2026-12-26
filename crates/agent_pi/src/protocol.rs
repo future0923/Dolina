@@ -274,6 +274,8 @@ pub struct AgentMessage {
     pub stop_reason: Option<String>,
     pub error_message: Option<String>,
     // toolResult
+    #[serde(default)]
+    pub details: Value,
     pub tool_call_id: Option<String>,
     #[serde(default)]
     pub is_error: bool,

@@ -83,8 +83,9 @@ impl PluginReference {
 
     fn icon(&self) -> Lucide {
         let Some(server) = self.server.as_deref() else { return Lucide::FlaskConical };
-        let service = crate::extensions::plugin_service(server);
-        crate::assets::plugin_icon_or_default(service.as_ref().and_then(|s| s.declarations.icon.as_deref()))
+        crate::extensions::with_plugin_service(server, |s| {
+            crate::assets::plugin_icon_or_default(s.declarations.icon.as_deref())
+        }).unwrap_or_else(|| crate::assets::plugin_icon_or_default(None))
     }
 }
 

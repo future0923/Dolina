@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 pub(super) struct Batch {
     count: usize,
+    request_id: Option<String>,
     seats: std::collections::BTreeMap<usize, Seat>,
 }
 
@@ -19,16 +20,23 @@ struct Seat {
 
 impl Batch {
     fn matches(&self, args: &serde_json::Value) -> bool {
-        // Some ACP clients report the name before the arguments.
-        args.is_null()
-            || args.as_array().is_some_and(|tasks| {
-                tasks.len() == self.count
-                    && self.seats.iter().all(|(&i, seat)| {
-                        tasks[i - 1]
-                            .as_str()
-                            .is_some_and(|task| task.trim() == seat.task)
-                    })
-            })
+        // Some ACP clients report the name before the arguments. Once the
+        // request ID is available, identical tasks from different batches
+        // must never attach to each other's tool row.
+        if args["tasks"].is_null() && args["request_id"].is_null() {
+            return true;
+        }
+        if args["request_id"].as_str() != self.request_id.as_deref() {
+            return false;
+        }
+        args["tasks"].as_array().is_some_and(|tasks| {
+            tasks.len() == self.count
+                && self.seats.iter().all(|(&i, seat)| {
+                    tasks[i - 1]
+                        .as_str()
+                        .is_some_and(|task| task.trim() == seat.task)
+                })
+        })
     }
 
     fn team(self) -> Team {
@@ -80,9 +88,12 @@ impl Session {
         }
         let batch = self.pending_delegations.entry(id).or_insert_with(|| Batch {
             count: count as usize,
+            request_id: args["request_id"].as_str().map(str::to_owned),
             seats: Default::default(),
         });
-        if batch.count != count as usize {
+        if batch.count != count as usize
+            || batch.request_id.as_deref() != args["request_id"].as_str()
+        {
             return;
         }
         batch.seats.insert(
@@ -105,7 +116,7 @@ impl Session {
             if batch.seats.len() != batch.count {
                 continue;
             }
-            let row = self
+            let candidates = self
                 .items
                 .iter()
                 .rev()
@@ -114,9 +125,25 @@ impl Session {
                     !self.development_log.contains_key(&item.id)
                         && !ready.iter().any(|&(_, id)| id == item.id)
                 })
-                .find(|item| {
-                    crate::timeline::delegation(item).is_some_and(|args| batch.matches(args))
+                .filter_map(|item| {
+                    let args = crate::timeline::delegation(item)?;
+                    batch
+                        .matches(args)
+                        .then_some((item, args["tasks"].is_array()))
                 });
+            let mut unknown = None;
+            let mut ambiguous = self.pending_delegations.len() > 1;
+            let mut row = None;
+            for (item, known) in candidates {
+                if known {
+                    row = Some(item);
+                    break;
+                }
+                ambiguous |= unknown.replace(item).is_some();
+            }
+            if !ambiguous && row.is_none() {
+                row = unknown;
+            }
             if let Some(item) = row {
                 ready.push((id, item.id));
             }

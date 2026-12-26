@@ -186,6 +186,21 @@ impl AgentKind {
         }
     }
 
+    /// Conversations keep a stable id after an upgrade. A running parent's
+    /// delegates must use the very same declaration, including mode mappings.
+    pub(crate) fn delegation_available(self) -> bool {
+        match self {
+            Self::Plugin(entry) => REGISTRY.read().is_ok_and(|registry|
+                registry.enabled.iter().any(|enabled| std::ptr::eq(*enabled, entry))),
+            _ => true,
+        }
+    }
+
+    /// Both the plugin agent id and its native provider may contain colons.
+    pub(crate) fn native_provider(self, route: &str) -> Option<&str> {
+        route.strip_prefix("native:")?.strip_prefix(self.descriptor().id)?.strip_prefix(':')
+    }
+
     pub fn adapter(self) -> &'static dyn AgentAdapter {
         match self {
             AgentKind::Pi => &agent_pi::PI,
@@ -350,6 +365,8 @@ pub fn mark(setup: AgentSetup, size: f32) -> gpui_kit::Div {
 mod tests {
     use super::*;
 
+    static TEST_REGISTRY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn library(on: bool, snapshot: &str) -> crate::extensions::Library {
         let plugin = serde_json::json!({
             "id": "test.registry-agents", "name": "注册表测试", "description": "", "version": "1.0.0",
@@ -361,13 +378,92 @@ mod tests {
         library
     }
 
+    #[cfg(feature = "ui-test")]
+    #[gpui_kit::test]
+    fn external_acp_delegation_keeps_mode_route_and_scope_until_revoked(cx: &mut gpui_kit::TestAppContext) {
+        use crate::{crew::{Access, Role, call}, host::AgentHost, session::Session};
+        use agent_core::{ModelInfo, Record};
+        use gpui_kit::AppContext as _;
+        use serde_json::json;
+        let _guard = TEST_REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+        let mut fixture = library(true, "/snapshots/delegation");
+        fixture.plugins[0].declarations.agents[0].modes = serde_json::from_value(json!([
+            {"mode":"ask","value":"default"}, {"mode":"acceptEdits","value":"edit"},
+            {"mode":"bypass","value":"full"}
+        ])).unwrap();
+        sync_plugins(&fixture);
+        let id = plugin_agent_id("test.registry-agents", "regmock");
+        let agent = AgentKind::from_id(&id).unwrap();
+        let project = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(AgentHost::fixture());
+            for mode in [PermissionMode::Ask, PermissionMode::AcceptEdits, PermissionMode::Bypass] {
+                let cwd = project.path().to_owned();
+                let parent = cx.new(|cx| Session::restored_update_draft(cwd.clone(), agent, Some(mode), cx));
+                let route = ModelInfo { id: "test".into(), provider: format!("native:{id}:{id}"), ..Default::default() };
+                parent.update(cx, |s, cx| {
+                    s.apply_route(route.clone(), cx).unwrap();
+                    assert_eq!(s.state().model.as_ref().unwrap().provider, id);
+                    s.extension_overrides.memory_off = true;
+                    s.extra_dirs.push(cwd.join("other"));
+                    s.register_development_fixture();
+                    s.apply_records_for_test(&[Record::Out { at: 1, frame: json!({
+                        "id":1,"method":"session/prompt","params":{"sessionId":"fixture",
+                            "prompt":[{"type":"text","text":"read"}]}
+                    }) }], false, cx);
+                    assert!(s.may_delegate());
+                    assert!(!s.may_continue_development());
+                });
+                let child = cx.new(|cx| Session::delegate(cwd, agent, parent.read(cx).conversation_id(), cx));
+                child.update(cx, |s, cx| {
+                    s.configure_delegate(&parent, &Role { access: Access::Inherit, memory: true, ..Role::default() }, cx);
+                    s.apply_route(parent.read(cx).model(cx).unwrap(), cx).unwrap();
+                    assert_eq!(s.mode(), mode);
+                    assert_eq!(s.model(cx).unwrap().provider, route.provider);
+                    assert_eq!(s.state().model.as_ref().unwrap().provider, id);
+                    assert!(s.inherited && s.extension_overrides.memory_off);
+                    assert_eq!(s.extra_dirs, parent.read(cx).extra_dirs);
+                    assert!(!s.may_delegate());
+                });
+                parent.update(cx, |s, _| {
+                    s.extension_overrides.mcp_off.insert(call::SERVER.into());
+                    assert!(!s.may_delegate());
+                    s.extension_overrides.mcp_off.clear();
+                    assert!(s.may_delegate());
+                    sync_plugins(&library(false, "/snapshots/delegation"));
+                    assert!(!s.may_delegate());
+                    sync_plugins(&library(true, "/snapshots/new-declaration"));
+                    assert!(!s.may_delegate());
+                    sync_plugins(&fixture);
+                });
+            }
+        });
+        sync_plugins(&crate::extensions::Library::default());
+    }
+
     #[test]
     fn plugin_agents_follow_their_plugin_and_keep_old_conversations_named() {
+        let _guard = TEST_REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
         let id = plugin_agent_id("test.registry-agents", "regmock");
         assert_eq!(id, "plugin:test.registry-agents/regmock");
         sync_plugins(&library(true, "/snapshots/a"));
         let agent = AgentKind::from_id(&id).expect("enabled plugin agent");
         assert!(AgentKind::all().contains(&agent) && agent.provided() && agent.is_plugin());
+        assert!(agent.delegation_available());
+        assert!(!crate::crew::development::supported(agent));
+        let config = crate::model_config::UnifiedConfig::default();
+        let route = |provider: &str| agent_core::ModelInfo { provider: provider.into(), ..Default::default() };
+        let model = route(&format!("native:{id}:vendor:region"));
+        assert_eq!(agent.native_provider(&model.provider), Some("vendor:region"));
+        assert_eq!(config.why(agent, &model), None);
+        assert!(config.why(AgentKind::Pi, &model).is_some());
+        for foreign in [format!("native:{id}2:other"), format!("native:{id}"),
+            "native:plugin:another/regmock:vendor".into(), "native:pi:vendor".into()] {
+            assert!(config.why(agent, &route(&foreign)).is_some());
+            assert_eq!(agent.native_provider(&foreign), None);
+        }
+        assert_eq!(AgentKind::Pi.native_provider("native:pi:vendor:region"), Some("vendor:region"));
         assert_eq!(agent.setup().about, "来自 注册表测试");
         assert_eq!(agent.setup().mark, "R");
         assert!(agent.missing_hint().contains("DOLINA_AGENT_REGMOCK_BIN"));
@@ -377,10 +473,13 @@ mod tests {
         assert!(sync_plugins(&library(false, "/snapshots/a")), "turning the plugin off changes what can start");
         let off = AgentKind::from_id(&id).expect("old conversations still name it");
         assert_eq!(off, agent);
+        assert!(!agent.delegation_available());
         assert!(!off.provided() && !AgentKind::all().contains(&off));
 
         sync_plugins(&library(true, "/snapshots/b"));
         let updated = AgentKind::from_id(&id).unwrap();
+        assert!(!agent.delegation_available(), "a stale parent cannot delegate to its replacement");
+        assert!(updated.delegation_available());
         assert_eq!(updated, agent, "a new snapshot keeps the agent's identity");
         assert!(!std::ptr::eq(updated.plugin().unwrap(), agent.plugin().unwrap()));
         sync_plugins(&library(true, "/snapshots/b"));

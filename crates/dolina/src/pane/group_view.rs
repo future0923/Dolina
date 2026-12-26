@@ -7,8 +7,7 @@ use super::*;
 use agent_core::{ConversationId, GroupOrigin};
 use gpui_kit::base::{A11yDisabledExt, TestSupportExt};
 use gpui_kit::component::dialog::DialogEntrance;
-use crate::widgets::running_label;
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+use crate::widgets::{reader_scrollbar, reader_wheel_layer, running_label, scroll_reader};
 use gpui_kit::component::text::TextView;
 use gpui_kit::Animation;
 
@@ -91,57 +90,6 @@ pub(super) struct RowFrame {
 
 pub(super) fn side_width(pane_width: f32) -> f32 {
     680.0_f32.min(if pane_width < SIDE_OVERLAY { pane_width } else { pane_width * 0.48 })
-}
-
-fn reader_scrollbar(scroll: &ScrollHandle) -> Scrollbar {
-    Scrollbar::vertical(scroll).mode(ScrollbarMode::Always).styles(|styles| {
-        styles.track(|style| style.width(px(8.)).bg(gpui_kit::transparent_black()))
-            .thumb(|style| style.width(px(4.)).inset(px(2.)).radius(px(6.)).bg(color(theme::FAINT)))
-    })
-}
-
-/// Route the wheel inside a clipped answer before the enclosing virtual list
-/// handles it. GPUI's virtual list has its own scroll listener.
-fn reader_wheel_layer(scroll: &ScrollHandle) -> impl IntoElement {
-    let scroll = scroll.clone();
-    canvas(
-        |bounds, window, _| window.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal),
-        move |_, hitbox, window, _| {
-            let scroll = scroll.clone();
-            window.on_mouse_event(move |event: &gpui_kit::ScrollEvent, phase, window, cx| {
-                if !phase.capture() || !hitbox.should_handle_scroll(window) { return; }
-                let offset = scroll.offset();
-                let delta = event.delta.pixel_delta(window.line_height()).y;
-                let max = scroll.max_offset().y;
-                let next = (offset.y + delta).clamp(-max, px(0.));
-                if next != offset.y {
-                    scroll.set_offset(point(offset.x, next));
-                    cx.stop_propagation();
-                    window.refresh();
-                }
-            });
-        },
-    ).absolute().top_0().left_0().size_full()
-}
-
-/// Explicit keyboard scrolling for the focusable reader regions (buttons still
-/// receive their own activation keys).
-fn scroll_reader(event: &gpui_kit::KeyDownEvent, scroll: &ScrollHandle, window: &mut Window, cx: &mut App) {
-    let step = (scroll.bounds().size.height - px(28.)).max(px(28.));
-    let offset = scroll.offset();
-    let max = scroll.max_offset().y;
-    let y = match event.keystroke.key.as_str() {
-        "up" => offset.y + px(34.),
-        "down" => offset.y - px(34.),
-        "pageup" => offset.y + step,
-        "pagedown" => offset.y - step,
-        "home" => px(0.),
-        "end" => -max,
-        _ => return,
-    };
-    scroll.set_offset(point(offset.x, y.clamp(-max, px(0.))));
-    cx.stop_propagation();
-    window.refresh();
 }
 
 // ---------------------------------------------------------------------------

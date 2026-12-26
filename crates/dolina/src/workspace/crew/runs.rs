@@ -925,7 +925,7 @@ pub(super) fn run_card(runs: &Runs, run: &Run, inside: bool, cx: &App) -> AnyEle
                 .with_animation(SharedString::from(format!("{row_key}-fresh")), Animation::new(Duration::from_millis(180)).with_easing(gpui_kit::ease_out_quint()),
                     |out, t| out.opacity(t).top(px(4. * (1. - t))))
                 .child(small(source))
-                .child(div().whitespace_normal().child(body))
+                .child(crate::timeline::member_output(format!("{row_key}-output"), div().whitespace_normal().child(body)))
         });
         rows.push(v_flex().w_full().when(!rows.is_empty(), |row| row.border_t_1().border_color(color(theme::LINE_SOFT)))
             .child(h_flex().w_full().gap(px(12.)).px(px(16.)).py(px(14.)).child(icon).child(toggle).child(job_stat(job.state, cx)).children(button))

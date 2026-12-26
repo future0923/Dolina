@@ -134,12 +134,20 @@ pub(crate) fn available(root: &Path, project: Option<&Path>) -> Vec<Target> {
     let Ok(library) = extensions::Library::load(root) else {
         return vec![];
     };
-    approved(&library, project).into_iter().filter(|target| !target.view.surface.composer()).collect()
+    available_in(&library, project)
+}
+
+pub(crate) fn available_in(library: &extensions::Library, project: Option<&Path>) -> Vec<Target> {
+    approved(library, project).into_iter().filter(|target| !target.view.surface.composer()).collect()
 }
 
 pub(crate) fn composer_targets(root: &Path, project: &Path, grants: &extensions::PluginGrants) -> Vec<Target> {
     let Ok(library) = extensions::Library::load(root) else { return vec![]; };
-    approved_for(&library, Some(project), Some(grants)).into_iter()
+    composer_targets_in(&library, project, grants)
+}
+
+pub(crate) fn composer_targets_in(library: &extensions::Library, project: &Path, grants: &extensions::PluginGrants) -> Vec<Target> {
+    approved_for(library, Some(project), Some(grants)).into_iter()
         .filter(|target| target.view.surface.composer()).collect()
 }
 

@@ -1,12 +1,12 @@
-//! Indeterminate activity: a narrow band travels at the same pixel speed
-//! through a glyph, short label, or the complete header of a tool call.
+//! Indeterminate activity: compact spinning rings and a fixed-speed
+//! highlight across labels or complete tool call headers.
 
-use std::{sync::OnceLock, time::Instant};
+use std::{f32::consts::TAU, sync::OnceLock, time::Instant};
 
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, ParentElement as _, Pixels, SharedString,
-    Styled as _, Window, canvas, div, fill, point, px, quad, size,
+    InspectorElementId, IntoElement, LayoutId, ParentElement as _, PathBuilder, Pixels,
+    SharedString, Styled as _, Window, canvas, div, point, px, quad, size,
 };
 
 use crate::theme::{self, color};
@@ -163,37 +163,48 @@ impl Element for RunningLine {
     }
 }
 
+/// The highlighted quarter starts at the top and turns clockwise every 800 ms.
+fn spinner_angle(elapsed_seconds: f64) -> f32 {
+    ((elapsed_seconds / 0.8).fract() as f32 - 0.375) * TAU
+}
+
 pub fn running_mark(edge: f32) -> AnyElement {
     static START: OnceLock<Instant> = OnceLock::new();
     canvas(
         |_, _, _| {},
         |bounds, _, window, cx| {
-            let track = Bounds::new(
-                point(bounds.origin.x, bounds.center().y - px(1.5)),
-                size(bounds.size.width, px(3.)),
-            );
-            let idle = color(if cx.reduce_motion() {
-                theme::SLATE
-            } else {
-                theme::MUTED
-            });
-            window.paint_quad(quad(
-                track,
-                px(1.5),
-                idle,
-                px(0.),
-                gpui_kit::transparent_black(),
-                gpui_kit::BorderStyle::Solid,
-            ));
-            if cx.reduce_motion() || !window.content_mask().bounds.intersects(&track) {
+            if !window.content_mask().bounds.intersects(&bounds) {
                 return;
             }
-            window.request_animation_frame();
-            let elapsed = START.get_or_init(Instant::now).elapsed().as_secs_f32();
-            for (clip, opacity) in band(track, elapsed) {
-                let mut peak = color(theme::TEXT);
-                peak.a *= opacity;
-                window.paint_quad(fill(clip, peak));
+            let stroke = px(1.6);
+            window.paint_quad(quad(
+                bounds,
+                bounds.size.width / 2.,
+                gpui_kit::transparent_black(),
+                stroke,
+                color(theme::Tone::new(0x45454b, 0xd4d4db)),
+                gpui_kit::BorderStyle::Solid,
+            ));
+            let elapsed = if cx.reduce_motion() {
+                0.
+            } else {
+                window.request_animation_frame();
+                START.get_or_init(Instant::now).elapsed().as_secs_f64()
+            };
+            let center = bounds.center();
+            let radius = (bounds.size.width - stroke) / 2.;
+            let (sin, cos) = spinner_angle(elapsed).sin_cos();
+            let mut arc = PathBuilder::stroke(stroke);
+            arc.move_to(center + point(radius * cos, radius * sin));
+            arc.arc_to(
+                point(radius, radius),
+                px(0.),
+                false,
+                true,
+                center + point(-radius * sin, radius * cos),
+            );
+            if let Ok(path) = arc.build() {
+                window.paint_path(path, color(theme::SLATE));
             }
         },
     )
@@ -205,6 +216,19 @@ pub fn running_mark(edge: f32) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ring_turns_clockwise_at_constant_speed_and_keeps_precision() {
+        for (seconds, turns) in [
+            (0., -0.375),
+            (0.2, -0.125),
+            (0.4, 0.125),
+            (0.8, -0.375),
+            (86400.2, -0.125),
+        ] {
+            assert!((spinner_angle(seconds) - turns * TAU).abs() < 0.0001);
+        }
+    }
 
     #[test]
     fn sweep_has_one_velocity_at_different_row_widths() {

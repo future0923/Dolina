@@ -1,4 +1,5 @@
 pub(crate) mod approval;
+pub(crate) mod turn_receipt;
 pub(crate) mod base_prompt;
 mod bridge;
 mod work;
@@ -91,7 +92,11 @@ pub(crate) fn manual_skills(root: &Path, project: &Path, grants: &PluginGrants) 
     let Ok(library) = Library::load(root) else {
         return vec![];
     };
-    let (_, project_skills) = project_sources::sources(root, &library, &project);
+    manual_skills_in(root, &library, &project, grants)
+}
+
+pub(crate) fn manual_skills_in(root: &Path, library: &Library, project: &Path, grants: &PluginGrants) -> Vec<Skill> {
+    let (_, project_skills) = project_sources::sources(root, library, project);
     let mut names = BTreeSet::new();
     library.skills.iter().chain(project_skills.iter())
         .filter(|item| {
@@ -592,7 +597,35 @@ impl Default for Library {
     }
 }
 
+// A single read-only snapshot per UI thread. Actions and background work
+// still use Library::load, including every permission and update check.
+struct DisplayLibrary {
+    root: PathBuf,
+    change: u64,
+    loaded: std::time::Instant,
+    library: std::rc::Rc<Library>,
+}
+
 impl Library {
+    pub(crate) fn for_display(root: &Path) -> Result<std::rc::Rc<Self>> {
+        thread_local! {
+            static LAST: std::cell::RefCell<Option<DisplayLibrary>> = const { std::cell::RefCell::new(None) };
+        }
+        let change = library_change();
+        // In-process saves invalidate immediately. Recheck external changes
+        // and market policy periodically even during continuous scrolling.
+        if let Some(library) = LAST.with_borrow(|last| {
+            last.as_ref().filter(|entry| entry.root == root && entry.change == change
+                && entry.loaded.elapsed() < std::time::Duration::from_millis(250))
+                .map(|entry| entry.library.clone())
+        }) {
+            return Ok(library);
+        }
+        let library = std::rc::Rc::new(Self::load(root)?);
+        LAST.set(Some(DisplayLibrary { root: root.to_owned(), change, loaded: std::time::Instant::now(), library: library.clone() }));
+        Ok(library)
+    }
+
     pub(crate) fn load(root: &Path) -> Result<Self> {
         let mut state = read_json::<Self>(&root.join("library.json"))?.unwrap_or_default();
         if state.v != VERSION {
@@ -699,6 +732,27 @@ impl Library {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn display_snapshot_follows_saves_and_is_isolated_from_actions() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let start = library_change();
+    let since = std::time::Instant::now();
+    let first = Library::for_display(a.path()).unwrap();
+    let same = Library::for_display(a.path()).unwrap();
+    if library_change() == start && since.elapsed() < std::time::Duration::from_millis(250) {
+        assert!(std::rc::Rc::ptr_eq(&first, &same));
+    }
+    Library::update(a.path(), |state| { state.memory = false; Ok(()) }).unwrap();
+    assert!(!Library::for_display(a.path()).unwrap().memory);
+    assert!(Library::for_display(b.path()).unwrap().memory);
+    fs::write(b.path().join("library.json"), b"{").unwrap();
+    assert!(Library::load(b.path()).is_err());
+    assert!(Library::for_display(a.path()).is_ok());
+    assert!(Library::for_display(b.path()).is_err());
+}
+
 static LIBRARY_CHANGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(crate) fn library_change() -> u64 {
@@ -706,7 +760,6 @@ pub(crate) fn library_change() -> u64 {
 }
 
 /// An MCP service installed by a plugin, as seen by conversation views.
-#[derive(Clone)]
 pub(crate) struct PluginService {
     pub owner: String,
     pub server: String,
@@ -732,8 +785,9 @@ pub(crate) fn plugin_services() -> std::sync::Arc<Vec<PluginService>> {
     services
 }
 
-pub(crate) fn plugin_service(server: &str) -> Option<PluginService> {
-    plugin_services().iter().find(|service| same_server(&service.server, server)).cloned()
+// Conversation rows need a label or icon, not a copy of every tool declaration.
+pub(crate) fn with_plugin_service<T>(server: &str, read: impl FnOnce(&PluginService) -> T) -> Option<T> {
+    plugin_services().iter().find(|service| same_server(&service.server, server)).map(read)
 }
 
 pub(crate) fn root() -> PathBuf {
@@ -1119,7 +1173,8 @@ pub(crate) fn resolve_for(
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(stage.path(), fs::Permissions::from_mode(0o700)).map_err(err)?;
     }
-    let member_tests = !group && !read_only && !overrides.mcp_off.contains(crate::crew::call::SERVER)
+    let can_develop = !read_only && crate::crew::development::supported_id(agent);
+    let member_tests = !group && can_develop && !overrides.mcp_off.contains(crate::crew::call::SERVER)
         && matches!(&resolution, Resolution::Launch { crew:Some(_),delegation:true,.. });
     let interactive = !group && matches!(&resolution, Resolution::Launch { interactive: true, .. });
     let execution = interactive && !read_only;
@@ -1201,10 +1256,8 @@ pub(crate) fn resolve_for(
         let crew = crate::crew::Library::load(&crate::host::data_dir()).unwrap_or_default();
         let roles = crate::crew::call::callable(crew.roles(), &project);
         let server = crate::crew::call::SERVER;
-        let development = delegation && !read_only;
-        if (delegation || !roles.is_empty()) && !overrides.mcp_off.contains(server)
-            && !services.iter().any(|s| same_server(&s.name, server))
-            && !contributed.servers.iter().any(|s| same_server(&s.name, server)) {
+        let development = delegation && can_develop;
+        if (delegation || !roles.is_empty()) && available(server) {
             let mut notes = set.instructions.take().into_iter().collect::<Vec<_>>();
             if !roles.is_empty() { notes.push(crate::crew::call::instructions(&roles)); }
             if delegation {
@@ -1222,8 +1275,11 @@ pub(crate) fn resolve_for(
             }
             set.instructions = Some(notes.join("\n\n"));
             expose(server.into(), bridge::Target::Crew {
-                endpoint, conversation: conversation.to_owned(), delegation, development, roles: !roles.is_empty(),
+                endpoint, conversation: conversation.to_owned(), delegation, development, read_only, roles: !roles.is_empty(),
             })?;
+            if delegation && execution && let Some(gate) = &gate {
+                gate.enable_delegation_advice();
+            }
             approved.push(server.into());
         }
     }

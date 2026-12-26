@@ -5,6 +5,8 @@
 //! `dolina-approval:<toolCallId>`, and attach to that tool's item. Other
 //! extension dialogs become questions.
 
+mod subagents;
+
 use std::collections::HashMap;
 use std::mem::discriminant;
 
@@ -83,6 +85,7 @@ pub struct PiDriver {
     /// Content index of the streaming assistant message -> item index.
     streaming_blocks: HashMap<usize, usize>,
     tool_items: HashMap<String, usize>,
+    subagents: subagents::Subagents,
     command_handles: HashMap<u64, String>,
     command_ends: HashMap<u64, CommandEnd>,
 }
@@ -115,6 +118,7 @@ impl PiDriver {
             compaction_finished: None,
             streaming_blocks: HashMap::new(),
             tool_items: HashMap::new(),
+            subagents: Default::default(),
             command_handles: HashMap::new(),
             command_ends: HashMap::new(),
         }
@@ -270,6 +274,7 @@ impl PiDriver {
     fn settle_open_tools(&mut self) {
         self.command_handles.clear();
         for index in 0..self.items.len() {
+            if self.subagents.background.contains(&index) { continue; }
             if let Some(tool) = self.tool_mut(index)
                 && matches!(tool.status, ToolStatus::Pending | ToolStatus::Running | ToolStatus::AwaitingApproval)
             {
@@ -373,6 +378,7 @@ impl PiDriver {
     }
 
     fn received(&mut self, at: u64, frame: &Value) {
+        self.widget(frame);
         match parse_frame(frame) {
             Frame::Response(response) => self.response(response),
             Frame::Event(Event::MessageUpdate { event, usage }) => {
@@ -564,6 +570,7 @@ impl PiDriver {
                 {
                     tool.output = tail(result.content.plain_text());
                     self.touch(index);
+                    self.subagent_results(index, &result.details, false, false);
                 }
             }
             Event::ToolExecutionEnd { tool_call_id, tool_name, result, is_error, duration_ms } => {
@@ -573,7 +580,7 @@ impl PiDriver {
                 if !is_error { self.command_ends.remove(&id); }
                 let end = self.command_ends.get(&id).copied();
                 if let Some(tool) = self.tool_mut(index) {
-                    if let Some(result) = result && end.is_none() {
+                    if let Some(result) = &result && end.is_none() {
                         tool.output = tail(result.content.plain_text());
                     }
                     tool.duration_ms = duration_ms;
@@ -586,6 +593,7 @@ impl PiDriver {
                     };
                 }
                 self.touch(index);
+                self.subagent_results(index, result.as_ref().map_or(&Value::Null, |r| &r.details), true, is_error);
                 if matches!(tool_name.as_str(), "edit" | "write" | "bash") {
                     self.signals.push(Signal::FilesChanged);
                 }
@@ -830,6 +838,7 @@ impl PiDriver {
                         tool.output = tail(message.content.plain_text());
                         tool.status = if message.is_error { ToolStatus::Failed } else { ToolStatus::Done };
                         tool.duration_ms = message.duration_ms;
+                        self.subagent_results(index, &message.details, true, message.is_error);
                     }
                 }
                 "bashExecution" => {
@@ -904,6 +913,7 @@ impl PiDriver {
         self.state.compacting = false;
         self.refresh_owed = false;
         self.streaming_blocks.clear();
+        self.subagents = Default::default();
         self.settle_open_tools();
         for index in 0..self.items.len() {
             if let ItemKind::Question(question) = &mut self.items[index].kind
@@ -1098,6 +1108,7 @@ impl ChatDriver for PiDriver {
         }
         // A bare tool call can survive on disk without a result, but it cannot
         // still be running or waiting for approval in a restored transcript.
+        self.subagents = Default::default();
         self.settle_open_tools();
     }
 
@@ -1306,6 +1317,12 @@ impl ChatDriver for PiDriver {
         let role = || frame.get("message").and_then(|message| message.get("role")).and_then(Value::as_str);
         match frame.get("type").and_then(Value::as_str) {
             Some("extension_ui_request") if frame["title"].as_str().is_some_and(|s| s.starts_with(CONTROL_PREFIX)) => None,
+            Some("tool_execution_update") if frame["toolCallId"].as_str().and_then(|id| self.tool_items.get(id))
+                .is_some_and(|&index| self.is_subagent(index)) => {
+                let mut logged = logged_stream_update(frame)?;
+                logged["partialResult"]["details"] = subagents::compact(&frame["partialResult"]["details"]);
+                Some(logged)
+            }
             Some("message_update" | "tool_execution_update") => logged_stream_update(frame),
             // Repeats of messages already logged one by one.
             Some("agent_end" | "turn_end") => None,
@@ -1465,6 +1482,86 @@ mod tests {
             ItemKind::Tool(tool) => tool,
             other => panic!("expected a tool, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn pi_members_track_parallel_results_without_reopening_finished_steps() {
+        let mut stage = Stage::new(options(None));
+        stage.input(json!({"type":"tool_execution_start","toolCallId":"p","toolName":"subagent"}));
+        let update = json!({"type":"tool_execution_update","toolCallId":"p","partialResult":{"details":{"results":[
+            {"agent":"scout","task":"read","step":1,"finished":true,"stderr":"warning",
+                "messages":[{"role":"assistant","content":[{"type":"text","text":"found it"}]}]},
+            {"agent":"review","task":"check","step":2,"messages":[{"role":"assistant","content":"working"}]},
+            {"agent":"missing task"}]}}});
+        stage.input(update.clone());
+        stage.input(update);
+        assert_eq!(stage.live.items.len(), 3);
+        assert_eq!(tool(&stage.live, 0).name, "subagent");
+        assert_eq!(tool(&stage.live, 1).name, "Task");
+        assert_eq!(tool(&stage.live, 1).input["subagent_type"], "scout");
+        assert_eq!(tool(&stage.live, 1).output, "found it");
+        assert_eq!(tool(&stage.live, 2).status, ToolStatus::Running);
+        stage.assert_replays();
+        stage.input(json!({"type":"tool_execution_end","toolCallId":"p","toolName":"subagent",
+            "isError":true,"result":{"content":"provider refused"}}));
+        assert_eq!(tool(&stage.live, 1).status, ToolStatus::Done);
+        assert_eq!(tool(&stage.live, 2).status, ToolStatus::Failed);
+        assert_eq!(tool(&stage.live, 2).output, "provider refused");
+        stage.assert_replays();
+    }
+
+    #[test]
+    fn pi_member_status_requires_a_real_subagent_result() {
+        let mut stage = Stage::new(options(None));
+        let result = json!({"details":{"results":[{"agent":"read","task":"audit","exitCode":1,"stderr":"failed"}]}});
+        for name in ["read", "subagent"] {
+            stage.input(json!({"type":"tool_execution_end","toolCallId":name,"toolName":name,"result":result}));
+        }
+        assert_eq!(stage.live.items.len(), 3);
+        assert_eq!(tool(&stage.live, 2).status, ToolStatus::Failed);
+        assert_eq!(tool(&stage.live, 2).output, "failed");
+        stage.input(json!({"type":"tool_execution_start","toolCallId":"subagent","toolName":"subagent"}));
+        stage.input(json!({"type":"tool_execution_end","toolCallId":"subagent","toolName":"subagent",
+            "result":{"details":{"results":[{"agent":"read","task":"new","stopReason":"aborted"}]}}}));
+        assert_eq!(tool(&stage.live, 4).status, ToolStatus::Stopped);
+        stage.assert_replays();
+    }
+
+    #[test]
+    fn pi_same_step_members_need_individual_success_evidence() {
+        let mut stage = Stage::new(options(None));
+        stage.input(json!({"type":"tool_execution_end","toolCallId":"p","toolName":"subagent",
+            "result":{"details":{"results":[{"step":1,"agent":"a","task":"read","exitCode":0},
+                {"step":1,"agent":"b","task":"check","error":true},{"step":1,"agent":"c","task":"lost"}]}}}));
+        assert_eq!(tool(&stage.live, 1).status, ToolStatus::Done);
+        assert_eq!(tool(&stage.live, 2).status, ToolStatus::Failed);
+        assert_eq!(tool(&stage.live, 3).status, ToolStatus::Stopped);
+        stage.assert_replays();
+    }
+
+    #[test]
+    fn pi_async_members_require_a_matching_launch_and_outlive_the_turn() {
+        let mut stage = Stage::new(options(None));
+        let widget = |state: &str| {
+            let snapshot = json!({"kind":"pi-subagents.async-status-snapshot","version":1,"runs":[
+                {"id":"other","state":"running","children":[{"kind":"step","id":"1","agent":"other","state":"running"}]},
+                {"id":"ours","state":"complete","children":[{"kind":"step","id":"1","agent":"scout","state":state}]}]});
+            json!({"type":"extension_ui_request","id":"w","method":"setWidget","widgetKey":"subagent-async",
+                "widgetLines":[format!("PI_SUBAGENT_ASYNC_JSON:{snapshot}")]})
+        };
+        stage.input(widget("queued"));
+        assert!(stage.live.items.is_empty());
+        stage.input(json!({"type":"tool_execution_end","toolCallId":"a","toolName":"subagent",
+            "result":{"details":{"results":[],"asyncId":"ours"}}}));
+        assert_eq!(tool(&stage.live, 1).status, ToolStatus::Pending);
+        stage.input(widget("running"));
+        stage.input(json!({"type":"agent_settled","aborted":false}));
+        assert_eq!(tool(&stage.live, 1).status, ToolStatus::Running);
+        stage.input(widget("complete"));
+        stage.input(widget("running"));
+        assert_eq!(stage.live.items.len(), 2);
+        assert_eq!(tool(&stage.live, 1).status, ToolStatus::Done);
+        stage.assert_replays();
     }
 
     fn response(id: &str, command: &str, data: Value) -> Value {

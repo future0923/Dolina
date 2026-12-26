@@ -244,31 +244,34 @@ pub(crate) fn memories(root: &Path) -> Result<Vec<Memory>> {
         {
             continue;
         }
-        let Ok(contents) = fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        let Some((header, body)) = contents
-            .strip_prefix("---\n")
-            .and_then(|text| text.split_once("\n---\n"))
-        else {
-            continue;
-        };
-        let Ok(mut item) = serde_json::from_str::<Memory>(header) else {
-            continue;
-        };
-        if entry.path().file_stem().and_then(|stem| stem.to_str()) != Some(item.id.as_str()) {
-            continue;
+        if let Some(item) = read_memory_file(&entry.path()) {
+            items.push(item);
         }
-        item.text = body.trim().to_owned();
-        if let Some(quote) = item.quote.take()
-            && item.sources.is_empty()
-        {
-            item.sources.push(Source { quote, at: item.created, ..Source::default() });
-        }
-        items.push(item);
     }
     items.sort_by(|first, second| second.updated.cmp(&first.updated).then(first.id.cmp(&second.id)));
     Ok(items)
+}
+
+// Conversation history already names the recalled records. Do not enumerate
+// and parse the entire memory directory for every visible turn on every frame.
+pub(crate) fn recalled(root: &Path, id: &str) -> Option<Memory> {
+    if !valid_id(id) { return None; }
+    let path = root.join("memory").join(format!("{id}.md"));
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > 64 * 1024 { return None; }
+    read_memory_file(&path)
+}
+
+fn read_memory_file(path: &Path) -> Option<Memory> {
+    let contents = fs::read_to_string(path).ok()?;
+    let (header, body) = contents.strip_prefix("---\n")?.split_once("\n---\n")?;
+    let mut item = serde_json::from_str::<Memory>(header).ok()?;
+    if path.file_stem()?.to_str()? != item.id { return None; }
+    item.text = body.trim().to_owned();
+    if let Some(quote) = item.quote.take() && item.sources.is_empty() {
+        item.sources.push(Source { quote, at: item.created, ..Source::default() });
+    }
+    Some(item)
 }
 
 fn file_text(item: &Memory) -> Result<String> {
@@ -1867,6 +1870,11 @@ mod tests {
         .unwrap();
         let item = memories(root).unwrap().remove(0);
         assert_eq!(item.status, MemoryStatus::Archived);
+        assert_eq!(recalled(root, "m_old1").unwrap().text, item.text);
+        assert!(recalled(root, "../memory/m_old1").is_none());
+        assert!(recalled(root, "missing").is_none());
+        fs::copy(root.join("memory/m_old1.md"), root.join("memory/wrong.md")).unwrap();
+        assert!(recalled(root, "wrong").is_none());
         assert_eq!(item.sources[0].quote, "别用 npm");
         assert_eq!(item.scope, MemoryScope::Project { root: "/tmp/p".into() });
     }

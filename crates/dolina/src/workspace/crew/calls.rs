@@ -4,6 +4,7 @@
 //! call itself shows as a step in the calling conversation's timeline.
 
 mod development;
+mod dispatch;
 
 use super::*;
 use super::runs::reply;
@@ -15,14 +16,14 @@ use agent_core::PermissionMode;
 pub(in crate::workspace) struct Calls {
     live: Vec<Live>,
     teams: Vec<development::Batch>,
+    dispatches: Vec<dispatch::Batch>,
 }
 
 struct Live {
     origin: WeakEntity<Session>,
     agent: AgentKind,
     name: String,
-    parent_mode: PermissionMode,
-    parent_agent: AgentKind,
+    scope: dispatch::Scope,
     temporary: bool,
     session: Entity<Session>,
     reply: std::sync::mpsc::Sender<Result<String, String>>,
@@ -31,13 +32,13 @@ struct Live {
     seen_busy: bool,
     notice: Option<String>,
     _subscriptions: [Subscription; 3],
+    _deadline: Task<()>,
 }
 
 impl Live {
     fn valid(&self, parent: &Session, cx: &App) -> bool {
-        parent.is_running() && parent.mode() == self.parent_mode && parent.agent == self.parent_agent
+        self.scope.valid(parent, self.temporary)
             && parent.cwd == self.session.read(cx).cwd
-            && !parent.extension_overrides.mcp_off.contains(call::SERVER)
     }
 }
 
@@ -54,7 +55,7 @@ impl Calls {
                 Err(error) => log::warn!("agent calls are unavailable: {error}"),
             }
         }
-        Self { live: vec![], teams: vec![] }
+        Self { live: vec![], teams: vec![], dispatches: vec![] }
     }
 
     /// Agents running a call right now.
@@ -69,6 +70,10 @@ impl Workspace {
             let _ = request.reply.send(Err("找不到发起调用的对话。".into()));
             return;
         };
+        if request.tool == call::STATUS || (request.tool == call::DELEGATE && request.args.get("tasks").is_some()) {
+            self.dispatch_request(origin, request, cx);
+            return;
+        }
         if let Some(answer) = self.crew_call_start(origin.clone(), &request, cx) {
             if request.tool == call::DELEGATE {
                 origin.update(cx, |s, cx| s.track_delegate(&request.args, None, cx));
@@ -124,6 +129,9 @@ impl Workspace {
         let Some(agent) = AgentKind::from_id(&role.engine).filter(|agent| cx.global::<AgentHost>().usable(*agent)) else {
             return Some(Err(format!("{} 当前不可用。", engine_name(&role.engine))));
         };
+        if temporary && !std::ptr::eq(agent.descriptor(), parent.descriptor()) {
+            return Some(Err("智能体来源已更换，请核实原会话与成员状态".into()));
+        }
         if !self.crew_slot(agent, cx) { return Some(Err("现在没有空闲的 Agent 名额，请稍后再调用或自己完成。".into())); }
         let model = if temporary { parent.model(cx) } else if role.model.is_empty() { None } else {
             match Group::models_for(agent, cx).into_iter().find(|model| model.id == role.model && (role.provider.is_empty() || model.provider == role.provider)) {
@@ -141,8 +149,7 @@ impl Workspace {
             && role.access == data::Access::Inherit {
             role.access = data::Access::Snapshot;
         }
-        let parent_mode = parent.mode();
-        let parent_agent = parent.agent;
+        let scope = dispatch::Scope::new(parent, room);
         let cwd = parent.cwd.clone();
         let session = cx.new(|cx| Session::delegate(cwd, agent, Some(room), cx));
         if let Err(error) = session.update(cx, |session, cx| {
@@ -169,8 +176,18 @@ impl Workspace {
                 .map(|call| call.session.clone()).collect();
             for child in invalid { this.crew_call_changed(child, cx); }
         });
-        self.crew.calls.live.push(Live { origin: origin.downgrade(), agent, name: role.name.clone(), parent_mode, parent_agent, temporary, session: session.clone(), reply: request.reply.clone(), users_before,
-            started: Instant::now(), seen_busy: false, notice: None, _subscriptions: [observe, events, watch] });
+        // An idle provider may never notify the session again. Wake the
+        // workspace at the deadline even when the bridge already returned.
+        let started = Instant::now();
+        let member = session.downgrade();
+        let deadline = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(call::LIMIT).await;
+            if let Some(member) = member.upgrade() {
+                let _ = this.update(cx, |w, cx| w.crew_call_changed(member, cx));
+            }
+        });
+        self.crew.calls.live.push(Live { origin: origin.downgrade(), agent, name: role.name.clone(), scope, temporary, session: session.clone(), reply: request.reply.clone(), users_before,
+            started, seen_busy: false, notice: None, _subscriptions: [observe, events, watch], _deadline: deadline });
         let sent = session.update(cx, |session, cx| session.submit(prompt, Submission::Send, project, false, cx));
         if !sent {
             let index = self.crew.calls.live.iter().position(|live| live.session == session)?;
@@ -178,6 +195,7 @@ impl Workspace {
             let note = live.notice.or_else(|| session.read(cx).last_error()).unwrap_or_else(|| "没有发出去".into());
             return Some(Err(format!("「{}」没有启动：{note}", role.name)));
         }
+        origin.read(cx).member_started();
         if temporary {
             origin.update(cx, |s, cx| s.track_delegate(&request.args, Some(session), cx));
             cx.notify();
@@ -185,12 +203,21 @@ impl Workspace {
         None
     }
 
+    /// Registry changes need not produce any provider or parent session event.
+    pub(in crate::workspace) fn refresh_plugin_delegates(&mut self, cx: &mut Context<Self>) {
+        let stale: Vec<_> = self.crew.calls.live.iter()
+            .filter(|live| live.temporary && !live.agent.delegation_available())
+            .map(|live| live.session.clone()).collect();
+        for member in stale { self.crew_call_changed(member, cx); }
+        self.refresh_dispatches(cx);
+    }
+
     fn crew_call_changed(&mut self, member: Entity<Session>, cx: &mut Context<Self>) {
         let Some(index) = self.crew.calls.live.iter().position(|live| live.session == member) else { return };
         let live = &mut self.crew.calls.live[index];
         let origin = live.origin.upgrade();
         let abandoned = origin.as_ref().is_none_or(|origin| !live.valid(origin.read(cx), cx))
-            || live.started.elapsed() > call::LIMIT;
+            || live.started.elapsed() >= call::LIMIT;
         if let Some(parent) = &origin {
             let pending = !abandoned && member.read(cx).has_request();
             parent.update(cx, |s, cx| s.relay_request(&member, &live.name, pending, cx));
@@ -220,8 +247,9 @@ impl Workspace {
         let live = self.crew.calls.live.remove(index);
         if !settled { live.session.update(cx, |session, cx| session.stop(cx)); }
         live.session.update(cx, |session, cx| session.release_if_idle(cx));
-        let answer = if !settled { Err("调用已停止。".into()) } else if text.trim().is_empty() { Err(error) } else { Ok(text) };
+        let answer = if abandoned || !settled { Err("调用已停止。".into()) } else if text.trim().is_empty() { Err(error) } else { Ok(text) };
         let _ = live.reply.send(answer);
+        self.refresh_dispatches(cx);
         self.drain_schedule(cx);
         cx.notify();
     }

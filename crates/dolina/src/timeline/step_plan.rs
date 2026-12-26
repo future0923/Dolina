@@ -55,7 +55,7 @@ const REACH: usize = 400;
 /// before, between and after the calls stays inside and the group does not
 /// change shape when the reply arrives. A lone call with no reasoning beside
 /// it is no group: it keeps its ordinary row.
-pub(crate) fn span(len: usize, index: usize, slot: impl Fn(usize) -> Slot) -> Option<Span> {
+pub(crate) fn span(len: usize, index: usize, mut slot: impl FnMut(usize) -> Slot) -> Option<(Span, bool)> {
     let ends = |slot: Slot| matches!(slot, Slot::Cut | Slot::Closing(_));
     if index >= len {
         return None;
@@ -77,16 +77,26 @@ pub(crate) fn span(len: usize, index: usize, slot: impl Fn(usize) -> Slot) -> Op
             if matches!(next, Slot::Closing(_)) { break; }
         }
     }
-    let slots: Vec<Slot> = (start..=stop).map(&slot).collect();
-    let calls = slots.iter().filter(|slot| matches!(slot, Slot::Member(_) | Slot::Closing(_))).count();
-    let thoughts = slots.iter().filter(|slot| **slot == Slot::Thought).count();
+    let mut calls = 0;
+    let mut thoughts = 0;
+    let mut head = None;
+    let mut end = start;
+    for at in start..=stop {
+        match slot(at) {
+            Slot::Member(_) | Slot::Closing(_) => calls += 1,
+            Slot::Thought => thoughts += 1,
+            Slot::Quiet | Slot::Cut => continue,
+        }
+        head.get_or_insert(at);
+        end = at;
+    }
     if calls == 0 || calls == 1 && thoughts == 0 {
         return None;
     }
-    let shown = |slot: &Slot| matches!(slot, Slot::Member(_) | Slot::Closing(_) | Slot::Thought);
-    let head = start + slots.iter().position(shown)?;
-    let end = start + slots.iter().rposition(shown)?;
-    Some(Span { head, end }).filter(|span| span.contains(index))
+    let span = Span { head: head?, end };
+    // Only a full, short interval (including quiet edges) is identical
+    // from every member's perspective.
+    span.contains(index).then_some((span, stop - start < REACH))
 }
 
 /// One member, as counted in the finished head.
@@ -191,9 +201,9 @@ pub(crate) fn body_height(members: usize, panels: impl IntoIterator<Item = Optio
 
 /// Height of an open command panel, from its wrapped command rows and output lines.
 pub(crate) fn panel_height(command_rows: usize, output_lines: usize, copy: bool, exit: bool) -> f32 {
-    let output = if output_lines > 0 { 6. + (output_lines as f32 * 12.5 * 1.75).min(180.) } else { 0. };
+    let output = if output_lines > 0 { 6. + (output_lines as f32 * super::COMMAND_LINE_HEIGHT).min(super::OUTPUT_HEIGHT) } else { 0. };
     // Step body, border, padding, the `Shell` label and its gap.
-    14. + 2. + 18. + 19. + 6. + command_rows as f32 * 12.5 * 1.65 + output
+    14. + 2. + 18. + 19. + 6. + command_rows.min(super::COMMAND_PREVIEW_LINES) as f32 * super::COMMAND_PREVIEW_LINE + output
         + if copy { 26. } else { 0. }
         + if exit { 24. } else { 0. }
 }
@@ -205,7 +215,19 @@ mod tests {
     use Slot::{Closing, Cut, Member, Quiet, Thought};
 
     fn find(slots: &[Slot], index: usize) -> Option<(usize, usize)> {
-        span(slots.len(), index, |at| slots[at]).map(|span| (span.head, span.end))
+        span(slots.len(), index, |at| slots[at]).map(|(span, _)| (span.head, span.end))
+    }
+
+    #[test]
+    fn reuse_only_when_every_member_sees_the_same_window() {
+        let group = |len, index| span(len, index, |_| Member(Mcp)).unwrap();
+        assert!(group(super::REACH, 0).1);
+        let (left, reusable) = group(super::REACH + 2, 0);
+        assert!(!reusable);
+        assert_ne!(left, group(super::REACH + 2, 1).0);
+        // Quiet edges count toward the lookup bound too.
+        let (_, reusable) = span(super::REACH + 2, 0, |i| if i < 2 { Member(Mcp) } else { Quiet }).unwrap();
+        assert!(!reusable);
     }
 
     #[test]

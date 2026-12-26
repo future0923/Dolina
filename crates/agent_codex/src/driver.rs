@@ -351,7 +351,18 @@ impl CodexDriver {
     }
 
     fn child_started(&mut self, id: &str, path: &Value, at: u64) {
-        if self.children.contains_key(id) { return; }
+        if id.trim().is_empty() || self.thread.as_deref() == Some(id) { return; }
+        if let Some(child) = self.children.get(id) {
+            let row = child.row;
+            if let Some(path) = path.as_str().filter(|s| !s.is_empty())
+                && let ItemKind::Tool(tool) = &mut self.items[row].kind
+                && tool.input["subagent_type"] == "Codex"
+            {
+                tool.input["subagent_type"] = json!(path);
+                self.touch(row);
+            }
+            return;
+        }
         let key = format!("child:{id}");
         let mut tool = Self::blank_tool(&key, "Agent");
         tool.input = json!({"subagent_type":path.as_str().unwrap_or("Codex")});
@@ -398,7 +409,19 @@ impl CodexDriver {
             return;
         }
         match method {
-            "turn/started" => self.children.get_mut(id).unwrap().turn = p["turn"]["id"].as_str().map(String::from),
+            "turn/started" => {
+                let child = self.children.get_mut(id).unwrap();
+                child.turn = p["turn"]["id"].as_str().map(String::from);
+                let row = child.row;
+                if let ItemKind::Tool(tool) = &mut self.items[row].kind
+                    && tool.status != ToolStatus::Running
+                {
+                    child.started = at;
+                    tool.status = ToolStatus::Running;
+                    tool.duration_ms = None;
+                    self.touch(row);
+                }
+            }
             "item/completed" if p["item"]["type"] == "agentMessage" => {
                 self.child_update(id, None, p["item"]["text"].as_str(), at);
             }
@@ -411,6 +434,11 @@ impl CodexDriver {
                 }
             }
             "turn/completed" => {
+                if let Some(active) = &self.children[id].turn
+                    && p["turn"]["id"].as_str().is_some_and(|finished| finished != active)
+                {
+                    return;
+                }
                 self.children.get_mut(id).unwrap().turn = None;
                 let status = match p["turn"]["status"].as_str() {
                     Some("completed") => ToolStatus::Done,
@@ -464,19 +492,44 @@ impl CodexDriver {
         match item_type {
             "subAgentActivity" => {
                 let Some(child) = item["agentThreadId"].as_str() else { return };
+                if matches!(item["kind"].as_str(), Some("started" | "completed" | "interrupted")) {
+                    self.child_started(child, &item["agentPath"], at);
+                }
                 match item["kind"].as_str() {
-                    Some("started") => self.child_started(child, &item["agentPath"], at),
                     Some("completed") => self.child_update(child, Some(ToolStatus::Done), None, at),
                     Some("interrupted") => self.child_update(child, Some(ToolStatus::Stopped), None, at),
                     _ => {}
                 }
             }
             "collabAgentToolCall" => {
+                // Some app-server versions report only the completed spawn,
+                // without subAgentActivity. A successful call starts the child,
+                // it does not mean that the child's task has finished.
+                if matches!(item["tool"].as_str(), Some("spawnAgent" | "spawn_agent" | "wait" | "wait_agent"))
+                    && let Some(receivers) = item["receiverThreadIds"].as_array()
+                {
+                    let spawned = matches!(item["tool"].as_str(), Some("spawnAgent" | "spawn_agent"))
+                        && item["status"] == "completed";
+                    for child in receivers.iter().filter_map(Value::as_str) {
+                        let status = item["agentsStates"][child]["status"].as_str();
+                        if status != Some("notFound") && (spawned || matches!(status,
+                            Some("running" | "completed" | "errored" | "pendingInit")))
+                        {
+                            self.child_started(child, &Value::Null, at);
+                        }
+                    }
+                }
                 if let Some(states) = item["agentsStates"].as_object() {
                     for (child, state) in states {
+                        // A later close/notFound cannot undo a completed result.
+                        let running = self.children.get(child).and_then(|c| self.tool(c.row))
+                            .is_some_and(|tool| tool.status == ToolStatus::Running);
                         let status = match state["status"].as_str() {
                             Some("completed") => Some(ToolStatus::Done),
                             Some("errored") => Some(ToolStatus::Failed),
+                            Some("interrupted" | "shutdown") if running => Some(ToolStatus::Stopped),
+                            Some("notFound") if running => Some(ToolStatus::Failed),
+                            Some("interrupted" | "shutdown" | "notFound") => continue,
                             _ => None,
                         };
                         self.child_update(child, status, state["message"].as_str(), at);
@@ -2438,6 +2491,59 @@ mod tests {
         let sent = start_turn(&mut d);
         d.response(at(), sent["id"].as_u64().unwrap(), &json!({"result":{"turn":{"id":"second"}}}));
         assert!(d.take_signals().contains(&Signal::ModelConfirmed));
+    }
+
+    #[test]
+    fn collaboration_receivers_share_one_row_with_native_activity() {
+        for activity_first in [true, false] {
+            let mut d = driver(None);
+            start(&mut d, THREAD);
+            let activity = json!({"id":"a","type":"subAgentActivity","agentThreadId":"c","kind":"started","agentPath":"review"});
+            let spawn = json!({"id":"s","type":"collabAgentToolCall","tool":"spawnAgent","status":"completed",
+                "receiverThreadIds":["c","missing","",THREAD],"agentsStates":{"missing":{"status":"notFound"}}});
+            if activity_first { CodexDriver::item(&mut d, &activity, false, 10); }
+            CodexDriver::item(&mut d, &spawn, true, 12);
+            let row = d.children["c"].row;
+            assert_eq!(d.tool(row).unwrap().status, ToolStatus::Running);
+            CodexDriver::item(&mut d, &activity, false, 15);
+            CodexDriver::item(&mut d, &json!({"id":"w","type":"collabAgentToolCall","tool":"wait","receiverThreadIds":["c"],
+                "agentsStates":{"c":{"status":"completed","message":"checked"}}}), true, 30);
+            assert_eq!(d.children.len(), 1);
+            assert_eq!(d.children["c"].row, row);
+            let tool = d.tool(row).unwrap();
+            assert_eq!(tool.input["subagent_type"], "review");
+            assert_eq!(tool.output, "checked");
+            assert_eq!(tool.status, ToolStatus::Done);
+        }
+    }
+
+    #[test]
+    fn failed_spawn_is_not_a_member_and_wait_can_recover_a_missing_spawn() {
+        let mut d = driver(None);
+        start(&mut d, THREAD);
+        CodexDriver::item(&mut d, &json!({"id":"s","type":"collabAgentToolCall","tool":"spawnAgent","status":"failed",
+            "receiverThreadIds":["unknown"],"agentsStates":{}}), true, 10);
+        assert!(d.children.is_empty());
+        CodexDriver::item(&mut d, &json!({"id":"w","type":"collabAgentToolCall","tool":"wait","receiverThreadIds":["child","unknown"],
+            "agentsStates":{"child":{"status":"errored","message":"failed"}}}), true, 20);
+        assert_eq!(d.children.len(), 1);
+        assert_eq!(d.tool(d.children["child"].row).unwrap().status, ToolStatus::Failed);
+    }
+
+    #[test]
+    fn native_child_followup_ignores_stale_completion_and_final_cleanup() {
+        let mut d = driver(None);
+        start(&mut d, THREAD);
+        CodexDriver::item(&mut d, &json!({"id":"a","type":"subAgentActivity","agentThreadId":"c","kind":"completed"}), true, 1);
+        let row = d.children["c"].row;
+        assert_eq!(d.tool(row).unwrap().status, ToolStatus::Done);
+        notify(&mut d, "turn/started", json!({"threadId":"c","turn":{"id":"new"}}));
+        notify(&mut d, "turn/completed", json!({"threadId":"c","turn":{"id":"old","status":"interrupted"}}));
+        assert_eq!(d.tool(row).unwrap().status, ToolStatus::Running);
+        notify(&mut d, "turn/completed", json!({"threadId":"c","turn":{"id":"new","status":"completed"}}));
+        CodexDriver::item(&mut d, &json!({"id":"close","type":"collabAgentToolCall","tool":"closeAgent",
+            "agentsStates":{"c":{"status":"shutdown"}}}), true, 40);
+        assert_eq!(d.tool(row).unwrap().status, ToolStatus::Done);
     }
 
     #[test]

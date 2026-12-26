@@ -975,8 +975,12 @@ pub(crate) fn agent_sources(root: &Path, project: &Path) -> Vec<(String, Target)
 }
 
 fn connected_sources(root: &Path, project: &Path) -> Vec<(String, Target, String)> {
+    connected_targets(pages::available(root, Some(project)), project)
+}
+
+pub(crate) fn connected_targets(targets: Vec<Target>, project: &Path) -> Vec<(String, Target, String)> {
     let mut names = std::collections::BTreeSet::new();
-    pages::available(root, Some(project)).into_iter()
+    targets.into_iter()
         .filter(|target| target.view.surface == Surface::TaskSource)
         .filter_map(|target| {
             let connection = if shared(&target.view) { PathBuf::new() } else { project.to_owned() };

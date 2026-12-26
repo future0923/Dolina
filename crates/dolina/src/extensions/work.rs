@@ -76,8 +76,35 @@ struct Check {
     next: Next,
 }
 
+// One early opportunity and one failure per turn, shared by task checkpoints
+// and plugin results. A dispatched member or a first failure ends reminders.
+#[derive(Default)]
+pub(super) enum Advice {
+    #[default]
+    Off,
+    Ready,
+    Suggested,
+}
+
+impl Advice {
+    pub(super) fn take(&mut self, signal: &str) -> Option<&'static str> {
+        match (&*self, signal) {
+            (Self::Ready, "independent" | "running") => {
+                *self = Self::Suggested;
+                Some("协作建议：遵循用户要求和上级指令。有独立工作且能省时，优先用 delegate_tasks 带 request_id 异步委派，自己同时推进，用 delegate_status 收回结果。避免争用资源、重复执行或只盯进度。")
+            }
+            (Self::Ready | Self::Suggested, "failure") => {
+                *self = Self::Off;
+                Some("协作建议：遵循用户要求和上级指令。若能独立核查失败证据并节省时间，优先用 delegate_tasks 带 request_id 异步委派，自己继续其他工作，用 delegate_status 收回结果。不要重复执行或争用资源。")
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Progress {
+    pub(super) advice: Advice,
     pub(super) journal: Option<super::work_plan::Journal>,
     #[cfg(test)]
     pub(super) reported: bool,
@@ -149,6 +176,7 @@ impl Progress {
     pub(super) fn assess(
         &mut self,
         args: Value,
+        can_continue: bool,
     ) -> Result<(Value, Option<super::work_plan::Save>)> {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let c: Check = serde_json::from_value(args).map_err(|_| "任务检查参数不完整或无效")?;
@@ -280,6 +308,12 @@ impl Progress {
             self.reported |= action == "report";
         }
         let mut reply = json!({"action":action,"guidance":guidance});
+        if can_continue && !finishing && c.next == Next::Available && matches!(action, "continue" | "diagnose")
+            && self.journal.as_ref().and_then(|j| j.plan.as_ref()).is_some_and(|p| p.pending.len() > 1)
+            && let Some(note) = self.advice.take(if c.verification == Verification::Failed { "failure" } else { "independent" })
+        {
+            reply["dolinaAdvice"] = json!(note);
+        }
         if let Some(note) = active {
             reply["plan"] = json!(note);
             if finishing {
@@ -361,22 +395,22 @@ mod tests {
             c["verification"] = json!(status);
             c["next"] = json!(next);
             c["remaining"] = json!(remaining);
-            assert_eq!(Progress::default().assess(c).unwrap().0["action"], expected);
+            assert_eq!(Progress::default().assess(c, true).unwrap().0["action"], expected);
         }
         let mut progress = Progress::default();
         let mut c = draft();
         c["verification"] = json!("verified");
         c["evidence"] = json!(" ");
-        assert_eq!(progress.assess(c.clone()).unwrap().0["action"], "verify");
+        assert_eq!(progress.assess(c.clone(), true).unwrap().0["action"], "verify");
         for n in 0..20 {
             c["attempt"] = json!(n.to_string());
-            assert_eq!(progress.assess(c.clone()).unwrap().0["action"], "verify");
+            assert_eq!(progress.assess(c.clone(), true).unwrap().0["action"], "verify");
         }
         assert_eq!(progress.attempts.len(), 12);
-        assert_eq!(progress.assess(c.clone()).unwrap().0["action"], "diagnose");
-        assert_eq!(progress.assess(c.clone()).unwrap().0["action"], "reassess");
+        assert_eq!(progress.assess(c.clone(), true).unwrap().0["action"], "diagnose");
+        assert_eq!(progress.assess(c.clone(), true).unwrap().0["action"], "reassess");
         c["attempt"] = json!("用另一条路径核对");
-        assert_eq!(progress.assess(c).unwrap().0["action"], "verify");
+        assert_eq!(progress.assess(c, true).unwrap().0["action"], "verify");
     }
 
     #[test]
@@ -453,7 +487,7 @@ mod tests {
         assert!(save().remember(|| false).is_err());
         assert!(super::super::work_context::lessons(root, project.path()).is_none());
         save().remember(|| true).unwrap();
-        for agent in ["pi", "codex", "claude", "gemini", "opencode"] {
+        for agent in ["pi", "codex", "claude", "gemini", "opencode", "plugin:fixture/extra"] {
             for (memory_off, cooperate) in [(false, true), (true, false)] {
                 let mut overrides = Overrides {
                     task: Some(task.clone()),
@@ -496,11 +530,70 @@ mod tests {
                 assert_eq!(instructions.matches("不在提问前预告或复述方案").count(), 1);
                 assert_eq!(instructions.contains(plugin_task::DISTRIBUTE), cooperate);
                 assert_eq!(instructions.contains("预计能节省时间就直接委派"), cooperate);
-                assert_eq!(instructions.contains("任何阶段都可按需分工"), cooperate);
+                assert_eq!(instructions.contains("长等待前"), cooperate);
+                assert_eq!(instructions.contains("delegate_status"), cooperate);
+                assert_eq!(instructions.contains(crate::crew::development::INSTRUCTIONS),
+                    cooperate && !agent.starts_with("plugin:"));
+                assert_eq!(instructions.contains("有独立工作就优先委派"), cooperate);
+                assert_eq!(instructions.contains("能独立开工的现在就派"), cooperate);
+                assert_eq!(instructions.contains("优先异步委派"), cooperate);
+                assert_eq!(instructions.contains("执行器并发时仍可分工"), cooperate);
+                assert_eq!(instructions.contains("一项失败时立即查证，不等整轮结束"), cooperate);
+                assert_eq!(instructions.contains("不要派人重复执行或只盯进度"), cooperate);
+                assert_eq!(instructions.contains("专属原会话的回复"), cooperate);
                 assert_eq!(instructions.contains("失败重试前重新判断分工"), cooperate);
                 assert!(!instructions.contains("必须在首次编辑前"));
                 assert_eq!(ext.mcp.iter().any(|s| s.name == crate::crew::call::SERVER), cooperate);
                 assert!(ext.test_service.unwrap().ends_with("lab"));
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_projects_receive_coordination_only_with_delegation() {
+        use crate::crew::call::{DELEGATION, Endpoint, SERVER};
+        let root = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        for agent in ["pi", "codex", "claude", "gemini", "opencode", "plugin:fixture/extra"] {
+            for cooperate in [false, true] {
+                let mut overrides = Overrides::default();
+                if !cooperate { overrides.mcp_off.insert(SERVER.into()); }
+                let (ext, stage) = resolve_for(
+                    root.path(), project.path(), agent, false, false, &overrides, "qa", &[],
+                    Resolution::Launch {
+                        crew: Some(Endpoint { address: "127.0.0.1:1".parse().unwrap(), ticket: "fixture".into() }),
+                        delegation: true,
+                        managed_gemini: false,
+                        interactive: true,
+                    },
+                ).unwrap();
+                assert_eq!(ext.mcp.iter().any(|m| m.name == SERVER), cooperate);
+                let instructions = ext.instructions.unwrap_or_default();
+                assert_eq!(instructions.contains(DELEGATION), cooperate);
+                assert_eq!(instructions.contains("有独立工作就优先委派"), cooperate);
+                assert_eq!(instructions.contains("能独立开工的现在就派"), cooperate);
+                assert_eq!(instructions.contains("主会话同时推进其他工作"), cooperate);
+                assert_eq!(instructions.contains("单步短任务"), cooperate);
+                assert_eq!(instructions.contains(crate::crew::development::INSTRUCTIONS),
+                    cooperate && !agent.starts_with("plugin:"));
+                assert!(!instructions.contains(super::super::plugin_task::DISTRIBUTE));
+                let stage = stage.unwrap();
+                let gate = stage.gate.unwrap();
+                gate.begin_turn(true, true, Some(Uuid::new_v4()), false);
+                let dir = tempfile::tempdir().unwrap();
+                gate.track_work(dir.path().into(), &stage.profile.unwrap(), false);
+                let mut checkpoint = json!({
+                    "remaining":true, "verification":"not_run", "attempt":"核对任务", "evidence":"",
+                    "next":"user", "plan":{"phase":"start","goal":"核对两项","pending":["核对一","核对二"]}
+                });
+                assert!(gate.client().checkpoint(&checkpoint).unwrap()["dolinaAdvice"].is_null());
+                checkpoint["next"] = json!("available");
+                checkpoint["plan"] = json!({"phase":"step"});
+                assert_eq!(gate.client().checkpoint(&checkpoint).unwrap()["dolinaAdvice"].is_string(), cooperate);
+                assert!(gate.client().checkpoint(&checkpoint).unwrap()["dolinaAdvice"].is_null());
+                checkpoint["attempt"] = json!("核对一有异常");
+                checkpoint["verification"] = json!("failed");
+                assert_eq!(gate.client().checkpoint(&checkpoint).unwrap()["dolinaAdvice"].is_string(), cooperate);
             }
         }
     }

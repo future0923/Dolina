@@ -1,0 +1,66 @@
+tl-operations { display:block; font-size:13px; color:var(--text-2); container-type:inline-size }
+tl-operations [hidden] { display:none!important }
+tl-operations :is(button,summary,.op-head,.op-device,.op-filters) { display:flex; align-items:center; gap:7px }
+tl-operations :is(button,summary) { cursor:pointer; min-height:28px; border-radius:6px; padding:0 6px; transition:background .15s }
+tl-operations :is(button,summary):hover { color:var(--text); background:var(--hover) }
+tl-operations :focus-visible { outline:1px solid var(--accent-text); outline-offset:-1px }
+tl-operations .op-head { flex-wrap:wrap; justify-content:space-between; margin:0 -5px; padding:5px 0; border-bottom:1px solid var(--line-soft) }
+tl-operations [data-log][aria-expanded=false] .i:last-child { transform:rotate(-90deg) }
+tl-operations .op-body { padding-bottom:4px }
+tl-operations .op-group { padding:8px 0 5px }
+tl-operations .op-group + .op-group { border-top:1px solid var(--line-soft) }
+tl-operations .op-device { padding:0 3px; font-size:12px; color:var(--muted); gap:10px; min-height:26px }
+tl-operations .op-device b { font-size:13px; color:var(--text); font-weight:550 }
+tl-operations .op-device span:last-child { margin-left:auto; white-space:nowrap }
+tl-operations .op-row { display:grid; grid-template-columns:minmax(0,1fr) 65px 39px; gap:4px; align-items:start; margin:1px 3px 1px -3px }
+tl-operations .op-row summary { list-style:none; gap:9px; min-height:30px }
+tl-operations summary::-webkit-details-marker { display:none }
+tl-operations .op-title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+tl-operations .tl-glyph { width:16px; height:16px }
+tl-operations .tl-glyph .i { width:10px; height:10px }
+tl-operations .failed .op-title { color:var(--red) }
+tl-operations .op-number,tl-operations .op-time { color:var(--muted); font-size:12px; white-space:nowrap; font-variant-numeric:tabular-nums }
+tl-operations .op-number { min-width:48px }
+tl-operations .op-time { grid-column:3; line-height:30px; text-align:right; font-family:"Plex Mono",monospace }
+tl-operations .running .op-time { color:var(--accent-text) }
+tl-operations .op-row .op-shots { grid-column:2; color:var(--text-2); justify-self:end; font-size:12px; min-height:30px; gap:4px; padding-right:3px }
+tl-operations summary > .i { color:var(--faint); flex:none }
+tl-operations details[open] summary > .i { transform:rotate(90deg) }
+tl-operations .op-explain { margin:1px 0 6px 31px; color:var(--muted); overflow-wrap:anywhere; font-size:12px }
+tl-operations [data-all] { margin:2px auto; color:var(--muted); font-size:12px }
+tl-operations .op-filters { gap:3px; padding:9px 0 6px; font-size:12px; color:var(--muted) }
+tl-operations [aria-pressed=true] { color:var(--text); background:var(--raised-2) }
+tl-operations .op-scroll { max-height:min(276px,40vh); overflow-y:auto; overscroll-behavior:contain; scrollbar-gutter:stable; scrollbar-width:thin; scrollbar-color:var(--faint) transparent; padding:0 8px 0 4px }
+tl-operations .op-scroll .op-device { position:sticky; top:0; z-index:1; background:var(--lane) }
+@container (max-width:450px) {
+  tl-operations .op-row { grid-template-columns:minmax(0,1fr) 55px 39px; gap:3px }
+  tl-operations .op-row summary { gap:5px; padding-inline:2px }
+  tl-operations .op-number { min-width:0 }
+  tl-operations .op-device { gap:6px; flex-wrap:wrap }
+  tl-operations .op-row .op-shots { padding:0 3px }
+}
+tl-operations .op-device .op-stage { margin-left:auto; font-variant-numeric:tabular-nums; white-space:nowrap }
+tl-operations .op-lane { padding:9px 0 0 }
+tl-operations .op-lane + .op-preview .op-group { padding:1px 0 7px }
+tl-operations .op-preview + .op-lane { border-top:1px solid var(--line-soft) }
+tl-operations .op-lane .op-shots { gap:5px; margin-right:-6px; color:var(--text-2) }
+tl-operations .op-lights { display:flex; gap:4px }
+tl-operations .op-light { min-width:0; flex:1; padding:0; min-height:20px; background:none }
+tl-operations .op-light::before { content:""; width:100%; height:7px; border-radius:2px; background:#d4d5db }
+[data-theme=light] tl-operations .op-light::before { background:#e5e5e9; box-shadow:inset 0 0 0 1px #0001 }
+tl-operations .op-light.passed::before { background:var(--green) }
+tl-operations .op-light.failed::before { background:var(--red) }
+tl-operations .op-light.running::before { background:var(--accent); animation:tlBlink 1s ease-in-out infinite }
+tl-operations .op-light.pending { cursor:help }
+tl-operations .op-light:hover::before { filter:brightness(1.12) }
+@container (max-width:450px) {
+  tl-operations .op-lights { gap:2px }
+}
+@media (prefers-reduced-motion:reduce) { tl-operations .op-light.running::before { animation:none } }
+[data-motion=off] tl-operations .op-light.running::before { animation:none }
+@media (max-width:640px) {
+  body:has(tl-operations) .lb .lb-top:has(.meta:not(:empty)) { flex-wrap:wrap; align-content:center; gap:3px 8px; height:68px }
+  body:has(tl-operations) .lb .lb-top .nm { max-width:calc(100vw - 166px) }
+  body:has(tl-operations) .lb .lb-top .meta { order:5; flex-basis:100%; padding-left:24px }
+  body:has(tl-operations) .lb .lb-stage { top:68px }
+}

@@ -15,6 +15,262 @@ fn completed(window: &mut VisualTestContext, session: &Entity<Session>, marker: 
 }
 
 #[gpui_kit::test]
+fn command_scroll_classifies_each_mcp_call_once_per_render(cx: &mut TestAppContext) {
+    use crate::timeline::{CARD_DECISIONS, step_group::Plan};
+    use agent_core::Record;
+    use serde_json::json;
+    // Exercise the scale of a long device run without storing its receipts.
+    const CALLS: usize = 192;
+    palette_host(cx);
+    let cwd = tempfile::tempdir().unwrap();
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.update(|_, cx| {
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        let input = |frame| Record::In { at: 1, frame };
+        let mut records = vec![input(json!({"type":"agent_start"}))];
+        for i in 0..CALLS {
+            let name = "mcp__sample__status";
+            let bytes = if i % 16 == 0 { 144 * 1024 } else { 4096 };
+            records.push(input(json!({"type":"tool_execution_start","toolCallId":i.to_string(),"toolName":name,"args":{}})));
+            records.push(input(json!({"type":"tool_execution_end","toolCallId":i.to_string(),"toolName":name,
+                "result":{"content":[{"type":"text","text":"x".repeat(bytes)}]}})));
+        }
+        session.update(cx, |s, cx| s.apply_records_for_test(&records, false, cx));
+        session.update(cx, |s, _| s.card_cache.get_mut().clear());
+        let state = session.read(cx);
+        let tools = state.items.iter().enumerate()
+            .filter_map(|(i, row)| matches!(row.kind, ItemKind::Tool(_)).then_some(i)).collect::<Vec<_>>();
+        assert_eq!(tools.len(), CALLS);
+        let last = tools[CALLS - 1];
+        for pass in 0..2 {
+            let mut plan = Plan::default();
+            CARD_DECISIONS.set(0);
+            for &index in tools.iter().rev().chain(&tools) {
+                let span = plan.locate(state, index).unwrap();
+                assert_eq!((span.head, span.end), (tools[0], last));
+                let _ = plan.display(state, index);
+            }
+            assert_eq!(CARD_DECISIONS.get(), if pass == 0 { tools.len() } else { 0 });
+        }
+        // One new receipt can change which earlier cards are covered.
+        // It must invalidate policy decisions even if the user is scrolled up.
+        let start = input(json!({"type":"tool_execution_start","toolCallId":"late","toolName":"mcp__sample__status","args":{}}));
+        session.update(cx, |s, cx| s.apply_records_for_test(&[start], false, cx));
+        CARD_DECISIONS.set(0);
+        let end = input(json!({"type":"tool_execution_end","toolCallId":"late","toolName":"mcp__sample__status","result":{"content":[]}}));
+        session.update(cx, |s, cx| s.apply_records_for_test(&[end], false, cx));
+        let state = session.read(cx);
+        assert_eq!(Plan::default().locate(state, tools[0]).unwrap().end, last + 1);
+        assert_eq!(CARD_DECISIONS.get(), CALLS + 1);
+    });
+}
+
+// Use a missing card factory to exercise the raw-output fallback, without
+// registering a global plugin or relying on the developer's installations.
+#[gpui_kit::test]
+fn inline_cards_share_a_group_but_expand_independently(cx: &mut TestAppContext) {
+    use agent_core::Record;
+    use serde_json::json;
+    palette_host(cx);
+    let cwd = tempfile::tempdir().unwrap();
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.update(|w, cx| {
+        cx.set_reduce_motion(true);
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        let input = |frame| Record::In { at: 1, frame };
+        let prompt = "检查项目目录\n".repeat(60);
+        let mut records = vec![
+            Record::Out { at: 0, frame: json!({"type":"prompt","message":prompt}) },
+            input(json!({"type":"agent_start"})),
+            input(json!({"type":"message_start","message":{"role":"user","content":prompt}})),
+        ];
+        for id in ["one", "two"] {
+            let name = "mcp__sample__inspect";
+            records.push(input(json!({"type":"tool_execution_start","toolCallId":id,"toolName":name,"args":{}})));
+            records.push(input(json!({"type":"tool_execution_end","toolCallId":id,"toolName":name,
+                "result":{"content":[{"type":"text","text":"saved output"}]}})));
+        }
+        records.push(input(json!({"type":"agent_end","messages":[]})));
+        session.update(cx, |s, cx| s.apply_records_for_test(&records, false, cx));
+        let state = session.read(cx);
+        let ids: Vec<_> = state.items.iter().enumerate().filter_map(|(i, row)| {
+            if !matches!(row.kind, ItemKind::Tool(_)) { return None; }
+            state.card_cache.borrow_mut().seed_inline(state.project(), i);
+            Some(row.id)
+        }).collect();
+        let [first, second] = ids[..] else { panic!("expected two calls") };
+        let buttons = [first, second].map(|id| ("step-card", id));
+        let opened = |w: &Window| [first, second].map(|id| !w.find_all(("step-card-content", id)).is_empty());
+        w.render_frame(cx);
+        w.click(("step-group", first), cx);
+        w.render_frame(cx);
+        assert_eq!(opened(w), [false, false]);
+        let top = w.find(buttons[0]).bounds().top();
+        w.click(buttons[1], cx);
+        w.render_frame(cx);
+        assert_eq!(opened(w), [false, true]);
+        assert_eq!(w.find(buttons[0]).bounds().top(), top);
+        let body = w.find(("step-card-content", second)).bounds();
+        assert_eq!(body.left(), w.find(buttons[1]).bounds().left());
+        assert!(body.size.height > px(10.));
+        assert!(w.find(("tool-output", second)).visible());
+        w.click(buttons[0], cx);
+        w.render_frame(cx);
+        assert_eq!(opened(w), [true, true]);
+        assert_eq!(w.find(buttons[0]).bounds().top(), top);
+        assert_eq!(w.find(buttons[0]).focused(), Some(true));
+        w.press("enter", cx);
+        w.render_frame(cx);
+        assert_eq!(opened(w), [false, true]);
+        w.press("space", cx);
+        w.render_frame(cx);
+        assert_eq!(opened(w), [true, true]);
+        for expected in [[false, false], [true, true]] {
+            w.click(("step-group", first), cx);
+            w.render_frame(cx);
+            assert_eq!(opened(w), expected);
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn command_scroll_stays_inside_long_grouped_output(cx: &mut TestAppContext) {
+    check_command_scroll(cx, true, 100);
+}
+
+#[gpui_kit::test]
+fn command_scroll_stays_inside_long_standalone_output(cx: &mut TestAppContext) {
+    check_command_scroll(cx, false, 100);
+}
+
+#[gpui_kit::test]
+fn command_scroll_short_output_passes_through_to_chat(cx: &mut TestAppContext) {
+    check_command_scroll(cx, false, 1);
+}
+
+#[gpui_kit::test]
+fn command_scroll_two_line_preview_keeps_short_log_reachable(cx: &mut TestAppContext) {
+    check_command_scroll(cx, true, 12);
+}
+
+fn check_command_scroll(cx: &mut TestAppContext, grouped: bool, count: usize) {
+    use agent_core::Record;
+    use gpui_kit::{ScrollDelta, point};
+    use serde_json::json;
+    palette_host(cx);
+    let cwd = tempfile::tempdir().unwrap();
+    let (mut window, workspace) = fixture_window(cx, cwd.path());
+    window.simulate_resize(gpui_kit::size(px(920.), px(780.)));
+    let long = count == 12;
+    let script = if long { "check --path tests/fixture.ts ".repeat(40)[..1155].to_owned() } else { "npm test".to_owned() };
+    let output = if long {
+        [28, 56, 25, 93, 20, 28, 44, 69, 19, 18, 16, 52].map(|n| "x".repeat(n)).join("\n")
+    } else { "test result\n".repeat(count) };
+    let mut preview = None;
+    window.update(|w, cx| {
+        cx.set_reduce_motion(true);
+        let session = workspace.read(cx).focused_session(cx).unwrap();
+        let input = |frame| Record::In { at: 1, frame };
+        let prompt = "检查运行日志\n".repeat(60);
+        let mut records = vec![
+            Record::Out { at: 0, frame: json!({"type":"prompt","message":prompt}) },
+            input(json!({"type":"agent_start"})),
+            input(json!({"type":"message_start","message":{"role":"user","content":prompt}})),
+        ];
+        if grouped {
+            records.extend([
+                input(json!({"type":"tool_execution_start","toolCallId":"a","toolName":"read","args":{"path":"info.md"}})),
+                input(json!({"type":"tool_execution_end","toolCallId":"a","toolName":"read","result":{"content":[]}})),
+            ]);
+        }
+        records.extend([
+            input(json!({"type":"tool_execution_start","toolCallId":"b","toolName":"bash","args":{"command":script}})),
+            input(json!({"type":"tool_execution_end","toolCallId":"b","toolName":"bash","isError":true,
+                "result":{"content":[{"type":"text","text":output}]}})),
+            input(json!({"type":"agent_end","messages":[]})),
+            input(json!({"type":"agent_settled","aborted":false})),
+        ]);
+        session.update(cx, |s, cx| s.apply_records_for_test(&records, false, cx));
+        let state = session.read(cx);
+        let id = state.items.last().unwrap().id;
+        let head = state.items.iter().find(|item| matches!(item.kind, ItemKind::Tool(_))).unwrap().id;
+        let transcript = state.scroller.clone();
+        w.render_frame(cx);
+        if grouped {
+            w.click(("step-group", head), cx);
+            w.render_frame(cx);
+        }
+        let command = (if grouped { "step-group-command" } else { "step" }, id);
+        w.click(command, cx);
+        w.render_frame(cx);
+        let region = (if grouped { "step-group-output" } else { "command-output" }, id);
+        // Leave room below the viewport so a wheel leak at either end is observable.
+        let bottom = transcript.read(cx).logical_scroll_top();
+        w.scroll(command, ScrollDelta::Pixels(point(px(0.), px(40.))), cx);
+        w.render_frame(cx);
+        assert_ne!(transcript.read(cx).logical_scroll_top(), bottom);
+        let panel = w.find(region).bounds();
+        let header = w.find(command).bounds();
+        let before = transcript.read(cx).logical_scroll_top();
+        if long {
+            let bounds = w.find(("command-preview", id)).bounds();
+            assert!((bounds.size.height - px(41.25)).abs() < px(1.), "{bounds:?}");
+            assert!(bounds.bottom() <= panel.top());
+            preview = Some(id);
+            w.scroll(region, ScrollDelta::Pixels(point(px(0.), px(-12.))), cx);
+            assert!((w.find(("scroll-content", id)).bounds().top() - panel.top() + px(12.)).abs() < px(1.));
+            w.scroll(region, ScrollDelta::Pixels(point(px(0.), px(12.))), cx);
+        }
+        let up = ScrollDelta::Lines(point(0., 4.));
+        w.scroll(region, up, cx);
+        w.render_frame(cx);
+        if count == 1 {
+            assert!(panel.size.height < px(180.));
+            assert_ne!(transcript.read(cx).logical_scroll_top(), before);
+            return;
+        }
+        assert_eq!(panel.size.height, px(180.));
+        assert_eq!(transcript.read(cx).logical_scroll_top(), before, "wheel at the top escaped to chat");
+        w.scroll(region, ScrollDelta::Pixels(point(px(0.), px(-6000.))), cx);
+        w.scroll(region, ScrollDelta::Lines(point(0., -4.)), cx);
+        w.render_frame(cx);
+        assert_eq!(w.find(region).bounds(), panel);
+        assert_eq!(transcript.read(cx).logical_scroll_top(), before);
+        assert_eq!(w.find(command).bounds(), header);
+        let content = w.find(("scroll-content", id)).bounds();
+        assert!(content.top() < panel.top() && content.bottom() <= panel.bottom() + px(1.));
+        if grouped {
+            w.click(("step-group-copy", id), cx);
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).unwrap(), format!("{script}\n{}", output.trim_end()));
+        }
+        w.scroll(command, up, cx);
+        w.render_frame(cx);
+        assert_ne!(transcript.read(cx).logical_scroll_top(), before, "wheel outside must scroll chat");
+        if long {
+            w.hover(("command-preview", id), cx);
+        }
+    });
+    if let Some(id) = preview {
+        window.run_until_parked();
+        window.executor().advance_clock(Duration::from_millis(550));
+        window.run_until_parked();
+        window.update(|w, cx| {
+            w.render_frame(cx);
+            let tip = w.find("command-tip").bounds();
+            assert!(tip.size.height <= px(361.) && tip.size.width <= px(621.));
+            assert!(w.find(("command-preview", id)).bounds().size.height <= px(42.));
+            w.simulate_mouse_move(point(px(5.),px(5.)), cx);
+        });
+        window.executor().advance_clock(Duration::from_millis(550));
+        window.run_until_parked();
+        window.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("command-tip").is_none());
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn command_watch_lost_ack_and_escape(cx: &mut TestAppContext) {
     use agent_core::Record;
     use serde_json::json;

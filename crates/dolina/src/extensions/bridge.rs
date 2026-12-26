@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read as _, Write as _};
 use std::io::{Seek as _, SeekFrom};
@@ -18,6 +18,7 @@ use super::Scope;
 use super::{
     Library, Mcp, PluginGrants, Result, Transport, err, knowledge, memory, native_commands, read_json,
 };
+use super::approval::{ToolCall, WaitMode};
 use dolina_plugin_sdk::commands::{Origin, Project as CommandProject};
 
 mod push_stream;
@@ -89,6 +90,9 @@ pub(crate) enum Target {
         development: bool,
         #[serde(default)]
         delegation: bool,
+        // Derived from the parent, independent of isolated development support.
+        #[serde(default)]
+        read_only: bool,
         #[serde(default = "crew_roles_default")]
         roles: bool,
     },
@@ -747,10 +751,41 @@ impl PluginStdio {
 struct Pooled {
     plugin_stdio: Option<PluginStdio>,
     retired: AtomicBool,
+    turns: Mutex<VecDeque<Arc<()>>>,
     upstream: Mutex<Option<Upstream>>,
     process: Mutex<Option<Process>>,
     detached: Mutex<Instant>,
     idle: Option<Duration>,
+}
+
+// A completion subscription can renew faster than a blocked caller's next
+// cancellation check. Give each exchange a place in line, not each broker:
+// the next slice must queue behind callers already waiting on this wire.
+struct WireTurn<'a> {
+    slot: &'a Pooled,
+    ticket: Arc<()>,
+}
+
+impl<'a> WireTurn<'a> {
+    fn join(slot: &'a Pooled) -> Result<Self> {
+        let ticket = Arc::new(());
+        slot.turns.lock().map_err(err)?.push_back(ticket.clone());
+        Ok(Self { slot, ticket })
+    }
+
+    fn first(&self) -> Result<bool> {
+        Ok(self.slot.turns.lock().map_err(err)?.front()
+            .is_some_and(|ticket| Arc::ptr_eq(ticket, &self.ticket)))
+    }
+}
+
+impl Drop for WireTurn<'_> {
+    fn drop(&mut self) {
+        // Cancellation and timeouts can remove a waiter from any position.
+        if let Ok(mut turns) = self.slot.turns.lock() {
+            turns.retain(|ticket| !Arc::ptr_eq(ticket, &self.ticket));
+        }
+    }
 }
 
 impl Pooled {
@@ -1151,6 +1186,7 @@ impl Broker {
                 Arc::new(Pooled {
                     plugin_stdio: PluginStdio::from_server(server),
                     retired: AtomicBool::new(false),
+                    turns: Mutex::default(),
                     upstream: Mutex::new(None),
                     process: Mutex::new(None),
                     detached: Mutex::new(Instant::now()),
@@ -1180,9 +1216,15 @@ impl Broker {
         // even when a cancelled check returns early or an upgrade races unlock.
         let _release = ReleaseRetiredStdio(&slot);
         let until = Instant::now() + CALL_TIME;
+        let turn = WireTurn::join(&slot)?;
         let mut wire = loop {
             check()?;
-            match slot.upstream.try_lock() {
+            let attempt = if turn.first()? {
+                slot.upstream.try_lock()
+            } else {
+                Err(TryLockError::WouldBlock)
+            };
+            match attempt {
                 Ok(wire) => break wire,
                 Err(TryLockError::WouldBlock) if Instant::now() < until => {
                     std::thread::sleep(Duration::from_millis(25));
@@ -1288,6 +1330,7 @@ impl Broker {
         tool: &str,
         args: &Value,
         stream: &std::net::TcpStream,
+        on_wait: &dyn Fn() -> Result<()>,
     ) -> Result<Value> {
         // Release the upstream lease before displaying a question. A probe must
         // revalidate the same declared read, without inheriting write access.
@@ -1299,7 +1342,7 @@ impl Broker {
         let mut remaining = 27;
         let reply = loop {
             scope = None;
-            let mut value = self.invoke_tool(state, epoch, name, tool, args, &mut scope, None, &mut waiting)?;
+            let mut value = self.invoke_tool(state, epoch, name, tool, args, &mut scope, None, &mut waiting, stream, on_wait)?;
             let pending = value.get_mut("_meta").and_then(Value::as_object_mut)
                 .and_then(|meta| meta.remove("dolina/pending")) == Some(Value::Bool(true));
             remaining -= 1;
@@ -1317,7 +1360,7 @@ impl Broker {
         };
         let Some(owner) = scope else { return Ok(reply) };
         state.plugin_question(epoch, stream, name, tool, reply, |signal| {
-            self.invoke_tool(state, epoch, name, tool, args, &mut Some(owner.clone()), signal, &mut None)
+            self.invoke_tool(state, epoch, name, tool, args, &mut Some(owner.clone()), signal, &mut None, stream, on_wait)
         })
     }
 
@@ -1325,6 +1368,8 @@ impl Broker {
         &self, state: &super::approval::Shared, epoch: u64, name: &str, tool: &str,
         args: &Value, scope: &mut Option<String>, signal: Option<Value>,
         waiting: &mut Option<(String, PathBuf)>,
+        caller: &std::net::TcpStream,
+        on_wait: &dyn Fn() -> Result<()>,
     ) -> Result<Value> {
         let started = Instant::now();
         let result = (|| {
@@ -1380,10 +1425,16 @@ impl Broker {
                 !probe && self.caller == CallerMode::Agent && reads && declared.is_some()
                     && descriptor["annotations"]["dolina"]["completionWait"] == true
                     && p.declarations.wants(crate::plugins::declarative::CallContext::Conversation)
-                    && state.source_conversation(epoch).is_some()
+                    && state.source_turn(epoch).is_some()
             }).map(|p| (p.id.clone(), p.dir.clone()));
             if waiting.is_some() && *waiting != subscription {
                 return Err("等待期间工具或安装已变化".into());
+            }
+            // Only the gate can authorize a deferred response. Never use a hint
+            // from the MCP caller or a provider's result to dispatch a write.
+            if waiting.is_none() && subscription.is_some() {
+                check()?;
+                on_wait()?;
             }
             *waiting = subscription;
             let interaction = if self.caller == CallerMode::Agent && reads && declared.is_some()
@@ -1446,7 +1497,7 @@ impl Broker {
                     }
                 }
                 if !full_access && !auto && !session_auto {
-                    match state.ask(epoch, name.into(), tool.into(), args.clone(), candidate.as_ref(), category.clone())? {
+                    match state.ask(epoch, name.into(), tool.into(), args.clone(), candidate.as_ref(), category.clone(), caller)? {
                         Decision::Deny => return Err("写操作没有获得批准，或本轮已停止".into()),
                         Decision::Session => remember_session = true,
                         Decision::Once => {}
@@ -1514,8 +1565,11 @@ impl Broker {
                 if let Some(plugin) = plugin.as_ref().filter(|p| latest.owner.as_ref() == Some(&p.id)) {
                     use crate::plugins::declarative::CallContext;
                     let wants = |context| plugin.declarations.wants(context);
-                    if wants(CallContext::Conversation) && let Some(id) = state.source_conversation(epoch) {
+                    if wants(CallContext::Conversation) && let Some((id, turn)) = state.source_turn(epoch) {
                         params["_meta"]["dolina/sourceConversation"] = json!(id);
+                        if self.caller == CallerMode::Agent {
+                            params["_meta"]["dolina/sourceTurn"] = json!(turn);
+                        }
                         if waiting.is_some() { params["_meta"]["dolina/completionWaitMs"] = json!(10000); }
                         if let Some(meta) = &interaction { params["_meta"]["dolina/userInput"] = meta.clone(); }
                     }
@@ -1535,7 +1589,7 @@ impl Broker {
                 if let Some(digest) = category.as_ref().and_then(|c| c.digest.as_ref()) {
                     params["_meta"]["dolina/environmentDigest"] = json!(digest);
                 }
-                let reply = upstream.invoke(
+                let mut reply = upstream.invoke(
                     params,
                     if probe {
                         probe_budget.saturating_sub(started.elapsed())
@@ -1546,6 +1600,35 @@ impl Broker {
                     },
                     &check,
                 )?;
+                // A subscription may outlive access to the provider. Pending
+                // iterations are rechecked on entry; also guard the last frame.
+                if waiting.is_some() {
+                    check()?;
+                    let (current, current_owner) = self.server_with_owner(name)?;
+                    if !visible_tool(&current, &descriptor, !self.read_only)
+                        || current_owner.as_ref().map(|p| (&p.dir, &p.declarations))
+                            != plugin.as_ref().map(|p| (&p.dir, &p.declarations))
+                    {
+                        return Err("等待期间工具或安装已变化".into());
+                    }
+                }
+                if let Some(request) = reply.get_mut("_meta").and_then(Value::as_object_mut)
+                    .and_then(|meta| meta.remove("dolina/delivery"))
+                    && !probe && self.caller == CallerMode::Agent && declared.is_some()
+                    && reply.get("isError").is_none_or(|flag| flag == false)
+                    && let Some(p) = plugin.as_ref().filter(|p|
+                        p.declarations.wants(crate::plugins::declarative::CallContext::Conversation))
+                {
+                    state.track_receipt(epoch, &p.id, reads, request);
+                }
+                if let Some(signal) = reply.get_mut("_meta").and_then(Value::as_object_mut)
+                    .and_then(|meta| meta.remove("dolina/work"))
+                    && let Some(signal) = signal.as_str()
+                    && !probe && self.caller == CallerMode::Agent && declared.is_some()
+                    && plugin.as_ref().is_some_and(|p| p.declarations.wants(crate::plugins::declarative::CallContext::Conversation))
+                {
+                    add_delegation_advice(&mut reply, || state.delegation_advice(epoch, signal));
+                }
                 if let Some(plugin) = &plugin
                     && reply.is_object() && reply.get("isError").is_none_or(|flag| flag == false)
                     && plugin.declarations.notifies_changes(name, tool)
@@ -1563,6 +1646,33 @@ impl Broker {
             result.as_ref().is_ok_and(|value| value["isError"] != true),
         );
         result
+    }
+}
+
+// Only annotate an opted-in JSON text result. Additional text segments
+// would break clients that join all text before parsing a single receipt.
+fn add_delegation_advice(reply: &mut Value, advice: impl FnOnce() -> Option<&'static str>) {
+    if reply.get("isError").is_some_and(|flag| flag != false)
+        || !reply["_meta"]["dolina/userInput"].is_null() || reply["_meta"]["dolina/pending"] == true
+        || reply["content"][0]["type"] != "text"
+    {
+        return;
+    }
+    let Some(text) = reply["content"][0]["text"].as_str().filter(|s| s.len() <= 128 * 1024) else { return };
+    let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(text) else { return };
+    if fields.contains_key("dolinaAdvice")
+        || reply.get("structuredContent").is_some_and(|v| v.as_object() != Some(&fields))
+    {
+        return;
+    }
+    let Some(note) = advice() else { return };
+    // Preserve original formatting and numeric identifiers verbatim.
+    let mut text = text.to_owned();
+    let comma = if fields.is_empty() { "" } else { "," };
+    text.insert_str(text.trim_end().len() - 1, &format!(r#"{comma}"dolinaAdvice":{}"#, json!(note)));
+    reply["content"][0]["text"] = Value::String(text);
+    if let Some(object) = reply.get_mut("structuredContent") {
+        object["dolinaAdvice"] = json!(note);
     }
 }
 
@@ -2022,7 +2132,7 @@ impl Bridge {
                 tool("propose_schedule","Create a paused draft using a listed preset. Local HH:MM, weekdays or daily or weekly (Monday=1). Only the user can authorize and enable it.",&["name","time","repeat","preset"],json!({"name":string,"time":string,"repeat":{"enum":["daily","weekdays","weekly"],"type":"string"},"weekday":{"type":"integer","minimum":1,"maximum":7},"preset":string}),false)
             ]),
             Target::Tasks(source) => Ok(source.tools()),
-            Target::Crew { delegation, development, roles, .. } => {
+            Target::Crew { delegation, development, roles, read_only, .. } => {
                 let mut tools = Vec::new();
                 if *roles {
                     tools.push(tool("list_agents", "List the user's Dolina agents you may call, and when each one helps.", &[], json!({}), true));
@@ -2031,7 +2141,11 @@ impl Bridge {
                 }
                 if *delegation {
                     tools.push(tool(crate::crew::call::DELEGATE, crate::crew::call::DELEGATION, &["tasks"],
-                        json!({"tasks":{"type":"array","items":string,"minItems":1,"maxItems":3}}), !*development));
+                        json!({"tasks":{"type":"array","items":string,"minItems":1,"maxItems":3},
+                            "request_id":{"type":"string","minLength":1,"maxLength":64,"description":"异步返回的本轮唯一编号。重发相同任务须沿用原编号。"}}), *read_only));
+                    tools.push(tool(crate::crew::call::STATUS, crate::crew::call::STATUS_HELP, &["request_id"],
+                        json!({"request_id":string,"after":{"type":"integer","minimum":0,"maximum":3},
+                            "wait_seconds":{"type":"integer","minimum":0,"maximum":30}}),true));
                 }
                 if *development {
                     tools.push(tool(crate::crew::development::HISTORY, "列出当前项目可参与开发的自建智能体及本对话之前的开发成员，返回续接用 key。", &[], json!({}),true));
@@ -2152,6 +2266,34 @@ impl Bridge {
         }
     }
 
+    fn proxy_call(&self, name: &str, args: &Value, mode: WaitMode) -> Result<ToolCall> {
+        let Target::Proxy { servers, merged, gate, project, .. } = &self.config else {
+            return Err("未知 MCP 服务".into());
+        };
+        let (server_name, name, args) = if *merged {
+            if name != "tool_call" {
+                return Err("未知工具".into());
+            }
+            let (server, name) = argument(args, "name")?
+                .split_once('.')
+                .ok_or("工具名必须包含服务名")?;
+            (Some(server), name, &args["arguments"])
+        } else {
+            (None, name, args)
+        };
+        let requested = servers
+            .iter()
+            .find(|server| server_name.is_none_or(|name| name == server.name))
+            .ok_or("未知 MCP 服务")?;
+        if !*merged
+            && name == "memory_context"
+            && super::same_server(&requested.name, memory::SERVICE)
+        {
+            return Ok(ToolCall::Ready(json!({"content":[{"type":"text","text": external_memory_context(project)}]})));
+        }
+        proxy_gate(gate)?.start_call(&requested.name, name, args, mode)
+    }
+
     fn call(&mut self, name: &str, args: &Value) -> Result<Value> {
         let limit = args["limit"]
             .as_u64()
@@ -2171,10 +2313,10 @@ impl Bridge {
             }
             Target::Schedules{root,project,providers}=>text(super::jobs::proposal(root,project,providers,name,args)?),
             Target::Tasks(source) => source.call(name, args),
-            Target::Crew { endpoint, conversation, delegation, development, roles } => {
+            Target::Crew { endpoint, conversation, delegation, development, roles, .. } => {
                 if !match name {
                     crate::crew::development::TOOL | crate::crew::development::FOLLOW_UP | crate::crew::development::HISTORY | crate::crew::development::STATUS => *development,
-                    crate::crew::call::DELEGATE => *delegation,
+                    crate::crew::call::DELEGATE | crate::crew::call::STATUS => *delegation,
                     "list_agents" | "call_agent" => *roles,
                     _ => false,
                 } { return Err("当前会话不支持此协作工具".into()); }
@@ -2346,36 +2488,7 @@ impl Bridge {
                         .collect::<Vec<_>>(),
                 )
             }
-            Target::Proxy {
-                servers,
-                merged,
-                gate,
-                project,
-                ..
-            } => {
-                let (server_name, name, args) = if *merged {
-                    if name != "tool_call" {
-                        return Err("未知工具".into());
-                    }
-                    let (server, name) = argument(args, "name")?
-                        .split_once('.')
-                        .ok_or("工具名必须包含服务名")?;
-                    (Some(server), name, &args["arguments"])
-                } else {
-                    (None, name, args)
-                };
-                let requested = servers
-                    .iter()
-                    .find(|server| server_name.is_none_or(|name| name == server.name))
-                    .ok_or("未知 MCP 服务")?;
-                if !*merged
-                    && name == "memory_context"
-                    && super::same_server(&requested.name, memory::SERVICE)
-                {
-                    return Ok(json!({"content":[{"type":"text","text": external_memory_context(project)}]}));
-                }
-                proxy_gate(gate)?.call(&requested.name, name, args)
-            }
+            Target::Proxy { .. } => self.proxy_call(name, args, WaitMode::Sync)?.finish(),
             _ => Err("未知工具".into()),
         }
     }
@@ -2398,6 +2511,17 @@ fn crew_reply(id: &Value, answer: Result<String>) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "result":result})
 }
 
+fn proxy_frame(root: &Path, id: &Value, reply: Result<Value>) -> Value {
+    let result = match reply {
+        Ok(mut value) => {
+            super::images::record(root, super::images::Origin::Tool, &mut value);
+            value
+        }
+        Err(message) => json!({"isError":true,"content":[{"type":"text","text":message}]}),
+    };
+    json!({"jsonrpc":"2.0","id":id,"result":result})
+}
+
 pub(crate) fn run_bridge(path: &Path) -> Result<()> {
     let config = read_json::<Target>(path)?.ok_or("找不到本阶段的 MCP 清单")?;
     if let Target::Tasks(source) = &config {
@@ -2411,6 +2535,9 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
     let mut input = io::stdin().lock();
     let developing = Arc::new(AtomicBool::new(false));
     let mut pending = None;
+    // Keep room for ordinary calls on the gate, which has its own connection limit.
+    const MAX_WAITS: usize = 4;
+    let mut waits = Vec::<std::thread::JoinHandle<()>>::new();
     while let Some(line) = read_line(&mut input)? {
         let Ok(call) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -2418,12 +2545,19 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
         let Some(id) = call.get("id") else {
             continue;
         };
-        if let Target::Crew { endpoint, conversation, development: true, .. } = &service.config
+        if let Target::Crew { endpoint, conversation, development, delegation, .. } = &service.config
             && call["method"] == "tools/call"
-            && let Some(tool @ crate::crew::development::STATUS)
-                = call["params"]["name"].as_str()
+            && let Some(tool) = call["params"]["name"].as_str()
+            && ((tool == crate::crew::development::STATUS && *development)
+                || (tool == crate::crew::call::STATUS && *delegation))
         {
-            if developing.swap(true, Ordering::AcqRel) {
+            let member = tool == crate::crew::call::STATUS;
+            waits.retain(|task| !task.is_finished());
+            if member && waits.len() >= MAX_WAITS {
+                send_frame(&crew_reply(id, Err("已有多个委派查询在等待，请先接收结果".into())))?;
+                continue;
+            }
+            if !member && developing.swap(true, Ordering::AcqRel) {
                 send_frame(&crew_reply(id, Err("已有一次进度查询在等待，请先接收结果".into())))?;
                 continue;
             }
@@ -2433,19 +2567,50 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
             let args = call["params"]["arguments"].clone();
             let response_id = id.clone();
             let busy = developing.clone();
-            match std::thread::Builder::new().name("dolina-crew-development".into()).spawn(move || {
+            match std::thread::Builder::new().name("dolina-crew-wait".into()).spawn(move || {
                 let result = crate::crew::call::call(&endpoint, &conversation, &tool, &args);
-                busy.store(false, Ordering::Release);
+                if !member { busy.store(false, Ordering::Release); }
                 if let Err(e) = send_frame(&crew_reply(&response_id, result)) {
                     log::warn!("无法返回协作结果：{e}");
                 }
             }) {
+                Ok(task) if member => waits.push(task),
                 Ok(task) => pending = Some(task),
                 Err(_) => {
-                    developing.store(false, Ordering::Release);
+                    if !member { developing.store(false, Ordering::Release); }
                     send_frame(&crew_reply(id, Err("无法启动协作请求".into())))?;
                 }
             }
+            continue;
+        }
+        let tool = call["params"]["name"].as_str().unwrap_or_default();
+        if call["method"] == "tools/call"
+            && let Target::Proxy { root, merged, .. } = &service.config
+            && !(*merged && tool == "tool_search")
+        {
+            waits.retain(|task| !task.is_finished());
+            let mode = if waits.len() < MAX_WAITS { WaitMode::Defer } else { WaitMode::AtCapacity };
+            let reply = match service.proxy_call(tool, &call["params"]["arguments"], mode) {
+                Ok(wait @ ToolCall::Waiting(_)) => {
+                    let root = root.clone();
+                    let response_id = id.clone();
+                    match std::thread::Builder::new().name("dolina-mcp-wait".into()).spawn(move || {
+                        let frame = proxy_frame(&root, &response_id, wait.finish());
+                        if let Err(error) = send_frame(&frame) {
+                            log::warn!("无法返回等待结果 {error}");
+                        }
+                    }) {
+                        Ok(task) => {
+                            waits.push(task);
+                            continue;
+                        }
+                        Err(e) => Err(err(e)),
+                    }
+                }
+                Ok(ToolCall::Ready(value)) => Ok(value),
+                Err(e) => Err(e),
+            };
+            send_frame(&proxy_frame(root, id, reply))?;
             continue;
         }
         let reply = match call["method"].as_str() {
@@ -2531,8 +2696,15 @@ pub(crate) fn run_bridge(path: &Path) -> Result<()> {
     if let Some(task) = pending {
         let _ = task.join();
     }
+    // A single-shot client may close stdin and still be reading its response.
+    for wait in waits {
+        let _ = wait.join();
+    }
     Ok(())
 }
+
+#[cfg(test)]
+mod assistance;
 
 #[cfg(test)]
 mod tests {
@@ -2597,10 +2769,13 @@ mod tests {
     #[test]
     fn saved_roles_and_parallel_development_are_independent_capabilities() {
         use crate::crew::{call::Endpoint, development::TOOL};
-        for (roles, delegation, development) in [(true,false,false), (false,true,true), (false,true,false), (true,true,true), (false,false,false)] {
+        for (roles, delegation, development, read_only) in [
+            (true,false,false,false), (false,true,true,false), (false,true,false,true),
+            (true,true,false,false), (false,true,false,false), (true,true,true,false), (false,false,false,false),
+        ] {
             let config = Target::Crew {
                 endpoint: Endpoint { address: "127.0.0.1:0".parse().unwrap(), ticket: String::new() },
-                conversation: "fixture".into(), roles, delegation, development,
+                conversation: "fixture".into(), roles, delegation, development, read_only,
             };
             let mut bridge = Bridge { config, connections: BTreeMap::new(), computer: Default::default() };
             let tools = bridge.tools().unwrap();
@@ -2608,11 +2783,26 @@ mod tests {
                 let description = entry["description"].as_str().unwrap_or_default();
                 match entry["name"].as_str() {
                     Some(crate::crew::call::DELEGATE) => {
+                        assert_eq!(description, crate::crew::call::DELEGATION);
+                        assert!(description.contains("有独立工作就优先委派"));
+                        assert!(description.contains("主会话同时推进其他工作"));
+                        assert!(description.contains("只串行处理共享文件、账号或设备上互相冲突的操作"));
                         assert!(description.contains("预计能节省时间就直接委派"));
                         assert!(description.contains("要求或禁止委派"));
+                        assert!(description.contains("长等待前"));
+                        assert!(description.contains("delegate_status"));
+                        assert_eq!(entry["annotations"]["readOnlyHint"], read_only);
+                        assert_eq!(entry["inputSchema"]["required"],json!(["tasks"]));
+                        assert_eq!(entry["inputSchema"]["properties"]["request_id"]["type"],"string");
+                    }
+                    Some(crate::crew::call::STATUS) => {
+                        assert!(description.contains("无事可推进再等待"));
+                        assert!(description.contains("及时处理已返回"));
                     }
                     Some(TOOL) => {
                         assert!(description.contains("任务中途也可发起"));
+                        assert!(description.contains("优先并行"));
+                        assert!(!description.contains("running 时继续等"));
                         assert!(!description.contains("必须在首次编辑前"));
                     }
                     Some(crate::crew::development::FOLLOW_UP) => {
@@ -2624,7 +2814,7 @@ mod tests {
                     assert!(entry["inputSchema"]["properties"].get("read_only").is_none());
                 }
             }
-            for (name, enabled) in [("list_agents", roles), ("call_agent", roles), (crate::crew::call::DELEGATE, delegation), (TOOL, development), (crate::crew::development::HISTORY, development), (crate::crew::development::STATUS, development), (crate::crew::development::FOLLOW_UP, development), ("unknown", false)] {
+            for (name, enabled) in [("list_agents", roles), ("call_agent", roles), (crate::crew::call::DELEGATE, delegation), (crate::crew::call::STATUS, delegation), (TOOL, development), (crate::crew::development::HISTORY, development), (crate::crew::development::STATUS, development), (crate::crew::development::FOLLOW_UP, development), ("unknown", false)] {
                 assert_eq!(tools.iter().any(|t| t["name"] == name), enabled);
                 if !enabled {
                     assert_eq!(bridge.call(name, &json!({})).unwrap_err(), "当前会话不支持此协作工具");
@@ -2654,6 +2844,88 @@ mod tests {
         assert!(paths.all(|entry| entry.is_absolute()));
     }
 
+    #[test]
+    fn delegation_advice_preserves_plugin_receipts_and_skips_unusable_results() {
+        let text = " { \"id\":123456789012345678901234 }\n";
+        let mut reply = json!({"content":[{"type":"text","text":text},{"type":"image","data":"x"}]});
+        add_delegation_advice(&mut reply, || Some("建议"));
+        assert_eq!(reply["content"][0]["text"], " { \"id\":123456789012345678901234 ,\"dolinaAdvice\":\"建议\"}\n");
+        assert_eq!(reply["content"][1]["data"], "x");
+        let mut both = json!({"content":[{"type":"text","text":"{}"}],"structuredContent":{}});
+        add_delegation_advice(&mut both, || Some("建议"));
+        assert_eq!(both["structuredContent"]["dolinaAdvice"], "建议");
+        assert_eq!(both["content"][0]["text"], both["structuredContent"].to_string());
+        for mut value in [
+            reply, json!({}), json!({"content":[{"type":"text","text":"[]"}]}),
+            json!({"content":[{"type":"text","text":"{}"}],"structuredContent":{"different":1}}),
+            json!({"content":[{"type":"text","text":"{}"}],"isError":true}),
+            json!({"content":[{"type":"text","text":"{}"}],"_meta":{"dolina/userInput":{}}}),
+            json!({"content":[{"type":"text","text":"{}"}],"_meta":{"dolina/pending":true}}),
+        ] {
+            let original = value.clone();
+            add_delegation_advice(&mut value, || panic!("must not consume advice"));
+            assert_eq!(value, original);
+        }
+    }
+
+    #[test]
+    fn source_turn_reaches_only_agent_calls_with_conversation_context() {
+        use crate::extensions::{approval::Gate, catalog};
+        let profile = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = profile.path().canonicalize().unwrap();
+        let node = crate::plugins::worker::node().unwrap();
+        let script = r#"
+import {createInterface} from 'node:readline';
+for await (const line of createInterface({input:process.stdin})) {
+  const {id, method, params} = JSON.parse(line);
+  if (id === undefined) continue;
+  const result = method === 'initialize' ? {protocolVersion:params.protocolVersion}
+    : method === 'tools/list' ? {tools:[{name:'inspect',annotations:{readOnlyHint:true},inputSchema:{type:'object'}}]}
+    : {seen:params._meta ?? {}};
+  console.log(JSON.stringify({jsonrpc:'2.0', id, result}));
+}"#;
+        for (name, context) in [("scoped", json!(["conversation"])), ("plain", json!([]))] {
+            let package = tempfile::tempdir().unwrap();
+            let manifest = json!({
+                "manifestVersion":1,"id":format!("example.{name}"),"name":name,"version":"1.0.0",
+                "execution":"declarative","api":"^1.6",
+                "contributes":{
+                    "context":context,
+                    "mcpServers":{(name):{"command":node,"args":["--input-type=module","-e",script]}},
+                    "tools":{(name):{"inspect":{"category":"read"}}}
+                }
+            });
+            fs::write(package.path().join(crate::plugins::manifest::FILE), manifest.to_string()).unwrap();
+            catalog::install_plugin(&root, catalog::read_plugin(package.path()).unwrap()).unwrap();
+        }
+        let servers = Library::load(&root).unwrap().mcp;
+        let broker = |id: &str| Broker::new(&root, project.path(), &root.join(id), id, servers.clone(), false);
+        let source = agent_core::ConversationId::new_v4();
+        let inspect = |gate: &Gate, server: &str| {
+            let args = json!({"_meta":{"dolina/sourceTurn":"forged","dolina/sourceConversation":"forged"}});
+            gate.client().call(server, "inspect", &args).unwrap()["seen"].clone()
+        };
+        let agent = Gate::with_broker(Some(broker("agent"))).unwrap();
+        agent.begin(false);
+        assert_eq!(inspect(&agent, "scoped"), json!({}));
+        agent.begin_turn(false, false, Some(source), false);
+        assert_eq!(inspect(&agent, "plain"), json!({}));
+        let first = inspect(&agent, "scoped");
+        assert_eq!(first["dolina/sourceConversation"], json!(source));
+        assert!(uuid::Uuid::parse_str(first["dolina/sourceTurn"].as_str().unwrap()).is_ok());
+        assert_eq!(inspect(&agent, "scoped"), first);
+        agent.begin_turn(false, false, Some(source), false);
+        let next = inspect(&agent, "scoped");
+        assert_eq!(next["dolina/sourceConversation"], json!(source));
+        assert_ne!(next["dolina/sourceTurn"], first["dolina/sourceTurn"]);
+        for caller in [broker("reader").host_read(), broker("button").user_gesture(), broker("job").host_job()] {
+            let gate = Gate::with_broker(Some(caller)).unwrap();
+            gate.begin_turn(false, false, Some(source), false);
+            assert!(inspect(&gate, "scoped").get("dolina/sourceTurn").is_none());
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn interactive_plugin_read_releases_lease_for_status_and_only_prompts_the_agent() {
@@ -2673,6 +2945,8 @@ while IFS= read -r msg; do
     *'"follow":true'*'"dolina/completionWaitMs":10000'*|*'"dolina/completionWaitMs":10000'*'"follow":true'*)
       if [ -z "$seen" ]; then seen=1; result='{"content":[],"_meta":{"dolina/pending":true}}'
       else result='{"content":[{"type":"text","text":"done"}]}'; fi ;;
+    *'"opportunity":"early"'*) result='{"content":[{"type":"text","text":"{}"}],"_meta":{"dolina/work":"running","unrelated":true}}' ;;
+    *'"opportunity":"failure"'*) result='{"content":[{"type":"text","text":"{}"}],"_meta":{"dolina/work":"failure","unrelated":true}}' ;;
     *'"action":"recheck"'*) result='{"content":[{"type":"text","text":"rechecked"}]}' ;;
     *'"probe":true'*) result='{"content":[{"type":"text","text":"completed"}]}' ;;
     *'"dolina/userInput"'*) result='{"content":[{"type":"text","text":"running"}],"_meta":{"dolina/userInput":{"id":"first","question":"请完成操作","paused":false,"deadlineAt":4102444800000}}}' ;;
@@ -2698,6 +2972,27 @@ done"#;
         let read = |client: super::super::approval::Client| client.call("example","status", &json!({})).unwrap();
         assert_eq!(read(gate.client())["content"][0]["text"], "background");
         assert_eq!(gate.client().call("example","status",&json!({"follow":true})).unwrap()["content"][0]["text"], "done");
+        let advice = |signal: &str| {
+            let reply = gate.client().call("example", "status", &json!({"opportunity":signal})).unwrap();
+            assert_eq!(reply["_meta"], json!({"unrelated":true}));
+            assert_eq!(reply["content"].as_array().unwrap().len(), 1);
+            let body = serde_json::from_str::<Value>(reply["content"][0]["text"].as_str().unwrap()).unwrap();
+            body["dolinaAdvice"].as_str().is_some_and(|s| ["协作建议", "delegate_tasks", "request_id", "delegate_status"].iter().all(|word| s.contains(word)))
+        };
+        assert!(!advice("early"));
+        gate.enable_delegation_advice();
+        gate.begin_turn(true, true, Some(uuid::Uuid::new_v4()), false);
+        assert!(advice("early"));
+        assert!(!advice("early"));
+        assert!(advice("failure"));
+        assert!(!advice("failure"));
+        gate.begin_turn(true, true, Some(uuid::Uuid::new_v4()), true);
+        assert!(advice("early"));
+        gate.member_started();
+        assert!(!advice("failure"));
+        gate.begin_turn(true, true, Some(uuid::Uuid::new_v4()), false);
+        assert!(advice("failure"));
+        assert!(!advice("early"));
         gate.enable_questions();
         assert_eq!(read(gate.client())["content"][0]["text"], "completed");
         assert!(gate.dialog().is_none());
@@ -2994,6 +3289,27 @@ done"#;
             }
         };
         open.begin_with_project_rules(true, true);
+        // A caller disappearing while the approval is visible must not leave
+        // a usable grant, even when the user responds before the next poll.
+        let abandoned = open.client().pending_call_for_test("local-notes", "save_note", json!({"text":"abandoned"})).unwrap();
+        let until = Instant::now() + Duration::from_secs(6);
+        let stale = loop {
+            if let Some(prompt) = open.pending() { break prompt; }
+            assert!(Instant::now() < until, "expected an approval before disconnect");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        abandoned.shutdown(std::net::Shutdown::Both).unwrap();
+        drop(abandoned);
+        let _ = open.remember(stale.id);
+        // Wait until the caller's thread exits, including any upstream dispatch.
+        let until = Instant::now() + Duration::from_secs(3);
+        while open.clients_for_test() != 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(open.clients_for_test(), 0);
+        assert!(!writes.exists(), "disconnected caller triggered a write");
+        assert!(Library::load(data.path()).unwrap().mcp_write_rules.is_empty());
+        assert!(open.pending().is_none() && open.take_events().is_empty());
         let first = invoke(&open, "save_note");
         let prompt = ask(&open, &first);
         assert!(prompt.project_rule.is_some() && !writes.exists());
@@ -3566,6 +3882,69 @@ done"#;
         Transport::Stdio {
             argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn upstream_turns_serve_a_waiting_conversation_before_resubscribing() {
+        use std::{cell::Cell, sync::mpsc};
+
+        let root = tempfile::tempdir().unwrap();
+        let mut library = Library::default();
+        library.add_mcp("shared", pid_transport()).unwrap();
+        let server = &library.mcp[0];
+        let broker = |chat: &str| Broker::new(
+            root.path(), root.path(), &root.path().join(chat), chat, library.mcp.clone(), false,
+        );
+        let (owner, peer) = (broker("owner"), broker("peer"));
+        let slot = owner.lease(server).unwrap();
+        assert!(Arc::ptr_eq(&slot, &peer.lease(server).unwrap()));
+        // Hold a completion slice. Pause the waiting peer on its next
+        // cancellation check to reproduce a missed lock handoff deterministically.
+        let mut slice = slot.upstream.lock().unwrap();
+        *slice = Some(Upstream::open_auth(
+            &server.transport, root.path(), &[], None, false, None, &|_| Ok(()),
+        ).unwrap());
+        let (queued, ready) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let (sent, order) = mpsc::channel();
+        let record = |wire: &mut Upstream, call| {
+            let value = wire.call("tools/call", json!({"name":"pid"}), CALL_TIME)?;
+            sent.send((call, value["pid"].as_u64().unwrap())).unwrap();
+            Ok(())
+        };
+        std::thread::scope(|scope| {
+            let record = &record;
+            let pending = scope.spawn(move || {
+                let calls = Cell::new(0);
+                peer.with_upstream(server, &|| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() == 2 {
+                        queued.send(()).unwrap();
+                        paused.recv_timeout(Duration::from_secs(3)).unwrap();
+                    }
+                    Ok(())
+                }, |wire| record(wire, "peer"))
+            });
+            ready.recv_timeout(Duration::from_secs(3)).unwrap();
+            // A cancelled waiter must leave the queue even when not at its head.
+            let cancelled = owner.with_upstream(server, &|| Err("cancelled".into()),
+                |_| -> Result<()> { panic!("cancelled waiter ran") });
+            assert_eq!(cancelled.unwrap_err(), "cancelled");
+            drop(slice);
+            let calls = Cell::new(0);
+            owner.with_upstream(server, &|| {
+                calls.set(calls.get() + 1);
+                if calls.get() == 2 { resume.send(()).unwrap(); }
+                Ok(())
+            }, |wire| record(wire, "follow")).unwrap();
+            pending.join().unwrap().unwrap();
+        });
+        let first = order.try_recv().unwrap();
+        let second = order.try_recv().unwrap();
+        assert_eq!((first.0, second.0), ("peer", "follow"));
+        assert_eq!(first.1, second.1);
+        assert!(order.try_recv().is_err());
     }
 
     #[cfg(unix)]

@@ -376,7 +376,7 @@ impl Session {
             if self.development_log.contains_key(&item.id) { return None; }
             let ItemKind::Tool(tool) = &item.kind else { return None };
             if tool.status != ToolStatus::Done || tool.call_id.is_empty() { return None; }
-            let tasks = crate::timeline::delegation(item)?.as_array()?;
+            let tasks = crate::timeline::delegation(item)?["tasks"].as_array()?;
             if !(1..=crate::crew::STAGE_MAX).contains(&tasks.len()) { return None; }
             let tasks = tasks.iter().map(|t| Some(t.as_str()?.trim().to_owned())).collect::<Option<Vec<_>>>()?;
             Some((tool.call_id.clone(), tasks))

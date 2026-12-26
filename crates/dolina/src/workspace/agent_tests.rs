@@ -3608,6 +3608,11 @@ fn m4_recall_opens_citations_and_demotes_incorrect_memory(cx: &mut TestAppContex
     ];
     records.extend(output("memory", "mcp__dolina_memory__memory_search", answer));
     records.extend(output("kb", "mcp__dolina_knowledge__knowledge_search", serde_json::to_string(&hits).unwrap()));
+    for n in 0..94 {
+        let id = format!("tool-{n}");
+        records.push(incoming(json!({"type":"tool_execution_start","toolCallId":id,"toolName":"read","args":{"path":"test.txt"}})));
+        records.push(incoming(json!({"type":"tool_execution_end","toolCallId":id,"result":{"content":[],"details":{}},"isError":false})));
+    }
     records.push(incoming(json!({"type":"message_start","message":{"role":"assistant","content":[]}})));
     records.push(incoming(json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"已检查。"}],"stopReason":"stop"}})));
     records.push(incoming(json!({"type":"agent_end","messages":[]})));
@@ -3647,16 +3652,80 @@ fn m4_recall_opens_citations_and_demotes_incorrect_memory(cx: &mut TestAppContex
     window.simulate_resize(gpui_kit::size(px(900.), px(700.)));
     window.update(|window, cx| {
         window.render_frame(cx);
+        cx.set_reduce_motion(true);
+        assert!(window.try_find(("recall-toggle", user)).is_none());
+        window.click(("turn-detail", user), cx);
+        window.render_frame(cx);
+        assert!(window.find(("turn-detail", user)).visible());
+        let panel = window.find(("turn-stats", user)).bounds();
+        assert!(panel.size.height <= px(132.));
+        if !real {
+            assert_eq!(panel.size.height, px(132.));
+            let header = window.find(("turn-detail", user)).bounds();
+            let recall = window.find(("recall-toggle", user)).bounds();
+            let initial = window.find(("scroll-content", user)).bounds();
+            window.scroll(("turn-stats", user), gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-120.))), cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let scrolled = window.find(("scroll-content", user)).bounds();
+            assert_eq!(window.find(("turn-stats", user)).bounds(), panel);
+            assert_eq!(window.find(("turn-detail", user)).bounds(), header);
+            assert_eq!(window.find(("recall-toggle", user)).bounds().top() - recall.top(), scrolled.top() - initial.top());
+            assert!(scrolled.top() < initial.top(), "expected inner scroll, panel={panel:?} content={initial:?} after={scrolled:?}");
+            window.scroll(("turn-stats", user), gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., -250.)), cx);
+            window.render_frame(cx);
+            let end = window.find(("scroll-content", user)).bounds();
+            assert!(end.bottom() <= panel.bottom() + px(1.), "last tool must be visible, {end:?} vs {panel:?}");
+            window.scroll(("turn-stats", user), gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., 250.)), cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(("scroll-content", user)).bounds(), initial);
+            assert_eq!(window.find(("turn-stats", user)).bounds(), panel);
+            let thumb_x = panel.right() - px(4.);
+            window.drag(gpui_kit::point(thumb_x, panel.top() + px(8.)),
+                gpui_kit::point(thumb_x, panel.bottom() - px(2.)), cx);
+            window.render_frame(cx);
+            assert!(window.find(("scroll-content", user)).bounds().top() < initial.top());
+            window.click(("turn-stats", user), cx);
+            window.press("home", cx);
+            assert_eq!(window.find(("scroll-content", user)).bounds(), initial);
+            window.press("pagedown", cx);
+            assert!(window.find(("scroll-content", user)).bounds().top() < initial.top());
+            window.press("home", cx);
+            assert_eq!(window.find(("turn-detail", user)).bounds(), header);
+        }
         assert!(window.find(("recall-toggle", user)).visible());
         assert!(window.try_find(("recall-open-source", 0usize)).is_none());
         window.click(("recall-toggle", user), cx);
         window.render_frame(cx);
-        window.click(("recall-open-source", 0usize), cx);
-        window.click(("recall-flag", 0usize), cx);
+        let expanded = window.find(("turn-stats", user)).bounds();
+        assert!(expanded.size.height <= px(132.));
+        for id in [("recall-open-source", 0usize), ("recall-flag", 0usize)] {
+            let dy = expanded.center().y - window.find(id).bounds().center().y;
+            window.scroll(("turn-stats", user), gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), dy)), cx);
+            window.render_frame(cx);
+            assert!(expanded.contains(&window.find(id).bounds().center()));
+            window.click(id, cx);
+        }
         window.render_frame(cx);
         assert!(window.try_find(("recall-flag", 0usize)).is_none());
     });
     assert_eq!(cx.opened_url().as_deref(), Some(expected.as_str()));
+    if !real {
+        window.simulate_resize(gpui_kit::size(px(620.), px(560.)));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let header = window.find(("turn-detail", user)).bounds();
+            let panel = window.find(("turn-stats", user)).bounds();
+            assert_eq!(panel.size.height, px(132.));
+            window.scroll(("turn-stats", user), gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., -250.)), cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(("turn-detail", user)).bounds(), header);
+            assert!(window.find(("scroll-content", user)).bounds().bottom() <= panel.bottom() + px(1.));
+            window.click(("turn-detail", user), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("turn-stats", user)).is_none());
+        });
+    }
     let saved = memory::memories(&root).unwrap();
     assert_eq!(saved[0].status, memory::MemoryStatus::Candidate);
     assert!(saved[0].recall_feedback.is_some());
@@ -6161,6 +6230,9 @@ createInterface({{ input: process.stdin }}).on("line", line => {{
         let user = window.update(|_, cx| session.read(cx).items[before..].iter()
             .find(|item| matches!(item.kind, ItemKind::User { .. })).unwrap().id);
         window.update(|window, cx| {
+            window.render_frame(cx);
+            cx.set_reduce_motion(true);
+            window.click(("turn-detail", user), cx);
             window.render_frame(cx);
             assert!(window.find(("recall-toggle", user)).visible(), "{agent:?}: the reply shows which knowledge it used");
         });

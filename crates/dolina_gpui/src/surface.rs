@@ -123,6 +123,9 @@ pub enum CardDisplay {
     Append,
     /// A previous card already represents this call. Failed calls stay visible.
     Covered,
+    /// Show the completed receipt inside its expandable tool row, including
+    /// within a step group. The card factory runs only when the body is visible.
+    Inline,
 }
 
 /// Pure rendering decision. Earlier calls are restricted to this service and

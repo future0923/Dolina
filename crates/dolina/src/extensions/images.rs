@@ -218,15 +218,37 @@ fn valid_id(id: &str, hash_len: usize) -> bool {
         && matches!(ext, "png" | "jpg" | "webp" | "gif"))
 }
 
+fn image_record(line: &str) -> Option<(Origin, &str)> {
+    let (kind, id) = line.strip_prefix(MARK)?.split_once(' ')?;
+    let origin = match kind {
+        "read" => Origin::Read,
+        "capture" => Origin::Capture,
+        "tool" => Origin::Tool,
+        _ => return None,
+    };
+    valid_id(id, 64).then_some((origin, id))
+}
+
+/// Drivers flatten MCP text blocks, including the cache references appended by
+/// record(). Card policy and rendering need the original response, even after
+/// cached thumbnails expire. Leave all other text and the stored tool intact.
+pub(crate) fn card_output(output: &str) -> &str {
+    let mut body = output;
+    while let Some((prefix, last)) = body.trim_end().rsplit_once('\n') {
+        if image_record(last.trim()).is_none() { break; }
+        body = prefix.trim_end();
+    }
+    body
+}
+
 pub(crate) fn extract(root: &Path, output: &str) -> (String, Option<Origin>, Vec<PathBuf>) {
     let mut paths = Vec::new();
     let mut origin = None;
     let mut text = Vec::new();
     for line in output.lines() {
         let trimmed = line.trim();
-        let entry = if let Some((kind, id)) = trimmed.strip_prefix(MARK).and_then(|entry| entry.split_once(' ')) {
-            let kind = match kind { "read" => Some(Origin::Read), "capture" => Some(Origin::Capture), "tool" => Some(Origin::Tool), _ => None };
-            kind.zip(valid_id(id, 64).then(|| root.join("cache/tool-images").join(id)))
+        let entry = if let Some((kind, id)) = image_record(trimmed) {
+            Some((kind, root.join("cache/tool-images").join(id)))
         } else if let Some(old) = trimmed.strip_prefix(super::computer::SHOT_MARK) {
             let path = Path::new(old.trim());
             let dir = root.join("cache/computer-shots");
@@ -277,6 +299,18 @@ mod tests {
     }
 
     #[test]
+    fn card_output_only_removes_valid_trailing_cache_records() {
+        let json = "{\n  \"message\": \"[Dolina image] tool normal text\"\n}";
+        let id = "a".repeat(64);
+        let output = format!("{json}\r\n{MARK}tool {id}.jpg\n{MARK}capture {id}.webp\n");
+        assert_eq!(card_output(&output), json);
+        for text in [json, &format!("{output}warning"), &format!("{json}\n{MARK}tool ../../x.jpg"),
+            &format!("{json}\n{MARK}unknown {id}.jpg")] {
+            assert_eq!(card_output(text), text);
+        }
+    }
+
+    #[test]
     fn view_returns_real_images_and_independent_history() {
         let root = tempfile::tempdir().unwrap();
         fixture(&root.path().join("diagram.png"));
@@ -285,6 +319,7 @@ mod tests {
         record(root.path(), Origin::Read, &mut result);
         let output = result["content"].as_array().unwrap().iter().filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n");
         let (text, origin, paths) = extract(root.path(), &output);
+        assert_eq!(card_output(&output), text);
         assert_eq!(text, "diagram.png · 5×7 像素");
         assert_eq!(origin, Some(Origin::Read));
         assert_eq!(paths.len(), 1);

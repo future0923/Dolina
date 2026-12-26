@@ -497,6 +497,7 @@ impl Workspace {
     pub fn probe_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if cx.global::<AgentHost>().checking { return; }
         agents::reload_plugins();
+        self.refresh_plugin_delegates(cx);
         cx.global_mut::<AgentHost>().retain_provided();
         cx.global_mut::<AgentHost>().checking = true;
         for session in &self.open_sessions { session.update(cx, |session, cx| session.refresh_gate(cx)); }

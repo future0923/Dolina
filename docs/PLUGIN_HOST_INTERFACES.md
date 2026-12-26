@@ -6,6 +6,8 @@
 
 相关文档：[插件平台](PLUGIN_PLATFORM.md)、[Test Lab 总体设计](../../dolina-plugins/plugins/testlab/docs/TEST_LAB_DESIGN.md)、[Test Lab 实施规格](../../dolina-plugins/plugins/testlab/docs/TEST_LAB_IMPLEMENTATION.md)。
 
+[插件任务运行中请求协助](PLUGIN_TASK_ASSISTANCE.md)记录通用能力的分步验证计划。先复用已有通路，新增接口以验证结果为准。
+
 ## 实现进度（2026-12-12）
 
 原生页面已接入[服务视图、对话卡片、状态、设置和导航](PLUGIN_NATIVE_SDK.md#11-给已安装的服务提供原生视图)以及[项目目录、Git、本地快照和只读引用](PLUGIN_NATIVE_SDK.md#43-已实现的只读接口)。宿主只管目录、授权与资源身份，版本选择策略、数据库模式、断言和截图归属由插件决定。声明式 1.4 已有报告与环境声明，1.5 增加本机进程页面，Worker 1.9 已有扩展事项能力。见 [第二个声明式插件](../examples/plugins/project-check/dolina-plugin.json)。下表迁移项均须独立验收。
@@ -155,19 +157,38 @@
 "context": ["conversation", "project", "hostProcess"]
 ```
 
-插件声明后，宿主调用它的任何工具都在 `_meta` 里带上对应字段。
+插件声明后，宿主按调用来源在 MCP 的 `tools/call` 请求 `params._meta` 中提供可用的上下文。
 
 | 值 | `_meta` 字段 | 内容 |
 |---|---|---|
 | `conversation` | `dolina/sourceConversation` | 发起调用的对话 ID。用户在页面上点按钮时不带 |
+| `conversation` | `dolina/sourceTurn` | 有来源对话的 Agent 调用所在轮次的随机 UUID v4。同一轮内保持一致，同一对话开始下一轮时更换 |
 | `project` | `dolina/project` | `{"root": "/abs/project", "name": "示例项目", "dirs": ["/abs/project", "/abs/extra"]}`。`dirs` 是对话项目的全部目录，第一个是根目录 |
 | `hostProcess` | `dolina/hostProcess` | Dolina 主进程号，插件据此判断宿主是否还在 |
+
+宿主在 `begin_turn` 时为有来源对话的轮次生成标识。轮次停止或被替换后，旧调用不能读取新轮次的标识。按钮、宿主托管读取（`dolina/managedRead`）和后台任务均不带 `dolina/sourceTurn`。旧宿主可能只传对话 ID，插件须兼容缺少轮次标识的请求。
+
+插件可以结合来源对话、轮次和业务目标识别同一轮中的重复提交。同一轮可以包含多个独立操作，仍需逐项标识请求和核实结果。轮次标识不授予权限，也不能替代跨轮恢复所需的任务 ID。只读取宿主提供的 `params._meta`，忽略同名工具参数。
 
 `dolina/userGesture` 不需要声明，用户点击触发的调用一律带上。
 
 同时，宿主作为 MCP 客户端声明 `roots` 能力，对声明了 `project` 的插件服务和所有用户自己添加的本机 MCP 服务，在 `roots/list` 里返回同一组目录，目录变化时发送 `notifications/roots/list_changed`。
 
 安装审核为 `project` 列一行「读取对话所在项目的目录」，为 `conversation` 列一行「识别发起调用的对话」。
+
+#### 对话交付回执
+
+声明了 `conversation` 的插件可以在 Agent 的成功 MCP 调用结果顶层返回 `_meta["dolina/delivery"]`。写工具在新任务已登记时返回 `{"phase":"start","ids":["<任务 UUID>"]}`。只读工具在拿到终态证据后返回 `{"phase":"result","ids":["<任务 UUID>"]}`。一次开始只登记一个编号，一次读取最多 32 个。只认同一插件、来源对话及来源轮次内已登记的任务，重复登记不会清除已读状态。宿主消费这个字段，不把它作为模型指令。回执不提供授权或任务所有权。
+
+宿主结束本轮后向应用数据目录下的 `turn-receipts/<key>.json` 原子写入结果。键为对 `[pluginId,sourceConversation,sourceTurn]` 的紧凑 UTF-8 JSON 求 SHA-256 后的小写十六进制。记录包含 `key`、是否正常结束 `clean`、最后一次工具调用后有无完整回答 `answer`、选择的引擎与模型是否一致 `sameRoute`、本轮是否发生人工介入 `intervened` 和 `results`。每项含 `id`、是否读到结果 `reported`、回答是否引用编号 `referenced`。允许完整编号或本组唯一的前八位。记录不含回答原文、模型名、工具参数和项目内容。保存时尽力清理超过 365 天的旧记录。
+
+插件在后续读取时检查记录、所需编号和自身业务证据。当前轮尚未结束、旧宿主、记录缺失或不一致均须保留待核实状态。该接口只能核验对话内的交付过程，不能认定自然语言结论正确、设备未被外部操作或第三方实际执行的是指定构建。
+
+#### 工作进展与协作建议
+
+已在清单声明工具和 `conversation` 的插件，可以在成功的 MCP 回执顶层附带 `_meta["dolina/work"]`。取值 `independent` 表示发现独立工作，`running` 表示工作已在后台运行，`failure` 表示出现可查的失败。插件只报告事实，不指定成员、权限或分工。等待用户输入、桌面刷新、重复提交和无变化轮询不发信号。
+
+宿主只在已开放协作的交互主会话评估。首个 content 项须为不超过 128 KiB 的 JSON 对象文本，同时返回的 structuredContent 须与它一致。保留 `dolinaAdvice` 字段供宿主按需追加建议。已有同名字段或格式不合时跳过。每轮与普通任务的检查点共享提醒次数，早期一次、首次失败一次，实际开始委派后停止提醒。仅凭建议、工具声明或多端运行不能判断委派成功，核对成员生命周期、权限及结果回传。
 
 #### 主动提问与人工操作
 
@@ -182,6 +203,8 @@
 任务服务可为清单中声明的只读状态工具设置 `annotations.dolina.completionWait = true`，并声明 conversation 上下文。Agent 调用时，宿主通过 `_meta["dolina/completionWaitMs"]` 提供本次事件等待预算。只有主动等终态、发起会话匹配且没有显式短等待时，服务才按该预算订阅任务事件。预算用完仍在运行可返回普通状态和 `_meta["dolina/pending"] = true`。终态、错误、人工步骤、暂停和立即查询不带 pending。未收到预算时按原约定返回。
 
 宿主释放每段读取的连接锁，在同一工具调用中用相同参数续等，逐次检查会话、安装和工具授权。当前每段 10 秒，最多 27 段，达到上限将最新状态交给 Agent。任务启动后可先做其他工作，需要结果再等候。该机制不主动续写已结束的会话，也不重放启动或写入动作。进度展示继续走独立的只读客户端。
+
+合并 MCP 代理收到并发请求时，经宿主确认符合上述条件的只读等待可以延后回传。独立提供方的请求可先返回，调用方按 JSON-RPC 请求编号配对。当前每个桥接进程最多有四个此类等待，超限返回错误，普通操作仍按原路径处理。撤权后丢弃在途的受限结果。同一上游连接的单次交换仍串行。提供方有多项任务时，可用一个只读入口在任一任务有可处理变化时返回，分别保留各任务的续读位置。此时不要附带 pending。
 
 人工步骤只是默认做法。用户在对话里给出账号、验证码等信息，或要求 Agent 代做时，Agent 直接用插件工具完成，插件提示不能写成始终禁止。仍需等待本人操作时，把人工步骤绑定到已授权的只读状态查询。宿主只传控制信号，不向插件转发自由文本或凭据。
 

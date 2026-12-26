@@ -690,7 +690,7 @@ pub(crate) fn session_menu(session: &Entity<crate::session::Session>, cx: &App) 
 }
 
 fn count_label(session: &Entity<crate::session::Session>, cx: &App) -> String {
-    let Ok(library) = Library::load(&root()) else {
+    let Ok(library) = Library::for_display(&root()) else {
         return "扩展".into();
     };
     let state = session.read(cx);
@@ -725,9 +725,10 @@ fn count_label(session: &Entity<crate::session::Session>, cx: &App) -> String {
         + usize::from(library.memory && !selection.memory_off);
     let count = count
         + if state.link.is_some() { 0 } else {
-            crate::task_sources::agent_sources(&root(), &project)
+            let pages = crate::plugins::worker::pages::available_in(&library, Some(&project));
+            crate::task_sources::connected_targets(pages, &project)
                 .into_iter()
-                .filter(|(name, _)| !selection.mcp_off.contains(name))
+                .filter(|(name, _, _)| !selection.mcp_off.contains(name))
                 .count()
         };
     format!("扩展 {count}")

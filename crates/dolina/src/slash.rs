@@ -10,7 +10,9 @@ use crate::theme::{self, alpha};
 
 pub fn available(session: &Session, cx: &App) -> bool {
     session.agent.adapter().has_project_commands() || !suggestion_commands(session, cx).is_empty()
-        || !managed(session).is_empty()
+        || (session.group.is_none() && session.link.is_none()
+            && crate::plugins::declarative::offers_slash(&crate::extensions::root(), session.project(),
+                &session.extension_overrides.plugin_on))
 }
 
 pub fn managed(session: &Session) -> Vec<AgentCommand> {

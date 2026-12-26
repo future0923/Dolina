@@ -235,8 +235,8 @@ impl UnifiedConfig {
         self.providers.iter().find(|p| p.id == id)
     }
     pub fn why(&self, a: AgentKind, m: &ModelInfo) -> Option<&'static str> {
-        if let Some(native) = m.provider.strip_prefix("native:") {
-            return (native.split(':').next() != Some(a.descriptor().id)).then_some("仅限原生账号所属智能体");
+        if m.provider.starts_with("native:") {
+            return a.native_provider(&m.provider).is_none().then_some("仅限原生账号所属智能体");
         }
         let id = m.provider.strip_prefix("pg-")?;
         let Some(p) = self.provider(id) else {

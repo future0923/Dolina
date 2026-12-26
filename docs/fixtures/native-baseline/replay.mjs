@@ -42,6 +42,10 @@ for (const [index, {request, link, conversation}] of cases.entries()) {
       const current = {
         ...expected,
         run: {...expected.run, ...(plan ? {sourcePlan:plan} : {}),
+          // The archived attempts predate worker manifests and data baselines.
+          // Neither platform can contribute a verified code or build match.
+          codeSummary:{matched:0,changed:0,unknown:2},
+          baselines:{ios:{state:'unknown'},android:{state:'unknown'}},
           outcome:index === 0 ? 'assertion_failed' : 'passed', purpose:'regression', requiredChecks:[]},
         screenshots:{total:2,steps:2,cases:0,available:1+index,purged:1-index,reasons:{}},
         acceptance:{asserted:index===0?1:2,missing:0,missingChecks:[],unresolved:[],retried:0,

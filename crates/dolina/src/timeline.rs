@@ -5,6 +5,7 @@
 //! draws the whole group and the others draw nothing.
 
 mod command_watch;
+mod inline_card;
 pub(crate) mod step_group;
 pub(crate) mod step_plan;
 mod subagents;
@@ -19,7 +20,7 @@ use gpui_kit::component::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Element, ElementId, Entity, FocusHandle, Focusable as _,
+    AnyElement, App, AppContext as _, AvailableSpace, Bounds, ClipboardItem, ContentMask, Element, ElementId, Entity, FocusHandle, Focusable as _,
     FontWeight, GlobalElementId, HighlightStyle, Hsla, InspectorElementId, InteractiveElement as _, IntoElement,
     LayoutId, ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Style, Styled as _, TestSupportExt as _,
     Window, div, px, relative, size,
@@ -32,7 +33,7 @@ use agent_core::{ApprovalOutcome, ItemKind, Level, QuestionAnswer, QuestionKind,
 use crate::session::{Item, Session};
 use crate::agents::{self, AgentKind};
 use crate::theme::{self, color};
-use crate::widgets::{entrance, icon_button};
+use crate::widgets::{entrance, icon_button, reader_scrollbar, scroll_reader};
 use crate::workspace::Workspace;
 
 /// Widest the conversation column gets.
@@ -94,7 +95,7 @@ pub(crate) fn mcp_title(tool: &Tool) -> Option<(String, String)> {
         "dolina-automation" | "dolina_automation" => "自动化".to_owned(),
         "dolina" => "Dolina".to_owned(),
         other => crate::task_sources::agent_label(other)
-            .or_else(|| crate::extensions::plugin_service(other).map(|service| service.name))
+            .or_else(|| crate::extensions::with_plugin_service(other, |service| service.name.clone()))
             .unwrap_or_else(|| other.to_owned()),
     };
     let text = |key: &str| match &args[key] {
@@ -251,42 +252,100 @@ fn answered_question(tool: &Tool) -> Option<(SharedString, SharedString, Option<
 
 fn service_call(tool: &Tool) -> Option<(&str, ToolCall<'_>)> {
     let (server, method, args) = mcp_identity(tool)?;
+    Some((server, tool_call(tool, method, args)))
+}
+
+fn tool_call<'a>(tool: &'a Tool, method: &'a str, args: &'a Value) -> ToolCall<'a> {
     let state = match tool.status {
         ToolStatus::Pending => CallState::Pending,
         ToolStatus::Running => CallState::Running,
         ToolStatus::Done => CallState::Done,
         _ => CallState::Failed,
     };
-    Some((server, ToolCall { method, args, state, output: &tool.output }))
+    ToolCall { method, args, state, output: crate::extensions::images::card_output(&tool.output) }
 }
 
-fn card_display(project: &std::path::Path, items: &[Item], index: usize) -> CardDisplay {
+#[cfg(all(test, feature = "ui-test"))]
+thread_local! {
+    pub(crate) static CARD_DECISIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Card policies can inspect *both* sides of the current call. Keep small
+/// decisions in the owning session only, until any tool or turn boundary
+/// changes. Never retain an additional copy of a large grouped report.
+#[derive(Default)]
+pub(crate) struct CardCache {
+    scope: (std::path::PathBuf, u64),
+    rows: std::collections::HashMap<usize, CardDisplay>,
+}
+
+impl CardCache {
+    pub(crate) fn clear(&mut self) {
+        self.rows.clear();
+    }
+
+    #[cfg(all(test, feature = "ui-test"))]
+    pub(crate) fn seed_inline(&mut self, project: &std::path::Path, index: usize) {
+        self.rows.remove(&index);
+        self.resolve(project, index, || CardDisplay::Inline);
+    }
+
+    fn resolve(&mut self, project: &std::path::Path, index: usize, policy: impl FnOnce() -> CardDisplay) -> CardDisplay {
+        let revision = crate::extensions::library_change();
+        if self.scope.0 != project || self.scope.1 != revision {
+            self.clear();
+            self.scope = (project.to_owned(), revision);
+        }
+        if let Some(display) = self.rows.get(&index) {
+            return display.clone();
+        }
+        let display = policy();
+        if !matches!(&display, CardDisplay::Group(data) if data.len() > 4096) {
+            if self.rows.len() >= 1024 { self.clear(); }
+            self.rows.insert(index, display.clone());
+        }
+        display
+    }
+}
+
+fn card_display(session: &Session, index: usize) -> CardDisplay {
+    let items = &session.items;
     let Some(ItemKind::Tool(tool)) = items.get(index).map(|item| &item.kind) else {
         return CardDisplay::Default;
     };
-    let Some((server, call)) = service_call(tool) else { return CardDisplay::Default };
+    let Some((server, method, args)) = mcp_identity(tool) else { return CardDisplay::Default };
+    let project = session.project();
+    session.card_cache.borrow_mut().resolve(project, index, || {
+        let call = tool_call(tool, method, args);
+        card_policy(project, items, index, server, call)
+    })
+}
+
+fn card_policy<'a>(project: &std::path::Path, items: &'a [Item], index: usize, server: &str, call: ToolCall<'a>) -> CardDisplay {
+    #[cfg(all(test, feature = "ui-test"))]
+    CARD_DECISIONS.with(|count| count.set(count.get() + 1));
     let mut previous = items[..index].iter().rev()
         .take_while(|item| !matches!(item.kind, ItemKind::User { .. }))
         .filter_map(|item| {
             let ItemKind::Tool(prior) = &item.kind else { return None };
-            let (service, data) = service_call(prior)?;
-            crate::extensions::same_server(service, server).then_some(data)
+            let (service, method, args) = mcp_identity(prior)?;
+            crate::extensions::same_server(service, server).then(|| tool_call(prior, method, args))
         });
     let mut following = items[index+1..].iter()
         .take_while(|item| !matches!(item.kind, ItemKind::User { .. }))
         .filter_map(|item| {
             let ItemKind::Tool(next) = &item.kind else { return None };
-            let (service, data) = service_call(next)?;
-            crate::extensions::same_server(service, server).then_some(data)
+            let (service, method, args) = mcp_identity(next)?;
+            crate::extensions::same_server(service, server).then(|| tool_call(next, method, args))
         });
     crate::workspace::plugin_surface::card_display(project, server, call, &mut previous, &mut following)
 }
 
-fn render_recall(session: &Entity<Session>, index: usize, cx: &App) -> Option<AnyElement> {
+fn render_recall(session: &Entity<Session>, index: usize, cx: &App) -> Option<(String, AnyElement)> {
     use crate::extensions::{self, knowledge::{self, Hit}, memory::{self, Memory}};
     let state = session.read(cx);
     let next = state.items.get(index + 1);
-    if state.group.is_some() || next.is_some_and(|item| !matches!(item.kind, ItemKind::User { .. }))
+    if state.loading || state.group.is_some() || next.is_some_and(|item| !matches!(item.kind, ItemKind::User { .. }))
         || next.is_none() && state.is_running()
     {
         return None;
@@ -297,19 +356,17 @@ fn render_recall(session: &Entity<Session>, index: usize, cx: &App) -> Option<An
     let ItemKind::User { text } = &user.kind else { return None; };
     let (_, mut hits) = knowledge::split_context(text);
     let mut memories = Vec::<Memory>::new();
-    let mut known = None;
+    let mut recalled = std::collections::HashSet::new();
     for item in &items[start + 1..] {
         let ItemKind::Tool(tool) = &item.kind else { continue; };
         if tool.status != ToolStatus::Done || tool.output.len() > 256 * 1024 { continue; }
         match mcp_identity(tool) {
             Some(("dolina-memory" | "dolina_memory", "memory_search", _)) => {
-                let known = known.get_or_insert_with(|| memory::memories(&extensions::root()).unwrap_or_default());
+                let root = extensions::root();
                 for id in memory::ids_in(&tool.output) {
-                    if let Some(found) = known.iter().find(|entry| entry.id == id)
-                        && memories.len() < 20
-                        && !memories.iter().any(|entry| entry.id == id)
-                    {
-                        memories.push(found.clone());
+                    if memories.len() >= 20 { break; }
+                    if recalled.insert(id.clone()) && let Some(found) = memory::recalled(&root, &id) {
+                        memories.push(found);
                     }
                 }
             }
@@ -334,15 +391,16 @@ fn render_recall(session: &Entity<Session>, index: usize, cx: &App) -> Option<An
     let mut counts = vec![];
     if !memories.is_empty() { counts.push(format!("{} 条记忆", memories.len())); }
     if !hits.is_empty() { counts.push(format!("{} 段知识库", hits.len())); }
-    let label = format!("参考了 {}", counts.join(" · "));
+    let counts = counts.join(" · ");
+    let label = format!("检索到 {counts}");
     let id = user.id;
     let open = state.recall_open.contains(&id);
     let toggle = session.clone();
     let key_toggle = toggle.clone();
     let head = step_head(("recall-toggle", id))
+        .text_size(px(13.))
         .aria_label(label.clone())
         .aria_expanded(open)
-        .child(icon(Lucide::Brain).size(px(16.)))
         .child(label)
         .child(chevron(open, 1.))
         .on_click(move |_, _, cx| toggle.update(cx, |state, cx| state.toggle_recall(id, index, cx)))
@@ -353,7 +411,7 @@ fn render_recall(session: &Entity<Session>, index: usize, cx: &App) -> Option<An
             }
         });
     let mut block = v_flex().w_full().child(head);
-    if !open { return Some(block.into_any_element()); }
+    if !open { return Some((counts, block.into_any_element())); }
     let project = state.project().to_owned();
     let mut rows = Vec::new();
     for (position, memory) in memories.into_iter().enumerate() {
@@ -388,7 +446,7 @@ fn render_recall(session: &Entity<Session>, index: usize, cx: &App) -> Option<An
         })).into_any_element());
     }
     block = block.child(step_body(rows));
-    Some(block.into_any_element())
+    Some((counts, block.into_any_element()))
 }
 
 fn recall_row(kind: &'static str, text: String, source: String) -> impl gpui_kit::ParentElement + IntoElement {
@@ -449,7 +507,7 @@ pub(crate) fn launch_row(session: &Entity<Session>, window: &mut Window, cx: &mu
     };
     let Some((text, files, since, label)) = preview else { return div().into_any_element(); };
     let shown = entrance(since, ITEM_ENTRANCE, window, cx);
-    let tail = turn_tail(session, crate::session::TurnTail::Live { label, elapsed: since.map(|at| at.elapsed()) }, cx);
+    let tail = turn_tail(session, crate::session::TurnTail::Live { label, elapsed: since.map(|at| at.elapsed()) }, None, cx);
     div()
         .relative()
         .top(px((1. - shown) * 8.))
@@ -463,26 +521,27 @@ pub(crate) fn launch_row(session: &Entity<Session>, window: &mut Window, cx: &mu
 }
 
 /// One row of the virtual list.
-pub fn render_row(session: &Entity<Session>, index: usize, narrow: bool, window: &mut Window, cx: &mut App) -> AnyElement {
-    let (hidden, display, fork_note, note_first) = {
+pub(crate) fn render_row(session: &Entity<Session>, index: usize, narrow: bool, plan: &mut step_group::Plan, window: &mut Window, cx: &mut App) -> AnyElement {
+    let (hidden, display, span, fork_note, note_first) = {
         let conversation = session.read(cx);
-        let items = &conversation.items;
-        let display = card_display(conversation.project(), items, index);
+        let display = plan.display(conversation, index);
+        let span = plan.locate(conversation, index);
         let hidden = display == CardDisplay::Covered
-            || step_group::locate(conversation, index).is_some_and(|span| span.head != index);
+            || span.is_some_and(|span| span.head != index);
         let fork_note = conversation.fork_origin().filter(|_| conversation.fork_note_row() == Some(index))
             .map(|origin| if origin.from_message { format!("从「{}」分叉，原对话保持不变", origin.title) }
                 else { format!("复制自「{}」，之后两边互不影响", origin.title) });
-        (hidden, display, fork_note, conversation.fork_origin().is_some_and(|origin| origin.inherited_turns == 0))
+        (hidden, display, span, fork_note, conversation.fork_origin().is_some_and(|origin| origin.inherited_turns == 0))
     };
+    let mut recall = render_recall(session, index, cx);
     let tail = {
         let state = session.read(cx);
         // A running step group already says what the turn is doing; the wait line would repeat it.
-        let grouped = state.is_running() && step_group::locate(state, index).is_some_and(|span| span.end == index);
+        let grouped = state.is_running() && span.is_some_and(|span| span.end == index);
         state.turn_tail(index).filter(|tail| !(grouped && matches!(tail, crate::session::TurnTail::Live { .. })))
-    }.map(|tail| turn_tail(session, tail, cx));
+    }.map(|tail| turn_tail(session, tail, recall.take(), cx));
     let changes = crate::review::render_turn_changes(session, index, cx);
-    if hidden && fork_note.is_none() && tail.is_none() && changes.is_none() {
+    if hidden && fork_note.is_none() && tail.is_none() && changes.is_none() && recall.is_none() {
         return div().into_any_element();
     }
     let (is_last, born, starts_turn, leaving) = {
@@ -518,17 +577,16 @@ pub fn render_row(session: &Entity<Session>, index: usize, narrow: bool, window:
         if let Some(note) = note { row = row.child(note.mb(px(if hidden { 0. } else { 10. }))); }
         None
     } else { note };
-    let recall = render_recall(session, index, cx);
-    row.when(!hidden, |row| row.child(render_item(session, index, display, narrow, window, cx)))
+    row.when(!hidden, |row| row.child(render_item(session, index, display, span.map(|s| (s, &*plan)), narrow, window, cx)))
         .when(!hidden, |row| row.children(command_watch::cue(session, index, narrow, window, cx)))
-        .when_some(recall, |row, recall| row.child(div().mt(px(10.)).child(recall)))
+        .when_some(recall, |row, (_, recall)| row.child(div().mt(px(10.)).child(recall)))
         .children(changes)
         .when_some(tail, |row, tail| row.child(div().when(!hidden, |this| this.mt(px(10.))).child(tail)))
         .when_some(note, |row, note| row.child(note.mt(px(if hidden { 0. } else { 10. }))))
         .into_any_element()
 }
 
-fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, narrow: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, group: Option<(step_plan::Span, &step_group::Plan)>, narrow: bool, window: &mut Window, cx: &mut App) -> AnyElement {
     let session_ref = session.read(cx);
     let Some(item) = session_ref.items.get(index) else {
         return div().into_any_element();
@@ -551,8 +609,8 @@ fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, na
                 .on_click(move |_, _, cx| session.update(cx, |state, cx| state.handle_failure(id, cx))))))
             .into_any_element();
     }
-    if let Some(span) = step_group::locate(session_ref, index).filter(|span| span.head == index) {
-        return step_group::row(session, span, window, cx);
+    if let Some((span, plan)) = group.filter(|(span, _)| span.head == index) {
+        return step_group::row(session, span, plan, window, cx);
     }
     let motion = entrance(item.toggled, TOGGLE_DURATION, window, cx);
     let fold = Fold::new(item.expanded, item.toggled, cx.reduce_motion());
@@ -581,33 +639,42 @@ fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, na
             if let Some((question, answer, at)) = answered_question(tool) {
                 return message_bubble(id, answer, vec![], session, false, Some((question, at)), window, cx);
             }
-            let expand = StepLayout { expanded: item.expanded, fresh_lines: item.fresh_lines, narrow };
+            let expand = StepLayout {
+                expanded: item.expanded, fresh_lines: item.fresh_lines, narrow,
+                inline: display == CardDisplay::Inline && tool.status == ToolStatus::Done,
+            };
             if matches!(display, CardDisplay::Append | CardDisplay::Replace | CardDisplay::Group(_))
                 && tool.status == ToolStatus::Done
-                && let Some((server, method, _)) = mcp_identity(tool)
+                && let Some((server, call)) = service_call(tool)
             {
-                let (server, method) = (server.to_owned(), method.to_owned());
+                let (server, method) = (server.to_owned(), call.method.to_owned());
                 let output = match &display {
                     CardDisplay::Group(group) => group.clone(),
-                    _ => tool.output.clone(),
+                    _ => call.output.to_owned(),
                 };
                 let project = session_ref.project().to_owned();
-                let tool = tool.clone();
+                let panel = item.images_panel;
+                let mut step_tool = (display == CardDisplay::Append).then(|| tool.clone());
                 if let Some(card) = crate::workspace::plugin_surface::conversation_card(format!("plugin-card-{:?}-{id}", session.entity_id()), &project, &server, &method, &output, window, cx) {
-                    if display == CardDisplay::Append {
-                        let step = tool_row(session,id,&tool,expand,step_kind(&tool.name),&[&tool],fold,window,cx);
+                    if let Some(mut step_tool) = step_tool.take() {
+                        step_tool.output = output;
+                        let step = tool_row(session,id,&step_tool,expand,step_kind(&step_tool.name),&[&step_tool],fold,window,cx);
                         return v_flex().w_full().gap(px(14.)).child(step).child(card).into_any_element();
                     }
                     return card;
                 }
-                return tool_row(session,id,&tool,expand,step_kind(&tool.name),&[&tool],fold,window,cx);
+                // A provider may decline a malformed receipt. Keep the normal
+                // tool and image panel available in that case.
+                let state = session.read(cx);
+                let Some(ItemKind::Tool(tool)) = state.items.get(index).filter(|item| item.id == id).map(|item| &item.kind) else {
+                    return div().into_any_element();
+                };
+                return tool_with_images(session, id, tool, expand, panel, fold, window, cx);
             }
             if let Some((name, task)) = crew_call(tool) {
                 return crew_step(session, item, tool, &name, &task, fold, window, cx);
             }
-            if let Some(name) = tool.input["dolina_subagent"]["name"].as_str()
-                .or_else(|| (matches!(tool.name.as_str(), "Agent" | "Task")).then(|| tool.input["subagent_type"].as_str()).flatten())
-            {
+            if let Some(name) = crate::session::native_member_name(tool) {
                 return subagent_step(session, item, tool, name, fold, window, cx);
             }
             if tool.name == "view_image" && tool.input["paths"].is_array() && mcp_identity(tool).is_none() {
@@ -621,21 +688,7 @@ fn render_item(session: &Entity<Session>, index: usize, display: CardDisplay, na
                 }
             }
             if crate::extensions::images::has_records(&tool.output) {
-                let (clean, origin, paths) = crate::extensions::images::extract(&crate::extensions::root(), &tool.output);
-                let mut tool = tool.clone();
-                tool.output = clean;
-                if let Some(origin) = origin {
-                    let (open, changed) = item.images_panel.map_or((false, None), |(open, at)| (open, Some(at)));
-                    let images = image_step(session, id, origin, &paths, open, Fold::new(open, changed, cx.reduce_motion()));
-                    if origin == crate::extensions::images::Origin::Read && tool.status == ToolStatus::Done
-                        && mcp_identity(&tool).is_some_and(|(server, name, _)| image_server(server) && name == "view_image")
-                    {
-                        return images;
-                    }
-                    let step = tool_row(session, id, &tool, expand, step_kind(&tool.name), &[&tool], fold, window, cx);
-                    return v_flex().w_full().gap(px(8.)).child(step).child(images).into_any_element();
-                }
-                return tool_row(session, id, &tool, expand, step_kind(&tool.name), &[&tool], fold, window, cx);
+                return tool_with_images(session, id, tool, expand, item.images_panel, fold, window, cx);
             }
             let kind = if item.watch.is_some() { StepKind::Run } else { step_kind(&tool.name) };
             tool_row(session, id, tool, expand, kind, &[tool], fold, window, cx)
@@ -830,12 +883,13 @@ impl Fold {
             Rc::new(move |_, _, _| px(14. + 26. * count as f32 + 2. * count.saturating_sub(1) as f32)))
     }
 
-    fn text(self, body: AnyElement, text: SharedString, font_size: f32, line_height: f32, family: Option<SharedString>) -> AnyElement {
-        self.body(body, Rc::new(move |width, window, style| {
+    fn output(self, region: TimelineScroll, text: SharedString, font_size: f32, line_height: f32, family: Option<SharedString>) -> AnyElement {
+        let height = region.height;
+        self.body(step_body(vec![region.into_any_element()]), Rc::new(move |width, window, style| {
             let mut style = style.clone();
             if let Some(family) = &family { style.font_family = family.clone(); }
-            let rows = wrapped_rows(window, &style, &text, px(font_size), width - px(25.));
-            px(14. + line_height * rows as f32)
+            let rows = wrapped_rows(window, &style, &text, px(font_size), width - px(35.));
+            px(14. + (line_height * rows as f32).min(height))
         }))
     }
 }
@@ -1094,19 +1148,82 @@ fn message_editor(source: &Entity<Session>, edit: &crate::session::MessageEdit, 
         .into_any_element()
 }
 
-fn step_head(id: impl Into<gpui_kit::ElementId>) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
+type StepButton = gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>>;
+
+fn step_button(id: impl Into<ElementId>) -> StepButton {
     h_flex()
         .id(id)
         .test_support()
         .role(Role::Button).tab_index(0)
         .w_full()
+        .min_w_0()
         .min_h(px(24.))
         .gap(px(9.))
         .text_size(px(14.))
-        .text_color(color(theme::MUTED))
         .cursor_pointer()
+}
+
+fn step_head(id: impl Into<ElementId>) -> StepButton {
+    step_button(id)
+        .text_color(color(theme::MUTED))
         .hover(|style| style.text_color(color(theme::TEXT_2)))
         .focus_visible(|style| style.text_color(color(theme::TEXT)).bg(color(theme::HOVER)))
+}
+
+const STEP_REST: theme::Tone = theme::Tone::new(0x898990, 0x96969b);
+const STEP_ACTIVE: theme::Tone = theme::Tone::new(0xffffff, 0x101012);
+
+/// Keep hover and keyboard focus local to the rendered row. Its timing and
+/// chevron always occupy the same space, including on a truncated command.
+#[derive(IntoElement)]
+struct Disclosure {
+    id: ElementId,
+    build: Box<dyn FnOnce(StepButton, f32) -> StepButton>,
+}
+
+impl gpui_kit::RenderOnce for Disclosure {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui_kit::base::motion::{Transition, transition};
+        let key = ElementId::NamedChild(self.id.clone().into(), "step-interaction".into());
+        let state = window.use_keyed_state(key, cx, |_, cx| (false, cx.focus_handle().tab_index(0).tab_stop(true)));
+        let (hovered, focus) = state.read(cx).clone();
+        let active = hovered || (window.last_input_was_keyboard() && focus.is_focused(window));
+        let alpha = transition(self.id.clone(), if active { 1. } else { 0. },
+            Transition::new(Duration::from_millis(120)).ease(|t| ease(t, [0.25, 0.1, 0.25, 1.])), window, cx);
+        let button = step_button(self.id)
+            .track_focus(&focus)
+            .text_color(color(STEP_REST).blend(theme::alpha(STEP_ACTIVE, alpha)))
+            .rounded(px(6.))
+            .focus_visible(|style| style.bg(color(theme::MAIN)).shadow(vec![gpui_kit::BoxShadow {
+                color: color(theme::ACCENT), offset: gpui_kit::point(px(0.), px(0.)),
+                blur_radius: px(0.), spread_radius: px(2.), inset: false,
+            }]))
+            .on_hover(move |over, _, cx| state.update(cx, |state, cx| {
+                state.0 = *over;
+                cx.notify();
+            }));
+        (self.build)(button, alpha)
+    }
+}
+
+fn disclosure(id: impl Into<ElementId>, build: impl FnOnce(StepButton, f32) -> StepButton + 'static) -> AnyElement {
+    Disclosure { id: id.into(), build: Box::new(build) }.into_any_element()
+}
+
+fn tool_disclosure(
+    key: &'static str, session: &Entity<Session>, id: u64, open: bool,
+    build: impl FnOnce(StepButton, f32) -> StepButton + 'static,
+) -> AnyElement {
+    let session = session.clone();
+    disclosure((key, id), move |header, alpha| {
+        // GPUI sends a click on Enter/Space key-up for the focused button.
+        let header = header.aria_expanded(open).on_click(toggle(&session, id));
+        build(header, alpha)
+    })
+}
+
+fn disclosure_chevron(angle: f32, alpha: f32) -> Icon {
+    chevron(true, angle).text_color(theme::alpha(theme::FAINT, alpha))
 }
 
 /// A right chevron that turns down as its step opens. `motion` is how far the last toggle has come, 0 to 1.
@@ -1143,6 +1260,7 @@ fn step_body(children: Vec<AnyElement>) -> AnyElement {
 #[derive(Clone, Copy)]
 struct StepLayout {
     expanded: bool,
+    inline: bool,
     fresh_lines: Option<(usize, Instant)>,
     narrow: bool,
 }
@@ -1196,6 +1314,7 @@ fn tool_row(
         _ => None,
     });
     let step = match kind {
+        _ if layout.inline => inline_card::row(session, id, tool, expanded, fold, None, cx),
         StepKind::Browse => browse_step(session, id, expanded, fold, members, cx),
         StepKind::Edit => edit_step(session, id, expanded, fold, members, cx),
         StepKind::Run => run_step(session, id, tool, layout, fold, window, cx),
@@ -1323,11 +1442,16 @@ fn step_contents(lit: bool) -> gpui_kit::Div {
 }
 
 fn tool_header(
-    id: u64, running: bool, open: bool, session: &Entity<Session>,
+    id: u64, running: bool, open: bool, session: &Entity<Session>, angle: f32,
+    meta: Option<(ToolStatus, Option<u64>)>,
     contents: impl Fn(bool) -> AnyElement + 'static,
 ) -> AnyElement {
     let contents = if running { running_line(("tool-sweep", id), contents) } else { contents(false) };
-    step_head(("step", id)).aria_expanded(open).on_click(toggle(session, id)).child(contents).into_any_element()
+    tool_disclosure("step", session, id, open, move |header, alpha| {
+        header.child(contents)
+            .children(meta.and_then(|(status, duration)| step_meta(status, duration, alpha)))
+            .child(disclosure_chevron(angle, alpha))
+    })
 }
 
 fn any_running(members: &[&Tool]) -> bool {
@@ -1355,7 +1479,7 @@ fn browse_step(session: &Entity<Session>, id: u64, open: bool, fold: Fold, membe
     let chips: Vec<String> = members.iter().take(3).map(|tool| chip_text(tool)).collect();
     let wrap = session.read(cx).link.is_some();
     let font = mono(cx);
-    let head = tool_header(id, running, open, session, move |lit| {
+    let head = tool_header(id, running, open, session, fold.angle, None, move |lit| {
         step_contents(lit)
             .child(icon(Lucide::Eye).size(px(16.)).text_color(step_tint(lit, theme::FAINT)))
             .child(div().flex_none().child(title.clone()))
@@ -1364,7 +1488,6 @@ fn browse_step(session: &Entity<Session>, id: u64, open: bool, fold: Fold, membe
                     .when(wrap, |chip| chip.max_w_full().whitespace_nowrap().overflow_hidden().text_ellipsis())
                     .text_color(step_tint(lit, theme::TEXT_2)).text_size(px(12.)).child(text)
             })))
-            .child(chevron(true, fold.angle).text_color(step_tint(lit, theme::FAINT)))
             .into_any_element()
     });
     let body = (fold.height > 0.).then(|| {
@@ -1435,9 +1558,8 @@ fn edit_step(session: &Entity<Session>, id: u64, open: bool, fold: Fold, members
     let failure = move |lit| div().flex_none().text_size(px(12.5))
         .text_color(step_tint(lit, theme::RED)).child("有失败");
     let head = if running {
-        tool_header(id, true, open, session, move |lit| content(lit)
-            .when(failed, |row| row.child(failure(lit)))
-            .child(chevron(true, fold.angle).text_color(step_tint(lit, theme::FAINT))).into_any_element())
+        tool_header(id, true, open, session, fold.angle, None, move |lit| content(lit)
+            .when(failed, |row| row.child(failure(lit))).into_any_element())
     } else {
         step_head(("step", id)).aria_expanded(open).on_click(toggle(session, id))
             .child(content(false).children(counts).when(failed, |row| row.child(failure(false)))
@@ -1465,33 +1587,151 @@ fn edit_step(session: &Entity<Session>, id: u64, open: bool, fold: Fold, members
     v_flex().w_full().child(head).children(body).into_any_element()
 }
 
-fn step_meta(tool: &Tool) -> Option<AnyElement> {
-    match tool.status {
-        ToolStatus::Pending | ToolStatus::Running => None,
-        ToolStatus::Stopped => Some(div().flex_none().text_size(px(12.5)).text_color(color(theme::FAINT)).child("已停止").into_any_element()),
-        ToolStatus::Failed => Some(
-            div()
-                .flex_none()
-                .text_size(px(12.5))
-                .text_color(color(theme::RED))
-                .child(match tool.duration_ms {
-                    Some(ms) => format!("✕ {}", format_ms(ms)),
-                    None => "✕ 失败".to_string(),
-                })
-                .into_any_element(),
-        ),
-        ToolStatus::Done => tool.duration_ms.map(|ms| {
-            div().flex_none().text_size(px(12.5)).text_color(color(theme::GREEN)).child(format!("✓ {}", format_ms(ms))).into_any_element()
-        }),
-        ToolStatus::AwaitingApproval | ToolStatus::Denied => None,
+fn command_duration(ms: u64) -> String {
+    match ms {
+        0..1000 => format!("{ms} 毫秒"),
+        1000..60000 if ms % 1000 != 0 => format!("{:.1} 秒", ms as f64 / 1000.),
+        _ => format_ms(ms),
     }
 }
+
+/// Grouped commands already describe failures and interruptions in the verb.
+fn command_timing(status: ToolStatus, duration: Option<u64>, alpha: f32) -> Option<AnyElement> {
+    let ms = duration?;
+    let (tone, mark) = match status {
+        ToolStatus::Done => (theme::GREEN, "✓ "),
+        ToolStatus::Failed => (theme::RED, ""),
+        ToolStatus::Stopped => (theme::FAINT, ""),
+        _ => return None,
+    };
+    Some(div().flex_none().text_size(px(12.5)).opacity(alpha).text_color(color(tone))
+        .child(format!("{mark}{}", command_duration(ms))).into_any_element())
+}
+
+/// Keep failures visible even with the pointer outside the row.
+fn step_meta(status: ToolStatus, duration: Option<u64>, alpha: f32) -> Option<AnyElement> {
+    let meta = h_flex().flex_none().text_size(px(12.5));
+    match status {
+        ToolStatus::Stopped => Some(meta.text_color(color(theme::FAINT)).child("已停止").into_any_element()),
+        ToolStatus::Failed => Some(meta.gap(px(4.)).text_color(color(theme::RED))
+            .child(if duration.is_some() { "✕" } else { "✕ 失败" })
+            .children(command_timing(status, duration, alpha))
+            .into_any_element()),
+        _ => command_timing(status, duration, alpha),
+    }
+}
+
+/// One bounded region per timeline item. The header and actions stay outside.
+#[derive(IntoElement)]
+struct TimelineScroll {
+    key: String,
+    id: ElementId,
+    label: &'static str,
+    height: f32,
+    content: gpui_kit::Div,
+}
+
+impl TimelineScroll {
+    fn item(session: &Entity<Session>, id: (&'static str, u64), label: &'static str, height: f32, content: gpui_kit::Div) -> Self {
+        let key = format!("{}-{}-{}", id.0, session.entity_id().as_u64(), id.1);
+        Self { key, id: id.into(), label, height, content }
+    }
+
+    fn named(key: String, label: &'static str, content: gpui_kit::Div) -> Self {
+        Self { id: SharedString::from(key.clone()).into(), key, label, height: OUTPUT_HEIGHT, content }
+    }
+}
+
+pub(crate) fn member_output(key: String, content: gpui_kit::Div) -> impl IntoElement {
+    TimelineScroll::named(key, "成员输出", content)
+}
+
+impl gpui_kit::RenderOnce for TimelineScroll {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let key = self.key;
+        let scroll = window.use_keyed_state(key.clone(), cx, |_, _| gpui_kit::ScrollHandle::new()).read(cx).clone();
+        let keys = scroll.clone();
+        let content = self.content.w_full().pr(px(10.));
+        #[cfg(all(test, feature = "ui-test"))]
+        let content = content.id(match &self.id {
+            ElementId::NamedInteger(_, n) => ElementId::from(("scroll-content", *n)),
+            _ => SharedString::from(format!("{key}-content")).into(),
+        }).test_support();
+        let viewport = div().id(self.id).test_support().max_h(px(self.height)).overflow_y_scroll()
+                .track_scroll(&scroll).tab_index(0).role(Role::Region).aria_label(self.label)
+                .focus_visible(|style| style.shadow(vec![gpui_kit::BoxShadow {
+                    color: color(theme::FAINT), offset: gpui_kit::point(px(0.), px(0.)),
+                    blur_radius: px(0.), spread_radius: px(1.), inset: false,
+                }]))
+                .on_key_down(move |event, window, cx| scroll_reader(event, &keys, window, cx))
+                .child(content);
+        // Participate in the parent MessageScroller's gesture ownership. The
+        // inner viewport claims the wheel only when it actually overflows.
+        div().relative().w_full()
+            .child(gpui_kit::base::ScrollBounce::new(SharedString::from(format!("timeline-scroll-{key}")), &scroll, viewport).enabled(false))
+            .child(reader_scrollbar(&scroll))
+    }
+}
+
+const COMMAND_PREVIEW_LINES: usize = 2;
+const COMMAND_PREVIEW_LINE: f32 = 12.5 * 1.65;
+
+struct CommandTip {
+    command: SharedString,
+    scroll: gpui_kit::ScrollHandle,
+}
+
+impl gpui_kit::Render for CommandTip {
+    fn render(&mut self, window: &mut Window, cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+        let size = window.viewport_size();
+        let body = div().id("command-tip-body").test_support().w_full()
+            .max_h((size.height * 0.55).min(px(360.)) - px(22.))
+            .overflow_y_scroll().track_scroll(&self.scroll)
+            .font_family(mono(cx)).text_size(px(12.5)).line_height(px(20.)).text_color(color(theme::TEXT_2))
+            .child(gpui_kit::base::SelectableText::new("command-tip-text", self.command.clone()));
+        div().id("command-tip").test_support().occlude().w((size.width - px(24.)).min(px(620.)))
+            .px(px(12.)).py(px(10.)).border_1().border_color(color(theme::LINE))
+            .rounded(px(8.)).bg(color(theme::RAISED_2))
+            .shadow(vec![gpui_kit::BoxShadow { color: theme::shadow(0.2, 0.2),
+                offset: gpui_kit::point(px(0.), px(4.)), blur_radius: px(16.), spread_radius: px(0.), inset: false }])
+            .child(div().relative().w_full()
+                .child(gpui_kit::base::ScrollBounce::new("command-tip-scroll", &self.scroll, body).enabled(false))
+                .child(reader_scrollbar(&self.scroll)))
+    }
+}
+
+/// Measure at the actual column width, so short commands don't open a tooltip.
+fn command_preview(id: u64, command: SharedString, cx: &App) -> impl IntoElement {
+    let width = Rc::new(std::cell::Cell::new(px(0.)));
+    let measured = width.clone();
+    let full = command.clone();
+    div().w_full().min_w_0()
+        .on_children_prepainted(move |children, _, _| {
+            if let Some(row) = children.first() { measured.set(row.size.width); }
+        })
+        .child(div().id(("command-preview", id)).test_support().w_full().min_w_0()
+            .font_family(mono(cx)).text_size(px(12.5)).line_height(px(COMMAND_PREVIEW_LINE))
+            .text_color(color(theme::TEXT_2)).overflow_hidden().text_ellipsis().line_clamp(COMMAND_PREVIEW_LINES)
+            .max_h(px(COMMAND_PREVIEW_LINE * COMMAND_PREVIEW_LINES as f32))
+            .hoverable_tooltip(move |window, cx| {
+                let mut style = window.text_style();
+                style.font_family = mono(cx);
+                if wrapped_rows(window, &style, &full, px(12.5), width.get()) <= COMMAND_PREVIEW_LINES {
+                    return cx.new(|_| gpui_kit::Empty).into();
+                }
+                cx.new(|_| CommandTip { command: full.clone(), scroll: gpui_kit::ScrollHandle::new() }).into()
+            })
+            .child(gpui_kit::base::SelectableText::new(("command-text", id), command)))
+}
+
+const OUTPUT_HEIGHT: f32 = 180.;
+const COMMAND_LINE_HEIGHT: f32 = 12.5 * 1.75;
 
 fn run_step(
     session: &Entity<Session>,
     id: u64,
     tool: &Tool,
-    StepLayout { expanded, fresh_lines, narrow }: StepLayout,
+    StepLayout { expanded, fresh_lines, narrow, .. }: StepLayout,
     fold: Fold,
     window: &mut Window,
     cx: &App,
@@ -1501,46 +1741,35 @@ fn run_step(
     let command = command_of(tool);
     let font = mono(cx);
     let label = if let Some(watch) = watch { watch.label() } else if running { "正在运行" } else if tool.status == ToolStatus::Pending { "等待运行" } else { "运行了" };
-    let contents = move |lit| step_contents(lit)
+    let gap = px(if watch.is_none() { 9. } else if narrow { 6. } else { 8. });
+    let contents = move |lit| step_contents(lit).gap(gap)
         .child(icon(Lucide::SquareTerminal).size(px(16.)).text_color(step_tint(lit, theme::FAINT)))
         .child(div().flex_none().child(label))
-        .child(
-            div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
-                .font_family(font.clone()).text_size(px(13.))
-                .text_color(step_tint(lit, theme::TEXT_2)).child(command.clone()),
-        );
-    let keyboard = session.clone();
-    let header = step_head(("step", id)).aria_expanded(expanded).on_click(toggle(session, id))
-        .on_key_down(move |event, _, cx| if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-            cx.stop_propagation();
-            keyboard.update(cx, |s, cx| s.toggle_expanded(id, cx));
-        });
-    let head = if let Some(watch) = watch {
-        let gap = px(if narrow { 6. } else { 8. });
-        let row = if running {
-            h_flex().min_w_0().child(running_line(("tool-sweep", id), move |lit| {
-                contents(lit).gap(gap).into_any_element()
-            }))
-        } else {
-            contents(false)
+        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
+            .font_family(font.clone()).text_size(px(13.)).child(command.clone()))
+        .into_any_element();
+    let row = if running { running_line(("tool-sweep", id), contents) } else { contents(false) };
+    let timing = watch.map(|watch| watch.timing(narrow));
+    let (status, duration) = (tool.status, tool.duration_ms);
+    let head = tool_disclosure("step", session, id, expanded, move |header, alpha| {
+        let meta = match timing {
+            Some(time) => Some(h_flex().flex_none().ml_auto().opacity(alpha).child(time).into_any_element()),
+            None => step_meta(status, duration, alpha),
         };
-        header.child(row.w_full().gap(gap).child(watch.timing(narrow)).child(chevron(true, fold.angle)))
-    } else if running {
-        header.child(running_line(("tool-sweep", id), move |lit| contents(lit)
-            .child(chevron(true, fold.angle).text_color(step_tint(lit, theme::FAINT))).into_any_element()))
-    } else {
-        header.child(contents(false).children(step_meta(tool)).child(chevron(true, fold.angle)))
-    };
-    let body = (fold.height > 0. && (watch.is_some() || !tool.output.trim().is_empty())).then(|| {
+        header.gap(gap).child(row).children(meta).child(disclosure_chevron(fold.angle, alpha))
+    });
+    let preview = watch.is_some() || tool.input["command"].as_str().is_some_and(|text| text.len() > 64 || text.contains('\n'));
+    let body = (fold.height > 0. && (preview || !tool.output.trim().is_empty())).then(|| {
         let lines: Vec<&str> = tool.output.lines().collect();
         let skip = lines.len().saturating_sub(OUTPUT_LINES);
         // Lines from the latest live update fade in.
         let (fresh_count, fresh_started) = fresh_lines.map_or((0, None), |(count, started)| (count, Some(started)));
         let fresh_opacity = entrance(fresh_started, LINE_FADE, window, cx);
         let first_fresh = lines.len().saturating_sub(fresh_count);
-        let full = watch.map(|_| format!("$ {}", arg(tool, "command")));
-        let mut contents = lines.iter().skip(skip).copied().collect::<Vec<_>>().join("\n");
-        if let Some(full) = &full { contents = format!("{full}\n{contents}"); }
+        let full: Option<SharedString> = preview.then(|| format!("$ {}", arg(tool, "command")).into());
+        let has_output = !lines.is_empty();
+        let many = lines.len() as f32 * COMMAND_LINE_HEIGHT >= OUTPUT_HEIGHT;
+        let contents: SharedString = if many { "".into() } else { lines.join("\n").into() };
         let output = lines.into_iter().enumerate().skip(skip).map(|(number, line)| {
             div().when(number >= first_fresh, |this| this.opacity(fresh_opacity))
                 .child(if line.is_empty() { "\u{00a0}".to_string() } else { line.to_string() })
@@ -1551,13 +1780,28 @@ fn run_step(
                 .text_size(px(12.5))
                 .line_height(relative(1.75))
                 .text_color(color(theme::MUTED))
-                .when_some(full, |v, text| v.child(div().text_color(color(theme::TEXT_2))
-                    .when(!tool.output.is_empty(), |d| d.mb(px(6.))).child(text)))
-                .child(v_flex().id(("command-output",id))
-                    .when(watch.is_some(), |v| v.max_h(px(180.)).overflow_y_scroll()).children(output))
+                .when_some(full.clone(), |v, text| v.child(div().when(has_output, |d| d.mb(px(6.)))
+                    .child(command_preview(id, text, cx))))
+                .when(has_output, |v| v.child(TimelineScroll::item(
+                    session, ("command-output", id), "命令输出", OUTPUT_HEIGHT, div().children(output),
+                )))
                 .into_any_element(),
         ]);
-        fold.text(body, contents.into(), 12.5, 12.5 * 1.75, Some(mono(cx)))
+        let font = mono(cx);
+        fold.body(body, Rc::new(move |width, window, style| {
+            let mut style = style.clone();
+            style.font_family = font.clone();
+            let height = |text: &SharedString, inset| COMMAND_LINE_HEIGHT *
+                wrapped_rows(window, &style, text, px(12.5), width - px(inset)) as f32;
+            let command = full.as_ref().map_or(0., |text| {
+                let rows = wrapped_rows(window, &style, text, px(12.5), width - px(25.));
+                rows.min(COMMAND_PREVIEW_LINES) as f32 * COMMAND_PREVIEW_LINE + if has_output { 6. } else { 0. }
+            });
+            let output = if many { OUTPUT_HEIGHT } else if has_output {
+                height(&contents, 35.).min(OUTPUT_HEIGHT)
+            } else { 0. };
+            px(14. + command + output)
+        }))
     });
     v_flex().w_full().child(head).children(body).into_any_element()
 }
@@ -1570,18 +1814,14 @@ fn other_step(session: &Entity<Session>, id: u64, tool: &Tool, expanded: bool, f
     };
     let font = mono(cx);
     let label = if running { "正在调用" } else if tool.status == ToolStatus::Pending { "等待调用" } else { "调用了" };
-    let contents = move |lit| step_contents(lit)
-        .child(icon(Lucide::Wrench).size(px(16.)).text_color(step_tint(lit, theme::FAINT)))
-        .child(div().flex_none().child(label))
-        .child(div().min_w_0().font_family(font.clone()).text_size(px(13.)).text_color(step_tint(lit, theme::TEXT_2)).child(name.clone()));
-    let head = if running {
-        tool_header(id, true, expanded, session, move |lit| contents(lit)
-            .child(chevron(true, fold.angle).text_color(step_tint(lit, theme::FAINT))).into_any_element())
-    } else {
-        step_head(("step", id)).aria_expanded(expanded).on_click(toggle(session, id))
-            .child(contents(false).children(step_meta(tool)).child(chevron(true, fold.angle)))
+    let (status, duration) = (tool.status, tool.duration_ms);
+    let head = tool_header(id, running, expanded, session, fold.angle, Some((status, duration)), move |lit| {
+        step_contents(lit)
+            .child(icon(Lucide::Wrench).size(px(16.)).text_color(step_tint(lit, theme::FAINT)))
+            .child(div().flex_none().child(label))
+            .child(div().min_w_0().truncate().font_family(font.clone()).text_size(px(13.)).child(name.clone()))
             .into_any_element()
-    };
+    });
     let body = (fold.height > 0. && !tool.output.trim().is_empty()).then(|| {
         let mut text = memory_empty_result(tool).unwrap_or_else(|| tool.output.clone());
         if let Some((server, "run_script", args)) = mcp_identity(tool)
@@ -1591,9 +1831,10 @@ fn other_step(session: &Entity<Session>, id: u64, tool: &Tool, expanded: bool, f
             text = format!("JavaScript\n{code}\n\n执行结果\n{text}");
         }
         let contents: SharedString = text.lines().take(OUTPUT_LINES).collect::<Vec<_>>().join("\n").into();
-        let body = step_body(vec![div().font_family(mono(cx)).text_size(px(12.5)).line_height(relative(1.75))
-            .text_color(color(theme::MUTED)).child(contents.clone()).into_any_element()]);
-        fold.text(body, contents, 12.5, 12.5 * 1.75, Some(mono(cx)))
+        let content = div().font_family(mono(cx)).text_size(px(12.5)).line_height(relative(1.75))
+            .text_color(color(theme::MUTED)).child(contents.clone());
+        let region = TimelineScroll::item(session, ("tool-output", id), "工具输出", OUTPUT_HEIGHT, content);
+        fold.output(region, contents, 12.5, COMMAND_LINE_HEIGHT, Some(mono(cx)))
     });
     v_flex().w_full().child(head).children(body).into_any_element()
 }
@@ -1656,17 +1897,19 @@ fn crew_step(session: &Entity<Session>, item: &Item, tool: &Tool, name: &str, ta
         let foot: SharedString = format!("主 Agent 自动调用 · {source}").into();
         let result: SharedString = tool.output.trim().lines().take(OUTPUT_LINES).collect::<Vec<_>>().join("\n").into();
         let task: SharedString = task.to_owned().into();
+        let content = div()
+            .child(div().w_full().text_size(px(13.)).line_height(px(20.8)).text_color(color(theme::MUTED)).child(task.clone()))
+            .when(!result.is_empty(), |body| body.child(div().w_full().mt(px(6.)).text_size(px(13.5)).line_height(px(22.3))
+                .text_color(color(if failed { theme::RED } else { theme::TEXT_2 })).child(result.clone())));
         let body = step_body(vec![
-            div().w_full().text_size(px(13.)).line_height(px(20.8)).text_color(color(theme::MUTED)).child(task.clone()).into_any_element(),
-            div().w_full().when(result.is_empty(), |line| line.hidden()).mt(px(6.)).text_size(px(13.5)).line_height(px(22.3))
-                .text_color(color(if failed { theme::RED } else { theme::TEXT_2 })).child(result.clone()).into_any_element(),
+            TimelineScroll::item(session, ("crew-output", id), "智能体调用详情", OUTPUT_HEIGHT, content).into_any_element(),
             div().w_full().mt(px(8.)).text_size(px(12.)).line_height(px(19.2)).text_color(color(theme::FAINT)).child(foot.clone()).into_any_element(),
         ]);
         fold.body(body, Rc::new(move |width, window, style| {
             let width = width - px(25.);
-            let rows = |text: &SharedString, size: f32| if text.is_empty() { 0. } else { wrapped_rows(window, style, text, px(size), width) as f32 };
+            let rows = |text: &SharedString, size: f32| if text.is_empty() { 0. } else { wrapped_rows(window, style, text, px(size), width - px(10.)) as f32 };
             let answer = if result.is_empty() { 0. } else { 6. + rows(&result, 13.5) * 22.3 };
-            px(14. + rows(&task, 13.) * 20.8 + answer + 8. + rows(&foot, 12.) * 19.2)
+            px(14. + (rows(&task, 13.) * 20.8 + answer).min(OUTPUT_HEIGHT) + 8. + wrapped_rows(window, style, &foot, px(12.), width) as f32 * 19.2)
         }))
     });
     v_flex().w_full().child(head).children(body).into_any_element()
@@ -1725,11 +1968,21 @@ fn subagent_step(session: &Entity<Session>, item: &Item, tool: &Tool, name: &str
         let engine = session.read(cx).descriptor().label;
         let source = if plugin.is_empty() { engine.to_owned() } else { format!("{plugin} · {engine}") };
         let line = |text: String, shade| div().w_full().text_size(px(13.)).line_height(px(21.)).text_color(color(shade)).child(text);
-        let lines = [(task, theme::MUTED), (result, if tool.status == ToolStatus::Failed { theme::RED } else { theme::TEXT_2 }), (source, theme::FAINT)];
+        let lines = [(task, theme::MUTED), (result, if tool.status == ToolStatus::Failed { theme::RED } else { theme::TEXT_2 })];
         let measured = lines.iter().map(|(text, _)| text.as_str()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
-        let body = step_body(lines.into_iter().filter(|(text, _)| !text.is_empty())
-            .map(|(text, shade)| line(text, shade).into_any_element()).collect());
-        fold.text(body, measured.into(), 13., 21., None)
+        let source: SharedString = source.into();
+        let measured: SharedString = measured.into();
+        let content = div().children(lines.into_iter().filter(|(text, _)| !text.is_empty())
+            .map(|(text, shade)| line(text, shade)));
+        let body = step_body(vec![
+            TimelineScroll::item(session, ("subagent-output", id), "智能体调用详情", OUTPUT_HEIGHT, content).into_any_element(),
+            line(source.to_string(), theme::FAINT).into_any_element(),
+        ]);
+        fold.body(body, Rc::new(move |width, window, style| {
+            let rows = |text: &SharedString, inset| wrapped_rows(window, style, text, px(13.), width - px(inset)) as f32;
+            let height = if measured.is_empty() { 0. } else { (rows(&measured, 35.) * 21.).min(OUTPUT_HEIGHT) };
+            px(14. + height + rows(&source, 25.) * 21.)
+        }))
     });
     v_flex().w_full().child(head).children(body).into_any_element()
 }
@@ -1746,21 +1999,41 @@ fn thumbnail_size(width: u32, height: u32) -> (f32, f32) {
     }
 }
 
+fn tool_with_images(
+    session: &Entity<Session>, id: u64, tool: &Tool, expand: StepLayout,
+    panel: Option<(bool, Instant)>, fold: Fold, window: &mut Window, cx: &App,
+) -> AnyElement {
+    if !crate::extensions::images::has_records(&tool.output) {
+        return tool_row(session, id, tool, expand, step_kind(&tool.name), &[tool], fold, window, cx);
+    }
+    let (clean, origin, paths) = crate::extensions::images::extract(&crate::extensions::root(), &tool.output);
+    let mut tool = tool.clone();
+    tool.output = clean;
+    if let Some(origin) = origin {
+        let (open, changed) = panel.map_or((false, None), |(open, at)| (open, Some(at)));
+        let images = image_step(session, id, origin, &paths, open, Fold::new(open, changed, cx.reduce_motion()));
+        if origin == crate::extensions::images::Origin::Read && tool.status == ToolStatus::Done
+            && mcp_identity(&tool).is_some_and(|(server, name, _)| image_server(server) && name == "view_image")
+        {
+            return images;
+        }
+        let step = tool_row(session, id, &tool, expand, step_kind(&tool.name), &[&tool], fold, window, cx);
+        return v_flex().w_full().gap(px(8.)).child(step).child(images).into_any_element();
+    }
+    tool_row(session, id, &tool, expand, step_kind(&tool.name), &[&tool], fold, window, cx)
+}
+
 fn image_step(session: &Entity<Session>, id: u64, origin: crate::extensions::images::Origin,
     paths: &[std::path::PathBuf], open: bool, fold: Fold) -> AnyElement {
     let pointer = session.clone();
-    let keyboard = session.clone();
-    let head = step_head(("image-step", id)).aria_expanded(open)
-        .on_click(move |_, _, cx| pointer.update(cx, |state, cx| state.toggle_images(id, cx)))
-        .on_key_down(move |event, _, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                cx.stop_propagation();
-                keyboard.update(cx, |state, cx| state.toggle_images(id, cx));
-            }
-        })
-        .child(icon(Lucide::Image).size(px(16.)).text_color(color(theme::FAINT)))
-        .child(origin.label(paths.len()))
-        .child(chevron(true, fold.angle));
+    let label = origin.label(paths.len());
+    let head = disclosure(("image-step", id), move |header, alpha| {
+        header.aria_expanded(open)
+            .on_click(move |_, _, cx| pointer.update(cx, |state, cx| state.toggle_images(id, cx)))
+            .child(icon(Lucide::Image).size(px(16.)).text_color(color(theme::FAINT)))
+            .child(label)
+            .child(disclosure_chevron(fold.angle, alpha))
+    });
     let body = (fold.height > 0.).then(|| {
         fold.body(step_body(vec![image_strip(id, paths)]), Rc::new(|_, _, _| px(14. + IMAGE_THUMB.1)))
     });
@@ -1943,7 +2216,7 @@ pub(crate) fn live_status(id: impl Into<ElementId>, text: impl Into<SharedString
         .into_any_element()
 }
 
-fn turn_tail(session: &Entity<Session>, tail: crate::session::TurnTail, cx: &App) -> AnyElement {
+fn turn_tail(session: &Entity<Session>, tail: crate::session::TurnTail, recall: Option<(String, AnyElement)>, cx: &App) -> AnyElement {
     let detail = match tail {
         crate::session::TurnTail::Live { label, elapsed } => {
             let text = match elapsed {
@@ -1957,26 +2230,48 @@ fn turn_tail(session: &Entity<Session>, tail: crate::session::TurnTail, cx: &App
     let summary = detail.summary;
     let failed = detail.tools.iter().filter(|tool| matches!(tool.status, ToolStatus::Failed | ToolStatus::Denied)).count();
     let mut parts = vec![format!("用时 {}", seconds(summary.total))];
-    if let Some(first) = summary.first_token { parts.push(format!("首字 {}", seconds(first))); }
-    parts.push(match (detail.tools.len(), failed) {
-        (0, _) => "未调用工具".into(),
-        (count, 0) => format!("调用 {count} 个工具"),
-        (count, failed) => format!("调用 {count} 个工具 · {failed} 个失败"),
-    });
-    if let Some(first) = detail.attachments.first() {
-        parts.push(match detail.attachments.len() {
-            1 => format!("附带「{first}」"),
-            count => format!("附带「{first}」等 {count} 个"),
-        });
-    }
+    if !detail.tools.is_empty() { parts.push(format!("{} 次工具调用", detail.tools.len())); }
+    if failed > 0 { parts.push(format!("{failed} 次失败")); }
+    if let Some((counts, _)) = &recall { parts.push(counts.clone()); }
+    let fold = Fold::new(detail.open, detail.toggled, cx.reduce_motion());
+    let user = detail.user;
+    let target = session.clone();
+    let key = session.clone();
+    let label = parts.join(" · ");
+    let head = step_head(("turn-detail", user))
+        .text_size(px(13.)).text_color(color(theme::FAINT))
+        .aria_label(label.clone()).aria_expanded(detail.open)
+        .on_click(move |_, _, cx| target.update(cx, |s, cx| s.toggle_turn_detail(user, cx)))
+        .on_key_down(move |event, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                key.update(cx, |s, cx| s.toggle_turn_detail(user, cx));
+                cx.stop_propagation();
+            }
+        })
+        .child(icon(Lucide::Clock).size(px(14.)))
+        .child(div().min_w_0().truncate().child(label))
+        .child(chevron(true, fold.angle));
+    if fold.height == 0. { return head.into_any_element(); }
     let mut lines = Vec::new();
     let sent = detail.sent_at.and_then(|at| chrono::DateTime::from_timestamp_millis(i64::try_from(at).ok()?))
         .map(|at| at.with_timezone(&chrono::Local).format("%H:%M:%S ").to_string()).unwrap_or_default();
     lines.push(if detail.attachments.is_empty() { format!("{sent}发出消息") }
         else { format!("{sent}发出消息，附带 {}（随消息一起发给 Agent）", detail.attachments.iter().map(|name| format!("「{name}」")).collect::<String>()) });
     if let Some(first) = summary.first_token { lines.push(format!("等了 {} 收到模型的第一个字", seconds(first))); }
+    let mut usage = Vec::new();
+    if summary.input > 0 {
+        usage.push(match summary.cache_hit {
+            Some(hit) => format!("输入 {}（缓存命中 {hit:.0}%）", crate::pane::format_tokens(summary.input)),
+            None => format!("输入 {}", crate::pane::format_tokens(summary.input)),
+        });
+    }
+    if summary.output > 0 { usage.push(format!("输出 {}", crate::pane::format_tokens(summary.output))); }
+    if let Some(rate) = summary.tokens_per_second { usage.push(format!("{rate:.0} tok/s")); }
+    if !usage.is_empty() { lines.push(usage.join(" · ")); }
+    let intro: SharedString = lines.join("\n").into();
+    lines.clear();
     if detail.tools.is_empty() {
-        lines.push("没有调用工具或 MCP：回答只依据你的消息、附件和之前的对话".into());
+        lines.push("未调用工具".into());
     } else {
         for tool in &detail.tools {
             let status = match tool.status {
@@ -1993,37 +2288,27 @@ fn turn_tail(session: &Entity<Session>, tail: crate::session::TurnTail, cx: &App
     if detail.thoughts + detail.replies > 0 {
         lines.push(format!("思考 {} 段 · 回复 {} 段", detail.thoughts, detail.replies));
     }
-    let mut usage = Vec::new();
-    if summary.input > 0 {
-        usage.push(match summary.cache_hit {
-            Some(hit) => format!("输入 {}（缓存命中 {hit:.0}%）", crate::pane::format_tokens(summary.input)),
-            None => format!("输入 {}", crate::pane::format_tokens(summary.input)),
-        });
-    }
-    if summary.output > 0 { usage.push(format!("输出 {}", crate::pane::format_tokens(summary.output))); }
-    if let Some(rate) = summary.tokens_per_second { usage.push(format!("{rate:.0} tok/s")); }
-    if !usage.is_empty() { lines.push(usage.join(" · ")); }
-    lines.push(format!("总用时 {}", seconds(summary.total)));
-    let fold = Fold::new(detail.open, detail.toggled, cx.reduce_motion());
-    let user = detail.user;
-    let toggle = { let session = session.clone(); move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-        session.update(cx, |session, cx| session.toggle_turn_detail(user, cx));
-    } };
-    let head = step_head(("turn-detail", user))
-        .text_size(px(13.))
-        .text_color(color(theme::FAINT))
-        .aria_expanded(detail.open)
-        .on_click(toggle)
-        .child(icon(Lucide::Clock).size(px(14.)))
-        .child(div().min_w_0().truncate().child(parts.join(" · ")))
-        .child(chevron(true, fold.angle));
-    let body = (fold.height > 0.).then(|| {
-        let text: SharedString = lines.join("\n").into();
-        let body = step_body(vec![div().text_size(px(12.5)).line_height(relative(1.7)).text_color(color(theme::MUTED))
-            .child(text.clone()).into_any_element()]);
-        fold.text(body, text, 12.5, 12.5 * 1.7, None)
-    });
-    v_flex().w_full().child(head).children(body).into_any_element()
+    // Keep the disclosure outside one scroll region for the entire turn.
+    // step_body adds two pixels of padding on either side of the viewport.
+    const VIEWPORT: f32 = 136. - 4.;
+    const LINE_HEIGHT: f32 = 12.5 * 1.7;
+    let many = lines.len() as f32 * LINE_HEIGHT >= VIEWPORT;
+    let tool_lines: SharedString = lines.join("\n").into();
+    let text = || div().text_size(px(12.5)).line_height(px(LINE_HEIGHT)).text_color(color(theme::MUTED));
+    let mut rows = vec![text().child(intro.clone()).into_any_element()];
+    let recall_height = if let Some((_, panel)) = recall {
+        rows.push(panel);
+        24.
+    } else { 0. };
+    rows.push(text().child(tool_lines.clone()).into_any_element());
+    let region = TimelineScroll::item(session, ("turn-stats", user), "执行详情", VIEWPORT, div().children(rows));
+    let body = fold.body(step_body(vec![region.into_any_element()]), Rc::new(move |width, window, style| {
+        if many { return px(14. + VIEWPORT); }
+        let height = |value: &SharedString| LINE_HEIGHT *
+            wrapped_rows(window, style, value, px(12.5), width - px(35.)) as f32;
+        px(14. + (height(&intro) + recall_height + height(&tool_lines)).min(VIEWPORT))
+    }));
+    v_flex().w_full().child(head).child(body).into_any_element()
 }
 
 /// Reasoning summaries arrive as Markdown; the fold shows them as plain text.
@@ -2044,22 +2329,16 @@ fn thinking(session: &Entity<Session>, id: u64, text: &str, expanded: bool, fold
             .child(running_label(("thinking-shimmer", id), "正在思考"))
             .into_any_element();
     }
-    let head = step_head(("thinking", id))
-        .child(icon(Lucide::Sparkle).size(px(16.)).text_color(color(theme::FAINT)))
-        .child(div().flex_none().child("思考过程"))
-        .aria_expanded(expanded).child(chevron(true, fold.angle))
-        .on_click(toggle(session, id));
+    let head = tool_disclosure("thinking", session, id, expanded, move |header, alpha| {
+        header.child(icon(Lucide::Sparkle).size(px(16.)).text_color(color(theme::FAINT)))
+            .child(div().flex_none().child("思考过程"))
+            .child(disclosure_chevron(fold.angle, alpha))
+    });
     let body = (fold.height > 0.).then(|| {
         let text: SharedString = plain_reasoning(text).into();
-        let body = step_body(vec![
-            div()
-                .text_size(px(13.))
-                .line_height(relative(1.7))
-                .text_color(color(theme::MUTED))
-                .child(text.clone())
-                .into_any_element(),
-        ]);
-        fold.text(body, text, 13., 13. * 1.7, None)
+        let content = div().text_size(px(13.)).line_height(relative(1.7)).text_color(color(theme::MUTED)).child(text.clone());
+        let region = TimelineScroll::item(session, ("thinking-output", id), "思考过程", OUTPUT_HEIGHT, content);
+        fold.output(region, text, 13., 13. * 1.7, None)
     });
     v_flex().w_full().child(head).children(body).into_any_element()
 }
@@ -2108,8 +2387,90 @@ fn notice(text: SharedString, level: Level) -> AnyElement {
         .into_any_element()
 }
 
+#[cfg(all(test, feature = "ui-test"))]
+mod disclosure_tests {
+    use super::*;
+    use gpui_kit::{Context, Render, TestAppContext, test::TestWindowExt as _};
+
+    struct Rows;
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            v_flex().mt(px(10.)).children([0usize, 1].map(|i| {
+                disclosure(("row", i), move |header, alpha| {
+                    header.child(div().min_w_0().truncate().child("long command ".repeat(12)))
+                        .child(div().id(("timing", i)).test_support().opacity(alpha).flex_none().child("1.2 秒"))
+                        .child(disclosure_chevron(0., alpha))
+                })
+            }))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn step_disclosure_follows_pointer_and_keyboard_without_reflow(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::apply_test(cx);
+            cx.set_reduce_motion(true);
+        });
+        let window = cx.open_window(size(px(320.), px(120.)), |_, _| Rows);
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            let times = |w: &Window| [0usize, 1].map(|i| w.find(("timing", i)).visible());
+            window.render_frame(cx);
+            let bounds = window.find(("timing", 0usize)).bounds();
+            assert_eq!(times(window), [false, false]);
+            window.hover(("row", 0usize), cx);
+            window.render_frame(cx);
+            assert_eq!(times(window), [true, false]);
+            assert_eq!(window.find(("timing", 0usize)).bounds(), bounds);
+            window.hover(("row", 1usize), cx);
+            window.render_frame(cx);
+            assert_eq!(times(window), [false, true]);
+            window.simulate_mouse_move(gpui_kit::point(px(10.), px(100.)), cx);
+            window.render_frame(cx);
+            assert_eq!(times(window), [false, false]);
+            window.press("tab", cx);
+            if window.find(("row", 0usize)).focused() != Some(true) {
+                window.focus_next(cx);
+                window.render_frame(cx);
+            }
+            assert_eq!(window.find(("row", 0usize)).focused(), Some(true));
+            assert_eq!(times(window), [true, false]);
+        }).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod reasoning_tests {
+    #[test]
+    fn command_timing_keeps_short_durations_distinct() {
+        assert_eq!(super::command_duration(82), "82 毫秒");
+        assert_eq!(super::command_duration(1200), "1.2 秒");
+        assert_eq!(super::command_duration(3000), "3 秒");
+        assert_eq!(super::command_duration(61000), "1 分 1 秒");
+    }
+
+    #[test]
+    fn cached_card_policies_follow_scope_and_never_pin_large_reports() {
+        use super::{CardCache, CardDisplay::*};
+        use std::path::Path;
+        let mut cache = CardCache::default();
+        let a = Path::new("a");
+        let b = Path::new("b");
+        assert_eq!(cache.resolve(a, 5, || Replace), Replace);
+        assert_eq!(cache.resolve(a, 5, || Replace), Replace);
+        assert_eq!(cache.resolve(b, 5, || Append), Append);
+        cache.clear();
+        assert_eq!(cache.resolve(b, 5, || Covered), Covered);
+        let _ = cache.resolve(b, 6, || Group("a".repeat(4097)));
+        assert!(!cache.rows.contains_key(&6));
+        for row in 0..2000 {
+            cache.resolve(b, row, || Replace);
+        }
+        assert!(cache.rows.len() <= 1024);
+    }
+
     #[test]
     fn thumbnail_frame_fits_without_changing_the_ratio() {
         assert_eq!(super::thumbnail_size(1024, 1024), (72., 72.));
@@ -2138,8 +2499,14 @@ mod reasoning_tests {
         assert_eq!((server, call.method, call.output), ("example", "begin", "response"));
         assert_eq!(call.args, &json!({"id":1}));
         assert_eq!(call.state, super::CallState::Done);
+        let receipt = r#"{"sessionId":"sample"}"#;
+        let raw = format!("{receipt}\n[Dolina image] tool {}.jpg", "a".repeat(64));
+        tool.output = raw.clone();
+        assert_eq!(super::service_call(&tool).unwrap().1.output, receipt);
         tool.name = "mcpToolCall".into();
         tool.input = json!({"server":"next","tool":"lookup","arguments":{"id":2}});
+        assert_eq!(super::service_call(&tool).unwrap().1.output, receipt);
+        assert_eq!(tool.output, raw);
         tool.status = ToolStatus::Denied;
         let (server, call) = super::service_call(&tool).unwrap();
         assert_eq!((server, call.method), ("next", "lookup"));

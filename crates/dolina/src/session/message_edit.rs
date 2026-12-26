@@ -200,6 +200,7 @@ impl Session {
         let old_turns = self.team_turns();
         let old_count = self.items.len() + usize::from(self.gate);
         self.grants = Default::default();
+        self.card_cache.get_mut().clear();
         self.items.clear();
         self.gate = false;
         self.scroller.update(cx, |scroller, cx| scroller.splice(0..old_count, 0, cx));

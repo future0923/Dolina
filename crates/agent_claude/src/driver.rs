@@ -62,6 +62,7 @@ pub struct ClaudeDriver {
     tools: BTreeMap<String, usize>,
     subagents: BTreeMap<String, Value>,
     subagent_started: BTreeMap<usize, u64>,
+    task_calls: BTreeMap<String, String>,
     approvals: BTreeMap<String, Approval>,
     owed: Vec<Value>,
     queue: VecDeque<(u64, UserMessage)>,
@@ -97,6 +98,7 @@ impl ClaudeDriver {
             tools: BTreeMap::new(),
             subagents: BTreeMap::new(),
             subagent_started: BTreeMap::new(),
+            task_calls: BTreeMap::new(),
             approvals: BTreeMap::new(),
             owed: vec![],
             queue: VecDeque::new(),
@@ -225,7 +227,8 @@ impl ClaudeDriver {
         }
     }
 
-    fn assistant(&mut self, at: u64, message: &Value, is_main: bool) {
+    fn assistant(&mut self, at: u64, message: &Value, parent: Option<&str>) {
+        let is_main = parent.is_none();
         let is_streamed_message =
             is_main && message["id"].as_str() == Some(self.parent_stream.as_str());
         for block in message["content"].as_array().into_iter().flatten() {
@@ -233,8 +236,16 @@ impl ClaudeDriver {
                 Some("tool_use") => {
                     if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) {
                         let item = self.ensure_tool(id, name, &block["input"]);
-                        if matches!(name, "Agent" | "Task") {
-                            self.subagent_started.entry(item).or_insert(at);
+                        if let ItemKind::Tool(tool) = &mut self.items[item].kind {
+                            if matches!(name, "Agent" | "Task") && tool.status == ToolStatus::Running {
+                                self.subagent_started.entry(item).or_insert(at);
+                            }
+                            if let Some(parent) = parent.filter(|p| *p != id)
+                                && tool.input.is_object() && tool.input["parent_tool_use_id"] != parent
+                            {
+                                tool.input["parent_tool_use_id"] = json!(parent);
+                                self.changed(item);
+                            }
                         }
                     }
                     continue;
@@ -274,6 +285,31 @@ impl ClaudeDriver {
 
     fn ensure_tool(&mut self, id: &str, name: &str, input: &Value) -> usize {
         if let Some(&item) = self.tools.get(id) {
+            // The system announcement may precede the assistant's complete tool input.
+            if matches!(name, "Agent" | "Task")
+                && let ItemKind::Tool(tool) = &mut self.items[item].kind
+                && matches!(tool.name.as_str(), "Agent" | "Task")
+                && let Some(fields) = input.as_object()
+            {
+                let mut merged = tool.input.clone();
+                for (key, value) in fields {
+                    if !value.is_null() && (merged[key].is_null()
+                        || key == "subagent_type" && merged[key] == "general-purpose")
+                    {
+                        merged[key] = value.clone();
+                    }
+                }
+                if let Some(display) = merged["subagent_type"].as_str().and_then(|t| self.subagents.get(t)) {
+                    merged["dolina_subagent"] = display.clone();
+                }
+                if merged["run_in_background"] == true {
+                    merged["background_subagent"] = json!(true);
+                }
+                if merged != tool.input {
+                    tool.input = merged;
+                    self.changed(item);
+                }
+            }
             return item;
         }
         let (name, kind) = match name {
@@ -286,11 +322,18 @@ impl ClaudeDriver {
             _ => (name, ToolKind::Other),
         };
         let mut normalized = input.clone();
-        if matches!(name, "Agent" | "Task")
-            && let Some(agent) = input["subagent_type"].as_str()
-            && let Some(display) = self.subagents.get(agent)
-        {
-            normalized["dolina_subagent"] = display.clone();
+        if matches!(name, "Agent" | "Task") {
+            if !normalized.is_object() {
+                normalized = json!({});
+            }
+            let agent = input["subagent_type"].as_str().filter(|s| !s.is_empty()).unwrap_or("general-purpose");
+            normalized["subagent_type"] = json!(agent);
+            if input["run_in_background"] == true {
+                normalized["background_subagent"] = json!(true);
+            }
+            if let Some(display) = self.subagents.get(agent) {
+                normalized["dolina_subagent"] = display.clone();
+            }
         }
         let locations = input["file_path"]
             .as_str()
@@ -336,10 +379,18 @@ impl ClaudeDriver {
                 continue;
             };
             if let ItemKind::Tool(tool) = &mut self.items[item].kind {
-                if matches!(tool.name.as_str(), "Agent" | "Task") && block["is_error"] != true
-                    && (tool.input["background_subagent"] == true && self.subagent_started.contains_key(&item)
-                        || !tool.output.is_empty() && matches!(tool.status, ToolStatus::Done | ToolStatus::Failed | ToolStatus::Stopped)) {
-                    continue;
+                if matches!(tool.name.as_str(), "Agent" | "Task") {
+                    if tool.input["background_subagent"] == true && block["is_error"] != true {
+                        continue;
+                    }
+                    if matches!(tool.status, ToolStatus::Done | ToolStatus::Failed | ToolStatus::Stopped | ToolStatus::Denied) {
+                        // A foreground status patch can arrive before the actual answer.
+                        if tool.status == ToolStatus::Done && tool.output.is_empty() && block["is_error"] != true {
+                            tool.output = content_text(&block["content"]);
+                            self.changed(item);
+                        }
+                        continue;
+                    }
                 }
                 if tool.status != ToolStatus::Denied {
                     tool.status = if block["is_error"] == true {
@@ -358,37 +409,106 @@ impl ClaudeDriver {
     }
 
     fn subagent_event(&mut self, at: u64, frame: &Value) {
-        let Some(id) = frame["tool_use_id"].as_str() else { return; };
-        if frame["subtype"] == "task_started" {
-            let Some(name) = frame["subagent_type"].as_str() else { return; };
-            let item = self.ensure_tool(id, "Agent", &json!({
-                "subagent_type":name, "description":frame["description"], "prompt":frame["prompt"],
-            }));
-            self.subagent_started.entry(item).or_insert(at);
-            if let ItemKind::Tool(tool) = &mut self.items[item].kind {
-                tool.input["background_subagent"] = frame["is_backgrounded"].clone();
-                self.changed(item);
-            }
+        let start = frame["subtype"] == "task_started";
+        let data = if frame["subtype"] == "task_updated" { &frame["patch"] } else { frame };
+        let role = data["subagent_type"].as_str().or_else(|| data["agent_type"].as_str());
+        let agent = match data["task_type"].as_str() {
+            Some("local_agent" | "local_subagent" | "subagent" | "teammate") => true,
+            Some(_) => return, // Shell, monitor and workflow frames share this protocol.
+            None => role.is_some(),
+        };
+        if frame["ambient"] == true || frame["skip_transcript"] == true { return; }
+        let task = frame["task_id"].as_str().filter(|id| !id.is_empty());
+        let known = task.and_then(|key| self.task_calls.get(key));
+        let call = frame["tool_use_id"].as_str().or_else(|| data["tool_use_id"].as_str())
+            .filter(|id| !id.is_empty());
+        // Resuming a task mints a new tool call. Late events from its old call
+        // must not finish the new one.
+        if !start && call.zip(known).is_some_and(|(id, current)| id != current && Some(current.as_str()) != task) {
             return;
         }
-        let Some(&item) = self.tools.get(id) else { return; };
-        if let ItemKind::Tool(tool) = &mut self.items[item].kind
-            && matches!(tool.name.as_str(), "Agent" | "Task")
+        let known = known.map(String::as_str);
+        let id = if start {
+            call.or(known).or(task)
+        } else {
+            known.or(call)
+        };
+        let Some(id) = id.map(str::to_owned) else { return; };
+        let bind_task = known != Some(id.as_str());
+        let existing = self.tools.get(&id).copied();
+        if let Some(item) = existing {
+            if !matches!(&self.items[item].kind, ItemKind::Tool(t) if matches!(t.name.as_str(), "Agent" | "Task")) {
+                return;
+            }
+        } else if !start || !agent {
+            return;
+        }
+        let parent = frame["parent_tool_use_id"].as_str().or_else(|| {
+            self.task_calls.get(frame["parent_task_id"].as_str()?).map(String::as_str)
+        });
+        let item = if let Some(item) = existing && !start && role.is_none() && parent.is_none() {
+            // Frequent progress frames do not change the prompt or identity.
+            item
+        } else {
+            let mut input = json!({"subagent_type":role, "parent_tool_use_id":parent.filter(|p| *p != id)});
+            if start {
+                input["description"] = data["description"].clone();
+                input["prompt"] = data["prompt"].clone();
+            }
+            self.ensure_tool(&id, "Agent", &input)
+        };
+        if let Some(key) = task && bind_task {
+            self.task_calls.insert(key.into(), id);
+        }
+        let ItemKind::Tool(tool) = &mut self.items[item].kind else { return; };
+        if tool.status == ToolStatus::Denied { return; }
+        if tool.status == ToolStatus::Running {
+            self.subagent_started.entry(item).or_insert(at);
+            if data["is_backgrounded"] == true && tool.input["background_subagent"] != true {
+                tool.input["background_subagent"] = json!(true);
+                self.changed(item);
+            }
+        }
+        let ItemKind::Tool(tool) = &mut self.items[item].kind else { return; };
+        let notification = frame["subtype"] == "task_notification";
+        if !notification && (frame["subtype"] != "task_updated"
+            || tool.input["background_subagent"] == true || tool.status != ToolStatus::Running)
         {
-            let status = match frame["status"].as_str() {
-                Some("completed") => ToolStatus::Done,
-                Some("failed") => ToolStatus::Failed,
-                Some("stopped") => ToolStatus::Stopped,
-                _ => return,
-            };
+            return;
+        }
+        let status = match data["status"].as_str() {
+            Some("completed") => ToolStatus::Done,
+            Some("failed") => ToolStatus::Failed,
+            Some("stopped" | "killed") => ToolStatus::Stopped,
+            _ => return,
+        };
+        let duration = data["usage"]["duration_ms"].as_u64().or(tool.duration_ms)
+            .or_else(|| self.subagent_started.get(&item).map(|start| at.saturating_sub(*start)));
+        self.subagent_started.remove(&item);
+        let summary = data["summary"].as_str().or_else(|| data["error"].as_str()).filter(|s| !s.is_empty());
+        if tool.status != status || tool.duration_ms != duration || summary.is_some_and(|s| s != tool.output) {
             tool.status = status;
-            tool.duration_ms = frame["usage"]["duration_ms"].as_u64().or_else(|| {
-                self.subagent_started.get(&item).map(|start| at.saturating_sub(*start))
-            });
-            self.subagent_started.remove(&item);
-            if let Some(summary) = frame["summary"].as_str() { tool.output = summary.into(); }
+            tool.duration_ms = duration;
+            if let Some(summary) = summary { tool.output = summary.into(); }
             self.changed(item);
         }
+    }
+
+    fn background_work(&self, item: usize) -> bool {
+        let ItemKind::Tool(tool) = &self.items[item].kind else { return false; };
+        if tool.status != ToolStatus::Running { return false; }
+        let mut current = tool;
+        // Bound traversal even for a malformed cyclic parent graph.
+        for _ in 0..=self.subagent_started.len() {
+            if current.input["background_subagent"] == true && matches!(current.name.as_str(), "Agent" | "Task") {
+                return true;
+            }
+            let Some(parent) = current.input["parent_tool_use_id"].as_str().and_then(|id| self.tools.get(id)) else { break; };
+            let ItemKind::Tool(owner) = &self.items[*parent].kind else { break; };
+            if owner.status != ToolStatus::Running { break; }
+            current = owner;
+        }
+        false
     }
 
     fn request_approval(&mut self, frame: &Value) {
@@ -547,9 +667,15 @@ impl ClaudeDriver {
             }
         }
         for &item in &self.tools.values().copied().collect::<Vec<_>>() {
+            if result.is_some() && !self.stopping && self.background_work(item) {
+                continue;
+            }
             if let ItemKind::Tool(tool) = &mut self.items[item].kind
                 && matches!(tool.status, ToolStatus::Running | ToolStatus::Pending)
             {
+                if let Some(start) = self.subagent_started.remove(&item) {
+                    tool.duration_ms = Some(at.saturating_sub(start));
+                }
                 tool.status = if self.stopping || result.is_none() {
                     ToolStatus::Stopped
                 } else if failed {
@@ -660,7 +786,7 @@ impl ClaudeDriver {
                 }
             }
             Some("system") => match frame["subtype"].as_str() {
-                Some("task_started" | "task_notification") => self.subagent_event(at, frame),
+                Some("task_started" | "task_progress" | "task_updated" | "task_notification") => self.subagent_event(at, frame),
                 Some("compact_boundary") => {
                     if let Some(hooks) = &mut self.runtime { hooks.last = None; }
                     let metadata = &frame["compact_metadata"];
@@ -694,7 +820,7 @@ impl ClaudeDriver {
                 self.stream(at, &frame["event"])
             }
             Some("assistant") => {
-                self.assistant(at, &frame["message"], frame["parent_tool_use_id"].is_null())
+                self.assistant(at, &frame["message"], frame["parent_tool_use_id"].as_str())
             }
             Some("user") => self.tool_results(at, &frame["message"]),
             Some("control_request") => self.request_approval(frame),
@@ -794,8 +920,13 @@ impl ClaudeDriver {
             }
             Some("user") => {
                 self.finish_blocks();
-                self.tools.clear();
-                self.subagent_started.clear();
+                // A parent result ends the turn, not its background agents.
+                let active = self.tools.iter().filter(|(_, item)| self.background_work(**item))
+                    .map(|(id, item)| (id.clone(), *item)).collect::<BTreeMap<_, _>>();
+                self.tools = active;
+                self.task_calls.retain(|_, id| self.tools.contains_key(id));
+                self.subagent_started.retain(|item, _| matches!(&self.items[*item].kind,
+                    ItemKind::Tool(t) if self.tools.contains_key(&t.call_id)));
                 self.answered = false;
                 self.preferences = None;
                 let text = content_text(&frame["message"]["content"]);
@@ -1443,6 +1574,90 @@ mod tests {
         assert_eq!(done.duration_ms, Some(95));
         assert_eq!(done.input["dolina_subagent"]["color"], "cyan");
         assert_eq!(done.output, "Tests passed");
+    }
+
+    fn call<'a>(d: &'a ClaudeDriver, id: &str) -> &'a Tool {
+        let ItemKind::Tool(t) = &d.items[d.tools[id]].kind else { panic!("expected tool"); };
+        t
+    }
+
+    #[test]
+    fn background_agent_and_child_tool_survive_parent_turn_until_notification() {
+        let mut d = driver(None);
+        d.received(10, &json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"a","name":"Task","input":{"description":"review"}}]}}));
+        d.received(11, &json!({"type":"system","subtype":"task_started","task_type":"local_agent",
+            "task_id":"t","tool_use_id":"a","status":"running"}));
+        d.received(12, &json!({"type":"system","subtype":"task_updated","task_id":"t",
+            "patch":{"is_backgrounded":true,"agent_type":"Explore"}}));
+        d.received(13, &json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"a","content":"Launched"}]}}));
+        d.received(14, &json!({"type":"assistant","parent_tool_use_id":"a","message":{"content":[
+            {"type":"tool_use","id":"read","name":"Read","input":{"file_path":"README"}}]}}));
+        d.received(15, &json!({"type":"result","subtype":"success"}));
+        d.sent(16, &json!({"type":"user","message":{"content":"Next"}}));
+        assert_eq!(call(&d, "a").input["subagent_type"], "Explore");
+        assert_eq!(call(&d, "read").input["parent_tool_use_id"], "a");
+        assert_eq!(call(&d, "read").status, ToolStatus::Running);
+        d.received(17, &json!({"type":"user","parent_tool_use_id":"a","message":{"content":[
+            {"type":"tool_result","tool_use_id":"read","content":"Contents"}]}}));
+        assert_eq!(call(&d, "read").status, ToolStatus::Done);
+        d.received(18, &json!({"type":"system","subtype":"task_updated","task_id":"t",
+            "patch":{"status":"completed"}}));
+        assert_eq!(call(&d, "a").status, ToolStatus::Running);
+        let end = json!({"type":"system","subtype":"task_notification","task_id":"t",
+            "status":"failed","summary":"Check failed"});
+        d.received(20, &end);
+        let changes = d.changes.len();
+        d.received(21, &end);
+        d.received(22, &json!({"type":"system","subtype":"task_progress","task_id":"t"}));
+        assert_eq!(changes, d.changes.len());
+        assert_eq!(call(&d, "a").status, ToolStatus::Failed);
+        assert_eq!(call(&d, "a").duration_ms, Some(10));
+        assert_eq!(call(&d, "a").output, "Check failed");
+    }
+
+    #[test]
+    fn task_announcements_merge_by_call_and_ignore_shells_and_ambient_jobs() {
+        let mut d = driver(None);
+        for (kind, ambient) in [("local_bash", false), ("local_agent", true), ("monitor", false)] {
+            d.received(1, &json!({"type":"system","subtype":"task_started","task_type":kind,
+                "ambient":ambient,"task_id":"ignore","tool_use_id":"ignored","subagent_type":"Other"}));
+        }
+        assert!(d.items.is_empty());
+        d.received(2, &json!({"type":"system","subtype":"task_started","task_type":"local_agent",
+            "task_id":"owner","tool_use_id":"a"}));
+        assert_eq!(call(&d, "a").input["subagent_type"], "general-purpose");
+        d.received(3, &json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","name":"Agent","id":"a","input":{"prompt":"Check","subagent_type":"reviewer"}}]}}));
+        d.received(4, &json!({"type":"system","subtype":"task_started","task_type":"local_agent",
+            "task_id":"child","parent_task_id":"owner","tool_use_id":"b"}));
+        assert_eq!(d.items.len(), 2);
+        assert_eq!(call(&d, "a").input["subagent_type"], "reviewer");
+        assert_eq!(call(&d, "a").input["prompt"], "Check");
+        assert_eq!(call(&d, "b").input["parent_tool_use_id"], "a");
+        d.received(5, &json!({"type":"system","subtype":"task_updated","task_id":"child",
+            "patch":{"status":"killed"}}));
+        assert_eq!(call(&d, "b").status, ToolStatus::Stopped);
+        assert_eq!(call(&d, "a").status, ToolStatus::Running);
+        d.received(6, &json!({"type":"system","subtype":"task_updated","task_id":"owner",
+            "patch":{"status":"completed"}}));
+        d.received(7, &json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"a","content":"Review finished"}]}}));
+        assert_eq!(call(&d, "a").output, "Review finished");
+        assert_eq!(call(&d, "a").duration_ms, Some(4));
+    }
+
+    #[test]
+    fn native_background_launch_is_only_a_receipt_and_exit_stops_it() {
+        let mut d = driver(None);
+        d.received(5, &json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"a","name":"Agent","input":{"run_in_background":true}}]}}));
+        d.received(6, &json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"a","content":"Launched"}]}}));
+        assert_eq!(call(&d, "a").status, ToolStatus::Running);
+        d.finish(7, None);
+        assert_eq!(call(&d, "a").status, ToolStatus::Stopped);
     }
 
     #[test]

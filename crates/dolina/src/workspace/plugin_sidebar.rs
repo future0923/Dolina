@@ -98,7 +98,7 @@ pub(super) fn rows(surface: &Surface) -> Vec<Row> {
         .chain(crate::plugins::native::available().map(Entry::Native))
         .map(Row::local)
         .collect();
-    if let Ok(lib) = Library::load(&extensions::root()) {
+    if let Ok(lib) = Library::for_display(&extensions::root()) {
         rows.extend(installed(&lib));
     }
     rows

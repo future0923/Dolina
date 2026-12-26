@@ -12,36 +12,70 @@ use super::*;
 use super::step_plan::{self, Member, Slot, Span, Tally};
 use agent_core::ToolKind;
 
-/// The group row `index` belongs to, if any.
+/// One virtual-list render, including its measurement pass. Only classify rows
+/// we touch. A new render starts empty: later receipts can cover earlier calls,
+/// even if the number of rows and the earlier call's own status did not change.
+#[derive(Default)]
+pub(crate) struct Plan {
+    decisions: std::collections::HashMap<usize, Decision>,
+}
+
+struct Decision {
+    display: CardDisplay,
+    slot: Slot,
+    span: Option<Span>,
+    call: Option<Call>,
+}
+
+impl Plan {
+    fn decision(&mut self, session: &Session, index: usize) -> &Decision {
+        self.decisions.entry(index).or_insert_with(|| {
+            let display = card_display(session, index);
+            let mut call = None;
+            let slot = match session.items.get(index) {
+                None => Slot::Cut,
+                Some(item) if session.failure_at(item.id).is_some() || session.handoff_at(item.id).is_some() => Slot::Cut,
+                Some(item) => match &item.kind {
+                    ItemKind::Reasoning { text, .. } if text.trim().is_empty() => Slot::Quiet,
+                    ItemKind::Reasoning { .. } => Slot::Thought,
+                    ItemKind::Assistant { text, .. } if text.trim().is_empty() => Slot::Quiet,
+                    ItemKind::Tool(_) if display == CardDisplay::Covered => Slot::Quiet,
+                    ItemKind::Tool(tool) => {
+                        call = classify(session, item, tool, &display);
+                        match call {
+                            Some(Call { kind, closing: true, .. }) => Slot::Closing(kind),
+                            Some(Call { kind, .. }) => Slot::Member(kind),
+                            None => Slot::Cut,
+                        }
+                    }
+                    _ => Slot::Cut,
+                },
+            };
+            Decision { display, slot, call, span: None }
+        })
+    }
+
+    pub(crate) fn locate(&mut self, session: &Session, index: usize) -> Option<Span> {
+        if let Some(span) = self.decisions.get(&index).and_then(|d| d.span) {
+            return Some(span);
+        }
+        let (span, complete) = step_plan::span(session.items.len(), index, |at| self.decision(session, at).slot)?;
+        // A reach-limited window can yield a different group for its neighbour.
+        if complete {
+            for at in span.head..=span.end {
+                self.decisions.get_mut(&at).unwrap().span = Some(span);
+            }
+        }
+        Some(span)
+    }
+
+    pub(crate) fn display(&mut self, session: &Session, index: usize) -> CardDisplay {
+        self.decision(session, index).display.clone()
+    }
+}
+
 pub(crate) fn locate(session: &Session, index: usize) -> Option<Span> {
-    step_plan::span(session.items.len(), index, |at| slot(session, at))
-}
-
-/// What row `index` means for grouping.
-pub(crate) fn slot(session: &Session, index: usize) -> Slot {
-    let Some(item) = session.items.get(index) else { return Slot::Cut };
-    if session.failure_at(item.id).is_some() || session.handoff_at(item.id).is_some() {
-        return Slot::Cut;
-    }
-    match &item.kind {
-        ItemKind::Reasoning { text, .. } if text.trim().is_empty() => Slot::Quiet,
-        ItemKind::Reasoning { .. } => Slot::Thought,
-        ItemKind::Assistant { text, .. } if text.trim().is_empty() => Slot::Quiet,
-        // A call an earlier plugin card already shows draws nothing, so it must not split a group.
-        ItemKind::Tool(tool) if mcp_identity(tool).is_some()
-            && card_display(session.project(), &session.items, index) == CardDisplay::Covered => Slot::Quiet,
-        ItemKind::Tool(tool) => match classify(session, index, item, tool) {
-            Some(Call { kind, closing: true, .. }) => Slot::Closing(kind),
-            Some(Call { kind, .. }) => Slot::Member(kind),
-            None => Slot::Cut,
-        },
-        _ => Slot::Cut,
-    }
-}
-
-fn subagent(tool: &Tool) -> bool {
-    tool.input["dolina_subagent"]["name"].is_string()
-        || matches!(tool.name.as_str(), "Agent" | "Task") && tool.input["subagent_type"].is_string()
+    Plan::default().locate(session, index)
 }
 
 /// Codex's image viewer draws a thumbnail panel when the files are on disk.
@@ -90,12 +124,12 @@ fn approval(session: &Session, item: &Item, tool: &Tool) -> Option<Option<&'stat
 /// What a tool row is to a group, or None when it keeps its own row:
 /// pending or refused approvals, questions, image panels, cards that replace
 /// their call, subagents and watched commands.
-fn classify(session: &Session, index: usize, item: &Item, tool: &Tool) -> Option<Call> {
+fn classify(session: &Session, item: &Item, tool: &Tool, display: &CardDisplay) -> Option<Call> {
     if item.watch.is_some()
         || answered_question(tool).is_some()
         || crew_call(tool).is_some()
         || subagents::team_call(item).is_some()
-        || subagent(tool)
+        || crate::session::native_member_name(tool).is_some()
         || crate::extensions::images::has_records(&tool.output)
         || image_panel(tool)
     {
@@ -103,8 +137,8 @@ fn classify(session: &Session, index: usize, item: &Item, tool: &Tool) -> Option
     }
     let note = approval(session, item, tool)?;
     if let Some((server, name, _)) = mcp_identity(tool) {
-        let closing = match card_display(session.project(), &session.items, index) {
-            CardDisplay::Default => false,
+        let closing = match display {
+            CardDisplay::Default | CardDisplay::Inline => false,
             CardDisplay::Append => true,
             CardDisplay::Group(_) | CardDisplay::Replace | CardDisplay::Covered => return None,
         };
@@ -160,11 +194,11 @@ struct Row<'a> {
     note: Option<&'static str>,
 }
 
-fn rows(state: &Session, span: Span) -> Vec<Row<'_>> {
+fn rows<'a>(state: &'a Session, span: Span, plan: &Plan) -> Vec<Row<'a>> {
     (span.head..=span.end).filter_map(|index| {
         let item = &state.items[index];
         let ItemKind::Tool(tool) = &item.kind else { return None };
-        let call = classify(state, index, item, tool)?;
+        let call = plan.decisions.get(&index)?.call?;
         Some(Row { item, tool, kind: call.kind, note: call.note })
     }).collect()
 }
@@ -178,8 +212,7 @@ fn trailing_reasoning(state: &Session, span: Span, last_member: usize) -> Option
 }
 
 /// What the head says while the group runs.
-pub(crate) fn live_text(state: &Session, span: Span) -> String {
-    let members = rows(state, span);
+fn live_text(state: &Session, span: Span, members: &[Row]) -> String {
     let last = members.last().and_then(|row| state.index_of(row.item.id)).unwrap_or(span.head);
     let reasoning = trailing_reasoning(state, span, last);
     let activity = members.iter().rev()
@@ -195,8 +228,8 @@ fn running(state: &Session, span: Span, members: &[Row]) -> bool {
 }
 
 /// The finished head text and the number of failed calls.
-pub(crate) fn summary(state: &Session, span: Span) -> (String, usize) {
-    let tallies: Vec<Tally> = rows(state, span).iter().map(|row| Tally {
+fn summary(members: &[Row]) -> (String, usize) {
+    let tallies: Vec<Tally> = members.iter().map(|row| Tally {
         kind: row.kind,
         read: plain_read(row.tool),
         path: matches!(row.kind, Member::Browse | Member::Edit).then(|| member_path(row.tool)),
@@ -206,56 +239,59 @@ pub(crate) fn summary(state: &Session, span: Span) -> (String, usize) {
 }
 
 /// The group drawn on its head row.
-pub(super) fn row(session: &Entity<Session>, span: Span, window: &mut Window, cx: &mut App) -> AnyElement {
-    let card = closing_card(session, span, window, cx);
+pub(super) fn row(session: &Entity<Session>, span: Span, plan: &Plan, window: &mut Window, cx: &mut App) -> AnyElement {
+    let card = closing_card(session, span, plan, window, cx);
     let cx: &App = cx;
     let state = session.read(cx);
     let head = state.items[span.head].id;
-    let members = rows(state, span);
+    let members = rows(state, span, plan);
     let busy = running(state, span, &members);
     let (open, toggled) = state.step_groups.state(head);
     let fold = Fold::new(open, toggled, cx.reduce_motion());
     // One call among reasoning says what it did instead of counting to one.
     let (glyph, text, bad) = match members.as_slice() {
-        _ if busy => (Lucide::SquareTerminal, live_text(state, span), None),
+        _ if busy => (Lucide::SquareTerminal, live_text(state, span, &members), None),
         [only] => {
             let (glyph, verb, target) = describe(only);
             let failed = only.tool.status == ToolStatus::Failed && only.kind != Member::Run;
             (glyph, format!("{verb} {target}"), failed.then(|| "失败".to_owned()))
         }
         _ => {
-            let (text, failed) = summary(state, span);
+            let (text, failed) = summary(&members);
             (Lucide::SquareTerminal, text, (failed > 0).then(|| format!("{failed} 条失败")))
         }
     };
     let label = match &bad { Some(bad) => format!("{text} · {bad}"), None => text.clone() };
     let contents = move |lit: bool| {
-        h_flex().w_full().min_w_0().gap(px(9.)).when(lit, |row| row.text_color(color(theme::TEXT)))
+        h_flex().min_w_0().gap(px(9.)).when(lit, |row| row.text_color(color(theme::TEXT)))
             .child(icon(glyph).size(px(16.)).text_color(step_tint(lit, theme::FAINT)))
-            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
-                .text_color(step_tint(lit, theme::MUTED)).child(text.clone()))
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.clone()))
             .when_some(bad.clone(), |row, bad| row.child(div().flex_none().text_size(px(12.5))
                 .text_color(color(theme::RED)).child(bad)))
-            .child(chevron(true, fold.angle).text_color(step_tint(lit, theme::FAINT)))
             .into_any_element()
     };
-    let (pointer, keyboard) = (session.clone(), session.clone());
-    let header = step_head(("step-group", head)).aria_expanded(open).aria_label(label)
-        .on_click(move |_, _, cx| pointer.update(cx, |state, cx| state.toggle_step_group(head, cx)))
-        .on_key_down(move |event, _, cx| if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-            cx.stop_propagation();
-            keyboard.update(cx, |state, cx| state.toggle_step_group(head, cx));
-        })
-        .child(if busy { running_line(("step-group-sweep", head), contents) } else { contents(false) });
+    let pointer = session.clone();
+    let header = disclosure(("step-group", head), move |header, alpha| {
+        header.aria_expanded(open).aria_label(label)
+            .on_click(move |_, _, cx| pointer.update(cx, |state, cx| state.toggle_step_group(head, cx)))
+            .child(if busy { running_line(("step-group-sweep", head), contents) } else { contents(false) })
+            .child(disclosure_chevron(fold.angle, alpha))
+    });
     let body = (fold.height > 0.).then(|| {
         let font = mono(cx);
         let mut panels = Vec::new();
+        let mut has_open_card = false;
         let mut lines = Vec::new();
         let mut members = members.iter().peekable();
         for index in span.head..=span.end {
             let item = &state.items[index];
             if let Some(row) = members.next_if(|row| row.item.id == item.id) {
-                if row.kind == Member::Run {
+                if plan.decisions[&index].display == CardDisplay::Inline && row.tool.status == ToolStatus::Done {
+                    let reveal = Fold::new(item.expanded, item.toggled, cx.reduce_motion());
+                    has_open_card |= reveal.height > 0.;
+                    panels.push(None);
+                    lines.push(inline_card::row(session, item.id, row.tool, item.expanded, reveal, row.note, cx));
+                } else if row.kind == Member::Run {
                     panels.push(row.item.expanded.then(|| Opened::Command(panel_measure(row.tool))));
                     lines.push(command_member(session, row, cx));
                 } else {
@@ -270,6 +306,9 @@ pub(super) fn row(session: &Entity<Session>, span: Span, window: &mut Window, cx
             }
         }
         let body = step_body(vec![v_flex().w_full().gap(px(8.)).children(lines).into_any_element()]);
+        if has_open_card {
+            return inline_card::reveal(("step-group-with-card", head), fold, body);
+        }
         fold.body(body, Rc::new(move |width, window, style| {
             let mut mono_style = style.clone();
             mono_style.font_family = font.clone();
@@ -277,7 +316,7 @@ pub(super) fn row(session: &Entity<Session>, span: Span, window: &mut Window, cx
             px(step_plan::body_height(panels.len(),
                 panels.iter().map(|panel| panel.as_ref().map(|panel| match panel {
                     Opened::Command(panel) => panel.height(inner, window, &mono_style),
-                    Opened::Thought(text) => 14. + wrapped_rows(window, style, text, px(13.), inner - px(25.)) as f32 * 13. * 1.7,
+                    Opened::Thought(text) => 14. + (wrapped_rows(window, style, text, px(13.), inner - px(35.)) as f32 * 13. * 1.7).min(OUTPUT_HEIGHT),
                 }))))
         }))
     });
@@ -288,14 +327,14 @@ pub(super) fn row(session: &Entity<Session>, span: Span, window: &mut Window, cx
 
 /// The plugin card of the call that closes the group, drawn right after it,
 /// as the call's own row would have drawn it.
-fn closing_card(session: &Entity<Session>, span: Span, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+fn closing_card(session: &Entity<Session>, span: Span, plan: &Plan, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let (id, project, server, method, output) = {
         let state = session.read(cx);
         let item = state.items.get(span.end)?;
         let ItemKind::Tool(tool) = &item.kind else { return None };
-        if tool.status != ToolStatus::Done || !matches!(slot(state, span.end), Slot::Closing(_)) { return None; }
-        let (server, method, _) = mcp_identity(tool)?;
-        (item.id, state.project().to_owned(), server.to_owned(), method.to_owned(), tool.output.clone())
+        if tool.status != ToolStatus::Done || !matches!(plan.decisions.get(&span.end)?.slot, Slot::Closing(_)) { return None; }
+        let (server, call) = service_call(tool)?;
+        (item.id, state.project().to_owned(), server.to_owned(), call.method.to_owned(), call.output.to_owned())
     };
     crate::workspace::plugin_surface::conversation_card(format!("plugin-card-{:?}-{id}", session.entity_id()),
         &project, &server, &method, &output, window, cx)
@@ -333,7 +372,7 @@ fn describe(row: &Row) -> (Lucide, &'static str, String) {
 }
 
 /// `已允许` beside a call whose approval was settled before it ran.
-fn approval_mark(note: Option<&'static str>, lit: bool) -> Option<gpui_kit::Div> {
+pub(super) fn approval_mark(note: Option<&'static str>, lit: bool) -> Option<gpui_kit::Div> {
     note.map(|note| h_flex().flex_none().gap(px(4.)).text_size(px(12.5)).text_color(step_tint(lit, theme::FAINT))
         .child(icon(Lucide::ShieldCheck).size(px(13.)).text_color(color(theme::GREEN)))
         .child(note))
@@ -363,7 +402,7 @@ fn info_member(row: &Row, cx: &App) -> AnyElement {
             .into_any_element()
     };
     h_flex().id(("step-group-member", id)).test_support().w_full().min_h(px(24.)).gap(px(9.))
-        .text_size(px(13.5)).text_color(color(theme::MUTED))
+        .text_size(px(13.5)).text_color(color(STEP_REST))
         .child(if running { running_line(("step-group-member-sweep", id), contents) } else { contents(false) })
         .children(counts)
         .into_any_element()
@@ -379,25 +418,24 @@ fn command_member(session: &Entity<Session>, row: &Row, cx: &App) -> AnyElement 
     let (_, label, command) = describe(row);
     let font = mono(cx);
     let contents = move |lit: bool| {
-        h_flex().w_full().min_w_0().gap(px(9.)).when(lit, |line| line.text_color(color(theme::TEXT)))
+        step_contents(lit)
             .child(icon(Lucide::SquareTerminal).size(px(16.)).text_color(step_tint(lit, theme::FAINT)))
-            .child(div().flex_none().text_color(if failed { color(theme::RED) } else { step_tint(lit, theme::MUTED) }).child(label))
+            .child(div().flex_none().when(failed, |label| label.text_color(color(theme::RED))).child(label))
             .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
-                .font_family(font.clone()).text_size(px(13.)).text_color(step_tint(lit, theme::TEXT_2)).child(command.clone()))
+                .font_family(font.clone()).text_size(px(13.)).child(command.clone()))
             .children(approval_mark(note, lit))
-            .child(chevron(open, 1.).text_color(step_tint(lit, theme::FAINT)))
             .into_any_element()
     };
-    let keyboard = session.clone();
-    let head = step_head(("step-group-command", id)).text_size(px(13.5)).aria_expanded(open)
-        .on_click(toggle(session, id))
-        .on_key_down(move |event, _, cx| if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-            cx.stop_propagation();
-            keyboard.update(cx, |state, cx| state.toggle_expanded(id, cx));
-        })
-        .child(if running { running_line(("step-group-command-sweep", id), contents) } else { contents(false) });
+    let (status, duration) = (tool.status, tool.duration_ms);
+    let fold = Fold::new(open, item.toggled, cx.reduce_motion());
+    let head = tool_disclosure("step-group-command", session, id, open, move |header, alpha| {
+        header.text_size(px(13.5))
+            .child(if running { running_line(("step-group-command-sweep", id), contents) } else { contents(false) })
+            .children(command_timing(status, duration, alpha))
+            .child(disclosure_chevron(fold.angle, alpha))
+    });
     // A closed panel is not drawn at all, so it takes no height.
-    v_flex().w_full().child(head).when(open, |member| member.child(step_body(vec![command_panel(id, tool, cx)])))
+    v_flex().w_full().child(head).when(open, |member| member.child(step_body(vec![command_panel(session, id, tool, cx)])))
         .into_any_element()
 }
 
@@ -449,7 +487,7 @@ fn panel_measure(tool: &Tool) -> Panel {
 }
 
 /// `Shell`, `$ command`, output scrolling past about 180px, and the exit code.
-fn command_panel(id: u64, tool: &Tool, cx: &App) -> AnyElement {
+fn command_panel(session: &Entity<Session>, id: u64, tool: &Tool, cx: &App) -> AnyElement {
     let code = exit_of(tool);
     let failed = tool.status == ToolStatus::Failed || code.is_some_and(|code| code != 0);
     let full = arg(tool, "command");
@@ -464,18 +502,16 @@ fn command_panel(id: u64, tool: &Tool, cx: &App) -> AnyElement {
         .border_1().border_color(color(theme::LINE)).rounded(px(12.)).bg(color(theme::RAISED))
         .pt(px(10.)).px(px(14.)).pb(px(8.))
         .child(div().mb(px(6.)).text_size(px(12.5)).text_color(color(theme::TEXT_2)).child("Shell"))
-        .child(h_flex().items_start().min_w_0().font_family(mono(cx)).text_size(px(12.5)).line_height(relative(1.65))
-            .text_color(color(theme::TEXT_2))
-            .child(div().flex_none().text_color(color(theme::FAINT)).child("$\u{00a0}"))
-            .child(div().flex_1().min_w_0().child(gpui_kit::base::SelectableText::new(("step-group-command-text", id), full))))
-        .when(!lines.is_empty(), |panel| panel.child(v_flex().id(("step-group-output", id)).test_support()
-            .mt(px(6.)).pr(px(6.)).max_h(px(180.)).overflow_y_scroll()
-            .font_family(mono(cx)).text_size(px(12.5)).line_height(relative(1.75)).text_color(color(theme::MUTED))
-            .children(lines.into_iter().map(|line| div().child(if line.is_empty() { "\u{00a0}".to_owned() } else { line })))))
+        .child(command_preview(id, format!("$ {full}").into(), cx))
+        .when(!lines.is_empty(), |panel| panel.child(div().mt(px(6.)).child(TimelineScroll::item(
+            session, ("step-group-output", id), "命令输出", OUTPUT_HEIGHT,
+            div().font_family(mono(cx)).text_size(px(12.5)).line_height(relative(1.75)).text_color(color(theme::MUTED))
+                .children(lines.into_iter().map(|line| div().child(if line.is_empty() { "\u{00a0}".to_owned() } else { line }))),
+        ))))
         .when(failed, |panel| panel.child(h_flex().justify_end().mt(px(2.)).child(
             icon_button(("step-group-copy", id), Lucide::Copy, 24.).test_support()
                 .role(Role::Button).tab_index(0).aria_label("复制输出")
-                .text_color(color(theme::FAINT)).hover(|style| style.text_color(color(theme::TEXT)))
+                .text_color(color(theme::FAINT))
                 .focus_visible(|style| style.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("复制输出").build(window, cx))
                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))))

@@ -18,6 +18,8 @@ use super::Role;
 
 pub const SERVER: &str = "dolina-crew";
 pub const DELEGATE: &str = "delegate_tasks";
+pub const STATUS: &str = "delegate_status";
+pub const STATUS_HELP: &str = "查询本轮异步委派。传原 request_id，after 用上次的 next，默认从头查。主会话还有独立工作时先推进，需即时查收用 wait_seconds=0，无事可推进再等待，默认最多 30 秒。任一成员完成就返回，按 index 对应原任务。及时处理已返回的 result 和 error，pending 为空才算全部收回，不要重新派发已执行任务。";
 pub const REPORTING: &str = concat!(
     "主对话会展示你的一句话汇报。需要用工具时，在首次调用工具的同一条回复中，先输出一行公开文字「进展：正在核对的具体事项」，再立即调用工具。不要只调用工具或停下等待。\n",
     "之后仅在关键发现或阶段变化时更新一次，写「进展：已查明什么，正在核实什么」。每次尽量在 40 字内，不写敏感信息或思考过程。不要把进展写入工具参数、文件或最终答复。\n"
@@ -39,26 +41,38 @@ pub fn split_progress(text: &str) -> (Option<&str>, &str) {
 }
 
 pub const DELEGATION: &str = concat!(
-    "用户明确要求或禁止委派时照办。其余情况由主智能体随时判断，计入分工、等待和整合成本后，预计能节省时间就直接委派，否则自己做。任务变化时可重新判断。无需另问用户。",
-    "普通任务和插件任务用 dolina-crew 的 delegate_tasks 在当前项目分工，无需预设角色或 Git。",
-    "把 1–3 项任务和必要上下文写成 tasks 字符串数组，一次并发派出，结果按原顺序返回。",
-    "沿用主会话的模型、权限和插件范围，审批回到主会话。把用户的操作限制写进每项分工。",
-    "主会话协调共享文件、账号和设备的修改，避免并发冲突。"
+    "用户明确要求或禁止委派时照办。其余情况优先缩短总用时，有独立工作就优先委派。目标和范围明确后，预计能节省时间就直接委派，无需另问用户或先把各项查完。先找出可同时交付的结果，能独立开工的现在就派，主会话继续处理决定下一步的工作。单步短任务、没有独立工作或交接更慢时自己做。",
+    "普通任务和插件任务用 dolina-crew 的 delegate_tasks，无需预设角色或 Git。把 1–3 项独立任务写成 tasks 字符串数组，一次并发派出。每项交代目标、必要上下文、操作限制和验收方式。沿用主会话的模型、权限和插件范围，审批回到主会话。",
+    "主会话还有工作或需要先用部分结果时，传本轮唯一的简短 request_id 异步派出，主会话同时推进其他工作。用 delegate_status 及时处理先回的结果，收齐并复核。断线查原编号，不重复派发。省略 request_id 会等整批返回。",
+    "长等待前、出现失败、资源释放或成员交回时重新判断。一项失败就可派人查因，其他任务继续。成员可在授权范围内接续排查、修复和复验。只串行处理共享文件、账号或设备上互相冲突的操作。共享依赖有变时复核受影响的结果。"
 );
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Tasks {
-    tasks: Vec<String>,
+pub(crate) struct Tasks {
+    pub tasks: Vec<String>,
+    pub request_id: Option<String>,
+}
+
+pub(crate) fn tasks(args: &Value) -> Result<Tasks,String> {
+    let parsed = Tasks::deserialize(args).map_err(|e| format!("委派参数无效：{e}"))?;
+    if !(1..=3).contains(&parsed.tasks.len()) || parsed.tasks.iter().any(|task| task.trim().is_empty()) {
+        return Err("请在 tasks 中提供 1–3 项非空任务。".into());
+    }
+    if args.get("request_id").is_some() && !parsed.request_id.as_ref().is_some_and(|s| {
+        (1..=64).contains(&s.chars().count()) && s.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c))
+    }) {
+        return Err("委派参数无效，请用 1–64 位字母、数字、点、下划线或连字符作为 request_id。".into());
+    }
+    Ok(parsed)
 }
 
 /// One MCP request can occupy the bridge until all members answer. Dispatch
 /// over separate connections so the first member never blocks its siblings.
 pub fn delegate(endpoint: &Endpoint, conversation: &str, args: &Value) -> Result<String, String> {
-    let Tasks { tasks } = Tasks::deserialize(args).map_err(|e| format!("委派参数无效：{e}"))?;
-    if !(1..=3).contains(&tasks.len()) || tasks.iter().any(|task| task.trim().is_empty()) {
-        return Err("请在 tasks 中提供 1–3 项非空任务。".into());
-    }
+    let Tasks { tasks, request_id } = tasks(args)?;
+    // A single workspace transaction deduplicates the whole asynchronous batch.
+    if request_id.is_some() { return call(endpoint, conversation, DELEGATE, args); }
     // Private correlation only. Neither the model nor a role chooses a batch.
     let batch = uuid::Uuid::new_v4();
     std::thread::scope(|scope| {
@@ -87,7 +101,7 @@ pub const LIMIT: Duration = Duration::from_secs(590);
 fn limit(tool: &str) -> Duration {
     match tool {
         super::development::TOOL | super::development::FOLLOW_UP => Duration::from_secs(30),
-        super::development::STATUS => Duration::from_secs(40),
+        super::development::STATUS | STATUS => Duration::from_secs(40),
         _ => LIMIT,
     }
 }
@@ -284,6 +298,7 @@ mod tests {
         let endpoint = Endpoint { address: "127.0.0.1:0".parse().unwrap(), ticket: "test".into() };
         for args in [
             json!({"tasks":[]}), json!({"tasks":["one"," "]}), json!({"tasks":["a","b","c","d"]}),
+            json!({"tasks":["one"],"request_id":null}), json!({"tasks":["one"],"request_id":" "}),
             json!({"tasks":["one"],"read_only":true}), json!({"tasks":["one"],"name":"missing"}),
         ] {
             let error = delegate(&endpoint, "room", &args).unwrap_err();

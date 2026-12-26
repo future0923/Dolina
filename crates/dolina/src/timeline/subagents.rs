@@ -21,7 +21,7 @@ pub(super) fn team_call(item: &Item) -> Option<&str> {
 
 pub(crate) fn delegation(item: &Item) -> Option<&Value> {
     let (method, args) = crew_method(item)?;
-    (method == crate::crew::call::DELEGATE).then_some(&args["tasks"])
+    (method == crate::crew::call::DELEGATE).then_some(args)
 }
 
 pub(crate) fn team_row(session: &Session, user: u64) -> Option<usize> {
@@ -48,13 +48,16 @@ pub(crate) fn member_row(
     cx: &mut App,
 ) -> Option<AnyElement> {
     // The transcript spaces its children. Merged tools must not occupy a row.
-    if step_group::locate(session.read(cx), index).is_some_and(|span| span.head != index) {
+    let mut plan = step_group::Plan::default();
+    let span = plan.locate(session.read(cx), index);
+    if span.is_some_and(|span| span.head != index) {
         return None;
     }
     Some(render_item(
         session,
         index,
         CardDisplay::Default,
+        span.map(|s| (s, &plan)),
         narrow,
         window,
         cx,
@@ -87,16 +90,10 @@ pub(crate) fn proposal_row(
     }
     let body = (fold.height > 0.).then(|| {
         let code: SharedString = code.into();
-        let body = step_body(vec![
-            div()
-                .text_size(px(12.5))
-                .font_family(mono(cx))
-                .line_height(relative(1.75))
-                .text_color(color(theme::TEXT_2))
-                .child(code.clone())
-                .into_any_element(),
-        ]);
-        fold.text(body, code, 12.5, 12.5 * 1.75, Some(mono(cx)))
+        let content = div().text_size(px(12.5)).font_family(mono(cx)).line_height(relative(1.75))
+            .text_color(color(theme::TEXT_2)).child(code.clone());
+        let region = TimelineScroll::item(member, ("proposal-output", id), "修改提议", OUTPUT_HEIGHT, content);
+        fold.output(region, code, 12.5, COMMAND_LINE_HEIGHT, Some(mono(cx)))
     });
     v_flex()
         .w_full()
@@ -443,17 +440,10 @@ pub(crate) fn relay_row(
     }
     let body = (fold.height > 0.).then(|| {
         let text: SharedString = relay.text.into();
-        let body = step_body(vec![
-            div()
-                .id(SharedString::from(format!("{id}-detail")))
-                .test_support()
-                .text_size(px(14.))
-                .line_height(relative(1.65))
-                .text_color(color(theme::TEXT_2))
-                .child(text.clone())
-                .into_any_element(),
-        ]);
-        fold.text(body, text, 14., 14. * 1.65, None)
+        let content = div().child(div().id(SharedString::from(format!("{id}-detail"))).test_support()
+            .text_size(px(14.)).line_height(relative(1.65)).text_color(color(theme::TEXT_2)).child(text.clone()));
+        let region = TimelineScroll::named(format!("{id}-output"), "成员记录", content);
+        fold.output(region, text, 14., 14. * 1.65, None)
     });
     v_flex()
         .w_full()
